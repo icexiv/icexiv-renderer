@@ -9,6 +9,7 @@ const PRESETS = {
 };
 const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 const orbitDistance = (zoom, w, h) => 2.8 / zoom / Math.min(1, w / h);
+const hasEffectFiles = files => Object.keys(files ?? {}).some(path => /(?:^|\/)vfx\/|\.avfx$/i.test(path));
 
 /** Unified PBR + VFX + Actor WebGPU scene viewport. Pair with <icexiv-controls>. */
 export class IcexivViewport extends HTMLElement {
@@ -17,7 +18,7 @@ export class IcexivViewport extends HTMLElement {
   #pending = new Map(); #seq = 0; #busy = false; #dirty = false;
   #yaw = HOME.yaw; #pitch = HOME.pitch; #zoom = HOME.zoom; #pan = [...HOME.pan];
   #paused = true; #lastTime; #currentTime = 0; #duration = 0; #loopRange = null;
-  #timeline = null; #actionActive = false; #actorPlaying = false; #reported = false;
+  #timeline = null; #actionActive = false; #actorPlaying = false; #residentPlaying = false; #reported = false;
   #props = []; #disabledProps = new Set(); #pendingSeek = null;
 
   constructor() {
@@ -175,6 +176,8 @@ export class IcexivViewport extends HTMLElement {
       grip: IDENTITY,
     });
     this.#actorPlaying = true;
+    this.#residentPlaying = hasEffectFiles(mergedFiles);
+    this.#paused = false;
     this.#wake();
   }
 
@@ -189,6 +192,9 @@ export class IcexivViewport extends HTMLElement {
       customize: Uint8Array.from(overrides.customize ?? customize),
       equipment: overrides.equipment ?? equipment ?? [],
     });
+    this.#actorPlaying = true;
+    this.#residentPlaying = hasEffectFiles(mergedFiles);
+    this.#paused = false;
     this.frame();
   }
 
@@ -200,12 +206,15 @@ export class IcexivViewport extends HTMLElement {
     await this.#send("clearProps");
     this.#actorPlaying = false;
     this.#actionActive = false;
+    this.#residentPlaying = hasEffectFiles(files);
+    this.#paused = !this.#residentPlaying;
     await this.#send("setStandalone", { spec, entries });
     this.frame();
   }
 
   async clearStandalone() {
     if (!this.#worker) return;
+    this.#residentPlaying = false;
     await this.#send("clearStandalone");
     this.frame();
   }
@@ -352,7 +361,7 @@ export class IcexivViewport extends HTMLElement {
           w, h, yaw: this.#yaw, pitch: this.#pitch,
           distance: orbitDistance(this.#zoom, w, h),
           dt,
-          enabled: this.#actionActive,
+          enabled: this.#actionActive || this.#residentPlaying,
           report: this.#actionActive && !this.#reported,
         });
         if (epoch !== this.#epoch) return;
@@ -380,7 +389,7 @@ export class IcexivViewport extends HTMLElement {
       } finally {
         if (epoch === this.#epoch) {
           this.#busy = false;
-          if (this.#dirty || this.#pendingSeek !== null || (!this.#paused && (this.#actionActive || this.#actorPlaying))) {
+          if (this.#dirty || this.#pendingSeek !== null || (!this.#paused && (this.#actionActive || this.#actorPlaying || this.#residentPlaying))) {
             this.frame();
           }
         }
@@ -393,6 +402,7 @@ export class IcexivViewport extends HTMLElement {
     this.#loaded = false;
     this.#actionActive = false;
     this.#actorPlaying = false;
+    this.#residentPlaying = false;
     this.#paused = true;
     this.#timeline = null;
     this.#props = [];

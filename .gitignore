@@ -5,3 +5,8 @@
 /.direnv
 /result
 /notist-output
+web/lab/index.json
+web/lab/index.json.tmp
+/.openchamber/
+__pycache__/
+*.pyc

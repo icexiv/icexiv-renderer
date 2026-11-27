@@ -8,6 +8,18 @@ FFXIV 模型、骨骼动作和特效预览器，提供 Rust 与 WebGPU 接口。
 
 `nix develop` 提供 Rust（含 WASM 目标）、匹配的 wasm-bindgen CLI、Node.js 和 Notist。`nix build .#native` 构建 Rust 库，`.#sdk` 构建可分发的 Web SDK，`.#action-import` 构建动作资源导出器，`.#site` 构建文档站。使用 `nix flake check` 检查构建产物。在开发环境中运行 `notist build` 可将文档写入 `notist-output/icexiv-renderer/`。
 
+## 渲染检查台
+
+开发时可用浏览器检查大量物品的模型、常驻特效和试穿效果：
+
+```sh
+nix develop
+just build
+just lab
+```
+
+`just lab` 从相邻的 `../icexiv-db` 生成 `web/lab/index.json`；默认合并材质和特效完全相同的物品（行尾显示 `×N`，搜索原 ID/名称仍能定位）。它不会直接暴露整个父目录，而是在临时目录里只链接 `pkg/`、`web/lab/` 和 `game-assets/models/` 后用 `miniserve` 启动；端口被占用会自动往后找，`just lab 9000` 可指定起点。支持按内容分 tab（全部/特效/动作/可试穿）、搜索、类型筛选、单件/试穿、开关与逐帧步进特效。详细说明见 [`web/lab/README.md`](web/lab/README.md)。该页面不进入 SDK 或发布包，需要本地游戏资源清单。
+
 ## Web SDK
 
 [`EquipmentViewer` 与 `SkeletonClip`](docs/motion.md) 支持装备蒙皮和独立骨姿态采样。[武器常驻特效](docs/weapon-effects.md)由 `effects/` 模块按需提供；在同一个场景中绘制武器与特效，可随角色的持械骨更新挂点。
@@ -17,7 +29,7 @@ FFXIV 模型、骨骼动作和特效预览器，提供 Rust 与 WebGPU 接口。
 需要带 `wasm32-unknown-unknown` 标准库的 Rust 工具链、Node/npm 和与 Cargo.lock 匹配的 `wasm-bindgen-cli 0.2.129`。
 
 ```sh
-npm run build
+just build
 ```
 
 输出 `pkg/icexiv_renderer.js`、`pkg/icexiv_renderer_bg.wasm` 与 TypeScript 声明。将 `pkg/` 放到静态站点，保留 JS 和 WASM 的相对位置。构建后也可以 `npm pack`，在宿主项目安装本地 tarball，以 `@icexiv/renderer` 导入。WASM 文件使用 `application/wasm`。示例 `examples/viewer.html` 可通过 localhost 或 HTTPS 的静态站点打开，选择本地文件并拖动旋转。

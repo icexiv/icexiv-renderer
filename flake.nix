@@ -167,6 +167,7 @@
         devShells.default = craneLib.devShell {
           packages = [
             cli
+            pkgs.miniserve
             pkgs.nodejs
             pkgs.nixfmt
             notist.packages.${system}.default

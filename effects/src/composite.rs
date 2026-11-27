@@ -2,6 +2,7 @@
 //! merges their document draw ranges before selecting soft/decal pass segments.
 use super::*;
 use assets::{VfxCameraViewSnapshot, VfxMeshInstance, VfxQuad};
+use std::collections::{HashMap, HashSet};
 use timeline::{ActionPlayer, DrawAssets};
 
 #[derive(Default)]
@@ -110,7 +111,8 @@ impl EffectPlayer {
         if let Some((action, _)) = &mut self.action {
             action.set_camera_view(view)?;
         }
-        if self.mounts.attachments.is_empty() {
+        let mounts = self.all_mounts();
+        if mounts.attachments.is_empty() {
             return Ok(());
         }
         if self.particles.is_none() {
@@ -118,12 +120,42 @@ impl EffectPlayer {
             self.particles = Some(
                 ctx.create_weapon_vfx_particles_with_stream(
                     weapon,
-                    &self.mounts,
+                    &mounts,
                     view,
                     Some(self.random.0.clone()),
                 )
                 .map_err(anyhow::Error::msg)?,
             );
+            // The scene initializes mounted targets from the owner's rest pose.
+            // A dressed actor or hand-prop may already be posed, so immediately
+            // push each current pose before the first sampled frame.
+            let mut initial_poses: Vec<(String, assets::SkeletonPose)> = Vec::new();
+            if let Some(actor) = &self.actor {
+                initial_poses.extend(
+                    actor
+                        .vfx_mounts
+                        .attachments
+                        .iter()
+                        .map(|a| (a.model_path.clone(), actor.last_pose.clone())),
+                );
+            }
+            for prop in &self.props {
+                if let Some(pose) = &prop.last_pose {
+                    initial_poses.extend(
+                        prop.mounts
+                            .attachments
+                            .iter()
+                            .map(|a| (a.model_path.clone(), pose.clone())),
+                    );
+                }
+            }
+            for (path, pose) in initial_poses {
+                self.particles
+                    .as_mut()
+                    .unwrap()
+                    .set_attachment_pose(&path, &pose)
+                    .map_err(anyhow::Error::msg)?;
+            }
         }
         self.renderer
             .set_weapon_vfx_camera_view(self.particles.as_mut().unwrap(), view)
@@ -142,7 +174,44 @@ impl EffectPlayer {
 
     pub(super) fn upload_documents(&mut self, t: f32) {
         if let Some(p) = &mut self.particles {
-            self.renderer.update_weapon_vfx_particles(p, t);
+            let (_, weapon) = self.renderer.scene_parts();
+            let mut offsets = HashMap::new();
+            for instance in scene_models(
+                weapon,
+                self.actor.as_ref(),
+                self.offhand.as_ref(),
+                &self.props,
+                &self.standalone,
+                true,
+            ) {
+                offsets.extend(
+                    instance
+                        .mdl_preview_offsets()
+                        .map(|(path, offset)| (path.to_owned(), offset)),
+                );
+            }
+            // Mounts supplied by equipment/standalone owners are not part of
+            // the weapon MDL. Their logical paths are still valid preview
+            // attachments, so an absent layout offset is zero, not "skip".
+            let extra_paths: HashSet<String> = self
+                .standalone_mounts
+                .attachments
+                .iter()
+                .chain(
+                    self.actor
+                        .as_ref()
+                        .into_iter()
+                        .flat_map(|actor| actor.vfx_mounts.attachments.iter()),
+                )
+                .map(|attachment| attachment.model_path.clone())
+                .collect();
+            self.renderer
+                .update_weapon_vfx_particles_with_offset(p, t, |path| {
+                    offsets
+                        .get(path)
+                        .copied()
+                        .or_else(|| extra_paths.contains(path).then_some([0.0; 3]))
+                });
         }
         let c = &mut self.composite;
         let (Some((action, _)), Some(batch)) = (&self.action, &mut c.batch) else {

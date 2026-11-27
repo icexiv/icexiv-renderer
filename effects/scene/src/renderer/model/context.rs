@@ -714,6 +714,19 @@ impl ModelRenderer {
         particles.update(&self.context, &self.instance, time);
     }
 
+    /// Update a unified batch whose attachments can belong to several draw
+    /// instances. `offset` returns the preview layout translation for each MDL
+    /// logical path; missing paths can supply zero from the caller's scene.
+    pub fn update_weapon_vfx_particles_with_offset(
+        &self,
+        particles: &mut WeaponVfxParticles,
+        time: f32,
+        offset: impl Fn(&str) -> Option<[f32; 3]>,
+    ) {
+        particles.advance_to(time);
+        particles.update_with_offset(&self.context, &self.instance, time, offset);
+    }
+
     pub fn create_weapon_vfx_particles(
         &self,
         data: &xiv_companion_data::WeaponVfxAttachments,
@@ -3482,6 +3495,14 @@ impl ModelInstance {
     /// Missing paths identify attachments belonging to a different model.
     pub fn mdl_preview_offset(&self, path: &str) -> Option<[f32; 3]> {
         self.mdl_preview_offsets.get(path).copied()
+    }
+
+    /// All logical MDL paths and their preview layout translations. A unified
+    /// effect batch can merge these from every draw instance in the scene.
+    pub fn mdl_preview_offsets(&self) -> impl Iterator<Item = (&str, [f32; 3])> {
+        self.mdl_preview_offsets
+            .iter()
+            .map(|(path, offset)| (path.as_str(), *offset))
     }
 
     pub(crate) fn accepts_aura_target(&self, path: &str) -> bool {

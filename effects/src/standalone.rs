@@ -3,11 +3,33 @@ use super::EffectPlayer;
 use anyhow::{Context, Result};
 use assets::{
     CharaModelKind, CharaModelLoadRequest, CharaModelType, EquipmentModelLoadRequest,
-    FurnitureModelKind, FurnitureModelLoadRequest, PackedCharaModelId, WeaponModelLoadRequest,
+    FurnitureModelKind, FurnitureModelLoadRequest, PackedCharaModelId, PackedEquipmentModelId,
+    WeaponModelLoadRequest, WeaponVfxAttachments,
 };
 use physis::resource::Resource;
 use scene::{ModelInstance, PreparedModelOptions};
 use serde::{Deserialize, Serialize};
+
+/// Merge one owner load result into the standalone scene's resident mounts.
+fn merge_mounts(
+    mounts: &mut WeaponVfxAttachments,
+    result: anyhow::Result<Option<WeaponVfxAttachments>>,
+) {
+    match result {
+        Ok(Some(next)) => {
+            mounts.attachments.extend(next.attachments);
+            mounts.diagnostics.extend(next.diagnostics);
+            if mounts.model_skin_targets.weapon.is_none() {
+                mounts.model_skin_targets.weapon = next.model_skin_targets.weapon;
+            }
+            if mounts.model_skin_targets.off_hand.is_none() {
+                mounts.model_skin_targets.off_hand = next.model_skin_targets.off_hand;
+            }
+        }
+        Ok(None) => {}
+        Err(error) => mounts.diagnostics.push(format!("{error:#}")),
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -111,6 +133,7 @@ impl EffectPlayer {
     ) -> Result<()> {
         let opts = PreparedModelOptions::default().with_component_preview_layout(false);
         let mut instances: Vec<ModelInstance> = Vec::new();
+        let mut mounts = WeaponVfxAttachments::default();
         match spec {
             StandaloneSpec::Equipment {
                 model_main,
@@ -134,6 +157,16 @@ impl EffectPlayer {
                     stain_ids: *stain_ids,
                 };
                 let data = assets::load_equipment_model_from_resource(source, &req)?;
+                let variant = PackedEquipmentModelId::from_raw(req.model_main).variant_id;
+                merge_mounts(
+                    &mut mounts,
+                    super::item_vfx::load_equipment_attachments_from_resource(
+                        source,
+                        &data.loaded_paths,
+                        variant,
+                        None,
+                    ),
+                );
                 instances.push(
                     self.renderer
                         .context()
@@ -158,6 +191,10 @@ impl EffectPlayer {
                     stain_ids: *stain_ids,
                 };
                 let data = assets::load_weapon_model_from_resource_request(source, &req)?;
+                merge_mounts(
+                    &mut mounts,
+                    super::item_vfx::load_weapon_attachments_from_resource(source, &data),
+                );
                 instances.push(
                     self.renderer
                         .context()
@@ -194,6 +231,15 @@ impl EffectPlayer {
                 };
                 let (data, _skeleton) =
                     assets::load_chara_model_with_skeleton_from_resource(source, &req)?;
+                merge_mounts(
+                    &mut mounts,
+                    super::item_vfx::load_chara_attachments_from_resource(
+                        source,
+                        &data.loaded_paths,
+                        req.model.variant_id,
+                        None,
+                    ),
+                );
                 instances.push(
                     self.renderer
                         .context()
@@ -256,6 +302,15 @@ impl EffectPlayer {
                     match assets::load_chara_model_with_skeleton_from_resource(&mut filtered, &req)
                     {
                         Ok((data, _skeleton)) => {
+                            merge_mounts(
+                                &mut mounts,
+                                super::item_vfx::load_chara_attachments_from_resource(
+                                    source,
+                                    &data.loaded_paths,
+                                    variant_id,
+                                    None,
+                                ),
+                            );
                             instances.push(self.renderer.context().create_model_with_skeleton(
                                 &data,
                                 opts.clone(),
@@ -275,10 +330,12 @@ impl EffectPlayer {
             }
         }
         self.standalone = instances;
+        self.set_standalone_mounts(mounts);
         Ok(())
     }
 
     pub fn clear_standalone(&mut self) {
         self.standalone.clear();
+        self.set_standalone_mounts(Default::default());
     }
 }

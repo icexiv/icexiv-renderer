@@ -144,13 +144,50 @@ export class EquipmentCanvas extends HTMLElement {
     this.#hasPrimaryMount=effect.mounts?.length!==0;
     const owner=[];this.#later=[];
     for(const entry of Object.entries(effect.files)){
-      (/(?:^|\/)vfx\/|\.(?:atex|avfx|sklb)$/i.test(entry[0])?this.#later:owner).push(entry);
+      (/(?:^|\/)vfx\/|\.(?:atex|avfx|sklb|eid)$/i.test(entry[0])?this.#later:owner).push(entry);
     }
     const entries=await this.#entries(owner,epoch,"model-files");
     this.#progress("engine");
     this.#resize();
     const canvas=this.shadowRoot.querySelector("canvas").transferControlToOffscreen();
     this.#canvasUsed=true;
+    this.#startEffectWorker();
+    await this.#send("open",{canvas,entries,main:effect.main,yaw:this.#yaw,pitch:this.#pitch,
+      distance:orbitDistance(this.#zoom,canvas.width,canvas.height)},[canvas]);
+    this.#observe();
+    this.#observeVisibility();
+    this.show();
+  }
+  #observeVisibility(){
+    this.#visibility=new IntersectionObserver(([e])=>{this.#onScreen=e.isIntersecting;this.#wake();});
+    this.#visibility.observe(this);
+    document.addEventListener("visibilitychange",this.#wake);
+  }
+  /** Open one item effect scene. Weapon files use the existing hand host;
+   * everything else is a standalone model whose resident AVFX is already
+   * resolved from the same manifest. */
+  async openItem(effect,read){
+    if(!effect || effect.kind===undefined || effect.kind==="weapon")return this.openWeapon(effect,read);
+    if(!effect.standalone)throw Error("Effect manifest has no standalone owner");
+    this.dispose(); const epoch=this.#epoch;
+    this.#read=read;
+    this.#hasPrimaryMount=false;
+    this.#later=[];
+    const entries=await this.#entries(Object.entries(effect.files??{}),epoch,"model-files");
+    this.#progress("engine");
+    this.#resize();
+    const canvas=this.shadowRoot.querySelector("canvas").transferControlToOffscreen();
+    this.#canvasUsed=true;
+    this.#startEffectWorker();
+    await this.#send("openScene",{canvas},[canvas]);
+    this.#progress("unpack-model");
+    await this.#send("setStandalone",{spec:effect.standalone,entries});
+    this.#observe();
+    this.#observeVisibility();
+    this.show();
+    await this.setEffectEnabled(true);
+  }
+  #startEffectWorker(){
     const worker=this.#effect=new Worker(new URL("./effects/effect-worker.js",import.meta.url),{type:"module"});
     worker.onmessage=({data:{id,value,error,phase}})=>{
       if(phase){if(this.#pending.has(id))this.#progress(phase);return;}
@@ -163,16 +200,6 @@ export class EquipmentCanvas extends HTMLElement {
       this.#pending.clear();
       this.dispatchEvent(new CustomEvent("rendererror",{detail:error}));
     };
-    await this.#send("open",{canvas,entries,main:effect.main,yaw:this.#yaw,pitch:this.#pitch,
-      distance:orbitDistance(this.#zoom,canvas.width,canvas.height)},[canvas]);
-    this.#observe();
-    this.#observeVisibility();
-    this.show();
-  }
-  #observeVisibility(){
-    this.#visibility=new IntersectionObserver(([e])=>{this.#onScreen=e.isIntersecting;this.#wake();});
-    this.#visibility.observe(this);
-    document.addEventListener("visibilitychange",this.#wake);
   }
   async setEffectEnabled(enabled){
     if(enabled && this.#hasPrimaryMount && !this.#attached){

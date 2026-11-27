@@ -7,7 +7,12 @@ export type Files = Record<string, string>;
 export type Matrix = Float32Array | number[];
 export type XYZ = [number, number, number];
 export type Basis = [XYZ, XYZ, XYZ];
-export interface WeaponManifest { main: string; owner: string; mounts: string[]; files: Files; diagnostics?: string[] }
+export interface WeaponManifest { kind?: "weapon"; main: string; owner: string; mounts: string[]; files: Files; diagnostics?: string[] }
+/** Non-weapon resident effect. `standalone` is a renderer StandaloneSpec. */
+export interface ItemEffectManifest {
+  kind: "standalone"; main: string; owner: string; standalone: Record<string, unknown>;
+  mounts: string[]; files: Files; diagnostics?: string[];
+}
 export interface EquipmentPiece { itemId?: number; modelMain: string; modelSub?: string; equipSlotCategory: number; stainIds?: [number, number] }
 export interface ActorManifest { customize: number[]; equipment: EquipmentPiece[]; sklb: string; pap: string; record: number; files: Files }
 export interface Target { origin: number; kind: number; id: number }
@@ -64,6 +69,7 @@ export class EquipmentCanvas extends HTMLElement {
   pauseAnimation(): void;
   openWeapon(manifest: WeaponManifest, read: ResourceReader): Promise<void>;
   openEffect(manifest: WeaponManifest, read: ResourceReader): Promise<void>;
+  openItem(manifest: WeaponManifest | ItemEffectManifest, read: ResourceReader): Promise<void>;
   setEffectEnabled(enabled: boolean): Promise<void>;
   setParticleTone(tX: number, tW: number, centerRed: number): Promise<void>;
   setActorBundle(manifest: ActorManifest, read?: ResourceReader): Promise<void>;

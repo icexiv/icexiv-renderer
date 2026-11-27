@@ -113,6 +113,15 @@ fn main() -> Result<()> {
         source.files.contains_key(&sklb),
         "base skeleton was not loaded: {sklb}"
     );
+    // Equipment VFX bind points live in the actor's EID table, not in the
+    // equipment MDL. Keep it in the actor bundle even when the actor currently
+    // has no equipped effects so try-on can attach them later.
+    let eid = sklb.replace("/skl_", "/eid_").replace(".sklb", ".eid");
+    match source.read(&eid) {
+        Ok(_) => {}
+        Err(physis::Error::FileNotFound { .. }) => {}
+        Err(error) => return Err(error.into()),
+    }
     let pap = source.read(&request.pap)?;
     ensure!(!source.exceeded, "actor resource budget exceeded");
     // Use the authored record, not the index of the successfully decoded clips

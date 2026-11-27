@@ -8,6 +8,8 @@ use scene::{ModelRenderOptions, PreparedModelOptions, WeaponVfxParticles};
 pub mod actor;
 use scene::ModelRenderer;
 mod composite;
+mod eid;
+pub mod item_vfx;
 pub mod offhand;
 mod particles;
 mod pose;
@@ -175,6 +177,7 @@ pub struct EffectPlayer {
     standalone_points: Vec<assets::avfx::VfxBindPoint>,
     standalone_elements: Vec<assets::VfxBinderTargetSnapshot>,
     mounts: WeaponVfxAttachments,
+    standalone_mounts: WeaponVfxAttachments,
     particles: Option<WeaponVfxParticles>,
     composite: composite::Composite,
     resident_visible: bool,
@@ -275,6 +278,7 @@ impl EffectPlayer {
             standalone_points: vec![],
             standalone_elements: vec![],
             mounts: Self::forward_depth_mounts(mounts),
+            standalone_mounts: Default::default(),
             particles: None,
             composite: Default::default(),
             resident_visible: true,
@@ -297,6 +301,43 @@ impl EffectPlayer {
             particles::prepare_forward_depth(&mut mount.data.file);
         }
         mounts
+    }
+    /// Resident mounts owned by the standalone model(s) currently displayed.
+    pub fn set_standalone_mounts(&mut self, mounts: WeaponVfxAttachments) {
+        self.standalone_mounts = Self::forward_depth_mounts(mounts);
+        self.particles = None;
+        self.resident_origin = self.tick;
+    }
+    pub fn standalone_mounts(&self) -> &WeaponVfxAttachments {
+        &self.standalone_mounts
+    }
+    /// All resident mount groups in one playback table. Weapon and standalone
+    /// attachments use the same AVFX core; each keeps its own owner skeleton.
+    fn all_mounts(&self) -> WeaponVfxAttachments {
+        let mut all = self.mounts.clone();
+        all.attachments
+            .extend(self.standalone_mounts.attachments.iter().cloned());
+        all.diagnostics
+            .extend(self.standalone_mounts.diagnostics.iter().cloned());
+        if let Some(actor) = &self.actor {
+            all.attachments
+                .extend(actor.vfx_mounts.attachments.iter().cloned());
+            all.diagnostics
+                .extend(actor.vfx_mounts.diagnostics.iter().cloned());
+        }
+        for prop in self.props.iter().filter(|prop| prop.visible) {
+            all.attachments
+                .extend(prop.mounts.attachments.iter().cloned());
+            all.diagnostics
+                .extend(prop.mounts.diagnostics.iter().cloned());
+        }
+        // Diagnostics for hidden props still describe resources that were
+        // loaded but intentionally omitted from the active attachment table.
+        for prop in self.props.iter().filter(|prop| !prop.visible) {
+            all.diagnostics
+                .extend(prop.mounts.diagnostics.iter().cloned());
+        }
+        all
     }
     pub fn reset(&mut self) {
         self.random.reset();
@@ -342,6 +383,18 @@ impl EffectPlayer {
     /// Actual playback fallbacks are distinct from build-time resource diagnostics.
     pub fn diagnostics(&self) -> Vec<String> {
         let mut result = Vec::new();
+        for mounts in std::iter::once(&self.mounts)
+            .chain(std::iter::once(&self.standalone_mounts))
+            .chain(self.actor.as_ref().map(|actor| &actor.vfx_mounts))
+            .chain(self.props.iter().map(|prop| &prop.mounts))
+        {
+            result.extend(
+                mounts
+                    .diagnostic_groups()
+                    .into_iter()
+                    .map(|g| scene_note(&g.message)),
+            );
+        }
         if let Some(offhand) = &self.offhand {
             result.extend(offhand.diagnostics());
         }

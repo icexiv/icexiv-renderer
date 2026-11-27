@@ -668,16 +668,27 @@ impl WeaponVfxParticles {
     }
 
     pub fn update(&mut self, context: &ModelRenderContext, model: &ModelInstance, time: f32) {
+        self.update_with_offset(context, model, time, |path| model.mdl_preview_offset(path));
+    }
+
+    /// As [`Self::update`], but a unified scene may own attachments from more
+    /// than one draw instance. The caller supplies the combined preview offsets
+    /// so an armor/standalone mount is not dropped merely because it is absent
+    /// from the primary weapon MDL.
+    pub fn update_with_offset(
+        &mut self,
+        context: &ModelRenderContext,
+        model: &ModelInstance,
+        time: f32,
+        offset: impl Fn(&str) -> Option<[f32; 3]>,
+    ) {
         if time.is_finite() && time >= 0.0 {
             self.samples
                 .refresh_model_skin_targets(|path| model.accepts_aura_target(path));
         }
         self.observe_initial_aura(time);
         self.note_aura_time(time);
-        self.samples
-            .sample(time, self.particles.capacity(), |path| {
-                model.mdl_preview_offset(path)
-            });
+        self.samples.sample(time, self.particles.capacity(), &offset);
         self.sync_aura_slots();
         self.particles
             .document_sort_ranges

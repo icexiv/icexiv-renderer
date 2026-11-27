@@ -1,13 +1,14 @@
 //! Bone-attached 3D props (e.g. C198 emote items: teacups, brooms, books, food).
 use super::{EffectAssets, EffectPlayer, pose};
 use anyhow::{Context, Result};
-use assets::{ModelSkeleton, WeaponModelData};
+use assets::{ModelSkeleton, SkeletonPose, WeaponModelData, WeaponVfxAttachments};
 use scene::{ModelInstance, ModelRenderContext, PreparedModelOptions};
 
 pub struct PropAssets {
     pub model: WeaponModelData,
     pub options: PreparedModelOptions,
     pub skeleton: Option<ModelSkeleton>,
+    pub mounts: WeaponVfxAttachments,
 }
 
 impl PropAssets {
@@ -19,10 +20,16 @@ impl PropAssets {
             Err(physis::Error::FileNotFound { .. }) => None,
             Err(e) => return Err(e.into()),
         };
+        let mut mounts =
+            assets::load_weapon_vfx_attachments_from_resource(source, &model)?.unwrap_or_default();
+        for attachment in &mut mounts.attachments {
+            super::particles::prepare_forward_depth(&mut attachment.data.file);
+        }
         Ok(Self {
             model,
             options,
             skeleton,
+            mounts,
         })
     }
 }
@@ -36,6 +43,8 @@ pub(super) struct Prop {
     rest: Vec<f32>,
     grip: [f32; 16],
     last_hand: Option<[f32; 16]>,
+    pub(super) mounts: WeaponVfxAttachments,
+    pub(super) last_pose: Option<SkeletonPose>,
 }
 
 impl Prop {
@@ -51,6 +60,7 @@ impl Prop {
             data.options.with_component_preview_layout(false),
             data.skeleton.as_ref(),
         );
+        let mounts = data.mounts;
         let (bind, rest) = match data.skeleton {
             Some(sk) => {
                 let owner = pose::OwnerPose::from_bind(sk);
@@ -68,6 +78,8 @@ impl Prop {
             rest,
             grip,
             last_hand: None,
+            mounts,
+            last_pose: None,
         }
     }
 
@@ -83,9 +95,28 @@ impl Prop {
         }
         let trs = bind.gripped_locals(&hand, &self.grip, &self.rest)?;
         let mut empty = Default::default();
-        let (matrices, _) = bind.resolve(&trs, self.mesh.joint_names(), &mut empty, None)?;
+        let (matrices, pose) = bind.resolve(&trs, self.mesh.joint_names(), &mut empty, None)?;
         self.mesh.update_joint_matrices(ctx, &matrices);
+        for attachment in &mut self.mounts.attachments {
+            attachment
+                .data
+                .binder_targets_for_pose(&pose)
+                .map_err(anyhow::Error::msg)?;
+        }
+        self.last_pose = Some(pose);
         self.last_hand = Some(hand);
+        Ok(())
+    }
+
+    fn apply_mount_pose(&self, particles: &mut scene::WeaponVfxParticles) -> Result<()> {
+        let Some(pose) = &self.last_pose else {
+            return Ok(());
+        };
+        for attachment in &self.mounts.attachments {
+            particles
+                .set_attachment_pose(&attachment.model_path, pose)
+                .map_err(anyhow::Error::msg)?;
+        }
         Ok(())
     }
 }
@@ -106,6 +137,7 @@ impl EffectPlayer {
             prop.pose_to_hand(self.renderer.context(), hand)?;
         }
         self.props.push(prop);
+        self.particles = None;
         Ok(())
     }
 
@@ -116,20 +148,28 @@ impl EffectPlayer {
             .find(|p| p.id == id)
             .with_context(|| format!("unknown prop: {id}"))?;
         prop.visible = visible;
+        self.particles = None;
         Ok(())
     }
 
     pub fn clear_props(&mut self) {
         self.props.clear();
+        self.particles = None;
     }
 
     pub(super) fn update_props(&mut self) -> Result<()> {
         let Some(actor) = &self.actor else {
             return Ok(());
         };
+        let ctx = self.renderer.context();
         for prop in &mut self.props {
             if let Some(hand) = actor.bone_world(&prop.bone) {
-                prop.pose_to_hand(self.renderer.context(), hand)?;
+                prop.pose_to_hand(ctx, hand)?;
+            }
+        }
+        if let Some(particles) = &mut self.particles {
+            for prop in &self.props {
+                prop.apply_mount_pose(particles)?;
             }
         }
         Ok(())

@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>IceXIV Render Lab</title>
+  <link rel="stylesheet" href="lab.css">
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <strong>IceXIV Render Lab</strong>
+      <span class="muted">本地模型 / 常驻特效检查台</span>
+    </div>
+    <div id="index-info" class="muted">正在读取索引…</div>
+  </header>
+
+  <main>
+    <aside class="sidebar">
+      <nav class="tabs" role="tablist" aria-label="按内容筛选">
+        <button type="button" data-tab="all" aria-pressed="true">全部 <span id="tab-all"></span></button>
+        <button type="button" data-tab="effect" aria-pressed="false">特效 <span id="tab-effect"></span></button>
+        <button type="button" data-tab="animation" aria-pressed="false">动作 <span id="tab-animation"></span></button>
+        <button type="button" data-tab="tryon" aria-pressed="false">可试穿 <span id="tab-tryon"></span></button>
+      </nav>
+      <div class="filters">
+        <label class="search">
+          <span>搜索</span>
+          <input id="search" type="search" placeholder="ID 或名称，按 / 聚焦" autocomplete="off">
+        </label>
+        <div class="filter-row">
+          <label>类型
+            <select id="kind"></select>
+          </label>
+          <label>排序
+            <select id="sort">
+              <option value="id">ID</option>
+              <option value="effect">特效优先</option>
+              <option value="name">名称</option>
+            </select>
+          </label>
+        </div>
+        <div id="count" class="muted">—</div>
+      </div>
+      <ol id="list" class="item-list"></ol>
+      <button id="more" class="wide" hidden>加载更多</button>
+    </aside>
+
+    <section class="workspace">
+      <div class="stage-bar">
+        <div>
+          <h1 id="item-title">选择一个物品</h1>
+          <div id="item-sub" class="muted">从左侧列表选择；↑↓ 切换，Enter 重新加载。</div>
+        </div>
+        <div class="mode-switch" role="group" aria-label="预览模式">
+          <button id="mode-single" data-mode="single" aria-pressed="true">单件</button>
+          <button id="mode-tryon" data-mode="tryon" aria-pressed="false">试穿</button>
+        </div>
+      </div>
+
+      <div id="stage-host" class="stage-host">
+        <div class="empty">尚未加载模型</div>
+      </div>
+
+      <div class="controls">
+        <label id="part-wrap" hidden>部件
+          <select id="part"></select>
+        </label>
+        <label class="check"><input id="effect-enabled" type="checkbox" checked> 常驻特效</label>
+        <button id="replay" disabled>重播特效</button>
+        <button id="pause" disabled>暂停</button>
+        <button id="step1" disabled>步进 1 帧</button>
+        <button id="step6" disabled>步进 6 帧</button>
+        <span class="sep"></span>
+        <label class="check"><input id="auto-next" type="checkbox"> 自动轮播</label>
+        <button id="next">下一个</button>
+        <label id="actor-wrap" hidden>角色
+          <select id="actor-race"></select>
+          <select id="actor-gender"></select>
+        </label>
+        <label id="anim-wrap" hidden>动作
+          <button id="anim-play" disabled>播放</button>
+          <input id="anim-seek" type="range" min="0" max="0" step="0.01" value="0" disabled>
+        </label>
+      </div>
+
+      <details id="details" open>
+        <summary>资源与诊断</summary>
+        <pre id="diagnostics">—</pre>
+      </details>
+      <div id="status" class="status" role="status">正在初始化…</div>
+    </section>
+  </main>
+
+  <script type="module" src="lab.js"></script>
+</body>
+</html>

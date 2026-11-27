@@ -1,0 +1,533 @@
+//! Resident VFX mounted by non-weapon MDL owners.
+//!
+//! The weapon loader in `icexiv-data` only understands `chara/weapon/...`. The
+//! same IMC → AVFX → bind-point contract also covers equipment, accessories,
+//! barding and monster bodies. This module resolves those owners without
+//! changing the pinned data crate revision:
+//!
+//! * the IMC supplying `VfxId` lives beside the owner MDL;
+//! * the AVFX lives under the owner's `vfx/eff/` directory;
+//! * equipment/accessory bind points come from the character `.eid` table,
+//!   monster/demihuman bind points from their own `.eid` table;
+//! * a weapon continues to use its MDL ElementId table and weapon SKLB.
+
+use anyhow::{Context, Result};
+use assets::avfx::{
+    AvfxFile, VfxBindPoint, VfxTextureRgba, WeaponVfxAttachment, WeaponVfxAttachments,
+    WeaponVfxData,
+};
+use assets::{ImcFile, ModelSkeleton, imc_slot_offset, load_skeleton_from_sklb_bytes};
+use physis::resource::Resource;
+
+use crate::eid;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkeletonId {
+    Human(u16),
+    Monster(u16),
+    Demihuman(u16),
+}
+
+#[derive(Clone, Debug)]
+struct OwnerModel {
+    model_path: String,
+    imc_path: String,
+    avfx_stem: String,
+    part: u8,
+    variant: u16,
+    skeleton: SkeletonId,
+    mdl_bind_points: bool,
+}
+
+/// Load all resident VFX on a set of loaded equipment/accessory MDLs.
+///
+/// `variant` is the IMC subset selected by the item's packed model id.
+/// `preloaded_skeleton` lets a dressed actor reuse its already assembled
+/// skeleton instead of parsing the base SKLB again; the EID table is still read
+/// from the resource so equipment bind points follow the character.
+pub fn load_equipment_attachments_from_resource<R: Resource>(
+    source: &mut R,
+    model_paths: &[String],
+    variant: u16,
+    preloaded_skeleton: Option<&ModelSkeleton>,
+) -> Result<Option<WeaponVfxAttachments>> {
+    load_equipment_attachments_with_eid(source, model_paths, variant, preloaded_skeleton, None)
+}
+
+/// As [`load_equipment_attachments_from_resource`], but a dressed actor can
+/// override the character EID path. Try-on races need their own bind-point
+/// table; the equipment MDL filename only identifies the preview race.
+pub fn load_equipment_attachments_with_eid<R: Resource>(
+    source: &mut R,
+    model_paths: &[String],
+    variant: u16,
+    preloaded_skeleton: Option<&ModelSkeleton>,
+    eid_override: Option<&str>,
+) -> Result<Option<WeaponVfxAttachments>> {
+    let owners = model_paths
+        .iter()
+        .filter_map(|path| equipment_owner(path, variant))
+        .collect::<Vec<_>>();
+    load_owners(source, owners, preloaded_skeleton, eid_override)
+}
+
+/// Load resident VFX on monster or demihuman body/equipment MDLs.
+pub fn load_chara_attachments_from_resource<R: Resource>(
+    source: &mut R,
+    model_paths: &[String],
+    variant: u16,
+    preloaded_skeleton: Option<&ModelSkeleton>,
+) -> Result<Option<WeaponVfxAttachments>> {
+    let owners = model_paths
+        .iter()
+        .filter_map(|path| chara_owner(path, variant))
+        .collect::<Vec<_>>();
+    load_owners(source, owners, preloaded_skeleton, None)
+}
+
+/// Load the resident effect on one weapon MDL. Kept as a thin wrapper so callers
+/// can share the item export path.
+pub fn load_weapon_attachments_from_resource<R: Resource>(
+    source: &mut R,
+    model: &assets::WeaponModelData,
+) -> Result<Option<WeaponVfxAttachments>> {
+    assets::load_weapon_vfx_attachments_from_resource(source, model)
+}
+
+/// Cheap preflight for export: does this equipment/accessory MDL's IMC variant
+/// declare a VFX id? Avoids loading materials and geometry when it does not.
+pub fn equipment_vfx_id<R: Resource>(
+    source: &mut R,
+    model_path: &str,
+    variant: u16,
+) -> Result<Option<u8>> {
+    let Some(owner) = equipment_owner(model_path, variant) else {
+        return Ok(None);
+    };
+    read_vfx_id(source, &owner)
+}
+
+/// Preflight for monster/demihuman body or equipment MDLs.
+pub fn chara_vfx_id<R: Resource>(
+    source: &mut R,
+    model_path: &str,
+    variant: u16,
+) -> Result<Option<u8>> {
+    let Some(owner) = chara_owner(model_path, variant) else {
+        return Ok(None);
+    };
+    read_vfx_id(source, &owner)
+}
+
+fn read_vfx_id<R: Resource>(source: &mut R, owner: &OwnerModel) -> Result<Option<u8>> {
+    let bytes = match source.read(&owner.imc_path) {
+        Ok(bytes) => bytes,
+        Err(physis::Error::FileNotFound { .. }) => return Ok(None),
+        Err(error) => {
+            return Err(error).with_context(|| format!("failed to read IMC {}", owner.imc_path));
+        }
+    };
+    let imc = ImcFile::parse(&bytes)
+        .with_context(|| format!("failed to parse IMC {}", owner.imc_path))?;
+    let vfx_id = imc.entry(owner.variant, usize::from(owner.part)).vfx;
+    Ok((vfx_id != 0).then_some(vfx_id))
+}
+
+fn load_owners<R: Resource>(
+    source: &mut R,
+    owners: Vec<OwnerModel>,
+    preloaded_skeleton: Option<&ModelSkeleton>,
+    eid_override: Option<&str>,
+) -> Result<Option<WeaponVfxAttachments>> {
+    if owners.is_empty() {
+        return Ok(None);
+    }
+    let mut loaded = WeaponVfxAttachments::default();
+    for owner in owners {
+        let result = load_owner(source, &owner, preloaded_skeleton, eid_override);
+        match result {
+            Ok(Some(data)) => loaded.attachments.push(WeaponVfxAttachment {
+                model_path: owner.model_path,
+                data,
+            }),
+            Ok(None) => {}
+            Err(error) => loaded
+                .diagnostics
+                .push(format!("{}: {error:#}", owner.model_path)),
+        }
+    }
+    if !loaded.attachments.is_empty() {
+        Ok(Some(loaded))
+    } else if loaded.diagnostics.is_empty() {
+        Ok(None)
+    } else {
+        // A declared mount that cannot load is a real export finding, not a
+        // silent "no effect". Keep other successfully loaded pieces.
+        Err(anyhow::anyhow!("{}", loaded.diagnostics.join("\n")))
+    }
+}
+
+fn load_owner<R: Resource>(
+    source: &mut R,
+    owner: &OwnerModel,
+    preloaded_skeleton: Option<&ModelSkeleton>,
+    eid_override: Option<&str>,
+) -> Result<Option<WeaponVfxData>> {
+    let imc_bytes = match source.read(&owner.imc_path) {
+        Ok(bytes) => bytes,
+        Err(physis::Error::FileNotFound { .. }) => return Ok(None),
+        Err(error) => {
+            return Err(error).with_context(|| format!("failed to read IMC {}", owner.imc_path));
+        }
+    };
+    let imc = ImcFile::parse(&imc_bytes)
+        .with_context(|| format!("failed to parse IMC {}", owner.imc_path))?;
+    let vfx_id = imc.entry(owner.variant, usize::from(owner.part)).vfx;
+    if vfx_id == 0 {
+        return Ok(None);
+    }
+
+    let mut diagnostics = Vec::new();
+    let mut unavailable = Vec::new();
+    let mut loaded_file = None;
+    for path in vfx_candidates(&owner.avfx_stem, vfx_id) {
+        let bytes = match source.read(&path) {
+            Ok(bytes) => bytes,
+            Err(physis::Error::FileNotFound { .. }) => {
+                unavailable.push(format!("AVFX not found: {path}"));
+                continue;
+            }
+            Err(error) => {
+                diagnostics.push(format!("failed to read AVFX {path}: {error}"));
+                continue;
+            }
+        };
+        match AvfxFile::parse(&bytes) {
+            Ok(file) => {
+                loaded_file = Some((path, file));
+                break;
+            }
+            Err(error) => diagnostics.push(format!("failed to parse AVFX {path}: {error}")),
+        }
+    }
+    let Some((avfx_path, file)) = loaded_file else {
+        diagnostics.extend(unavailable);
+        return Err(anyhow::anyhow!(
+            "failed to load VFX {vfx_id} mounted by {}:\n{}",
+            owner.imc_path,
+            diagnostics.join("\n")
+        ));
+    };
+
+    let textures = load_textures(source, &file, &mut diagnostics);
+    let skeleton = match preloaded_skeleton {
+        Some(skeleton) => Some(skeleton.clone()),
+        None => load_skeleton(source, owner, &mut diagnostics),
+    };
+    let bind_points = load_bind_points(source, owner, eid_override, &mut diagnostics);
+
+    Ok(Some(WeaponVfxData {
+        avfx_path,
+        vfx_id,
+        bind_points,
+        skeleton,
+        file,
+        textures,
+        diagnostics,
+    }))
+}
+
+fn load_textures<R: Resource>(
+    source: &mut R,
+    file: &AvfxFile,
+    diagnostics: &mut Vec<String>,
+) -> Vec<Option<VfxTextureRgba>> {
+    let mut textures = Vec::with_capacity(file.texture_paths.len());
+    for texture_path in &file.texture_paths {
+        let decoded = source
+            .read(texture_path)
+            .map_err(|error| {
+                diagnostics.push(format!("failed to read texture {texture_path}: {error}"))
+            })
+            .ok()
+            .as_deref()
+            .and_then(assets::avfx::decode_atex_rgba);
+        match decoded {
+            Some(texture) => {
+                if !texture.has_complete_source_mips() {
+                    diagnostics.push(format!(
+                        "texture mip chain incomplete: {texture_path} decoded {}/{} levels",
+                        texture.decoded_mip_count(),
+                        texture.source_mip_count,
+                    ));
+                }
+                textures.push(Some(texture));
+            }
+            None => {
+                diagnostics.push(format!("texture not decoded: {texture_path}"));
+                textures.push(None);
+            }
+        }
+    }
+    textures
+}
+
+fn load_skeleton<R: Resource>(
+    source: &mut R,
+    owner: &OwnerModel,
+    diagnostics: &mut Vec<String>,
+) -> Option<ModelSkeleton> {
+    let path = skeleton_path(owner.skeleton);
+    match source.read(&path) {
+        Ok(bytes) => match load_skeleton_from_sklb_bytes(&bytes) {
+            Ok(skeleton) => Some(skeleton),
+            Err(error) => {
+                diagnostics.push(format!("failed to parse VFX skeleton {path}: {error}"));
+                None
+            }
+        },
+        Err(physis::Error::FileNotFound { .. }) => {
+            diagnostics.push(format!("VFX owner skeleton unavailable: {path}"));
+            None
+        }
+        Err(error) => {
+            diagnostics.push(format!("VFX skeleton read failed: {path}: {error}"));
+            None
+        }
+    }
+}
+
+fn load_bind_points<R: Resource>(
+    source: &mut R,
+    owner: &OwnerModel,
+    eid_override: Option<&str>,
+    diagnostics: &mut Vec<String>,
+) -> Vec<VfxBindPoint> {
+    let mut points = Vec::new();
+    let eid_path = eid_override.map_or_else(|| eid_path(owner.skeleton), str::to_owned);
+    match source.read(&eid_path) {
+        Ok(bytes) => match eid::points(&bytes) {
+            Ok(mut parsed) => points.append(&mut parsed),
+            Err(error) => diagnostics.push(format!("failed to parse EID {eid_path}: {error:#}")),
+        },
+        Err(physis::Error::FileNotFound { .. }) => {
+            diagnostics.push(format!("VFX bind point EID unavailable: {eid_path}"));
+        }
+        Err(error) => diagnostics.push(format!("VFX EID read failed: {eid_path}: {error}")),
+    }
+
+    if owner.mdl_bind_points {
+        match source.read(&owner.model_path) {
+            Ok(bytes) => match assets::mdl_metadata::mdl_element_ids_from_mdl_bytes(&bytes) {
+                Ok(ids) => {
+                    for id in ids {
+                        if points.iter().any(|point| point.id == id.id) {
+                            continue;
+                        }
+                        points.push(VfxBindPoint {
+                            id: id.id,
+                            parent_bone: id.parent_bone,
+                            translate: id.translate,
+                            rotate: id.rotate,
+                        });
+                    }
+                }
+                Err(error) => diagnostics.push(format!(
+                    "failed to parse VFX bind points from {}: {error:#}",
+                    owner.model_path
+                )),
+            },
+            Err(error) => diagnostics.push(format!(
+                "VFX bind point resource unavailable: {}: {error}",
+                owner.model_path
+            )),
+        }
+    }
+    points
+}
+
+fn equipment_owner(model_path: &str, variant: u16) -> Option<OwnerModel> {
+    let (root, file) = model_path.rsplit_once("/model/")?;
+    let set_dir = root.rsplit('/').next()?;
+    let is_accessory = root.contains("chara/accessory/");
+    let prefix = if is_accessory { 'a' } else { 'e' };
+    set_dir.strip_prefix(prefix)?.parse::<u16>().ok()?;
+    let stem = file.strip_suffix(".mdl")?;
+    let part = imc_slot_offset(stem.rsplit('_').next()?)? as u8;
+    let race = race_from_stem(stem)?;
+    let imc_name = set_dir;
+    Some(OwnerModel {
+        model_path: model_path.to_owned(),
+        imc_path: format!("{root}/{imc_name}.imc"),
+        avfx_stem: format!("{root}/vfx/eff/v{prefix}"),
+        part,
+        variant,
+        skeleton: SkeletonId::Human(race),
+        mdl_bind_points: true,
+    })
+}
+
+fn chara_owner(model_path: &str, variant: u16) -> Option<OwnerModel> {
+    if let Some((object_root, _)) = model_path.split_once("/obj/body/") {
+        let object_dir = object_root.rsplit('/').next()?;
+        let model_id = object_dir.strip_prefix('m')?.parse::<u16>().ok()?;
+        let body_dir = model_path.split("/obj/body/").nth(1)?.split('/').next()?;
+        body_dir.strip_prefix('b')?.parse::<u16>().ok()?;
+        return Some(OwnerModel {
+            model_path: model_path.to_owned(),
+            imc_path: format!("{object_root}/obj/body/{body_dir}/{body_dir}.imc"),
+            avfx_stem: format!("{object_root}/obj/body/{body_dir}/vfx/eff/vm"),
+            part: 0,
+            variant,
+            skeleton: SkeletonId::Monster(model_id),
+            mdl_bind_points: true,
+        });
+    }
+    let (root, file) = model_path.rsplit_once("/model/")?;
+    let object_root = root.rsplit_once("/obj/")?;
+    let obj_root = format!("{}/obj/{}", object_root.0, object_root.1);
+    let set_dir = obj_root.rsplit('/').next()?;
+    let set_id = set_dir.strip_prefix('e')?.parse::<u16>().ok()?;
+    let stem = file.strip_suffix(".mdl")?;
+    let part = imc_slot_offset(stem.rsplit('_').next()?)? as u8;
+    let chara_dir = model_path
+        .split("chara/demihuman/")
+        .nth(1)?
+        .split('/')
+        .next()?;
+    let model_id = chara_dir.strip_prefix('d')?.parse::<u16>().ok()?;
+    let _ = set_id;
+    Some(OwnerModel {
+        model_path: model_path.to_owned(),
+        imc_path: format!("{obj_root}/{set_dir}.imc"),
+        avfx_stem: format!("{obj_root}/vfx/eff/ve"),
+        part,
+        variant,
+        skeleton: SkeletonId::Demihuman(model_id),
+        mdl_bind_points: true,
+    })
+}
+
+fn race_from_stem(stem: &str) -> Option<u16> {
+    let rest = stem.strip_prefix('c')?;
+    rest.get(..4)?.parse().ok()
+}
+
+fn vfx_candidates(stem: &str, vfx_id: u8) -> Vec<String> {
+    let mut digits = Vec::new();
+    for form in [
+        format!("{vfx_id:04}"),
+        format!("{vfx_id:03}"),
+        format!("{vfx_id:02}"),
+        vfx_id.to_string(),
+    ] {
+        if !digits.contains(&form) {
+            digits.push(form);
+        }
+    }
+    digits
+        .into_iter()
+        .map(|digits| format!("{stem}{digits}.avfx"))
+        .collect()
+}
+
+fn skeleton_path(id: SkeletonId) -> String {
+    match id {
+        SkeletonId::Human(race) => {
+            format!("chara/human/c{race:04}/skeleton/base/b0001/skl_c{race:04}b0001.sklb")
+        }
+        SkeletonId::Monster(model) => {
+            format!("chara/monster/m{model:04}/skeleton/base/b0001/skl_m{model:04}b0001.sklb")
+        }
+        SkeletonId::Demihuman(model) => {
+            format!("chara/demihuman/d{model:04}/skeleton/base/b0001/skl_d{model:04}b0001.sklb")
+        }
+    }
+}
+
+fn eid_path(id: SkeletonId) -> String {
+    match id {
+        SkeletonId::Human(race) => {
+            format!("chara/human/c{race:04}/skeleton/base/b0001/eid_c{race:04}b0001.eid")
+        }
+        SkeletonId::Monster(model) => {
+            format!("chara/monster/m{model:04}/skeleton/base/b0001/eid_m{model:04}b0001.eid")
+        }
+        SkeletonId::Demihuman(model) => {
+            format!("chara/demihuman/d{model:04}/skeleton/base/b0001/eid_d{model:04}b0001.eid")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn equipment_paths_use_set_imc_and_human_skeleton() {
+        let owner = equipment_owner("chara/equipment/e0806/model/c0101e0806_top.mdl", 1).unwrap();
+        assert_eq!(owner.imc_path, "chara/equipment/e0806/e0806.imc");
+        assert_eq!(owner.avfx_stem, "chara/equipment/e0806/vfx/eff/ve");
+        assert_eq!(owner.part, 1);
+        assert_eq!(owner.skeleton, SkeletonId::Human(101));
+        assert_eq!(
+            eid_path(owner.skeleton),
+            "chara/human/c0101/skeleton/base/b0001/eid_c0101b0001.eid"
+        );
+    }
+
+    #[test]
+    fn accessory_paths_use_accessory_root() {
+        let owner = equipment_owner("chara/accessory/a0001/model/c0101a0001_ear.mdl", 2).unwrap();
+        assert_eq!(owner.imc_path, "chara/accessory/a0001/a0001.imc");
+        assert_eq!(owner.avfx_stem, "chara/accessory/a0001/vfx/eff/va");
+        assert_eq!(owner.part, 0);
+    }
+
+    #[test]
+    fn monster_paths_use_body_imc_and_vm_prefix() {
+        let owner =
+            chara_owner("chara/monster/m0023/obj/body/b0002/model/m0023b0002.mdl", 1).unwrap();
+        assert_eq!(
+            owner.imc_path,
+            "chara/monster/m0023/obj/body/b0002/b0002.imc"
+        );
+        assert_eq!(
+            owner.avfx_stem,
+            "chara/monster/m0023/obj/body/b0002/vfx/eff/vm"
+        );
+        assert_eq!(owner.skeleton, SkeletonId::Monster(23));
+    }
+
+    #[test]
+    fn demihuman_barding_uses_slot_and_ve_prefix() {
+        let owner = chara_owner(
+            "chara/demihuman/d0001/obj/equipment/e0006/model/d0001e0006_top.mdl",
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            owner.imc_path,
+            "chara/demihuman/d0001/obj/equipment/e0006/e0006.imc"
+        );
+        assert_eq!(
+            owner.avfx_stem,
+            "chara/demihuman/d0001/obj/equipment/e0006/vfx/eff/ve"
+        );
+        assert_eq!(owner.part, 1);
+        assert_eq!(owner.skeleton, SkeletonId::Demihuman(1));
+    }
+
+    #[test]
+    fn short_vfx_ids_try_zero_padded_then_plain_names() {
+        assert_eq!(
+            vfx_candidates("chara/equipment/e0806/vfx/eff/ve", 2),
+            vec![
+                "chara/equipment/e0806/vfx/eff/ve0002.avfx",
+                "chara/equipment/e0806/vfx/eff/ve002.avfx",
+                "chara/equipment/e0806/vfx/eff/ve02.avfx",
+                "chara/equipment/e0806/vfx/eff/ve2.avfx",
+            ]
+        );
+    }
+}

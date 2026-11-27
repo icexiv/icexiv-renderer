@@ -3,6 +3,7 @@ use super::EffectPlayer;
 use anyhow::{Context, Result, ensure};
 use assets::{
     BoneTransform, DressedCharacterLoadRequest, ModelSkeleton, SkeletonPose, WeaponModelData,
+    WeaponVfxAttachments,
 };
 use glam::{Mat4, Quat};
 use scene::{ModelInstance, PreparedModelOptions};
@@ -73,6 +74,7 @@ pub struct ActorAssets {
     pub options: PreparedModelOptions,
     partials: Vec<PartialRig>,
     bind_points: Vec<assets::avfx::VfxBindPoint>,
+    vfx_mounts: WeaponVfxAttachments,
 }
 
 #[inline(never)]
@@ -165,15 +167,66 @@ impl ActorAssets {
                 }
             }
         }
+        // Resident gear VFX belong to the dressed actor's skeleton/EID, not to
+        // the individual equipment MDL. Load each requested piece's IMC variant
+        // and merge its mounts into the actor.
+        let mut vfx_mounts = WeaponVfxAttachments::default();
+        let actor_eid = assets::character_skeleton_path(request.customize.race_code())
+            .replace("/skl_", "/eid_")
+            .replace(".sklb", ".eid");
+        for piece in &request.equipment {
+            let Some(slot) = assets::equipment_slot_info(piece.equip_slot_category) else {
+                continue;
+            };
+            let packed = assets::PackedEquipmentModelId::from_raw(piece.model_main);
+            if packed.set_id == 0 {
+                continue;
+            }
+            let needle = format!(
+                "/{}{:04}/",
+                if slot.is_accessory { 'a' } else { 'e' },
+                packed.set_id
+            );
+            let paths: Vec<String> = data
+                .model
+                .loaded_paths
+                .iter()
+                .filter(|path| path.ends_with(".mdl") && path.contains(&needle))
+                .cloned()
+                .collect();
+            match super::item_vfx::load_equipment_attachments_with_eid(
+                source,
+                &paths,
+                packed.variant_id,
+                Some(&skeleton),
+                Some(&actor_eid),
+            ) {
+                Ok(Some(next)) => {
+                    vfx_mounts.attachments.extend(next.attachments);
+                    vfx_mounts.diagnostics.extend(next.diagnostics);
+                }
+                Ok(None) => {}
+                Err(error) => vfx_mounts.diagnostics.push(format!("{error:#}")),
+            }
+        }
+        for attachment in &mut vfx_mounts.attachments {
+            super::particles::prepare_forward_depth(&mut attachment.data.file);
+        }
         Ok(Self {
             model: data.model,
             skeleton,
             partials,
             bind_points,
+            vfx_mounts,
             options: PreparedModelOptions::default()
                 .with_component_preview_layout(false)
                 .with_enabled_attribute_names(visible),
         })
+    }
+
+    /// Resident VFX owned by the equipped pieces (read by native acceptance).
+    pub fn vfx_mounts(&self) -> &WeaponVfxAttachments {
+        &self.vfx_mounts
     }
 }
 
@@ -324,7 +377,8 @@ pub(super) struct Actor {
     palette: Vec<(usize, Mat4, Option<(usize, usize)>)>,
     partials: Vec<PartialRig>,
     bind_points: Vec<assets::avfx::VfxBindPoint>,
-    last_pose: SkeletonPose,
+    pub(super) vfx_mounts: WeaponVfxAttachments,
+    pub(super) last_pose: SkeletonPose,
     worlds: Vec<[f32; 16]>,
     model_worlds: Vec<[f32; 16]>,
     placement: Mat4,
@@ -458,6 +512,7 @@ impl EffectPlayer {
             palette,
             partials: data.partials,
             bind_points: data.bind_points,
+            vfx_mounts: data.vfx_mounts,
             model_worlds: bind.clone(),
             worlds: bind,
             placement: Mat4::IDENTITY,
@@ -467,6 +522,7 @@ impl EffectPlayer {
             grip,
         };
         let previous = self.actor.replace(actor);
+        self.particles = None;
         if let Err(e) = self.apply_actor_pose(pose) {
             self.actor = previous;
             return Err(e);
@@ -508,6 +564,7 @@ impl EffectPlayer {
             self.clear_offhand();
             self.clear_props();
             self.actor = None;
+            self.particles = None;
         }
         Ok(())
     }
@@ -622,6 +679,39 @@ impl EffectPlayer {
         a.mesh
             .update_joint_matrices(self.renderer.context(), &matrices);
         self.update_props()?;
+        // Equipment VFX resolve their bind points against the actor's current
+        // pose. Keep the mount data ready for a later playback recreation, and
+        // push the pose into an existing particle batch.
+        let pose = self.actor.as_ref().unwrap().last_pose.clone();
+        let mut pose_errors = Vec::new();
+        if let Some(a) = self.actor.as_mut() {
+            for attachment in &mut a.vfx_mounts.attachments {
+                if let Err(error) = attachment.data.binder_targets_for_pose(&pose) {
+                    pose_errors.push(format!("{}: {error}", attachment.model_path));
+                }
+            }
+        }
+        if let Some(particles) = &mut self.particles {
+            let paths: Vec<String> = self
+                .actor
+                .as_ref()
+                .unwrap()
+                .vfx_mounts
+                .attachments
+                .iter()
+                .map(|attachment| attachment.model_path.clone())
+                .collect();
+            for path in paths {
+                if let Err(error) = particles.set_attachment_pose(&path, &pose) {
+                    pose_errors.push(format!("{path}: {error}"));
+                }
+            }
+        }
+        if !pose_errors.is_empty()
+            && let Some(a) = self.actor.as_mut()
+        {
+            a.vfx_mounts.diagnostics.extend(pose_errors);
+        }
         Ok(())
     }
 }
