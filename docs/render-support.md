@@ -38,7 +38,7 @@
 | --- | --- | --- |
 | 装备 `EquipmentViewer` | LOD 0、材质基色和色表 diffuse；带匹配 SKLB／PAP 时支持蒙皮、跳帧和播放 | 不透明颜色预览；玻璃、染色、法线、金属反射不能按游戏效果验收。见[装备模型预览](README.md) |
 | 武器宿主 `openWeapon` | 按实际 IMC 变体加载 MDL、材质和 AVFX，保留 ElementId 与骨架；宿主与粒子共用相机和深度。材质 UV 按独立时钟滚动 | 可以由指定角色骨帧和持握矩阵驱动武器。预览用单位持握矩阵，不保证匹配所有武器和动作 |
-| 常驻粒子 | 60 Hz 求值；有面片、内嵌网格、折线、投影贴花和模型表面 Aura 绘制路径；按层的深度标志、混合和优先级绘制 | 支持取决于节点配置及宿主输入。Aura 仅提交可无歧义选择的活动资源；有贴图和绘制路径不保证曲线、绑定、排序或最终像素与游戏一致 |
+| 常驻粒子 | 60 Hz 求值；有面片、内嵌网格、折线、投影贴花和模型表面 Aura 绘制路径；按层的深度标志、混合和优先级绘制。`EnvT`/`DirT` 与 `bAFg` 在预览场景中使用相机主光和中性棚雾 | 支持取决于节点配置及宿主输入。光照/雾是预览近似，不声称等同 Apricot 场景；Aura 仅提交可无歧义选择的活动资源；有贴图和绘制路径不保证曲线、绑定、排序或最终像素与游戏一致 |
 | 触发与诊断 | 可开关、重播 IMC 挂载，按导入的 TMB 命令和显式场景输入预览技能特效 | 条件轨道、目标选择和时钟需要宿主上下文。`renderwarning` 不是所有不支持字段的汇总；清单无警告也不是视觉验收 |
 
-依据：SDK 的 `effects/src/lib.rs`、`effects/src/web.rs` 和 `web/component.js`；[`icexiv-data` 的 AVFX 解析与字段默认值](https://github.com/icexiv/icexiv-data/blob/7fa1b24b9cac1b9892e8f6cdf290eb857fc9c08d/src/formats/avfx/parser.rs)；本地 `effects/scene/src/renderer/model/` 的 `context.rs`（多批次排序、深度与软粒子）、`vfx.rs`（粒子批次与混合）、`options.rs`（材质与后处理）。源码基线及更新方式见 `effects/scene/UPSTREAM.md`。这些能力和样本快照不能换算成全库视觉还原率。
+常驻特效的 `EnvT`/`DirT`、`AvfxMain` 光源选择、`bAFg`/全局雾、逐粒子/全局裁剪、Decal 软粒子、主手 Aura 和 `Efct` 点光由 scene 分组/相机 uniform 传入着色器。数据解析器对已由本预览接管的警告会被 `effects/src/item_vfx.rs` 过滤，清单只保留仍未支持的项。依据：SDK 的 `effects/src/lib.rs`、`effects/src/web.rs` 和 `web/component.js`；`icexiv-data` 的 AVFX 解析与字段默认值（本仓库 `effects/vendor/icexiv-data-avfx`，基线 `7fa1b24`）；本地 `effects/scene/src/renderer/model/` 的 `context.rs`（多批次排序、深度与软粒子）、`vfx.rs`（粒子批次与混合）、`options.rs`（材质与后处理）。源码基线及更新方式见 `effects/scene/UPSTREAM.md`。这些能力和样本快照不能换算成全库视觉还原率。

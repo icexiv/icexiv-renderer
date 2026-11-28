@@ -10,3 +10,4 @@ web/lab/index.json.tmp
 /.openchamber/
 __pycache__/
 *.pyc
+/effects/vendor/*/target

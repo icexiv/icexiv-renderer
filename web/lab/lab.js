@@ -137,7 +137,12 @@ function tryOnInfo(manifest, part = manifest.parts?.[manifest.defaultPart ?? 0])
     const match = /chara\/(?:equipment|accessory)\/[ea](\d{4})\/model\/c\d{4}[ea]\d{4}_(met|top|glv|dwn|sho|ear|nek|wrs|rir|ril)\.mdl$/.exec(part?.model ?? "");
     if (!match || !SLOT_CATEGORY[match[2]]) return null;
     const id = BigInt(Number(match[1])), variant = BigInt(materialVariant(part));
-    const modelMain = String((variant << 16n) | id);
+    // A resident VFX may live on a different IMC variant than the material
+    // path in the static preview. The effect manifest's packed model id is the
+    // variant that actually owns the mount, so try-on must load that variant.
+    const modelMain = part?.effect?.main !== undefined
+      ? String(part.effect.main)
+      : String((variant << 16n) | id);
     const preset = ["met", "ear", "nek"].includes(match[2]) ? "head" : "full";
     return { host: "actor", equipment: [{ modelMain, equipSlotCategory: SLOT_CATEGORY[match[2]], itemId: 0, stainIds: [0, 0] }], preset };
   }
@@ -145,8 +150,15 @@ function tryOnInfo(manifest, part = manifest.parts?.[manifest.defaultPart ?? 0])
     const match = /chara\/weapon\/w(\d{4})\/obj\/body\/b(\d{4})\/model\//.exec(part?.model ?? "");
     if (!match) return null;
     const w = BigInt(Number(match[1])), b = BigInt(Number(match[2])), variant = BigInt(materialVariant(part));
-    const modelMain = String((variant << 32n) | (b << 16n) | w);
-    return { host: "actor", prop: { modelMain, bone: "n_buki_r" }, preset: "full" };
+    const modelMain = part?.effect?.main !== undefined
+      ? String(part.effect.main)
+      : String((variant << 32n) | (b << 16n) | w);
+    // Shield models (w01xx) are the off-hand weapon; every other weapon class
+    // uses the main hand. Bone choice is part of try-on orientation.
+    // w01xx are shields and use the dedicated forearm shield bone; all other
+    // weapon classes use the main hand.
+    const bone = /\/weapon\/w01\d\d\//.test(part?.model ?? "") ? "n_buki_tate_l" : "n_buki_r";
+    return { host: "actor", prop: { modelMain, bone }, preset: "full" };
   }
   return null;
 }
@@ -240,6 +252,7 @@ async function renderSingle(signal) {
     showEffectControls(true, false);
     await stage.openItem(part.effect, read);
     if (!effectEnabled) await stage.setEffectEnabled(false);
+    notes.push(...(part.effect.notes ?? []).map(note => `说明：${note}`));
     notes.push(...(part.effect.diagnostics ?? []));
     const mounts = part.effect.mounts ?? [];
     notes.push(`特效挂载：${mounts.length ? mounts.join(", ") : "无"}`);
@@ -308,6 +321,7 @@ async function renderTryOn(signal) {
   if (info.prop) {
     await stage.addProp("lab-prop", info.prop.modelMain, info.prop.bone, merged, read);
   }
+  notes.push(...(part.effect?.notes ?? []).map(note => `说明：${note}`));
   notes.push(...(part.effect?.diagnostics ?? []));
   setStatus(`角色试穿已加载 · ${actorKey}${info.prop ? " · 手持" : ""}`);
 }
@@ -373,7 +387,12 @@ async function loadItem(id, { force = false } = {}) {
     const next = await fetchJson(new URL(`manifests/${id}.json`, dataRoot), signal);
     if (seq !== loadSeq) return;
     manifest = next;
-    partIndex = Math.min(manifest.defaultPart ?? 0, Math.max(0, (manifest.parts?.length ?? 1) - 1));
+    const parts = manifest.parts ?? [];
+    const effectPart = parts.findIndex(part => part.effect);
+    partIndex = Math.min(
+      manifest.defaultPart ?? (effectPart >= 0 ? effectPart : 0),
+      Math.max(0, parts.length - 1),
+    );
     title.textContent = `#${id} ${items.find(item => item.id === id)?.name ?? ""}`;
     buildPartSelect();
     resetActorSelects();

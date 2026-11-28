@@ -1161,9 +1161,9 @@ fn model_shader_applies_normal_light_once_per_direct_term() {
         .map(|(section, _)| section)
         .expect("direct specular section");
     assert_eq!(
-        direct_diffuse.matches("normal_light").count(),
+        direct_diffuse.matches("diffuse_term").count(),
         1,
-        "direct diffuse must consume NdotL exactly once"
+        "direct diffuse must consume the resolved diffuse term exactly once"
     );
     assert_eq!(
         direct_specular.matches("normal_light").count(),

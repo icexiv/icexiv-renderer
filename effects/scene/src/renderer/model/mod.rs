@@ -35,8 +35,9 @@ pub use options::{
     ModelDebugMode, ModelGlassBlendMode, ModelRenderOptions, WeaponRenderOptions, WeaponRenderer,
 };
 pub use vfx::{
-    GpuVfxDecalInstance, GpuVfxQuad, VfxAuraGpuTexture, VfxAuraTextureUploadError, VfxParticles,
-    VfxTextureCubeMipInput, VfxTextureInput, VfxTextureMipInput, VfxTextureMipRgba16fInput,
+    GpuVfxDecalInstance, GpuVfxQuad, VfxAuraGpuTexture, VfxAuraTextureUploadError, VfxParticleStyle,
+    VfxParticles, VfxTextureCubeMipInput, VfxTextureInput, VfxTextureMipInput,
+    VfxTextureMipRgba16fInput,
 };
 pub use vfx_attachments::{
     ParticleMaterials,

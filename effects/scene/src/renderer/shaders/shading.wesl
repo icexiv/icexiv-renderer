@@ -221,11 +221,30 @@ fn resolve_surface_output(
         * specular_mask;
     let rim = pow(1.0 - normal_view, 2.0) * PREVIEW_RIM_SCALE;
     let rim_tint = mix(vec3<f32>(0.48, 0.58, 0.72), surface.base, metalness * 0.70);
+    var point_lights = vec3<f32>(0.0);
+    for (var light_index = 0u; light_index < 2u; light_index++) {
+        let light_color = camera.point_color[light_index];
+        if light_color.w > 0.0 {
+            let offset = camera.point_position[light_index].xyz - input.world_position;
+            let distance = max(length(offset), 1.0e-3);
+            let direction = offset / distance;
+            let ndotl = max(dot(normal, direction), 0.0);
+            let decay = max(camera.point_position[light_index].w, 0.5);
+            let attenuation = min(1.0, light_color.w / pow(distance, decay));
+            point_lights += diffuse_weight
+                * surface.base
+                * light_color.rgb
+                * ndotl
+                * attenuation
+                / 3.14159265;
+        }
+    }
     let opaque_lit = direct_diffuse
         + direct_specular
         + ambient_diffuse
         + environment_specular
-        + rim_tint * rim;
+        + rim_tint * rim
+        + point_lights;
     let lighting_enabled = material.alpha_policy_params.y > 0.5;
     let lit = select(surface.base, opaque_lit, lighting_enabled);
     // Installed Character/Legacy ColorTable Final shaders scale only the

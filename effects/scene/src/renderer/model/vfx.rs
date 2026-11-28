@@ -527,7 +527,7 @@ pub struct GpuVfxDecalInstance {
     pub distortion: [u32; 4],
     /// Raw SS, distance-corrected WID + WIDR, RF, and 1 for DecalRing (0 for Decal).
     pub projection: [f32; 4],
-    /// DDTT followed by reserved fields for the dedicated draw-state path.
+    /// DDTT, then the authored `DpOf` pair bit-cast from its float lanes.
     pub metadata: [i32; 4],
 }
 
@@ -583,6 +583,13 @@ pub(crate) const VFX_DECAL_CUBE_INDICES: [u16; 36] = [
 
 impl GpuVfxDecalInstance {
     fn from_quad(quad: &xiv_companion_data::VfxQuad) -> Option<Self> {
+        Self::from_quad_with_clip(quad, 1.0)
+    }
+
+    pub(crate) fn from_quad_with_clip(
+        quad: &xiv_companion_data::VfxQuad,
+        fade: f32,
+    ) -> Option<Self> {
         let decal = quad.decal?;
         if !decal.uses_forward_target() {
             return None;
@@ -628,7 +635,12 @@ impl GpuVfxDecalInstance {
         Some(Self {
             world: world.to_cols_array_2d(),
             inverse_world: inverse_world.to_cols_array_2d(),
-            color: quad.color,
+            color: [
+                quad.color[0] * fade,
+                quad.color[1] * fade,
+                quad.color[2] * fade,
+                quad.color[3] * fade,
+            ],
             uv,
             uvd: [
                 quad.uvd_origin[0],
@@ -648,7 +660,19 @@ impl GpuVfxDecalInstance {
                 decal.ring_fan,
                 u8::from(decal.ring) as f32,
             ],
-            metadata: [decal.depth_type, 0, 0, 0],
+            metadata: {
+                let depth_offset = depth_offset_lanes(quad.depth_offset_type, quad.depth_offset);
+                [
+                    decal.depth_type,
+                    depth_offset[0].to_bits() as i32,
+                    depth_offset[1].to_bits() as i32,
+                    if quad.soft_particle {
+                        quad.soft_particle_fade_range.to_bits() as i32
+                    } else {
+                        0
+                    },
+                ]
+            },
         })
     }
 }
@@ -752,15 +776,15 @@ impl GpuVfxPolylineVertex {
             soft_particle_params: [
                 quad.soft_particle_fade_range,
                 f32::from(quad.soft_particle),
-                0.0,
-                0.0,
+                depth_offset_lanes(quad.depth_offset_type, quad.depth_offset)[0],
+                depth_offset_lanes(quad.depth_offset_type, quad.depth_offset)[1],
             ],
         }
     }
 }
 
-impl From<&xiv_companion_data::VfxQuad> for GpuVfxQuad {
-    fn from(quad: &xiv_companion_data::VfxQuad) -> Self {
+impl GpuVfxQuad {
+    pub(crate) fn from_with_clip(quad: &xiv_companion_data::VfxQuad, fade: f32) -> Self {
         let parent = Mat3::from_cols_array_2d(&quad.parent_basis);
         let rotation = Mat3::from_quat(Quat::from_array(quad.orientation));
         let linear = if matches!(quad.rotation_direction_base, 3 | 7) {
@@ -813,7 +837,7 @@ impl From<&xiv_companion_data::VfxQuad> for GpuVfxQuad {
             axis_x: (linear.x_axis * quad.size[0])
                 .extend(quad.uvd_rotation)
                 .to_array(),
-            color: quad.color,
+            color: scale_color(quad.color, fade),
             uv,
             uvd: [
                 quad.uvd_origin[0],
@@ -870,8 +894,8 @@ impl From<&xiv_companion_data::VfxQuad> for GpuVfxQuad {
             result.axis_y = axes[1].extend(0.0).to_array();
             result.disc_axis_z = axes[2].extend(0.0).to_array();
             result.disc_dimensions = [length, 0.0, 0.0, 0.0];
-            result.disc_color_inner = line.color_begin;
-            result.disc_color_outer = line.color_end;
+            result.disc_color_inner = scale_color(line.color_begin, fade);
+            result.disc_color_outer = scale_color(line.color_end, fade);
         } else if let Some(disc) = quad.disc {
             let axis_x = linear.x_axis * (quad.size[0] * 2.0);
             let axis_y = linear.y_axis * (quad.size[1] * 2.0);
@@ -902,8 +926,8 @@ impl From<&xiv_companion_data::VfxQuad> for GpuVfxQuad {
                 disc.height_outer[0],
                 disc.height_outer[1],
             ];
-            result.disc_color_inner = std::array::from_fn(|i| quad.color[i] * disc.color_inner[i]);
-            result.disc_color_outer = std::array::from_fn(|i| quad.color[i] * disc.color_outer[i]);
+            result.disc_color_inner = std::array::from_fn(|i| quad.color[i] * fade * disc.color_inner[i]);
+            result.disc_color_outer = std::array::from_fn(|i| quad.color[i] * fade * disc.color_outer[i]);
         } else if let Some(laser) = quad.laser {
             let laser_linear = linear * Mat3::from_diagonal(Vec3::from_array(laser.scale));
             let axes = [
@@ -922,6 +946,13 @@ impl From<&xiv_companion_data::VfxQuad> for GpuVfxQuad {
             result.disc_axis_z = axes[2].extend(0.0).to_array();
             result.disc_dimensions = [laser.length, laser.width * width_scale, 0.0, 0.0];
         }
+        // Line/Laser/Polygon do not consume disc_dimensions.z/w; carry DOTy
+        // there so their vertex paths can share the standard depth offset.
+        if quad.line.is_some() || quad.laser.is_some() || quad.polygon.is_some() {
+            let depth_offset = depth_offset_lanes(quad.depth_offset_type, quad.depth_offset);
+            result.disc_dimensions[2] = depth_offset[0];
+            result.disc_dimensions[3] = depth_offset[1];
+        }
         // Disc/Line read color from their endpoint slots, leaving color.xy
         // available for soft-particle metadata without changing the 16-attribute layout.
         if quad.disc.is_some() || quad.line.is_some() {
@@ -936,6 +967,7 @@ impl From<&xiv_companion_data::VfxQuad> for GpuVfxQuad {
                 quad.particle_type,
                 Some(xiv_companion_data::avfx::ParticleType::Quad)
                     | Some(xiv_companion_data::avfx::ParticleType::Powder)
+                    | Some(xiv_companion_data::avfx::ParticleType::Windmill)
             ) && quad.polygon.is_none()
                 && quad.laser.is_none()
             {
@@ -952,6 +984,21 @@ impl From<&xiv_companion_data::VfxQuad> for GpuVfxQuad {
         }
         result
     }
+}
+
+impl From<&xiv_companion_data::VfxQuad> for GpuVfxQuad {
+    fn from(quad: &xiv_companion_data::VfxQuad) -> Self {
+        Self::from_with_clip(quad, 1.0)
+    }
+}
+
+fn scale_color(color: [f32; 4], fade: f32) -> [f32; 4] {
+    [
+        color[0] * fade,
+        color[1] * fade,
+        color[2] * fade,
+        color[3] * fade,
+    ]
 }
 
 /// 两个 UV 旋转角（弧度）按 2π 周期量化到 u16×2 打包（UvSet `Rot`/`RotR`）。
@@ -1146,8 +1193,11 @@ pub struct GpuVfxMeshInstance {
     pub reflection_params: [f32; 4],
 }
 
-impl From<&xiv_companion_data::VfxMeshInstance> for GpuVfxMeshInstance {
-    fn from(instance: &xiv_companion_data::VfxMeshInstance) -> Self {
+impl GpuVfxMeshInstance {
+    pub(crate) fn from_with_clip(
+        instance: &xiv_companion_data::VfxMeshInstance,
+        fade: f32,
+    ) -> Self {
         let rotation = Mat3::from_quat(Quat::from_array(instance.orientation));
         let scale = Mat3::from_diagonal(Vec3::from_array(instance.scale));
         let linear = if matches!(instance.rotation_direction_base, 3 | 7) {
@@ -1179,7 +1229,7 @@ impl From<&xiv_companion_data::VfxMeshInstance> for GpuVfxMeshInstance {
                 .extend(instance.fresnel.map_or(0.0, |f| f.kind as f32))
                 .to_array(),
             axis_z: linear.z_axis.extend(0.0).to_array(),
-            color: instance.color,
+            color: scale_color(instance.color, fade),
             uv,
             uvd: [
                 instance.uvd_origin[0],
@@ -1196,8 +1246,12 @@ impl From<&xiv_companion_data::VfxMeshInstance> for GpuVfxMeshInstance {
             fresnel_direction_power: instance.fresnel.map_or([0.0; 4], |f| {
                 [f.direction[0], f.direction[1], f.direction[2], f.exponent]
             }),
-            fresnel_color_begin: instance.fresnel.map_or([1.0; 4], |f| f.color_begin),
-            fresnel_color_end: instance.fresnel.map_or([1.0; 4], |f| f.color_end),
+            fresnel_color_begin: instance
+                .fresnel
+                .map_or([1.0; 4], |f| scale_color(f.color_begin, fade)),
+            fresnel_color_end: instance
+                .fresnel
+                .map_or([1.0; 4], |f| scale_color(f.color_end, fade)),
             movement_direction: Vec3::from_array(instance.movement_direction)
                 .extend(0.0)
                 .to_array(),
@@ -1231,6 +1285,12 @@ impl From<&xiv_companion_data::VfxMeshInstance> for GpuVfxMeshInstance {
     }
 }
 
+impl From<&xiv_companion_data::VfxMeshInstance> for GpuVfxMeshInstance {
+    fn from(instance: &xiv_companion_data::VfxMeshInstance) -> Self {
+        Self::from_with_clip(instance, 1.0)
+    }
+}
+
 /// 单个网格的 GPU 资源（静态顶点/索引缓冲）。
 pub(crate) struct GpuVfxMesh {
     pub vertex_buffer: wgpu::Buffer,
@@ -1238,11 +1298,116 @@ pub(crate) struct GpuVfxMesh {
     pub index_count: u32,
 }
 
+/// Per-particle scene inputs that split GPU material groups but do not change
+/// texture composition. Values come from the AVFX particle definition.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VfxParticleStyle {
+    pub fog: bool,
+    pub ambient_light: bool,
+    pub directional_light: bool,
+    /// `bNea` + `NeSt`/`NeEd`; the client fades by distance from the base point.
+    pub clip_near: Option<[f32; 2]>,
+    /// `bFar` + `FaSt`/`FaEd`.
+    pub clip_far: Option<[f32; 2]>,
+    /// `FaBP=1`: measure from the effect root instead of the camera.
+    pub clip_from_caster: bool,
+    /// `AvfxMain.bOSt` + `NCB`/`NCE`/`FCB`/`FCE`.
+    pub own_clip: Option<[f32; 4]>,
+    /// Final alpha multiplier for this sampled instance. 1.0 disables clipping.
+    pub clip_fade: f32,
+}
+
+impl Default for VfxParticleStyle {
+    fn default() -> Self {
+        Self {
+            fog: false,
+            ambient_light: false,
+            directional_light: false,
+            clip_near: None,
+            clip_far: None,
+            clip_from_caster: false,
+            own_clip: None,
+            clip_fade: 1.0,
+        }
+    }
+}
+
+/// FViewer/AVFX `Clip Near`/`Clip Far` ramps: the near ramp removes alpha as
+/// the fragment approaches the base point, the far ramp removes it past the
+/// authored distance. The effect-own `bOSt` pair uses linear ramps without the
+/// per-particle 1.5 exponent. Positions are in the attachment's local AVFX
+/// space, so the effect root is the origin.
+pub(crate) fn vfx_clip_fade(
+    style: &VfxParticleStyle,
+    position: [f32; 3],
+    camera: Option<[f32; 3]>,
+) -> f32 {
+    if style.clip_near.is_none() && style.clip_far.is_none() && style.own_clip.is_none() {
+        return 1.0;
+    }
+    let origin = if style.clip_from_caster {
+        [0.0, 0.0, 0.0]
+    } else {
+        let Some(camera) = camera else {
+            return 1.0;
+        };
+        camera
+    };
+    let delta = [
+        position[0] - origin[0],
+        position[1] - origin[1],
+        position[2] - origin[2],
+    ];
+    let reach = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
+    if !reach.is_finite() {
+        return 0.0;
+    }
+    let mut fade = 1.0_f32;
+    let share = |start: f32, end: f32| {
+        let span = end - start;
+        if span.abs() < 1.0e-5 {
+            if end > 0.0 && reach < end { 1.0 } else { 0.0 }
+        } else {
+            ((end - reach) / span).clamp(0.0, 1.0)
+        }
+    };
+    if let Some([start, end]) = style.clip_near {
+        if end > 0.0 {
+            fade *= 1.0 - share(start, end).powf(1.5);
+        }
+    }
+    if let Some([start, end]) = style.clip_far {
+        if end > 0.0 {
+            fade *= share(start, end).powf(1.5);
+        }
+    }
+    if let Some([near_start, near_end, far_start, far_end]) = style.own_clip {
+        let ramp = |start: f32, end: f32| {
+            let span = end - start;
+            if span.abs() < 1.0e-5 {
+                if end > 0.0 && reach >= end { 1.0 } else { 0.0 }
+            } else {
+                ((reach - start) / span).clamp(0.0, 1.0)
+            }
+        };
+        if near_end > 0.0 {
+            fade *= ramp(near_start, near_end);
+        }
+        if far_end > 0.0 {
+            fade *= 1.0 - ramp(far_start, far_end);
+        }
+    }
+    fade.clamp(0.0, 1.0)
+}
+
 /// 贴图合成组键：四层贴图序号 + TD + 各层合成模式/边界/bC2A +
 /// 各层 UvSet 序号、TC1 启用状态和 apricot_powder 流程。同组粒子共享一个 bind group。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct VfxGroupKey {
     apply_tone: bool,
+    fog: bool,
+    ambient_light: bool,
+    directional_light: bool,
     document_color: [u32; 4], // float bits for lossless group identity
     powder: bool,
     textures: [i32; 4],
@@ -1279,6 +1444,9 @@ impl VfxGroupKey {
         let line = quad.line.is_some();
         Self {
             apply_tone: false,
+            fog: false,
+            ambient_light: false,
+            directional_light: false,
             document_color: [1f32.to_bits(); 4],
             powder: matches!(
                 quad.particle_type,
@@ -1343,6 +1511,9 @@ impl VfxGroupKey {
     fn of_mesh(instance: &xiv_companion_data::VfxMeshInstance) -> Self {
         Self {
             apply_tone: false,
+            fog: false,
+            ambient_light: false,
+            directional_light: false,
             document_color: [1f32.to_bits(); 4],
             powder: false,
             textures: instance.texture_indexes,
@@ -1819,6 +1990,9 @@ impl VfxParticles {
         flags |= ((key.textures[0] == -5 && context.vfx_portrait_available()) as u32) << 16;
         flags |= (file_cube.is_some() as u32) << 17;
         flags |= (key.apply_tone as u32) << 18;
+        flags |= (key.fog as u32) << 19;
+        flags |= (key.ambient_light as u32) << 20;
+        flags |= (key.directional_light as u32) << 21;
         // 每层 2bit 的 UvSet 序号（钳到 0..3）；TD 在 bit8-9。
         let mut uv_set_sel = 0u32;
         for (i, set) in key.texture_uv_sets.iter().enumerate() {
@@ -1988,12 +2162,32 @@ impl VfxParticles {
         &mut self, context: &ModelRenderContext, quads: &[xiv_companion_data::VfxQuad],
         enabled: &[bool], colors: &[[f32; 4]],
     ) {
+        self.update_documents_with_styles(context, quads, enabled, colors, &[]);
+    }
+
+    /// `styles` align with the input quad list; empty disables the scene
+    /// lighting/fog contribution.
+    pub fn update_documents_with_styles(
+        &mut self,
+        context: &ModelRenderContext,
+        quads: &[xiv_companion_data::VfxQuad],
+        enabled: &[bool],
+        colors: &[[f32; 4]],
+        styles: &[VfxParticleStyle],
+    ) {
         assert!(enabled.is_empty() || enabled.len() == quads.len());
         assert!(colors.is_empty() || colors.len() == quads.len());
-        let key = |i: usize, quad: &_| VfxGroupKey {
-            apply_tone: enabled.get(i).copied().unwrap_or(false),
-            document_color: colors.get(i).copied().unwrap_or([1.; 4]).map(f32::to_bits),
-            ..VfxGroupKey::of_quad(quad)
+        let styles: &[VfxParticleStyle] = styles;
+        let key = |i: usize, quad: &xiv_companion_data::VfxQuad| {
+            let style = styles.get(i).copied().unwrap_or_default();
+            VfxGroupKey {
+                apply_tone: enabled.get(i).copied().unwrap_or(false),
+                fog: style.fog,
+                ambient_light: style.ambient_light,
+                directional_light: style.directional_light,
+                document_color: colors.get(i).copied().unwrap_or([1.; 4]).map(f32::to_bits),
+                ..VfxGroupKey::of_quad(quad)
+            }
         };
         self.count = quads.len().min(self.capacity);
         self.draw_ranges.clear();
@@ -2036,7 +2230,10 @@ impl VfxParticles {
                     quad.soft_particle,
                     vfx_quad_vertex_count(quad),
                     key(i, quad),
-                    GpuVfxQuad::from(quad),
+                    GpuVfxQuad::from_with_clip(
+                        quad,
+                        styles.get(i).map_or(1.0, |style| style.clip_fade),
+                    ),
                 )
             })
             .collect();
@@ -2202,7 +2399,10 @@ impl VfxParticles {
                     decal.depth_type,
                     decal.ring,
                     VfxGroupKey { apply_tone: false, ..key(i, quad) },
-                    GpuVfxDecalInstance::from_quad(quad)?,
+                    GpuVfxDecalInstance::from_quad_with_clip(
+                    quad,
+                    styles.get(i).map_or(1.0, |style| style.clip_fade),
+                )?,
                 ))
             })
             .collect();
@@ -2280,8 +2480,23 @@ impl VfxParticles {
         &mut self, context: &ModelRenderContext, instances: &[xiv_companion_data::VfxMeshInstance],
         enabled: &[bool], colors: &[[f32; 4]],
     ) {
+        self.update_mesh_documents_with_styles(context, instances, enabled, colors, &[]);
+    }
+
+    /// `styles` align with the input mesh list. The private playback copy puts
+    /// each source Ptcl index in the `DOTy` lane for mesh definitions, so the
+    /// caller supplies this sidecar in the same input order as `instances`.
+    pub fn update_mesh_documents_with_styles(
+        &mut self,
+        context: &ModelRenderContext,
+        instances: &[xiv_companion_data::VfxMeshInstance],
+        enabled: &[bool],
+        colors: &[[f32; 4]],
+        styles: &[VfxParticleStyle],
+    ) {
         assert!(enabled.is_empty() || enabled.len() == instances.len());
         assert!(colors.is_empty() || colors.len() == instances.len());
+        assert!(styles.is_empty() || styles.len() == instances.len());
         self.mesh_instance_count = instances.len().min(self.capacity);
         self.mesh_draw_ranges.clear();
         if self.mesh_instance_count == 0 {
@@ -2309,12 +2524,21 @@ impl VfxParticles {
                     instance.cull_mode,
                     instance.soft_particle,
                     instance.model_index,
-                    VfxGroupKey {
-                        apply_tone: enabled.get(i).copied().unwrap_or(false),
-                        document_color: colors.get(i).copied().unwrap_or([1.; 4]).map(f32::to_bits),
-                        ..VfxGroupKey::of_mesh(instance)
+                    {
+                        let style = styles.get(i).copied().unwrap_or_default();
+                        VfxGroupKey {
+                            apply_tone: enabled.get(i).copied().unwrap_or(false),
+                            fog: style.fog,
+                            ambient_light: style.ambient_light,
+                            directional_light: style.directional_light,
+                            document_color: colors.get(i).copied().unwrap_or([1.; 4]).map(f32::to_bits),
+                            ..VfxGroupKey::of_mesh(instance)
+                        }
                     },
-                    GpuVfxMeshInstance::from(instance),
+                    GpuVfxMeshInstance::from_with_clip(
+                        instance,
+                        styles.get(i).map_or(1.0, |style| style.clip_fade),
+                    ),
                 )
             })
             .collect();
@@ -3043,6 +3267,8 @@ mod laser_tests {
         quad.position = [7.0, 8.0, 9.0];
         quad.size = [2.0, -3.0];
         quad.parent_basis = [[2.0, 0.0, 0.0], [1.0, 3.0, 0.0], [0.0, 0.0, 4.0]];
+        quad.depth_offset_type = 1;
+        quad.depth_offset = -0.25;
 
         let gpu = GpuVfxDecalInstance::from_quad(&quad).unwrap();
         assert_eq!(gpu.world[0], [8.0, 0.0, 0.0, 0.0]);
@@ -3052,6 +3278,8 @@ mod laser_tests {
         let correction = 0.75 + 0.25 / 14.0;
         assert_eq!(gpu.projection, [0.75, 0.125 * correction, 0.5, 1.0]);
         assert_eq!(gpu.metadata[0], 2);
+        assert_eq!(gpu.metadata[1], (-0.25f32).to_bits() as i32);
+        assert_eq!(gpu.metadata[2], 1.0f32.to_bits() as i32);
         let identity = glam::Mat4::from_cols_array_2d(&gpu.world)
             * glam::Mat4::from_cols_array_2d(&gpu.inverse_world);
         assert!(identity.abs_diff_eq(glam::Mat4::IDENTITY, 1.0e-6));
@@ -3749,6 +3977,87 @@ mod laser_tests {
         assert_eq!(GpuVfxQuad::from(&quad).disc_color_outer[2..], [0.0, 0.0]);
         quad.depth_offset_type = 0;
         quad.particle_type = Some(xiv_companion_data::avfx::ParticleType::Windmill);
-        assert_eq!(GpuVfxQuad::from(&quad).disc_color_outer[2..], [0.0, 0.0]);
+        assert_eq!(GpuVfxQuad::from(&quad).disc_color_outer[2..], [0.125, 0.0]);
+    }
+
+    #[test]
+    fn clip_fade_matches_near_far_and_effect_own_ramps() {
+        let camera = Some([0.0, 0.0, 0.0]);
+        let mut style = VfxParticleStyle {
+            clip_near: Some([1.0, 10.0]),
+            ..Default::default()
+        };
+        assert_eq!(vfx_clip_fade(&style, [1.0, 0.0, 0.0], camera), 0.0);
+        assert!((vfx_clip_fade(&style, [5.5, 0.0, 0.0], camera) - (1.0 - 0.5_f32.powf(1.5))).abs() < 1.0e-6);
+        assert_eq!(vfx_clip_fade(&style, [10.0, 0.0, 0.0], camera), 1.0);
+
+        style.clip_near = None;
+        style.clip_far = Some([3.0, 6.0]);
+        assert_eq!(vfx_clip_fade(&style, [3.0, 0.0, 0.0], camera), 1.0);
+        assert!((vfx_clip_fade(&style, [4.5, 0.0, 0.0], camera) - 0.5_f32.powf(1.5)).abs() < 1.0e-6);
+        assert_eq!(vfx_clip_fade(&style, [6.0, 0.0, 0.0], camera), 0.0);
+
+        style.clip_far = None;
+        style.clip_from_caster = true;
+        style.clip_far = Some([3.0, 6.0]);
+        assert_eq!(vfx_clip_fade(&style, [4.5, 0.0, 0.0], None), 0.5_f32.powf(1.5));
+
+        let own = VfxParticleStyle {
+            own_clip: Some([0.0, 1.0, 50.0, 60.0]),
+            ..Default::default()
+        };
+        assert!((vfx_clip_fade(&own, [0.5, 0.0, 0.0], camera) - 0.5).abs() < 1.0e-6);
+        assert_eq!(vfx_clip_fade(&own, [0.0, 0.0, 0.0], camera), 0.0);
+    }
+
+    #[test]
+    fn clip_fade_scales_quad_line_and_mesh_colors() {
+        let mut quad = laser_quad(0);
+        quad.particle_type = Some(xiv_companion_data::avfx::ParticleType::Quad);
+        quad.laser = None;
+        quad.color = [1.0, 0.8, 0.6, 1.0];
+        let faded = GpuVfxQuad::from_with_clip(&quad, 0.25);
+        assert_eq!(faded.color, [0.25, 0.2, 0.15, 0.25]);
+
+        let mut line = laser_quad(0);
+        line.particle_type = Some(xiv_companion_data::avfx::ParticleType::Line);
+        line.laser = None;
+        line.particle_type = None;
+        line.disc = None;
+        line.polygon = None;
+        line.color = [1.0, 1.0, 1.0, 1.0];
+        let mut l = line;
+        l.line = Some(xiv_companion_data::VfxLine {
+            scale: [1.0; 3],
+            length: 1.0,
+            endpoint_offset: None,
+            color_begin: [1.0, 0.5, 0.25, 1.0],
+            color_end: [0.5, 0.25, 0.125, 0.5],
+        });
+        let faded = GpuVfxQuad::from_with_clip(&l, 0.5);
+        assert_eq!(faded.disc_color_inner, [0.5, 0.25, 0.125, 0.5]);
+        assert_eq!(faded.disc_color_outer, [0.25, 0.125, 0.0625, 0.25]);
+    }
+
+    #[test]
+    fn decal_soft_fade_metadata_uses_fourth_lane() {
+        let mut quad = laser_quad(0);
+        quad.laser = None;
+        quad.particle_type = Some(xiv_companion_data::avfx::ParticleType::Decal);
+        quad.decal = Some(xiv_companion_data::VfxDecal {
+            ring: false,
+            scaling_scale: 1.0,
+            depth_type: 0,
+            ring_width: 0.0,
+            ring_fan: 0.0,
+            scale_z: 1.0,
+        });
+        quad.soft_particle = true;
+        quad.soft_particle_fade_range = 0.25;
+        let gpu = GpuVfxDecalInstance::from_quad(&quad).unwrap();
+        assert_eq!(gpu.metadata[3], 0.25_f32.to_bits() as i32);
+        quad.soft_particle = false;
+        let gpu = GpuVfxDecalInstance::from_quad(&quad).unwrap();
+        assert_eq!(gpu.metadata[3], 0);
     }
 }

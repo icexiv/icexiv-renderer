@@ -1,0 +1,38 @@
+[package]
+name = "icexiv-data"
+description = "Backend-independent FFXIV parsing, SqPack extraction, and data export"
+repository = "https://github.com/icexiv/icexiv-data"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "icexiv-data"
+path = "src/bin/icexiv-data.rs"
+required-features = ["game-data"]
+
+[features]
+default = []
+game-data = [
+    "dep:anyhow",
+    "dep:bcdec_rs",
+    "dep:clap",
+    "dep:physis",
+    "dep:serde_json",
+]
+wasm = ["dep:tsify", "dep:wasm-bindgen", "tsify/js"]
+
+[dependencies]
+anyhow = { version = "1.0.102", optional = true }
+bcdec_rs = { version = "0.2.0", optional = true }
+clap = { version = "4", features = ["derive"], optional = true }
+half = "2.7.1"
+physis = { git = "https://github.com/redstrate/Physis.git", rev = "3f1f6534644e1cbbb40c8338856f394450b243bd", optional = true }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = { version = "1", optional = true }
+tsify = { version = "0.5.6", default-features = false, optional = true }
+wasm-bindgen = { version = "0.2.121", optional = true }
+
+[dev-dependencies]
+futures-executor = "0.3.32"
+serde_json = "1.0.148"

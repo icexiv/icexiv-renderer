@@ -17,7 +17,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The effect player and its asset types must come from matching revisions.
 scene = { package = "xiv-companion-render", path = "scene", features = ["renderer"] }
-assets = { package = "icexiv-data", git = "https://github.com/icexiv/icexiv-data.git", rev = "7fa1b24b9cac1b9892e8f6cdf290eb857fc9c08d", features = ["game-data"] }
+assets = { package = "icexiv-data", path = "vendor/icexiv-data-avfx", features = ["game-data"] }
 physis = { git = "https://github.com/redstrate/Physis.git", rev = "3f1f6534644e1cbbb40c8338856f394450b243bd" }
 wgpu = "29"
 

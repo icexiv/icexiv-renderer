@@ -22,6 +22,7 @@ impl PropAssets {
         };
         let mut mounts =
             assets::load_weapon_vfx_attachments_from_resource(source, &model)?.unwrap_or_default();
+        super::item_vfx::refine_attachments(&mut mounts);
         for attachment in &mut mounts.attachments {
             super::particles::prepare_forward_depth(&mut attachment.data.file);
         }

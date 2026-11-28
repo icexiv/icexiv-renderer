@@ -1,4 +1,4 @@
-import package::vfx::{VfxVertexOutput, camera, particle_base_color, move_uv};
+import package::vfx::{apply_depth_offset, soft_fade_from_clip, VfxVertexOutput, camera, particle_base_color, move_uv};
 
 struct DecalInstance {
     world: mat4x4<f32>,
@@ -12,7 +12,7 @@ struct DecalInstance {
     distortion: vec4<u32>,
     // x: raw SS, y: distance-corrected WID + WIDR, z: RF, w: ring flag.
     projection: vec4<f32>,
-    // x: DDTT.
+    // x: DDTT, yz: authored DpOf pair bit-cast from floats.
     metadata: vec4<i32>,
 };
 
@@ -34,7 +34,11 @@ fn vs_decal(vertex: DecalVertexInput, @builtin(instance_index) instance_index: u
     let instance = decal_instances[instance_index];
     let clip = camera.view_proj * instance.world * vertex.position;
     var output: DecalVertexOutput;
-    output.clip_position = clip;
+    output.clip_position = apply_depth_offset(
+        clip,
+        bitcast<f32>(instance.metadata.y),
+        bitcast<f32>(instance.metadata.z),
+    );
     output.projected = vec3<f32>(clip.x, clip.y, clip.w);
     output.instance_index = instance_index;
     return output;
@@ -95,7 +99,14 @@ fn decal_compose(input: DecalVertexOutput, depth: f32) -> vec4<f32> {
     particle.fresnel_color_begin = vec4<f32>(1.0);
     particle.fresnel_color_end = vec4<f32>(1.0);
     particle.fresnel_enabled = 0u;
-    return particle_base_color(particle);
+    var color = particle_base_color(particle);
+    // DsSp: projected decals reuse the standard scene-depth soft fade. A zero
+    // SPFR means the authored particle did not request a soft variant.
+    let spfr = bitcast<f32>(instance.metadata.w);
+    if spfr > 0.0 {
+        color.a *= soft_fade_from_clip(input.clip_position, spfr, depth);
+    }
+    return color;
 }
 
 fn decal_multiply(input: DecalVertexOutput, depth: f32) -> vec4<f32> {

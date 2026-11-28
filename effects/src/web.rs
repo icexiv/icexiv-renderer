@@ -243,12 +243,13 @@ impl WeaponEffectViewer {
         })
     }
     pub fn attach(&mut self, files: EffectFiles) -> Result<(), JsError> {
-        let mounts = assets::load_weapon_vfx_attachments_from_resource(
+        let mut mounts = assets::load_weapon_vfx_attachments_from_resource(
             &mut MemoryResource::new(files.files),
             &self.owner,
         )
         .map_err(err)?
         .ok_or_else(|| err("no mounted VFX"))?;
+        crate::item_vfx::refine_attachments(&mut mounts);
         self.player.renderer.set_model_with_skeleton(
             &self.owner,
             self.options.clone(),

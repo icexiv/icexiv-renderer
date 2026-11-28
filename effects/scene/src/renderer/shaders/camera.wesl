@@ -12,4 +12,7 @@ struct Camera {
     view_right: vec4<f32>, // view rotation axes, before projection
     view_up: vec4<f32>,
     particle_tone: vec4<f32>, // T.x, T.w, center sample red, unused
+    // AVFX Efct point lights: xyz position, w decay; color.rgb intensity, w reach.
+    point_position: array<vec4<f32>, 2>,
+    point_color: array<vec4<f32>, 2>,
 };

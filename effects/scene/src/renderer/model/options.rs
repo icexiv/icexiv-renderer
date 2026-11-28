@@ -112,6 +112,10 @@ pub struct ModelRenderOptions {
     /// Runtime `InstanceParameter.m_EnvParameter.w` for the Aura emissive gate.
     /// SqPack does not contain this per-instance value, so the default is off.
     pub instance_env_parameter_w: f32,
+    /// Up to two AVFX `Efct` point lights. xyz is world position and w is the
+    /// attenuation exponent; color.w is the reach distance.
+    pub vfx_point_position: [[f32; 4]; 2],
+    pub vfx_point_color: [[f32; 4]; 2],
     pub debug_mode: ModelDebugMode,
     pub glass_blend_mode: ModelGlassBlendMode,
     /// 场景 HDR 目标的 MSAA 采样数：1 = 关闭，4 = 4x 多重采样（resolve 后进
@@ -133,6 +137,8 @@ impl Default for ModelRenderOptions {
             particle_tone: [0., 1., 1.],
             dynamic_emissive_color: [1.0; 3],
             instance_env_parameter_w: 0.0,
+            vfx_point_position: [[0.0; 4]; 2],
+            vfx_point_color: [[0.0; 4]; 2],
             debug_mode: ModelDebugMode::Final,
             glass_blend_mode: ModelGlassBlendMode::Alpha,
             msaa_samples: 1,
@@ -172,6 +178,12 @@ impl ModelRenderOptions {
             } else {
                 0.0
             },
+            vfx_point_position: self.vfx_point_position.map(|light| {
+                light.map(|value| if value.is_finite() { value } else { 0.0 })
+            }),
+            vfx_point_color: self.vfx_point_color.map(|light| {
+                light.map(|value| if value.is_finite() { value } else { 0.0 })
+            }),
             debug_mode: self.debug_mode,
             glass_blend_mode: self.glass_blend_mode,
             msaa_samples: self.msaa_samples,

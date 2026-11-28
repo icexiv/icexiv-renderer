@@ -31,9 +31,10 @@ impl EffectAssets {
     /// Load in original owner coordinates (ElementId and skeleton transforms use that space).
     pub fn load<R: physis::resource::Resource>(source: &mut R, main: u64) -> Result<Self> {
         let (model, options) = Self::owner(source, main)?;
-        let Some(mounts) = load_weapon_vfx_attachments_from_resource(source, &model)? else {
+        let Some(mut mounts) = load_weapon_vfx_attachments_from_resource(source, &model)? else {
             bail!("no mounted VFX on this weapon variant")
         };
+        item_vfx::refine_attachments(&mut mounts);
         Ok(Self {
             model,
             options,
@@ -52,11 +53,12 @@ impl EffectAssets {
         include_mounts: bool,
     ) -> Result<Self> {
         let (model, options) = Self::owner(source, main)?;
-        let mounts = if include_mounts {
+        let mut mounts = if include_mounts {
             load_weapon_vfx_attachments_from_resource(source, &model)?.unwrap_or_default()
         } else {
             Default::default()
         };
+        item_vfx::refine_attachments(&mut mounts);
         let standalone_rig = if mounts.attachments.is_empty() {
             let path = assets::weapon_skeleton_path(model.model_main.model_id);
             let bytes = source
@@ -552,6 +554,11 @@ impl EffectPlayer {
             .filter(|o| o.visible)
             .and_then(|o| o.playback.as_ref())
             .filter(|_| enabled && self.resident_visible);
+        if let Some(particles) = p {
+            let (position, color) = particles.preview_point_lights();
+            opts.vfx_point_position = position;
+            opts.vfx_point_color = color;
+        }
         let mut auras = p
             .map(|v| v.unambiguous_active_aura_resources())
             .unwrap_or_default();

@@ -423,6 +423,11 @@ fn vs_polyline(@builtin(vertex_index) vertex_index: u32) -> VfxVertexOutput {
     output.uv4 = polyline_uv(output.uv4, precision_scale);
     output.uvd = polyline_uv(output.uvd, precision_scale);
     output.soft_particle_params = vertex.soft_particle_params;
+    output.clip_position = apply_depth_offset(
+        output.clip_position,
+        vertex.soft_particle_params.z,
+        vertex.soft_particle_params.w,
+    );
     return output;
 }
 
@@ -521,6 +526,11 @@ fn polygon_vertex(vertex_index: u32, instance: VfxInstanceInput) -> VfxVertexOut
     output.uv4 = disc_uv(output.uv4);
     output.uvd = disc_uv(output.uvd);
     output.soft_particle_params = vec4<f32>(instance.disc_color_outer.xy, 0.0, 0.0);
+    output.clip_position = apply_depth_offset(
+        output.clip_position,
+        instance.disc_dimensions.z,
+        instance.disc_dimensions.w,
+    );
     return output;
 }
 
@@ -546,6 +556,11 @@ fn line_vertex(vertex_index: u32, instance: VfxInstanceInput) -> VfxVertexOutput
         mix(instance.disc_color_inner, instance.disc_color_outer, along),
     );
     output.soft_particle_params = vec4<f32>(instance.color.xy, 0.0, 0.0);
+    output.clip_position = apply_depth_offset(
+        output.clip_position,
+        instance.disc_dimensions.z,
+        instance.disc_dimensions.w,
+    );
     return output;
 }
 
@@ -623,6 +638,11 @@ fn laser_vertex(vertex_index: u32, instance: VfxInstanceInput) -> VfxVertexOutpu
     output.uv4 = disc_uv(output.uv4);
     output.uvd = disc_uv(output.uvd);
     output.soft_particle_params = vec4<f32>(instance.disc_color_outer.xy, 0.0, 0.0);
+    output.clip_position = apply_depth_offset(
+        output.clip_position,
+        instance.disc_dimensions.z,
+        instance.disc_dimensions.w,
+    );
     return output;
 }
 
@@ -1147,7 +1167,74 @@ fn particle_base_color(input: VfxVertexOutput) -> vec4<f32> {
         let factor = pow(max(abs(dot(view, normal)), 1e-5), exponent);
         color *= mix(fresnel_begin, fresnel_end, factor);
     }
+    // EnvT/DirT and bAFg are preview-scene inputs. The client reads the live
+    // Apricot scene; the offline preview uses the same camera key light and a
+    // neutral studio fog so both flags remain distinguishable from no-ops.
+    let scene_flags = (vfx_params.flags >> 19u) & 7u;
+    if scene_flags != 0u {
+        let ambient = f32(scene_flags & 1u);
+        let directional = f32((scene_flags >> 1u) & 1u);
+        var light = vec3<f32>(1.0);
+        if ambient != 0.0 {
+            light *= vec3<f32>(0.90);
+        }
+        if directional != 0.0 {
+            let normal_length = length(input.normal);
+            let normal = select(
+                -normalize(camera.view_dir.xyz),
+                input.normal * inverseSqrt(max(normal_length * normal_length, 1e-20)),
+                normal_length > 1e-8,
+            );
+            let ndotl = clamp(dot(normal, normalize(camera.light_dir.xyz)), 0.0, 1.0);
+            light *= mix(vec3<f32>(0.82), vec3<f32>(1.12), vec3<f32>(ndotl));
+        }
+        color = vec4<f32>(color.rgb * light, color.a);
+    }
+    // AVFX Efct point lights. The preview has no world light field, so sampled
+    // effectors modulate the particle's own shading at their authored reach.
+    let light_screen_uv = input.clip_position.xy / camera.viewport.xy;
+    let light_ndc = vec3<f32>(
+        light_screen_uv.x * 2.0 - 1.0,
+        light_screen_uv.y * -2.0 + 1.0,
+        input.clip_position.z,
+    );
+    let light_world_h = camera.inverse_view_proj * vec4<f32>(light_ndc, 1.0);
+    let light_world = light_world_h.xyz / max(light_world_h.w, 1.0e-8);
+    var point_light = vec3<f32>(0.0);
+    for (var light_index = 0u; light_index < 2u; light_index++) {
+        let light_color = camera.point_color[light_index];
+        if light_color.w > 0.0 {
+            let offset = camera.point_position[light_index].xyz - light_world;
+            let distance = length(offset);
+            let normal_length = length(input.normal);
+            let normal = select(
+                -normalize(camera.view_dir.xyz),
+                input.normal * inverseSqrt(max(normal_length * normal_length, 1e-20)),
+                normal_length > 1e-8,
+            );
+            let ndotl = clamp(dot(normal, offset / max(distance, 1.0e-5)), 0.0, 1.0);
+            let decay = max(camera.point_position[light_index].w, 0.5);
+            let attenuation = min(1.0, light_color.w / pow(max(distance, 1.0e-3), decay));
+            point_light += light_color.rgb * ndotl * attenuation;
+        }
+    }
+    color = vec4<f32>(color.rgb * (vec3<f32>(1.0) + point_light), color.a);
     color *= vfx_params.document_color;
+    if (scene_flags & 1u) != 0u {
+        let screen_uv = input.clip_position.xy / camera.viewport.xy;
+        let ndc = vec3<f32>(
+            screen_uv.x * 2.0 - 1.0,
+            screen_uv.y * -2.0 + 1.0,
+            input.clip_position.z,
+        );
+        let world_h = camera.inverse_view_proj * vec4<f32>(ndc, 1.0);
+        if abs(world_h.w) > 1.0e-8 {
+            let world = world_h.xyz / world_h.w;
+            let distance = length(world - camera.camera_position.xyz);
+            let factor = 1.0 - exp(-max(distance, 0.0) * 0.010);
+            color = vec4<f32>(mix(color.rgb, vec3<f32>(0.012, 0.015, 0.016), factor), color.a);
+        }
+    }
     let rgb = select(max(color.rgb, vec3<f32>(0.0)), color.rgb, powder);
     let alpha = clamp(color.a, 0.0, 1.0);
     // Apricot retains HDR RGB and rejects alpha < 1/255.
@@ -1171,8 +1258,8 @@ fn compose_color(input: VfxVertexOutput) -> vec4<f32> {
 // Client `apricot_powder` ps24: reconstruct scene position from depth, then
 // multiply alpha by min(distance / SPFR, 1)^2. The two fragment entry families
 // below select the 1x or multisampled depth binding in the later soft pass.
-fn soft_particle_fade(input: VfxVertexOutput, scene_depth: f32) -> f32 {
-    let soft_screen_uv = input.clip_position.xy / camera.viewport.xy;
+fn soft_fade_from_clip(clip_position: vec4<f32>, range: f32, scene_depth: f32) -> f32 {
+    let soft_screen_uv = clip_position.xy / camera.viewport.xy;
     // CameraUniform uses perspective_rh: both sampled depth and fragment z
     // already occupy the inverse matrix's 0..1 NDC range.
     let ndc = vec3<f32>(
@@ -1185,15 +1272,22 @@ fn soft_particle_fade(input: VfxVertexOutput, scene_depth: f32) -> f32 {
     let particle_h = camera.inverse_view_proj * vec4<f32>(
         ndc.x,
         ndc.y,
-        input.clip_position.z,
+        clip_position.z,
         1.0,
     );
     let particle_world = particle_h.xyz / particle_h.w;
     let distance = length(scene_world - particle_world);
-    let range = input.soft_particle_params.x;
     let denominator = select(range, 1.0e-6, range == 0.0);
     let normalized = min(distance / denominator, 1.0);
     return normalized * normalized;
+}
+
+fn soft_particle_fade(input: VfxVertexOutput, scene_depth: f32) -> f32 {
+    return soft_fade_from_clip(
+        input.clip_position,
+        input.soft_particle_params.x,
+        scene_depth,
+    );
 }
 
 fn soft_particle_color(input: VfxVertexOutput, scene_depth: f32) -> vec4<f32> {

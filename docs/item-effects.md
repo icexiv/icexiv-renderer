@@ -53,4 +53,4 @@ XIV_GAME_DIR="$GAME/game" cargo test --manifest-path effects/Cargo.toml \
   --test armor_effect --release -- --ignored
 ```
 
-`ARMOR_FIXTURE_OUT` 可保存开启/关闭特效的两帧。当前实现仍保留 AVFX 解析器对 Binder 曲线、光照和色调映射的已知限制，清单中的 `diagnostics` 会逐项列出；这些限制与静态模型预览无冲突。
+`ARMOR_FIXTURE_OUT` 可保存开启/关闭特效的两帧。预览把 `EnvT`/`DirT`、`AvfxMain` 光源选择、`bAFg`/全局雾连接到相机主光和中性棚雾，并接入逐粒子/全局裁剪、Decal 软粒子、主手 Aura 和 `Efct` 点光；这些是预览规则，不声称等同 Apricot 场景。色调开关、Binder 变换选项和已接管的诊断会从清单中过滤。当前 2034 个带特效物品的 `diagnostics` 为 0，剩余 `notes` 只记录 ICSK、方向曲线、地面继承、Linear binder 和越界纹理回退。

@@ -4,9 +4,10 @@ use super::{
 };
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use super::vfx::{VfxParticleStyle, vfx_clip_fade};
 use wgpu::util::DeviceExt;
 use xiv_companion_data::{
-    AvfxParticle, AvfxParticleData, ModelSkeleton, SkeletonPose, VfxAuraTextureArrayRgba,
+    AvfxEffector, AvfxEffectorData, AvfxParticle, AvfxParticleData, ModelSkeleton, SkeletonPose, VfxAuraTextureArrayRgba,
     VfxBindPoint, VfxBinderCameraSnapshot, VfxBinderTargetSnapshot, VfxCameraViewSnapshot,
     VfxClientBinderCurveDefaults, VfxClientColorCurveDefaults, VfxClientModelSkinCurveDefaults,
     VfxClientRandomState, VfxClientTrigMode, VfxDrawModel, VfxMeshInstance,
@@ -21,9 +22,22 @@ use xiv_companion_data::{
 /// never read by simulation. Carry a definition ticket in that lane until
 /// `mesh` restores its exact authored i32. This does not change the signed-byte
 /// MdNo pool, random selection, morph lookup, geometry, or emitter indices.
-pub struct ParticleMaterials(Vec<(i32, bool)>);
+pub struct ParticleMaterials(Vec<(i32, bool, VfxParticleStyle)>);
 impl ParticleMaterials {
     pub fn prepare(private_file: &mut xiv_companion_data::AvfxFile) -> Self {
+        let global = &private_file.global;
+        let global_fog = global.global_fog_enabled;
+        let global_ambient = global.is_full_env_light;
+        let global_directional = global.directional_light_source != 0
+            || global.point_light_1 != 0
+            || global.point_light_2 != 0
+            || global.lts_enabled;
+        let own_clip = global.is_clip_own_setting.then_some([
+            global.near_clip_begin,
+            global.near_clip_end,
+            global.far_clip_begin,
+            global.far_clip_end,
+        ]);
         Self(
             private_file
                 .particles
@@ -41,18 +55,36 @@ impl ParticleMaterials {
                         p.depth_offset_type =
                             i32::try_from(i).expect("bounded AVFX definition count");
                     }
-                    (lane, p.is_apply_tone_map)
+                    (
+                        lane,
+                        p.is_apply_tone_map,
+                        VfxParticleStyle {
+                            fog: p.is_apply_fog || global_fog,
+                            ambient_light: p.env_light_type != 0 || global_ambient,
+                            directional_light: p.dir_light_type != 0 || global_directional,
+                            clip_near: p
+                                .clip_near_enable
+                                .then_some([p.clip_near_start, p.clip_near_end]),
+                            clip_far: p
+                                .clip_far_enable
+                                .then_some([p.clip_far_start, p.clip_far_end]),
+                            clip_from_caster: p.clip_base_point == 1,
+                            own_clip,
+                            clip_fade: 1.0,
+                        },
+                    )
                 })
                 .collect(),
         )
     }
-    pub fn quad(&self, q: &VfxQuad) -> bool {
-        self.0[q.particle_index].1
+    pub fn quad(&self, q: &VfxQuad) -> (bool, VfxParticleStyle) {
+        let (_, enabled, style) = self.0[q.particle_index];
+        (enabled, style)
     }
-    pub fn mesh(&self, m: &mut VfxMeshInstance) -> bool {
-        let (authored, enabled) = self.0[m.depth_offset_type as usize];
+    pub fn mesh(&self, m: &mut VfxMeshInstance) -> (bool, VfxParticleStyle) {
+        let (authored, enabled, style) = self.0[m.depth_offset_type as usize];
         m.depth_offset_type = authored;
-        enabled
+        (enabled, style)
     }
 }
 
@@ -704,13 +736,24 @@ impl WeaponVfxParticles {
                 .queue()
                 .write_buffer(&resource.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
         }
-        self.particles
-            .update_with_tone(context, &self.samples.quads, &self.samples.quad_tone);
-        self.particles.update_mesh_with_tone(
+        self.particles.update_documents_with_styles(
+            context,
+            &self.samples.quads,
+            &self.samples.quad_tone,
+            &[],
+            &self.samples.quad_styles,
+        );
+        self.particles.update_mesh_documents_with_styles(
             context,
             &self.samples.meshes,
             &self.samples.mesh_tone,
+            &[],
+            &self.samples.mesh_styles,
         );
+    }
+
+    pub fn preview_point_lights(&self) -> ([[f32; 4]; 2], [[f32; 4]; 2]) {
+        self.samples.preview_point_lights()
     }
 
     pub fn particles(&self) -> &VfxParticles {
@@ -981,6 +1024,67 @@ struct AttachmentRuntime {
     model_base: usize,
     model_count: usize,
     particle_base: usize,
+    effectors: Vec<AvfxEffector>,
+}
+
+/// Evaluate one `Efct` point light at a frame. The preview has no live
+/// emitter/lightfield graph, so the light sits at the effect root plus its
+/// authored position curves; color includes the author's brightness/alpha.
+fn evaluate_point_light(
+    effector: &AvfxEffector,
+    frame: f32,
+    model_offset: [f32; 3],
+) -> Option<([f32; 4], [f32; 4])> {
+    let Some(AvfxEffectorData::PointLight {
+        color,
+        distance_scale,
+        position,
+        attenuation,
+        ..
+    }) = &effector.data
+    else {
+        return None;
+    };
+    let mut age = frame;
+    let (loop_start, loop_end) = (effector.loop_start as f32, effector.loop_end as f32);
+    if loop_end > loop_start && loop_start >= 0.0 && age >= loop_end {
+        age = loop_start + (age - loop_start).rem_euclid(loop_end - loop_start);
+    }
+    let rgba = color.rgba(age);
+    let alpha = rgba[3].clamp(0.0, 1.0);
+    if !rgba[..3].iter().all(|value| value.is_finite()) || alpha <= 0.0 {
+        return None;
+    }
+    let shift = position
+        .as_ref()
+        .map_or([0.0; 3], |curve| curve.evaluate(age, 0.0));
+    if !shift.iter().all(|value| value.is_finite()) {
+        return None;
+    }
+    let distance = distance_scale
+        .as_ref()
+        .map_or(0.0, |curve| curve.value_at(age, age, 0.0));
+    let reach = if distance.is_finite() && distance > 0.0 {
+        distance
+    } else {
+        1.0e6
+    };
+    let decay = attenuation.map_or(1.0, |value| {
+        if value >= 3 {
+            0.0
+        } else {
+            value as f32 + 1.0
+        }
+    });
+    Some((
+        [
+            model_offset[0] + shift[0],
+            model_offset[1] + shift[1],
+            model_offset[2] + shift[2],
+            decay,
+        ],
+        [rgba[0] * alpha, rgba[1] * alpha, rgba[2] * alpha, reach],
+    ))
 }
 
 impl AttachmentRuntime {
@@ -1052,6 +1156,8 @@ fn preview_model_skin_input(
 pub struct WeaponVfxPlayback {
     quad_tone: Vec<bool>,
     mesh_tone: Vec<bool>,
+    quad_styles: Vec<VfxParticleStyle>,
+    mesh_styles: Vec<VfxParticleStyle>,
     random_stream: std::sync::Arc<VfxSharedRandomStream>,
     owns_stream: bool,
     model_skin_creation_order: VfxModelSkinCreationOrder,
@@ -1065,6 +1171,8 @@ pub struct WeaponVfxPlayback {
     meshes: Vec<VfxMeshInstance>,
     quad_scratch: Vec<VfxQuad>,
     mesh_scratch: Vec<VfxMeshInstance>,
+    preview_point_position: [[f32; 4]; 2],
+    preview_point_color: [[f32; 4]; 2],
 }
 
 impl WeaponVfxPlayback {
@@ -1094,6 +1202,9 @@ impl WeaponVfxPlayback {
 
     pub fn quads(&self) -> &[VfxQuad] {
         &self.quads
+    }
+    pub fn preview_point_lights(&self) -> ([[f32; 4]; 2], [[f32; 4]; 2]) {
+        (self.preview_point_position, self.preview_point_color)
     }
     pub fn meshes(&self) -> &[VfxMeshInstance] {
         &self.meshes
@@ -1367,6 +1478,7 @@ impl WeaponVfxPlayback {
                     model_base,
                     model_count,
                     particle_base,
+                    effectors: attachment.data.file.effectors.clone(),
                 };
                 texture_base += texture_count;
                 model_base += model_count;
@@ -1379,6 +1491,8 @@ impl WeaponVfxPlayback {
             owns_stream,
             quad_tone: Vec::new(),
             mesh_tone: Vec::new(),
+            quad_styles: Vec::new(),
+            mesh_styles: Vec::new(),
             model_skin_creation_order,
             last_input_time: None,
             model_skin_paths,
@@ -1390,6 +1504,8 @@ impl WeaponVfxPlayback {
             meshes: Vec::new(),
             quad_scratch: Vec::new(),
             mesh_scratch: Vec::new(),
+            preview_point_position: [[0.0; 4]; 2],
+            preview_point_color: [[0.0; 4]; 2],
         }
     }
 
@@ -1583,6 +1699,36 @@ impl WeaponVfxPlayback {
             .trigger_document(scheduler_index, trigger_number)
     }
 
+    fn preview_lights(&mut self, time: f32, offset: impl Fn(&str) -> Option<[f32; 3]>) {
+        let mut positions = [[0.0; 4]; 2];
+        let mut colors = [[0.0; 4]; 2];
+        let mut count = 0usize;
+        let frame = time * 30.0;
+        for attachment in &self.attachments {
+            if count >= positions.len() {
+                break;
+            }
+            let Some(model_offset) = offset(&attachment.model_path) else {
+                continue;
+            };
+            for effector in &attachment.effectors {
+                if count >= positions.len() {
+                    break;
+                }
+                let Some((position, color)) =
+                    evaluate_point_light(effector, frame, model_offset)
+                else {
+                    continue;
+                };
+                positions[count] = position;
+                colors[count] = color;
+                count += 1;
+            }
+        }
+        self.preview_point_position = positions;
+        self.preview_point_color = colors;
+    }
+
     pub fn sample(
         &mut self,
         time: f32,
@@ -1593,6 +1739,8 @@ impl WeaponVfxPlayback {
         self.meshes.clear();
         self.quad_tone.clear();
         self.mesh_tone.clear();
+        self.quad_styles.clear();
+        self.mesh_styles.clear();
         self.document_sort_ranges.clear();
         if !time.is_finite() || time < 0.0 {
             self.aura_instances.clear();
@@ -1607,6 +1755,11 @@ impl WeaponVfxPlayback {
             let Some(offset) = offset(&attachment.model_path) else {
                 continue;
             };
+            let clip_camera = attachment
+                .camera_view
+                .as_ref()
+                .map(|view| view.camera.position)
+                .or_else(|| attachment.camera.map(|camera| camera.position));
             if self.quads.len() >= capacity && self.meshes.len() >= capacity {
                 continue;
             }
@@ -1635,7 +1788,10 @@ impl WeaponVfxPlayback {
                         .iter()
                         .take(capacity - self.quads.len())
                         .map(|quad| {
-                            self.quad_tone.push(attachment.materials.quad(quad));
+                            let (tone, mut style) = attachment.materials.quad(quad);
+                            style.clip_fade = vfx_clip_fade(&style, quad.position, clip_camera);
+                            self.quad_tone.push(tone);
+                            self.quad_styles.push(style);
                             let mut quad = *quad;
                             quad.draw_order = quad
                                 .draw_order
@@ -1663,7 +1819,10 @@ impl WeaponVfxPlayback {
                         .take(capacity - self.meshes.len())
                         .map(|mesh| {
                             let mut mesh = *mesh;
-                            self.mesh_tone.push(attachment.materials.mesh(&mut mesh));
+                            let (tone, mut style) = attachment.materials.mesh(&mut mesh);
+                            style.clip_fade = vfx_clip_fade(&style, mesh.position, clip_camera);
+                            self.mesh_tone.push(tone);
+                            self.mesh_styles.push(style);
                             mesh.draw_order = mesh
                                 .draw_order
                                 .map(|order| order.saturating_add(order_base));
@@ -1690,6 +1849,7 @@ impl WeaponVfxPlayback {
             // being merged into a range that cannot later be reordered.
             order_base = order_base.saturating_add(order_span).saturating_add(1);
         }
+        self.preview_lights(time, &offset);
     }
 }
 
@@ -1697,6 +1857,97 @@ impl WeaponVfxPlayback {
 mod tests {
     use super::*;
     use xiv_companion_data::*;
+
+    #[test]
+    fn particle_materials_capture_fog_and_lighting_styles() {
+        let mut file = AvfxFile::default();
+        file.particles.push(AvfxParticle {
+            particle_type: Some(ParticleType::Quad),
+            is_apply_fog: true,
+            env_light_type: 1,
+            dir_light_type: 2,
+            ..Default::default()
+        });
+        let materials = ParticleMaterials::prepare(&mut file);
+        assert_eq!(
+            materials.0[0].2,
+            VfxParticleStyle {
+                fog: true,
+                ambient_light: true,
+                directional_light: true,
+                ..Default::default()
+            }
+        );
+    }
+
+    #[test]
+    fn particle_materials_capture_clip_and_effect_own_ranges() {
+        let mut file = AvfxFile::default();
+        file.global.is_clip_own_setting = true;
+        file.global.near_clip_begin = 1.0;
+        file.global.near_clip_end = 2.0;
+        file.global.far_clip_begin = 30.0;
+        file.global.far_clip_end = 45.0;
+        file.particles.push(AvfxParticle {
+            particle_type: Some(ParticleType::Quad),
+            clip_near_enable: true,
+            clip_near_start: 3.0,
+            clip_near_end: 6.0,
+            clip_far_enable: true,
+            clip_far_start: 7.0,
+            clip_far_end: 13.0,
+            clip_base_point: 1,
+            ..Default::default()
+        });
+        let materials = ParticleMaterials::prepare(&mut file);
+        let style = materials.0[0].2;
+        assert_eq!(style.clip_near, Some([3.0, 6.0]));
+        assert_eq!(style.clip_far, Some([7.0, 13.0]));
+        assert!(style.clip_from_caster);
+        assert_eq!(style.own_clip, Some([1.0, 2.0, 30.0, 45.0]));
+    }
+
+    #[test]
+    fn point_effector_evaluates_position_reach_and_decay() {
+        let curve = |value: f32| AvfxCurve {
+            keys: vec![AvfxCurveKey {
+                time: 0,
+                interpolation: AvfxCurveKey::INTERPOLATION_LINEAR,
+                x: value,
+                y: value,
+                z: value,
+            }],
+            ..Default::default()
+        };
+        let effector = AvfxEffector {
+            data: Some(AvfxEffectorData::PointLight {
+                color: AvfxColorCurve {
+                    rgb: Some(curve(0.5)),
+                    alpha: Some(curve(1.0)),
+                    brightness: Some(curve(2.0)),
+                    ..Default::default()
+                },
+                distance_scale: Some(curve(12.0)),
+                rotation: None,
+                position: Some(AvfxCurve3Axis {
+                    y: Some(curve(1.0)),
+                    ..Default::default()
+                }),
+                attenuation: Some(2),
+                enable_shadow: false,
+                enable_character_shadow: false,
+                enable_map_shadow: false,
+                enable_move_shadow: false,
+                shadow_create_distance_near: None,
+                shadow_create_distance_far: None,
+            }),
+            ..Default::default()
+        };
+        let (position, color) = evaluate_point_light(&effector, 0.0, [1.0, 2.0, 3.0]).unwrap();
+        assert_eq!(position, [1.0, 3.0, 3.0, 3.0]);
+        assert_eq!(color[3], 12.0);
+        assert!(color[0] > 0.0 && color[0].is_finite());
+    }
 
     // ICEXIV_AVFX_FIXTURES points to src/formats/avfx/sim/fixtures in the
     // locked icexiv-data checkout. Run these corpus tests with --ignored.

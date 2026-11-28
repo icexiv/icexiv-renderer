@@ -2,7 +2,7 @@
 
 Base: [`AzurIce/xiv-companion` at `1a7950ac5425c5096d3eda655184ae6a85fe8b43`](https://github.com/AzurIce/xiv-companion/tree/1a7950ac5425c5096d3eda655184ae6a85fe8b43/crates/xiv-companion-render), directory `crates/xiv-companion-render`, Git tree `7a5aa3d5c38607b61470197eadd51f115e38ddcc`. `build.rs` compiles the included WESL. No game executable, DXBC or extracted shader package is part of this copy.
 
-The local manifest expands the parent workspace's package fields and `xiv-companion-data` dependency. Keep its data revision aligned with `effects/Cargo.toml`. Local rendering changes include [Apricot forward particle tone](../../docs/particle-tone.md); inspect the actual delta before upgrading:
+The local manifest expands the parent workspace's package fields and `xiv-companion-data` dependency. `effects/vendor/icexiv-data-avfx` is the same `7fa1b24` snapshot with the simple Line gate opened for `SIDT` 1..5 and `bBnP`; see its `VENDORED.md`. Keep the vendor in sync with the pinned revision. Local rendering changes include [Apricot forward particle tone](../../docs/particle-tone.md), preview-scene `EnvT`/`DirT` lighting and `bAFg` fog group flags, extended `DOTy` depth offsets for line/laser/polygon/polyline/decal, `bNea`/`bFar`/`bOSt` clip fades, decal `DsSp`, `Efct` point lights, and unified preview offsets for non-primary attachments; inspect the actual delta before upgrading:
 
 ```sh
 # Run in the renderer checkout. XIV_COMPANION is a local upstream Git checkout.

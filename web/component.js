@@ -14,7 +14,7 @@ export class EquipmentCanvas extends HTMLElement {
   #actorPlaying=false;
   #offhandHasMount=false;
   #scenePaused=false;
-  #reported=false; #enabled=false; #attached=false; #read; #later; #hasPrimaryMount=false; #actionActive=false;
+  #reported=false; #enabled=false; #attached=false; #standaloneEffect=false; #read; #later; #hasPrimaryMount=false; #actionActive=false;
   #pending=new Map(); #seq=0; #busy=false; #dirty=false;
   #yaw=HOME.yaw; #pitch=HOME.pitch; #zoom=HOME.zoom;
   constructor() {
@@ -167,11 +167,18 @@ export class EquipmentCanvas extends HTMLElement {
    * everything else is a standalone model whose resident AVFX is already
    * resolved from the same manifest. */
   async openItem(effect,read){
-    if(!effect || effect.kind===undefined || effect.kind==="weapon")return this.openWeapon(effect,read);
+    if(!effect || effect.kind===undefined || effect.kind==="weapon"){
+      await this.openWeapon(effect,read);
+      // A weapon manifest already carries its mounts; standalone owners enable
+      // effects after setStandalone. Keep the two openItem paths equivalent.
+      if(effect && effect.kind!==undefined) await this.setEffectEnabled(true);
+      return;
+    }
     if(!effect.standalone)throw Error("Effect manifest has no standalone owner");
     this.dispose(); const epoch=this.#epoch;
     this.#read=read;
     this.#hasPrimaryMount=false;
+    this.#standaloneEffect=true;
     this.#later=[];
     const entries=await this.#entries(Object.entries(effect.files??{}),epoch,"model-files");
     this.#progress("engine");
@@ -412,7 +419,8 @@ export class EquipmentCanvas extends HTMLElement {
             }
             this.#lastTime=this.#scenePaused?undefined:now;
             if(this.#dirty||(!this.#scenePaused&&(this.#actorPlaying||this.#following
-              ||(this.#enabled&&(this.#attached||this.#offhandHasMount))||(this.#actionActive&&!result?.finished))))this.frame();
+              ||(this.#enabled&&(this.#attached||this.#offhandHasMount||this.#standaloneEffect))
+              ||(this.#actionActive&&!result?.finished))))this.frame();
           }else{
             if(this.#playing){
               if(this.hidden || document.hidden || !this.#onScreen){this.#lastTime=undefined;return;}
@@ -450,7 +458,7 @@ export class EquipmentCanvas extends HTMLElement {
     }
     for(const call of this.#pending.values())call.reject(Error("模型视图已关闭"));
     this.#pending.clear();this.#read=this.#later=undefined;
-    this.#busy=this.#dirty=this.#enabled=this.#attached=this.#reported=false;this.#lastTime=undefined;this.#onScreen=true;
+    this.#busy=this.#dirty=this.#enabled=this.#attached=this.#standaloneEffect=this.#reported=false;this.#lastTime=undefined;this.#onScreen=true;
     this.#rigReady=this.#following=false;
   }
   disconnectedCallback(){this.dispose();}

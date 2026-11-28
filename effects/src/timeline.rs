@@ -918,8 +918,8 @@ impl ActionPlayer {
             let a = &self.assets[c.asset];
             l.playback.sample(&mut qs, &mut ms);
             ms.retain(|m| m.model_index < a.file.models.len());
-            let q_materials: Vec<_> = qs.iter().map(|q| a.materials.quad(q)).collect();
-            let m_materials: Vec<_> = ms.iter_mut().map(|m| a.materials.mesh(m)).collect();
+            let q_materials: Vec<bool> = qs.iter().map(|q| a.materials.quad(q).0).collect();
+            let m_materials: Vec<bool> = ms.iter_mut().map(|m| a.materials.mesh(m).0).collect();
             let tex = |i: i32| {
                 if i < 0 {
                     i

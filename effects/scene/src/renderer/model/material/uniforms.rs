@@ -132,6 +132,8 @@ pub(crate) fn camera_uniform_and_vfx_view(
             options.particle_tone[2],
             0.,
         ],
+        point_position: options.vfx_point_position,
+        point_color: options.vfx_point_color,
         viewport: [
             viewport[0].max(1) as f32,
             viewport[1].max(1) as f32,
@@ -157,6 +159,8 @@ pub(crate) struct CameraUniform {
     pub(crate) view_right: [f32; 4],
     pub(crate) view_up: [f32; 4],
     pub(crate) particle_tone: [f32; 4],
+    pub(crate) point_position: [[f32; 4]; 2],
+    pub(crate) point_color: [[f32; 4]; 2],
 }
 
 impl CameraUniform {

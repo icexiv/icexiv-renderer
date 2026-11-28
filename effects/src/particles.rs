@@ -293,7 +293,7 @@ mod tests {
         assert!(actual.iter().all(|m| m.model_index == 0));
         let mut flags = vec![];
         for m in &mut actual {
-            let flag = materials.mesh(m);
+            let (flag, _) = materials.mesh(m);
             flags.push((m.depth_offset_type, flag));
         }
         flags.sort_unstable();
