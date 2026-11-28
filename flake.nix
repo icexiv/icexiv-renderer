@@ -104,7 +104,7 @@
         };
         effectSrc = pkgs.lib.fileset.toSource {
           root = ./effects;
-          fileset = pkgs.lib.fileset.unions [ ./effects/Cargo.toml ./effects/Cargo.lock ./effects/src ./effects/scene ];
+          fileset = pkgs.lib.fileset.unions [ ./effects/Cargo.toml ./effects/Cargo.lock ./effects/src ./effects/scene ./effects/vendor ];
         };
         effectSdk = craneLib.mkCargoDerivation {
           pname = "icexiv-weapon-effects-web";
