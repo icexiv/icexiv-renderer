@@ -97,7 +97,8 @@ def visual_key(manifest: dict) -> str:
             (
                 part.get("model"),
                 tuple(sorted((part.get("materials") or {}).items())),
-                json.dumps(part.get("effect") or {}, ensure_ascii=False, sort_keys=True),
+                json.dumps(part.get("effect") or part.get("standalonePreview") or {},
+                           ensure_ascii=False, sort_keys=True),
             )
             for part in parts
         ),
@@ -147,7 +148,10 @@ def build_index(
                 "name": names.get(item, item),
                 "kind": manifest.get("kind") or "other",
                 "effect": effect,
-                "animation": bool(manifest.get("animation")),
+                "animation": bool(manifest.get("animation")) or any(
+                    (part.get("effect") or part.get("standalonePreview") or {}).get("animation")
+                    for part in parts
+                ),
                 "parts": len(parts),
                 "tryon": supports_tryon(manifest),
                 "ids": [],

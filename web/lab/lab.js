@@ -1,6 +1,4 @@
-import { animationRecords, baseColorTexture, diffuseOverlay } from "../../pkg/icexiv_renderer.js";
-import "../../pkg/component.js";
-import "../../pkg/icexiv-viewport.js";
+import { modelPartScene,heldAttachment,mountedScene } from "../../pkg/icexiv-viewport.js";
 
 const SLOT_CATEGORY = { met: 3, top: 4, glv: 5, dwn: 7, sho: 8, ear: 9, nek: 10, wrs: 11, rir: 12, ril: 12 };
 const KIND_LABEL = {
@@ -43,6 +41,7 @@ const actorGender = $("#actor-gender");
 const animWrap = $("#anim-wrap");
 const animPlay = $("#anim-play");
 const animSeek = $("#anim-seek");
+const animRecord = $("#anim-record");
 const modeButtons = [...document.querySelectorAll(".mode-switch button")];
 
 let index;
@@ -64,6 +63,7 @@ let loadSeq = 0;
 let notes = [];
 let paused = false;
 let animPlaying = false;
+let standalonePlayback = null;
 let autoTimer = null;
 let actorKey = "6-1";
 let duration = 0;
@@ -92,7 +92,7 @@ function makeReader(manifest, effectFiles = {}, signal) {
   const cache = new Map();
   return async (path, sha) => {
     const digest = sha || files[path];
-    if (!digest) throw Error(`清单缺少 ${path}`);
+    if (!digest) throw new DOMException(`清单缺少 ${path}`, "NotFoundError");
     if (!cache.has(digest)) {
       cache.set(digest, (async () => {
         const url = new URL(`objects/sha256/${digest.slice(0, 2)}/${digest.slice(2)}`, dataRoot);
@@ -118,6 +118,7 @@ function materialVariant(part) {
 }
 
 function tryOnInfo(manifest, part = manifest.parts?.[manifest.defaultPart ?? 0]) {
+  if (Object.hasOwn(manifest,"tryOn")) return manifest.tryOn;
   const parts = manifest.parts ?? [manifest];
   if (manifest.kind === "barding") {
     const spec = { kind: "chocobo", headId: 1, bodyId: 1, feetId: 1, headVariant: 1, bodyVariant: 1, feetVariant: 1 };
@@ -153,18 +154,14 @@ function tryOnInfo(manifest, part = manifest.parts?.[manifest.defaultPart ?? 0])
     const modelMain = part?.effect?.main !== undefined
       ? String(part.effect.main)
       : String((variant << 32n) | (b << 16n) | w);
-    // Shield models (w01xx) are the off-hand weapon; every other weapon class
-    // uses the main hand. Bone choice is part of try-on orientation.
-    // w01xx are shields and use the dedicated forearm shield bone; all other
-    // weapon classes use the main hand.
-    const bone = /\/weapon\/w01\d\d\//.test(part?.model ?? "") ? "n_buki_tate_l" : "n_buki_r";
-    return { host: "actor", prop: { modelMain, bone }, preset: "full" };
+    return { host: "actor", prop: { modelMain }, preset: "full" };
   }
   return null;
 }
 
 function updateModeAvailability() {
   const available = Boolean(manifest && tryOnInfo(manifest));
+  $("#mode-tryon").textContent = manifest?.tryOn?.host==="mount"?"骑乘":"试穿";
   $("#mode-tryon").disabled = !available;
   if (!available && mode === "tryon") mode = "single";
   for (const button of modeButtons) {
@@ -199,6 +196,7 @@ function replaceStage(tag) {
 }
 
 function showAnimation(show, value = 0) {
+  animRecord.hidden = true;
   animWrap.hidden = !show;
   animSeek.disabled = !show;
   animPlay.disabled = !show;
@@ -208,91 +206,68 @@ function showAnimation(show, value = 0) {
   animPlay.textContent = show ? "暂停动作" : "播放";
 }
 
-function showEffectControls(effect, tryOn = false) {
+function showEffectControls(effect, tryOn = false, motion = false) {
   const active = Boolean(effect) && !tryOn;
   effectToggle.disabled = !active;
   replay.disabled = !active;
-  pause.disabled = !active;
-  step1.disabled = !active;
-  step6.disabled = !active;
+  pause.disabled = step1.disabled = step6.disabled = !active && !motion;
   effectToggle.checked = effectEnabled;
 }
 
-async function applyMaterials(viewer, manifest, part, read) {
-  const missing = [];
-  for (const [slot, name] of viewer.materialNames().entries()) {
-    const path = part.materials?.[name];
-    if (!path) { missing.push(`材质槽 ${name} 未绑定`); continue; }
-    try {
-      const mtrl = await read(path);
-      const texture = baseColorTexture(mtrl);
-      const diffuse = diffuseOverlay(mtrl);
-      viewer.setMaterialWithDiffuse(
-        slot,
-        mtrl,
-        texture ? await read(texture) : new Uint8Array(),
-        diffuse ? await read(diffuse) : new Uint8Array(),
-      );
-    } catch (error) {
-      missing.push(`${name}: ${error.message}`);
-    }
-  }
-  return missing;
+function sceneSource(groups, signal) {
+  const read = makeReader(manifest, {}, signal);
+  const indices = new Map(Array.from(groups,([root,files])=>[root,
+    new Map(Object.entries(files).map(([path,sha])=>[path.toLowerCase().replaceAll("\\","/"),sha]))]));
+  return {identityFor:root=>groups.get(root), read:(path,{root})=>{
+    const sha=indices.get(root)?.get(path.toLowerCase().replaceAll("\\","/"));
+    if (!sha) throw new DOMException(`清单缺少 ${path}`,"NotFoundError");
+    return read(path,sha);
+  }};
 }
 
 async function renderSingle(signal) {
   actorWrap.hidden = true;
   const part = selectedPart();
   if (!part) throw Error("清单没有可预览的部件");
-  stage = replaceStage("icexiv-equipment-canvas");
+  if (!stage || !stage.isConnected) stage = replaceStage("icexiv-viewport");
+  standalonePlayback = null;
   showAnimation(false);
-  if (part.effect) {
-    const effectFiles = part.effect.files ?? {};
-    const read = makeReader(manifest, effectFiles, signal);
-    showEffectControls(true, false);
-    await stage.openItem(part.effect, read);
-    if (!effectEnabled) await stage.setEffectEnabled(false);
-    notes.push(...(part.effect.notes ?? []).map(note => `说明：${note}`));
-    notes.push(...(part.effect.diagnostics ?? []));
-    const mounts = part.effect.mounts ?? [];
+  const bundle = part.effect ?? part.standalonePreview;
+  {
+    let {scene,groups} = modelPartScene(manifest,part);
+    let caps;
+    try {caps = await stage.loadScene(scene,{source:sceneSource(groups,signal),signal});}
+    catch (e) {
+      signal.throwIfAborted();
+      if (!bundle) throw e;
+      notes.push(`基础模型回退：${e.message}`);
+      ({scene,groups} = modelPartScene(manifest,part,true));
+      caps = await stage.loadScene(scene,{source:sceneSource(groups,signal),signal});
+    }
+    paused = stage.paused;
+    pause.textContent = paused ? "继续" : "暂停";
+    const current = stage, playback = caps.playback;
+    signal.throwIfAborted();
+    const mounts = bundle?.mounts ?? [];
+    showEffectControls(caps.resident, false, Boolean(playback));
+    if (!effectEnabled && caps.resident) await current.setEffectEnabled(false);
+    if (playback) {
+      standalonePlayback = playback;
+      showAnimation(true, playback.clips.find(clip => clip.name === playback.record).duration);
+      animRecord.replaceChildren(...playback.clips.map(({name}) => new Option(name, name)));
+      animRecord.value = playback.record;
+      animRecord.hidden = false;
+      current.addEventListener("timeupdate", ({detail}) => {
+        if (!signal.aborted) animSeek.value = detail.currentTime;
+      }, {signal});
+    }
+    notes.push(...(bundle?.notes ?? []).map(note => `说明：${note}`));
+    notes.push(...(bundle?.diagnostics ?? []),...caps.warnings);
     notes.push(`特效挂载：${mounts.length ? mounts.join(", ") : "无"}`);
-    stage.show();
-    setStatus(`特效场景已加载 · ${mounts.length} 个挂载 · ${Object.keys(effectFiles).length} 个资源`);
+    setStatus(`独立场景已加载 · ${mounts.length} 个特效挂载${playback ? ` · ${playback.clips.length} 个动作` : ""}`);
     return;
   }
 
-  showEffectControls(false, false);
-  const read = makeReader(manifest, {}, signal);
-  const viewer = await stage.open();
-  const animation = manifest.animation;
-  let animated = false;
-  if (animation) {
-    try {
-      const sklb = await read(animation.sklb);
-      const pap = await read(animation.pap);
-      const record = animation.record ?? 0;
-      const records = animationRecords(pap);
-      const index = records.indexOf(record);
-      if (index < 0) throw Error(`动作记录 ${record} 不存在`);
-      const mdl = await read(part.model);
-      duration = stage.setAnimatedModel(mdl, sklb, pap, index);
-      if (!(duration > 0)) throw Error("动作时长为零");
-      animated = true;
-      showAnimation(true, duration);
-    } catch (error) {
-      notes.push(`动作不可用：${error.message}`);
-    }
-  }
-  if (!animated) {
-    viewer.setModel(await read(part.model));
-    showAnimation(false);
-  }
-  // Apply materials before the first visible frame. Drawing first and then
-  // binding MTRL leaves a static item neutral until the user rotates it.
-  notes.push(...await applyMaterials(viewer, manifest, part, read));
-  stage.show();
-  if (animated) stage.playAnimation(true);
-  setStatus(animated ? "静态模型与待机动作已加载" : "静态模型已加载");
 }
 
 async function renderTryOn(signal) {
@@ -300,30 +275,48 @@ async function renderTryOn(signal) {
   const info = tryOnInfo(manifest, part);
   if (!info) throw Error("该物品没有试穿预览");
   const effectFiles = mergeEffectFiles(manifest);
-  const read = makeReader(manifest, effectFiles, signal);
-  stage = replaceStage("icexiv-viewport");
+  if (!stage || !stage.isConnected) stage = replaceStage("icexiv-viewport");
+  standalonePlayback = null;
   showEffectControls(false, true);
   showAnimation(false);
-  actorWrap.hidden = info.host !== "actor";
-  await stage.openScene();
+  actorWrap.hidden = info.host !== "actor" && !info.seats;
   const merged = { ...(manifest.files ?? {}), ...effectFiles };
   if (info.host === "chocobo") {
     const actor = await fetchJson(new URL("actions/actors/chocobo.json", dataRoot), signal);
-    await stage.setStandalone(info.spec, { ...actor.files, ...merged }, read);
+    await stage.loadScene({entities:[{id:"chocobo",asset:{kind:"object",model:part.model,spec:info.spec}}]},
+      {source:sceneSource(new Map([[part.model,{...actor.files,...merged}]]),signal),signal});
     setStatus("陆行鸟试穿已加载");
     return;
   }
-  const actor = await fetchJson(new URL(`actions/actors/${actorKey}.json`, dataRoot), signal);
+  const riderKey=info.seats?.[0].riders[actorKey]?actorKey:info.actor??actorKey;
+  const actor = await fetchJson(new URL(`actions/actors/${riderKey}.json`, dataRoot), signal);
   await stage.setCameraPreset(info.preset || "full");
-  const overrides = { files: merged };
-  if (info.equipment) overrides.equipment = info.equipment;
-  await stage.setActorBundle(actor, read, overrides);
-  if (info.prop) {
-    await stage.addProp("lab-prop", info.prop.modelMain, info.prop.bone, merged, read);
+  const {files,...character} = actor;
+  const {scene,groups} = modelPartScene(manifest,part);
+  groups.set(actor.sklb,{...files,...merged,...groups.get(part.model)});
+  const held = info.prop && (part.effect?.kind === "weapon" || part.effect && !part.effect.kind);
+  const entities = [{id:"actor",asset:{kind:"actor",...character},motion:info.motion}];
+  const attachments = [];
+  for(const [i,piece] of (info.equipment??[]).entries()){
+    entities.push({id:`gear:${i}`,asset:{kind:"equipment",piece}});
+    attachments.push({kind:"wear",parent:"actor",child:`gear:${i}`});
   }
+  if(info.host==="mount"){
+    const mounted=mountedScene(scene,info,[{id:"actor",seat:0,key:riderKey,actor:character}]);
+    entities.splice(0,entities.length,...mounted.entities);attachments.push(...mounted.attachments);
+  }else if (held) {
+    entities.push(...scene.entities);
+    attachments.push({parent:"actor",child:part.tryOnEntity ?? "item",...heldAttachment(character,info.prop.modelMain,info.prop)});
+  } else if (info.prop) {
+    entities.push({id:"hand",asset:{kind:"prop",model:part.model,main:info.prop.modelMain}});
+    attachments.push({parent:"actor",child:"hand",...heldAttachment(character,info.prop.modelMain,info.prop)});
+  }
+  await stage.loadScene({entities,attachments},
+    {source:sceneSource(groups,signal),signal});
+  showEffectControls(stage.sceneControls.resident);
   notes.push(...(part.effect?.notes ?? []).map(note => `说明：${note}`));
   notes.push(...(part.effect?.diagnostics ?? []));
-  setStatus(`角色试穿已加载 · ${actorKey}${info.prop ? " · 手持" : ""}`);
+  setStatus(`${info.host==="mount"?"骑乘":"角色试穿"}已加载 · ${info.actor??actorKey}${info.prop ? " · 手持" : ""}`);
 }
 
 async function renderCurrent() {
@@ -344,7 +337,7 @@ async function renderCurrent() {
     kindLabel(manifest.kind),
     `${manifest.parts?.length ?? 0} 个部件`,
     part?.effect ? "常驻特效" : "无特效",
-    manifest.animation ? (part?.effect ? "动作未驱动特效" : "可播放动作") : "",
+    manifest.animation || part?.effect?.animation || part?.standalonePreview?.animation ? "可播放动作" : "",
     manifest.incompleteParts ? "部分部件未解析" : "",
   ].filter(Boolean).join(" · ");
   if (manifest.gaps?.length) notes.push(...manifest.gaps.map(gap => `资源缺口：${gap.join(" · ")}`));
@@ -388,9 +381,9 @@ async function loadItem(id, { force = false } = {}) {
     if (seq !== loadSeq) return;
     manifest = next;
     const parts = manifest.parts ?? [];
-    const effectPart = parts.findIndex(part => part.effect);
+    const previewPart = parts.findIndex(part => part.effect || part.standalonePreview);
     partIndex = Math.min(
-      manifest.defaultPart ?? (effectPart >= 0 ? effectPart : 0),
+      manifest.defaultPart ?? (previewPart >= 0 ? previewPart : 0),
       Math.max(0, parts.length - 1),
     );
     title.textContent = `#${id} ${items.find(item => item.id === id)?.name ?? ""}`;
@@ -579,15 +572,17 @@ function bindEvents() {
   };
   replay.onclick = () => stage?.replayEffect?.().catch(error => setStatus(error.message, true));
   pause.onclick = () => {
-    if (!stage?.pauseScene) return;
+    if (!stage) return;
     paused = !paused;
-    if (paused) stage.pauseScene(); else stage.resumeScene();
+    if (paused) stage.pause(); else stage.play();
     pause.textContent = paused ? "继续" : "暂停";
+    if (standalonePlayback) animPlay.textContent = paused ? "播放动作" : "暂停动作";
   };
   const step = ticks => async () => {
     if (!stage?.stepScene) return;
     paused = true;
     pause.textContent = "继续";
+    if (standalonePlayback) animPlay.textContent = "播放动作";
     try { await stage.stepScene(ticks); } catch (error) { setStatus(error.message, true); }
   };
   step1.onclick = step(1);
@@ -596,16 +591,29 @@ function bindEvents() {
   autoNext.onchange = () => setAutoNext(autoNext.checked);
   animPlay.onclick = () => {
     if (!stage) return;
+    if (standalonePlayback) { pause.click(); return; }
     animPlaying = !animPlaying;
-    if (animPlaying) stage.playAnimation(true); else stage.pauseAnimation();
+    if (animPlaying) stage.play(); else stage.pause();
     animPlay.textContent = animPlaying ? "暂停动作" : "播放动作";
   };
   animSeek.oninput = () => {
-    if (!stage?.seekAnimation) return;
-    stage.pauseAnimation();
+    if (!stage) return;
+    if (standalonePlayback) {
+      if (!paused) pause.click();
+      stage.seek(Number(animSeek.value));
+      return;
+    }
+    stage.pause();
     animPlaying = false;
     animPlay.textContent = "播放动作";
-    stage.seekAnimation(Number(animSeek.value));
+    stage.seek(Number(animSeek.value));
+  };
+  animRecord.onchange = () => {
+    if (!standalonePlayback) return;
+    const name = animRecord.value;
+    animSeek.max = standalonePlayback.clips.find(clip => clip.name === name).duration;
+    animSeek.value = "0";
+    stage.selectStandaloneAnimation(name).catch(error => setStatus(error.message, true));
   };
   for (const button of modeButtons) {
     button.onclick = () => {

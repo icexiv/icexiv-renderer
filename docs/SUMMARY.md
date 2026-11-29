@@ -3,6 +3,7 @@
 [装备模型预览](README.md)
 
 - [宿主集成](integration.md)
+- [场景描述与交互](preview-scene.md)
 - [骨骼动作与动态挂点](motion.md)
 - [从 Action ID 播放动作与特效](action.md)
 - [武器常驻特效](weapon-effects.md)

@@ -16,6 +16,25 @@ element.seekAnimation(seconds / 2);
 
 `animationRecords(pap)` 给出 PAP 文件中的记录名，数组下标就是 `record`。播放器通过该记录的 Havok binding 将轨道映射到所选 SKLB；MDL 顶点的混合索引还要经过各自网格的骨表。挂点和骨姿态都保留游戏资产单位，轨道相机的自动居中不写回骨架。可在 `examples/viewer.html` 同时选择 MDL、SKLB、PAP 查看和切换动作。
 
+## 独立坐骑和宠物：PAP + 常驻特效
+
+```js
+const animation = { pap: "chara/monster/m0997/animation/a0001/bt_common/resident/mount.pap",
+                    record: "cbnm_fmt_id0" };
+const playback = await viewport.setStandalone(spec, files, read, animation);
+// 单件组件同样可用：canvas.openItem({ ...manifest, animation }, read)
+// playback = { record, clips: [{ name, duration /* 秒 */ }, ...] }
+viewport.pause();
+await viewport.selectStandaloneAnimation("cbnm_id0");
+await viewport.seekStandaloneAnimation(0.5);
+```
+
+`spec.kind` 为 `chara`，`files` 由宿主提供，包含模型资源、基础 SKLB、动画 PAP 与可选的 AVFX。加载时按选定片段自动循环，蒙皮与常驻特效挂点共用姿态；关掉特效不停止骨骼动画。不传 `animation` 时返回 `null`，只显示默认姿态和可用的常驻特效。
+
+`standalonetimeupdate` 报告当前片段秒数。定位和切片段只改变骨骼动画，不回放粒子历史。用单件组件的 `pauseScene()` / `resumeScene()` 同时控制骨骼和粒子，`stepScene(1)` 前进一个 60 Hz 模拟步。
+
+## 不渲染，直接采样骨姿态
+
 没有画布时可直接取骨帧。时间单位为秒，矩阵为列主序，`boneWorld` 的时间必须落在 clip 时长内。
 
 ```js

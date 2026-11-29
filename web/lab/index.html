@@ -78,10 +78,11 @@
           <select id="actor-race"></select>
           <select id="actor-gender"></select>
         </label>
-        <label id="anim-wrap" hidden>动作
+        <div id="anim-wrap" hidden>动作
+          <select id="anim-record" aria-label="动作片段" hidden></select>
           <button id="anim-play" disabled>播放</button>
-          <input id="anim-seek" type="range" min="0" max="0" step="0.01" value="0" disabled>
-        </label>
+          <input id="anim-seek" type="range" min="0" max="0" step="0.01" value="0" aria-label="动作进度" disabled>
+        </div>
       </div>
 
       <details id="details" open>

@@ -24,7 +24,7 @@ function element(tag, className, text) {
 
 function seconds(value) { return `${Number(value.toFixed(3))}s`; }
 
-function chainRange(chain, unitsPerSecond) {
+export function chainRange(chain, unitsPerSecond) {
   let start = 0;
   let duration = 0;
   for (const link of chain || []) {
@@ -123,7 +123,7 @@ export function projectFfxivTimeline(bundle, preview = {}) {
 
   // 3. 3D props track (C198)
   const propChildren = (bundle.props || []).map((prop, i) => {
-    const [s, e] = chainRange(prop.chain, units);
+    const [s, e] = prop.window??chainRange(prop.chain, units);
     maxEnd = Math.max(maxEnd, e);
     const label = `w${String(prop.modelId).padStart(4, "0")}b${String(prop.bodyId).padStart(4, "0")} (${prop.bone})`;
     return {
@@ -132,8 +132,8 @@ export function projectFfxivTimeline(bundle, preview = {}) {
       kind: "prop",
       range: [s, e],
       contentDuration: Math.max(0, e - s),
-      enabled: true,
-      toggleable: true,
+      enabled: prop.window!==null,
+      toggleable: prop.window!==null,
       meta: { type: "prop", propId: `c198-${i}`, bone: prop.bone, modelMain: prop.modelMain },
       children: [],
     };

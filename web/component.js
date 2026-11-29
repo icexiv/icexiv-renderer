@@ -12,6 +12,7 @@ export class EquipmentCanvas extends HTMLElement {
   #rigReady=false; #following=false;
   #playing=false; #animationTime=0; #duration=0; #loop=true;
   #actorPlaying=false;
+  #standaloneMotion=false;
   #offhandHasMount=false;
   #scenePaused=false;
   #reported=false; #enabled=false; #attached=false; #standaloneEffect=false; #read; #later; #hasPrimaryMount=false; #actionActive=false;
@@ -163,9 +164,7 @@ export class EquipmentCanvas extends HTMLElement {
     this.#visibility.observe(this);
     document.addEventListener("visibilitychange",this.#wake);
   }
-  /** Open one item effect scene. Weapon files use the existing hand host;
-   * everything else is a standalone model whose resident AVFX is already
-   * resolved from the same manifest. */
+  /** Open a bundled item preview, including optional standalone PAP and AVFX. */
   async openItem(effect,read){
     if(!effect || effect.kind===undefined || effect.kind==="weapon"){
       await this.openWeapon(effect,read);
@@ -188,11 +187,23 @@ export class EquipmentCanvas extends HTMLElement {
     this.#startEffectWorker();
     await this.#send("openScene",{canvas},[canvas]);
     this.#progress("unpack-model");
-    await this.#send("setStandalone",{spec:effect.standalone,entries});
+    const playback=await this.#send("setStandalone",{spec:effect.standalone,entries,animation:effect.animation});
+    this.#standaloneMotion=Boolean(playback);
     this.#observe();
     this.#observeVisibility();
     this.show();
-    await this.setEffectEnabled(true);
+    await this.setEffectEnabled(effect.mounts?.length>0);
+    return playback;
+  }
+  async selectStandaloneAnimation(record){
+    await this.#send("selectStandaloneAnimation",{record});this.frame();
+  }
+  async seekStandaloneAnimation(seconds){
+    await this.#send("seekStandaloneAnimation",{seconds});this.frame();
+  }
+  #publishStandaloneTime(result){
+    if(result?.standaloneTime!==undefined)
+      this.dispatchEvent(new CustomEvent("standalonetimeupdate",{detail:{currentTime:result.standaloneTime}}));
   }
   #startEffectWorker(){
     const worker=this.#effect=new Worker(new URL("./effects/effect-worker.js",import.meta.url),{type:"module"});
@@ -326,6 +337,7 @@ export class EquipmentCanvas extends HTMLElement {
     const [w,h]=this.#resize();
     const result=await this.#send("frame",{w,h,yaw:this.#yaw,pitch:this.#pitch,
       distance:orbitDistance(this.#zoom,w,h),dt:ticks/60,enabled:this.#enabled||this.#actionActive,report:true});
+    this.#publishStandaloneTime(result);
     const warnings=Array.isArray(result)?result:result?.warnings;
     if(warnings?.length)this.dispatchEvent(new CustomEvent("renderwarning",{detail:warnings}));
     return result;
@@ -412,13 +424,14 @@ export class EquipmentCanvas extends HTMLElement {
               enabled:this.#enabled||this.#actionActive,report:(this.#enabled||this.#actionActive)&&!this.#reported});
             if(epoch!==this.#epoch)return;
             this.#busy=false;
+            this.#publishStandaloneTime(result);
             const warnings=Array.isArray(result)?result:result?.warnings;
             if(warnings){
               this.#reported=true;
               if(warnings.length)this.dispatchEvent(new CustomEvent("renderwarning",{detail:warnings}));
             }
             this.#lastTime=this.#scenePaused?undefined:now;
-            if(this.#dirty||(!this.#scenePaused&&(this.#actorPlaying||this.#following
+            if(this.#dirty||(!this.#scenePaused&&(this.#actorPlaying||this.#following||this.#standaloneMotion
               ||(this.#enabled&&(this.#attached||this.#offhandHasMount||this.#standaloneEffect))
               ||(this.#actionActive&&!result?.finished))))this.frame();
           }else{
@@ -448,7 +461,7 @@ export class EquipmentCanvas extends HTMLElement {
     window.removeEventListener("resize",this.frame);this.#observer?.disconnect();
     this.#viewer?.free();this.#viewer=undefined;
     this.pauseAnimation();this.#duration=this.#animationTime=0;
-    this.#actorPlaying=this.#offhandHasMount=false;
+    this.#actorPlaying=this.#offhandHasMount=this.#standaloneMotion=false;
     this.#visibility?.disconnect();document.removeEventListener("visibilitychange",this.#wake);
     this.#effect?.terminate();this.#effect=undefined;
     if(this.#canvasUsed){

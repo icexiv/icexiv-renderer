@@ -3,7 +3,7 @@
 build:
 	cargo build --locked --release -j4 --target wasm32-unknown-unknown
 	wasm-bindgen --target web --out-dir pkg target/wasm32-unknown-unknown/release/icexiv_renderer.wasm
-	cp web/component.js web/component.d.ts web/icexiv-viewport.js web/icexiv-controls.js web/icexiv-timeline.js pkg/
+	cp web/component.js web/component.d.ts web/icexiv-viewport.js web/icexiv-viewport.d.ts web/scene-graph.js web/icexiv-controls.js web/icexiv-timeline.js pkg/
 	cargo build --locked --lib -j4 --release --target wasm32-unknown-unknown --manifest-path effects/Cargo.toml
 	wasm-bindgen --target web --out-dir pkg/effects effects/target/wasm32-unknown-unknown/release/icexiv_effects.wasm
 	cp web/effect-worker.js pkg/effects/

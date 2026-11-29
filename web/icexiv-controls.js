@@ -1,6 +1,6 @@
 import { TimelinePanel } from "./icexiv-timeline.js";
 
-const stateEvents = ["loading", "ready", "timeupdate", "play", "pause", "ended", "emptied", "error"];
+const stateEvents = ["loading", "ready", "scenechange", "timeupdate", "play", "pause", "ended", "emptied", "error"];
 const speakerIcon = `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 7h3l4-3v12l-4-3H3z"/><g class="sound-waves" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M13 7a4 4 0 0 1 0 6M15.5 4.5a7.5 7.5 0 0 1 0 11"/></g><path class="mute-mark" d="m13 8 4 4m0-4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`;
 
 function formatTime(seconds) {

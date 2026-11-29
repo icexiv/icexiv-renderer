@@ -8,11 +8,14 @@ export type Matrix = Float32Array | number[];
 export type XYZ = [number, number, number];
 export type Basis = [XYZ, XYZ, XYZ];
 export interface WeaponManifest { kind?: "weapon"; main: string; owner: string; mounts: string[]; files: Files; diagnostics?: string[] }
-/** Non-weapon resident effect. `standalone` is a renderer StandaloneSpec. */
+/** Standalone preview with optional animation and resident effects. */
 export interface ItemEffectManifest {
   kind: "standalone"; main: string; owner: string; standalone: Record<string, unknown>;
   mounts: string[]; files: Files; diagnostics?: string[];
+  animation?: StandaloneAnimation;
 }
+export interface StandaloneAnimation { pap: string; record: string }
+export interface StandalonePlayback { record: string; clips: { name: string; duration: number }[] }
 export interface EquipmentPiece { itemId?: number; modelMain: string; modelSub?: string; equipSlotCategory: number; stainIds?: [number, number] }
 export interface ActorManifest { customize: number[]; equipment: EquipmentPiece[]; sklb: string; pap: string; record: number; files: Files }
 export interface Target { origin: number; kind: number; id: number }
@@ -69,7 +72,9 @@ export class EquipmentCanvas extends HTMLElement {
   pauseAnimation(): void;
   openWeapon(manifest: WeaponManifest, read: ResourceReader): Promise<void>;
   openEffect(manifest: WeaponManifest, read: ResourceReader): Promise<void>;
-  openItem(manifest: WeaponManifest | ItemEffectManifest, read: ResourceReader): Promise<void>;
+  openItem(manifest: WeaponManifest | ItemEffectManifest, read: ResourceReader): Promise<StandalonePlayback | null | void>;
+  selectStandaloneAnimation(record: string): Promise<void>;
+  seekStandaloneAnimation(seconds: number): Promise<void>;
   setEffectEnabled(enabled: boolean): Promise<void>;
   setParticleTone(tX: number, tW: number, centerRed: number): Promise<void>;
   setActorBundle(manifest: ActorManifest, read?: ResourceReader): Promise<void>;
@@ -113,7 +118,7 @@ export class EquipmentCanvas extends HTMLElement {
   pauseScene(): void;
   resumeScene(): void;
   stepScene(ticks?: number): Promise<undefined | string[] | {
-    finished: boolean; warnings?: string[]; clip?: {start:number;end:number;name:string;occurrence:number}|null
+    finished?: boolean; warnings?: string[]; standaloneTime?: number; clip?: {start:number;end:number;name:string;occurrence:number}|null
   }>;
   frame(): void;
   show(): void;

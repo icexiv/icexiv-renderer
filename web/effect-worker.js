@@ -1,12 +1,17 @@
-import init, {DressedActor, EffectFiles, WeaponEffectViewer, c010_windows} from "./icexiv_effects.js";
+import init, {DressedActor, EffectFiles, WeaponEffectViewer, c010_windows,c198_windows} from "./icexiv_effects.js";
 
 let canvas, viewer, ownerFiles, clip;
 let actorClip;
+let transport;
 let actionWarningCount;
 let sequence;
+const entityRigs=new Map();
+const entityActions=new Map();
+let actionFocus;
 function clearSequence() {
   if (!sequence) return;
-  viewer.clear_action_hand();
+  if(sequence.entity)viewer.entity_action_pose(sequence.entity,undefined);
+  else viewer.clear_action_hand();
   sequence.free();
   sequence = undefined;
 }
@@ -19,8 +24,8 @@ async function prepareSequence(clips, previewJson, options) {
   const {sklb, paps, bone, gapHand, grip} = options;
   const actor = options.target==="actor";
   if(options.target!==undefined && !actor && options.target!=="hand")throw Error("Unknown C010 pose target");
-  const names=actor?viewer.actor_bone_names():undefined;
-  const restLocals=actor?viewer.actor_rest_locals():undefined;
+  const names=actor?(options.entity?entityRigs.get(options.entity)?.names:viewer.actor_bone_names()):undefined;
+  const restLocals=actor?(options.entity?entityRigs.get(options.entity)?.restLocals:viewer.actor_rest_locals()):undefined;
   const gapLocals=actor&&(options.gap==="rest"||options.gapLocals===undefined)?restLocals:options.gapLocals;
   const matrix = (m) => m?.length===16 && Array.from(m).every(Number.isFinite);
   if (actor && (!names.length || restLocals?.length!==names.length*10 || gapLocals?.length!==names.length*10)) throw Error("Actor C010 requires an attached actor and gapLocals or gap:'rest'");
@@ -36,7 +41,7 @@ async function prepareSequence(clips, previewJson, options) {
       if (!paps || !Object.hasOwn(paps,name)) throw Error(`Missing C010 PAP: ${name}`);
       bytes+=paps[name].byteLength;
       if (decoded.size>=64 || bytes>128*1024*1024) throw Error("C010 clip resource budget exceeded");
-      const c = module.SkeletonClip.loadNamed(sklb, paps[name], name);
+      const c = module.SkeletonClip.loadNamed(options.skeletons?.[name]??sklb, paps[name], name);
       decoded.set(key,c);
       if(actor)c.retargetedLocalPose(names,restLocals,0);else c.boneWorld(bone,0);
     };
@@ -63,7 +68,7 @@ async function prepareSequence(clips, previewJson, options) {
       }
       return actor?c.currentRetargetedLocalPose(names,restLocals):c.currentBoneWorld(bone);
     };
-    return {warnings, free, sample, grip, actor, windowAt, end:windows.at(-1).end};
+    return {warnings, free, sample, grip, actor, entity:options.entity, windowAt, end:windows.at(-1).end};
   } catch(e) {free();throw e;}
 }
 function bundle(entries) {
@@ -74,11 +79,31 @@ function bundle(entries) {
   } catch (error) { files.free(); throw error; }
 }
 let queue=Promise.resolve();
+const dependencyBytes = new Map();
+const absentDependencies = new Set();
 self.onmessage = ({data:m}) => {queue=queue.then(()=>dispatch(m));};
 async function dispatch(m) {
   try {
     let value;
     switch (m.type) {
+      case "propWindows":value=JSON.parse(c198_windows(JSON.stringify(m.chains),JSON.stringify(m.preview)));break;
+      case "probe": {
+        await init();
+        const {probe_scene_dependencies} = await import("./icexiv_effects.js");
+        for (const [path,bytes] of m.added) dependencyBytes.set(path,bytes);
+        for (const path of m.absent) absentDependencies.add(path);
+        const missing = new Set();
+        const read = (name, exists) => {
+          const path = name.toLowerCase().replaceAll("\\","/");
+          const bytes = dependencyBytes.get(path);
+          if (!bytes && !absentDependencies.has(path)) missing.add(path);
+          return exists ? Boolean(bytes) : bytes;
+        };
+        try {probe_scene_dependencies(m.plan,read);}
+        catch (e) {if (!missing.size) throw e;}
+        value = [...missing];
+        break;
+      }
       case "open":
         await init();
         canvas = m.canvas;
@@ -98,8 +123,47 @@ async function dispatch(m) {
       case "setPan":
         viewer.set_pan(m.x, m.y);
         break;
+      case "bindActorToObject":
+        viewer.bind_actor_to_object(m.anchor, m.offset);
+        break;
+      case "attachmentFrames":
+        value = viewer.attachment_frames(); break;
+      case "graphTransport": transport=m.entity;break;
+      case "graphEvaluate": viewer.graph_evaluate();break;
+      case "graphReparent":viewer.graph_reparent(m.entity,m.parent,m.anchor,m.offset,!!m.rigid);if(entityRigs.has(m.entity))entityRigs.get(m.entity).parent=m.parent;break;
+      case "graphEnabled": viewer.graph_enabled(m.entity,m.enabled);break;
+      case "entityWorld": value=viewer.entity_world(m.entity,m.bone);break;
+      case "entityState": value={world:viewer.entity_world(m.entity,undefined),visible:viewer.graph_visible(m.entity),time:viewer.graph_clock(m.entity),actionTime:viewer.entity_action_time(m.entity)};break;
+      case "entityEndpoint":viewer.entity_endpoint(m.entity,JSON.stringify(m.endpoint));break;
+      case "stopEntityAction":
+        viewer.stop_entity_action(m.entity);entityActions.get(m.entity)?.free?.();entityActions.delete(m.entity);
+        if(actionFocus===m.entity)actionFocus=undefined;break;
+      case "actionFocus":actionFocus=m.entity;break;
+      case "graphObject":
+        value=JSON.parse(viewer.graph_object(JSON.stringify(m.link),JSON.stringify(m.spec),
+          m.animation?JSON.stringify(m.animation):undefined,bundle(m.entries)));break;
+      case "graphWeapon":value=JSON.parse(viewer.graph_weapon(JSON.stringify(m.link),BigInt(m.main),m.resident,m.animation?JSON.stringify(m.animation):undefined,bundle(m.entries)));break;
       case "setStandalone":
-        viewer.set_standalone(JSON.stringify(m.spec), bundle(m.entries));
+        value = JSON.parse(viewer.set_standalone(JSON.stringify(m.spec), bundle(m.entries),
+          m.animation ? JSON.stringify(m.animation) : undefined));
+        if (m.motion) viewer.set_object_motion(m.motion.time ?? 0, Boolean(m.motion.paused));
+        break;
+      case "selectStandaloneAnimation":
+        if(transport){
+          value=[];
+          const select=(id,name,synced)=>{
+            const rig=entityRigs.get(id);
+            const duration=rig?.select(name);
+            viewer.graph_select(id,name,duration,synced);value.push([id,name]);
+            for(const [child,r] of entityRigs)if(r.parent===id && r.follow){
+              select(child,r.follow[name]??r.fallback,true);
+            }
+          };
+          select(m.entity??transport,m.record,false);
+        }else viewer.select_standalone_animation(m.record);
+        break;
+      case "seekStandaloneAnimation":
+        if(transport)viewer.graph_seek(m.seconds);else viewer.seek_standalone_animation(m.seconds);
         break;
       case "clearStandalone":
         viewer.clear_standalone();
@@ -114,10 +178,11 @@ async function dispatch(m) {
         viewer.clear_props();
         break;
       case "setActionOccurrenceEnabled":
-        viewer.set_action_occurrence_enabled(m.occurrence, !!m.enabled);
+        if(actionFocus)viewer.entity_occurrence_enabled(actionFocus,m.occurrence,!!m.enabled);
+        else viewer.set_action_occurrence_enabled(m.occurrence, !!m.enabled);
         break;
       case "seekAction":
-        viewer.seek_action(m.seconds);
+        if(m.entity??actionFocus)viewer.seek_entity_action(m.entity??actionFocus,m.seconds);else viewer.seek_action(m.seconds);
         break;
       case "attach":
         viewer.attach(bundle([...ownerFiles, ...m.entries]));
@@ -125,6 +190,8 @@ async function dispatch(m) {
         break;
       case "residents":
         viewer.show_residents(m.enabled,m.replay);break;
+      case "hasResidents":
+        value = viewer.has_residents();break;
       case "reset":
         if(m.seed === undefined) viewer.reset();
         else viewer.replay_with_random_seed(m.seed);
@@ -163,12 +230,24 @@ async function dispatch(m) {
         // Both admissions use the same host variable/override snapshot.
         const previewJson = JSON.stringify(m.preview);
         const next = await prepareSequence(manifest.clips,previewJson,m.motion);
+        if(m.entity){
+          try{
+            viewer.install_action(m.entity,JSON.stringify(manifest.effects),previewJson,bundle(m.entries));
+            viewer.entity_action_pose(m.entity,next.sample);
+            viewer.prime_entity_action(m.entity,...m.camera);
+            entityActions.get(m.entity)?.free?.();entityActions.set(m.entity,next);
+            actionFocus=m.entity;next.warned=0;next.loopRange=m.loopRange;
+            value=next.warnings;
+          }catch(e){next.free?.();throw e;}
+          break;
+        }
         try {
           viewer.play_action(JSON.stringify(manifest.effects), previewJson, bundle(m.entries));
           clearSequence();
           if(next.sample) {
             const selector=JSON.stringify(m.motion.weaponBinding??null);
-            try {if(next.actor)viewer.follow_action_actor(next.sample,selector);
+            try {if(next.entity)viewer.entity_action_pose(next.entity,next.sample);
+              else if(next.actor)viewer.follow_action_actor(next.sample,selector);
               else viewer.follow_action_hand(next.sample,next.grip,selector);}
             catch(e) {viewer.stop_action();actionWarningCount=undefined;throw e;}
             sequence=next;
@@ -187,23 +266,42 @@ async function dispatch(m) {
         if(m.entries)viewer.prepare_skeleton(bundle(m.entries));
         value = { names: viewer.bone_names(), rest: viewer.rest_local_pose() };
         break;
+      case "graphActor":
       case "setActor": {
-        clearSequence();
-        const motion=await import("../icexiv_renderer.js");
-        await motion.default();
-        const c=m.overlay ? motion.SkeletonClip.loadLayered(m.sklb,m.pap,m.record,
-          m.overlay.pap,m.overlay.record??0,m.overlay.weight??1) : motion.SkeletonClip.load(m.sklb,m.pap,m.record);
-        let actor;
+        if(m.type==="setActor")clearSequence();
+        let actor,c,api;
         try {
+          if (m.pap) {
+            const motion=await import("../icexiv_renderer.js");
+            api=motion;
+            await motion.default();
+            c=m.overlay ? motion.SkeletonClip.loadLayered(m.sklb,m.pap,m.record,
+              m.overlay.pap,m.overlay.record??0,m.overlay.weight??1) : typeof m.record==="string"
+              ? motion.SkeletonClip.loadNamed(m.sklb,m.pap,m.record) : motion.SkeletonClip.load(m.sklb,m.pap,m.record);
+          }
           actor=DressedActor.load(bundle(m.entries),m.customize,JSON.stringify(m.equipment));
-          const names=actor.bone_names(), restLocals=actor.rest_locals(), duration=c.durationSeconds();
-          const sample=t=>c.retargetedLocalPose(names,restLocals,m.loop&&duration>0?t%duration:Math.min(t,duration));
+          const names=actor.bone_names(), restLocals=actor.rest_locals();
+          let duration=c?.durationSeconds();
+          const sample=t=>{
+            if (!c) return restLocals;
+            const local=(m.motion?.time ?? 0)+(m.motion?.paused ? 0 : t);
+            return c.retargetedLocalPose(names,restLocals,m.loop&&duration>0?local%duration:Math.min(local,duration));
+          };
           const owned=actor;
           actor=undefined;
-          viewer.set_actor(owned,m.bone,m.grip,sample);
-        } catch(e) {c.free();throw e;}
+          if(m.type==="graphActor"){
+            const records=new Map([[String(m.record),c]]);
+            for(const name of new Set(m.follow?[...Object.values(m.follow),m.fallback].filter(Boolean):[]))if(!records.has(name)){
+              records.set(name,api.SkeletonClip.loadNamed(m.sklb,m.pap,name));
+            }
+            entityRigs.set(m.link.id,{names,restLocals,parent:m.link.parent,follow:m.follow,fallback:m.fallback,
+              select(name){const next=records.get(name);if(!next)throw Error(`No actor record ${name}`);c=next;return duration=c.durationSeconds();}});
+            viewer.graph_actor(JSON.stringify({...m.link,duration}),owned,sample);
+            if(duration>0)value={record:String(m.record),clips:[...records].map(([name,clip])=>({name,duration:clip.durationSeconds()}))};
+          }else viewer.set_actor(owned,m.bone,m.grip,sample);
+        } catch(e) {c?.free();throw e;}
         finally {actor?.free();}
-        actorClip?.free();actorClip=c;clip?.free();clip=undefined;
+        if(m.type==="setActor"){actorClip?.free();actorClip=c;clip?.free();clip=undefined;}
         break;
       }
       case "clearActor":
@@ -251,14 +349,27 @@ async function dispatch(m) {
         if (canvas.width !== m.w) canvas.width = m.w;
         if (canvas.height !== m.h) canvas.height = m.h;
         viewer.frame(m.yaw, m.pitch, m.distance, m.dt, m.enabled);
-        if (actionWarningCount !== undefined) {
+        if(m.dt>0)for(const [id,seq] of entityActions)if(seq.loopRange && viewer.entity_action_time(id)>=seq.loopRange[1]){
+          viewer.seek_entity_action(id,seq.loopRange[0]);
+        }
+        if(actionFocus){
+          const seq=entityActions.get(actionFocus);
+          const [finished,count,warnings]=JSON.parse(viewer.entity_action_status(actionFocus,seq.warned));
+          const age=viewer.entity_action_time(actionFocus);seq.warned=count;
+          value={age,finished:finished && (!seq.end||age>=seq.end),warnings:warnings.length?warnings:undefined};
+        } else if (actionWarningCount !== undefined) {
           const count = viewer.action_warning_count();
           const age=viewer.preview_seconds();
           value = {age, finished: viewer.action_finished() && (!sequence || age>=sequence.end), warnings: count > actionWarningCount
             ? viewer.action_warnings_since(actionWarningCount) : undefined};
           if(m.report && sequence)value.clip=sequence.windowAt(age)??null;
           actionWarningCount = count;
-        } else if (m.report) value = viewer.diagnostics();
+        } else {
+          const standaloneTime = transport?viewer.graph_clock(transport):viewer.standalone_seconds();
+          if (standaloneTime !== undefined) {
+            value = {standaloneTime, warnings: m.report ? viewer.diagnostics() : undefined};
+          } else if (m.report) value = viewer.diagnostics();
+        }
         await viewer.submitted();
         break;
     }
