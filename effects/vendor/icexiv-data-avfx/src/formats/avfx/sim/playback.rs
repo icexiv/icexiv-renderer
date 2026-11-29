@@ -1322,15 +1322,18 @@ impl VfxPlayback {
         targets: Option<&[VfxBinderTargetSnapshot]>,
         view: super::VfxCameraViewSnapshot,
     ) -> Result<(), String> {
+        self.update_scene_camera_view_to(seconds,targets,None,view)
+    }
+    pub fn update_scene_camera_view_to(&mut self, seconds:f32, targets:Option<&[VfxBinderTargetSnapshot]>, object:Option<super::VfxBinderObjectSnapshot>, view:super::VfxCameraViewSnapshot)->Result<(),String>{
         view.validate()?;
         let snapshot = self.runtime.preview_camera_binder_snapshot(view);
-        let changed = self.runtime.binder_camera != Some(view.camera)
+        let changed = object.is_some_and(|o|self.runtime.binder_object!=Some(o)) || self.runtime.binder_camera != Some(view.camera)
             || self.runtime.camera_binder != snapshot
             || targets.is_some_and(|value| self.runtime.binder_targets.as_deref() != Some(value));
         self.update_to_with_binder_inputs(
             seconds,
             targets,
-            None,
+            object,
             Some(view.camera),
             snapshot,
             changed,

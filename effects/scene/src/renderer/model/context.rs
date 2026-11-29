@@ -4,9 +4,9 @@ use super::*;
 /// 远小于此（角色骨架约 200、怪物几十），超出截断并记日志。
 pub(crate) const MAX_JOINTS: usize = 256;
 /// joint storage buffer 头（u32 joint 数 + 12 字节对齐填充）大小。
-pub(crate) const JOINT_STORAGE_HEADER_SIZE: wgpu::BufferAddress = 16;
+pub(crate) const JOINT_STORAGE_HEADER_SIZE: wgpu::BufferAddress = 80;
 /// joint storage buffer 总大小：头 + 256 个 mat4。
-pub(crate) const JOINT_STORAGE_BUFFER_SIZE: wgpu::BufferAddress = 16 + (MAX_JOINTS as u64) * 64;
+pub(crate) const JOINT_STORAGE_BUFFER_SIZE: wgpu::BufferAddress = JOINT_STORAGE_HEADER_SIZE + (MAX_JOINTS as u64) * 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum VfxSoftGeometry {
@@ -556,6 +556,7 @@ pub struct ModelRenderContext {
 /// 蒙皮 joint 矩阵在实例级 group(2) storage buffer（`update_joint_matrices`
 /// 增量更新，材质重建不影响）。
 pub struct ModelInstance {
+    world:glam::Mat4,
     surfaces_visible: bool,
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
@@ -578,6 +579,7 @@ pub struct ModelRenderer {
 }
 
 impl ModelRenderer {
+    pub fn set_instance_world(&mut self, m:&[f32;16]) {self.instance.set_world(&self.context,m);}
     pub fn new<M: ModelRenderData + ?Sized>(
         device: wgpu::Device,
         queue: wgpu::Queue,
@@ -2302,6 +2304,7 @@ impl ModelRenderContext {
         let (joint_buffer, joint_bind_group, joint_count) =
             self.create_joint_binding(skeleton, &joint_names);
         ModelInstance {
+            world:glam::Mat4::IDENTITY,
             surfaces_visible: true,
             vertex_buffer,
             index_buffer,
@@ -2348,6 +2351,7 @@ impl ModelRenderContext {
             bytemuck::bytes_of(&JointStorageHeader {
                 count: joint_count as u32,
                 _pad: [0; 3],
+                world: xiv_companion_data::IDENTITY_MAT4,
             }),
         );
         if let Some(skeleton) = skeleton.filter(|_| joint_count > 0) {
@@ -3478,6 +3482,11 @@ impl ModelRenderContext {
 }
 
 impl ModelInstance {
+    /// Object-to-scene transform, independent of the local skin palette.
+    pub fn set_world(&mut self, ctx:&ModelRenderContext, world:&[f32;16]) {
+        self.world=glam::Mat4::from_cols_array(world);
+        ctx.queue.write_buffer(&self.joint_buffer,16,bytemuck::bytes_of(world));
+    }
     /// Hide surface draws while keeping camera framing and pose resources.
     pub fn set_surfaces_visible(&mut self, visible: bool) { self.surfaces_visible = visible; }
     pub(super) fn palette_identity(&self) -> &wgpu::BindGroup {
@@ -3771,5 +3780,5 @@ pub(crate) fn sorted_scene_transparent_triangles(
         .iter()
         .map(|instance| &instance.draw_batches[..])
         .collect::<Vec<_>>();
-    sorted_scene_transparent_batches(&batches, yaw, pitch)
+    sorted_scene_transformed_batches(&batches, yaw, pitch, |i,c|instances[i].world.transform_point3(c))
 }

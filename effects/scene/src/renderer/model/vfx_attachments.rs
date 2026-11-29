@@ -615,6 +615,26 @@ impl ModelRenderContext {
 }
 
 impl WeaponVfxParticles {
+    /// Publish the instance and its local joint pose together; model paths only
+    /// identify resources inside this instance's playback.
+    pub fn set_instance_pose(&mut self, pose:Option<&SkeletonPose>, world:glam::Mat4)->Result<(),String>{
+        let (s,r,t)=world.to_scale_rotation_translation();
+        let object=xiv_companion_data::VfxBinderObjectSnapshot{position:t.into(),quaternion:r.to_array(),scale:s.into()};
+        object.validate()?;
+        for a in &mut self.samples.attachments{
+            if a.object_source {a.instance=Some(object);}
+            if let Some(sk)=&a.skeleton{
+                let rest;
+                let pose=match pose.filter(|p|p.bone_count()==sk.bone_count()){Some(p)=>p,None=>{rest=SkeletonPose::rest_pose(sk);&rest}};
+                let mut targets=VfxRuntime::bind_point_pose_targets(&a.bind_points,sk,pose)?;
+                for e in &mut targets{
+                    e.matrix.position=world.transform_point3(e.matrix.position.into()).into();
+                    for v in &mut e.matrix.basis{*v=world.transform_vector3((*v).into()).into();}
+                }
+                a.targets=Some(targets);
+            }
+        }Ok(())
+    }
     #[cfg(feature = "test-support")]
     pub(crate) fn sampled_quads(&self) -> &[VfxQuad] {
         &self.samples.quads
@@ -1005,6 +1025,8 @@ fn local_camera_view(
 }
 
 struct AttachmentRuntime {
+    instance:Option<xiv_companion_data::VfxBinderObjectSnapshot>,
+    object_source:bool,
     materials: ParticleMaterials,
     model_path: String,
     bind_points: Vec<VfxBindPoint>,
@@ -1450,6 +1472,7 @@ impl WeaponVfxPlayback {
                         .expect("empty preview target-object list");
                 }
                 let runtime = AttachmentRuntime {
+                    instance:None,object_source,
                     materials,
                     model_path: attachment.model_path.clone(),
                     bind_points: attachment.data.bind_points.clone(),
@@ -1554,9 +1577,10 @@ impl WeaponVfxPlayback {
         self.last_input_time = Some(time);
         for attachment in &mut self.attachments {
             let updated = if let Some(view) = attachment.camera_view {
-                match attachment.playback.update_preview_camera_view_to(
+                match attachment.playback.update_scene_camera_view_to(
                     time,
                     attachment.targets.as_deref(),
+                    attachment.instance,
                     view,
                 ) {
                     Ok(()) => true,

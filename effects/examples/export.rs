@@ -34,8 +34,17 @@ impl Resource for Recording {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum OwnerSpec {
+    GameTable {
+        path: String,
+    },
+    RiderPap {
+        pap: String,
+        sklb: String,
+    },
     /// Legacy numeric line: packed weapon model id.
-    Weapon { main: u64 },
+    Weapon {
+        main: u64,
+    },
     /// Armor, accessory or facewear. `slot` is the EquipSlotCategory.
     Equipment {
         main: u64,
@@ -57,6 +66,10 @@ enum OwnerSpec {
         chara_kind: String,
         #[serde(default)]
         model_path: Option<String>,
+        #[serde(default)]
+        animation_variant: Option<u16>,
+        #[serde(default)]
+        animation_record: Option<String>,
     },
 }
 
@@ -229,6 +242,45 @@ fn sample_equipment(
     Ok(Some(record(r, root, value)?))
 }
 
+fn chara_animation(
+    r: &mut Recording,
+    model: assets::PackedCharaModelId,
+    skeleton: &assets::ModelSkeleton,
+    animation_variant: u16,
+    preferred: Option<&str>,
+) -> Option<Value> {
+    let paths = assets::pap_path_candidates(assets::AnimationSourceKind::Chara { model });
+    let variant = format!("/animation/a{:04}/", animation_variant.max(1));
+    let records: Vec<_> = preferred
+        .into_iter()
+        .chain(["cbnm_id0", "cbnm_fmt_id0"])
+        .collect();
+    let mut best = None;
+    for base in paths {
+        let path = base.replacen("/animation/a0001/", &variant, 1);
+        let Ok(bytes) = r.game.read(&path) else {
+            continue;
+        };
+        let Ok(set) = assets::load_animation_set_from_pap_bytes(&bytes, skeleton) else {
+            continue;
+        };
+        if let Some(index) = records.iter().position(|record| {
+            set.animations
+                .iter()
+                .any(|a| a.name == *record && a.duration_ms.is_finite() && a.duration_ms > 0.)
+        }) && best.as_ref().is_none_or(|(rank, _, _, _)| index < *rank)
+        {
+            best = Some((index, path, bytes,set.animations.iter().filter(|a|a.duration_ms.is_finite()&&a.duration_ms>0.).map(|a|a.name.clone()).collect::<Vec<_>>()));
+            if index == 0 {
+                break;
+            }
+        }
+    }
+    let (index, path, bytes,clips) = best?;
+    r.files.insert(path.clone(), bytes);
+    Some(json!({"pap": path, "record": records[index],"clips":clips}))
+}
+
 fn sample_chara(
     r: &mut Recording,
     model: u16,
@@ -237,6 +289,8 @@ fn sample_chara(
     demihuman: bool,
     chara_kind: &str,
     model_path: Option<&str>,
+    animation_variant: Option<u16>,
+    animation_record: Option<&str>,
     root: &std::path::Path,
 ) -> Result<Option<Value>> {
     use assets::{CharaModelKind, CharaModelLoadRequest, CharaModelType, PackedCharaModelId};
@@ -259,30 +313,44 @@ fn sample_chara(
             },
         },
     };
-    if let Some(path) = model_path {
-        if icexiv_effects::item_vfx::chara_vfx_id(r, path, variant.max(1))?.is_none() {
-            return Ok(None);
-        }
+    if animation_variant.is_none()
+        && let Some(path) = model_path
+        && icexiv_effects::item_vfx::chara_vfx_id(r, path, variant.max(1))?.is_none()
+    {
+        return Ok(None);
     }
     r.files.clear();
-    let (data, _skeleton) = assets::load_chara_model_with_skeleton_from_resource(r, &req)?;
+    let (data, skeleton) = assets::load_chara_model_with_skeleton_from_resource(r, &req)?;
+    let animation = animation_variant
+        .zip(skeleton.as_ref())
+        .and_then(|(variant, skeleton)| {
+            chara_animation(r, req.model, skeleton, variant, animation_record)
+        });
     let paths: Vec<String> = data
         .loaded_paths
         .iter()
         .filter(|path| model_path.is_none_or(|wanted| path.as_str() == wanted))
         .cloned()
         .collect();
-    let mounts = icexiv_effects::item_vfx::load_chara_attachments_from_resource(
+    let mounts = match icexiv_effects::item_vfx::load_chara_attachments_from_resource(
         r,
         &paths,
         variant.max(1),
-        None,
-    )?;
-    let Some(mounts) = mounts else {
-        return Ok(None);
+        skeleton.as_ref(),
+    ) {
+        Ok(mounts) => mounts,
+        Err(error) if animation.is_some() => Some(assets::WeaponVfxAttachments {
+            diagnostics: vec![format!("{error:#}")],
+            ..Default::default()
+        }),
+        Err(error) => return Err(error),
     };
+    if mounts.is_none() && animation.is_none() && !(chara_kind == "mount" && skeleton.is_some()) {
+        return Ok(None);
+    }
+    let mounts = mounts.unwrap_or_default();
     let owner = model_path.unwrap_or(owner_path(&data)?);
-    let value = json!({
+    let mut value = json!({
         "kind": "standalone",
         "main": format!("{model}:{base}:{variant}"),
         "owner": owner,
@@ -298,6 +366,32 @@ fn sample_chara(
         "diagnostics": mounts.diagnostic_groups().into_iter().map(|g| g.message).collect::<Vec<_>>(),
         "textures": mounts.attachments.iter().map(|m| &m.data.file.texture_paths).collect::<Vec<_>>(),
     });
+    if let Some(animation) = animation {
+        value["animation"] = animation;
+    }
+    if chara_kind == "mount"
+        && let Some(sk) = &skeleton
+    {
+        let rig = r.files.keys().find(|p| p.ends_with(".sklb")).cloned();
+        if let Some(rig) = rig {
+            let eid = rig.replace("/skl_", "/eid_").replace(".sklb", ".eid");
+            if let Ok(bytes) = r.game.read(&eid) {
+                let mut seats = BTreeMap::new();
+                for p in icexiv_effects::eid::points(&bytes)? {
+                    if [79, 89, 90, 91, 99, 100, 101, 102].contains(&p.id)
+                        && p.parent_bone
+                            .as_deref()
+                            .and_then(|n| sk.bone_index(n))
+                            .is_some()
+                    {
+                        seats.insert(p.id,json!({"anchor":p.parent_bone,"offset":p.local_matrix(),"element":p.id}));
+                    }
+                }
+                value["seatPoints"] = json!(seats);
+                value["seatResource"] = json!(eid);
+            }
+        }
+    }
     Ok(Some(record(r, root, value)?))
 }
 
@@ -317,6 +411,36 @@ fn sample(
         anyhow::bail!("--owner accepts packed weapon ids only");
     }
     match spec {
+        OwnerSpec::GameTable { path } => {
+            if !r.game.exists(&path) {
+                return Ok(None);
+            }
+            let b = r.game.read(&path)?;
+            ensure!(b.len() <= 16 << 20, "oversized game table");
+            Ok(Some(json!(
+                b.iter().map(|v| format!("{v:02x}")).collect::<String>()
+            )))
+        }
+        OwnerSpec::RiderPap { pap, sklb } => {
+            r.files.clear();
+            let bytes = match r.read(&pap) {
+                Ok(v) => v,
+                Err(physis::Error::FileNotFound { .. }) => return Ok(None),
+                Err(e) => return Err(e.into()),
+            };
+            let sk = assets::load_skeleton_from_sklb_bytes(&r.read(&sklb)?)?;
+            let set = assets::load_animation_set_from_pap_bytes(&bytes, &sk)?;
+            let clips: Vec<_> = set
+                .animations
+                .iter()
+                .filter(|a| a.duration_ms.is_finite() && a.duration_ms > 0.)
+                .map(|a| &a.name)
+                .collect();
+            if clips.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(record(r, root, json!({"clips":clips}))?))
+        }
         OwnerSpec::Weapon { main } => sample_weapon(r, main, root, false),
         OwnerSpec::Equipment {
             main,
@@ -331,6 +455,8 @@ fn sample(
             demihuman,
             chara_kind,
             model_path,
+            animation_variant,
+            animation_record,
         } => sample_chara(
             r,
             model,
@@ -339,6 +465,8 @@ fn sample(
             demihuman,
             &chara_kind,
             model_path.as_deref(),
+            animation_variant,
+            animation_record.as_deref(),
             root,
         ),
     }

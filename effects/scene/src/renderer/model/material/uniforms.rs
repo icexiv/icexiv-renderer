@@ -182,6 +182,7 @@ pub(crate) struct PostUniform {
 pub(crate) struct JointStorageHeader {
     pub(crate) count: u32,
     pub(crate) _pad: [u32; 3],
+    pub(crate) world: [f32;16],
 }
 
 /// Compose uniform: bloom strength, exposure, and whether the shader must

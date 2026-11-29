@@ -77,7 +77,8 @@ impl EffectPlayer {
         for step in start_step..=target_tick {
             self.tick = origin + step;
             let t = step as f64 / 60.;
-            host(self, t)?;
+            self.instances.seek(self.host_tick as f64 / 60., t);
+            self.entities_with_host(|p, _| host(p, t))?;
             if let Some((action, _)) = &mut self.action {
                 action.advance_to(t)?;
             }
@@ -131,13 +132,16 @@ impl EffectPlayer {
             // push each current pose before the first sampled frame.
             let mut initial_poses: Vec<(String, assets::SkeletonPose)> = Vec::new();
             if let Some(actor) = &self.actor {
-                initial_poses.extend(
-                    actor
-                        .vfx_mounts
-                        .attachments
-                        .iter()
-                        .map(|a| (a.model_path.clone(), actor.last_pose.clone())),
-                );
+                if !actor.vfx_mounts.attachments.is_empty() {
+                    let pose = actor.scene_pose()?;
+                    initial_poses.extend(
+                        actor
+                            .vfx_mounts
+                            .attachments
+                            .iter()
+                            .map(|a| (a.model_path.clone(), pose.clone())),
+                    );
+                }
             }
             for prop in &self.props {
                 if let Some(pose) = &prop.last_pose {
@@ -148,6 +152,15 @@ impl EffectPlayer {
                             .map(|a| (a.model_path.clone(), pose.clone())),
                     );
                 }
+            }
+            if let Some(motion) = &self.standalone_motion {
+                initial_poses.extend(
+                    self.standalone_mounts
+                        .attachments
+                        .iter()
+                        .filter(|a| a.data.skeleton.is_some())
+                        .map(|a| (a.model_path.clone(), motion.pose.clone())),
+                );
             }
             for (path, pose) in initial_poses {
                 self.particles
@@ -213,8 +226,24 @@ impl EffectPlayer {
                         .or_else(|| extra_paths.contains(path).then_some([0.0; 3]))
                 });
         }
-        let c = &mut self.composite;
-        let (Some((action, _)), Some(batch)) = (&self.action, &mut c.batch) else {
+        if let Some((action, _)) = &self.action {
+            self.composite.upload(
+                self.renderer.context(),
+                action,
+                self.mounts.attachments.len(),
+            );
+        }
+    }
+}
+impl Composite {
+    pub(super) fn upload(
+        &mut self,
+        ctx: &scene::ModelRenderContext,
+        action: &ActionPlayer,
+        serial_base: usize,
+    ) {
+        let c = self;
+        let Some(batch) = &mut c.batch else {
             return;
         };
         let capacity = batch.capacity();
@@ -255,7 +284,7 @@ impl EffectPlayer {
                         order_base..end,
                         position,
                         sko,
-                        (self.mounts.attachments.len() + serial + 1) as u32,
+                        (serial_base + serial + 1) as u32,
                     );
                     // The gap stops a consecutive GPU draw run from merging two Documents.
                     order_base = end.saturating_add(1);
@@ -263,17 +292,7 @@ impl EffectPlayer {
                 particle_base += definitions;
             },
         );
-        batch.update_documents(
-            self.renderer.context(),
-            &c.quads,
-            &c.quad_tone,
-            &c.quad_color,
-        );
-        batch.update_mesh_documents(
-            self.renderer.context(),
-            &c.meshes,
-            &c.mesh_tone,
-            &c.mesh_color,
-        );
+        batch.update_documents(ctx, &c.quads, &c.quad_tone, &c.quad_color);
+        batch.update_mesh_documents(ctx, &c.meshes, &c.mesh_tone, &c.mesh_color);
     }
 }

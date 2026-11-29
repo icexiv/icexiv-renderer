@@ -94,10 +94,10 @@ fn walk_timeline(
                         .collect::<Vec<_>>()
                 });
                 calls.push(json!({"tmb":path,"actor":actor.id,"actor_start":actor.start,"ability_delay":actor.ability_delay,"track":track.id,"track_start":track.start,"conditions":conditions,"command":id,"start":start,"duration":duration}));
-                let bone = if slot == 1 { "n_buki_l" } else { "n_buki_r" };
                 let packed =
                     ((variant_id as u64) << 32) | ((body_id as u64) << 16) | (model_id as u64);
-                props.push(json!({"chain":calls,"modelMain":packed.to_string(),"modelId":model_id,"bodyId":body_id,"variantId":variant_id,"bone":bone}));
+                props.push(json!({"chain":calls,"modelMain":packed.to_string(),"modelId":model_id,"bodyId":body_id,"variantId":variant_id,
+                    "summonId":slot,"atchState":entry.payload[21]}));
                 calls.pop();
             }
             continue;

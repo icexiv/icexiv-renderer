@@ -24,6 +24,7 @@ pub(super) fn owner_skeleton(mounts: &WeaponVfxAttachments) -> Option<&ModelSkel
 
 pub(super) struct OwnerPose {
     pub(super) bind: ModelSkeleton,
+    pub(super) sampled_root: Option<glam::Mat4>,
     inverse: SkeletonInverseBindCache,
 }
 
@@ -34,6 +35,7 @@ impl OwnerPose {
     pub(super) fn from_bind(bind: ModelSkeleton) -> Self {
         Self {
             bind,
+            sampled_root: None,
             inverse: Default::default(),
         }
     }
@@ -186,6 +188,19 @@ impl OwnerPose {
             )?;
         }
         let matrices = self.inverse.joint_matrices(&self.bind, &pose, joints);
+        if let Some(root) = self.bind.parent_indices.iter().position(|p| *p < 0) {
+            let frame = |b: &BoneTransform| {
+                glam::Mat4::from_scale_rotation_translation(
+                    b.scale.into(),
+                    glam::Quat::from_array(b.rotation),
+                    b.translation.into(),
+                )
+            };
+            self.sampled_root = Some(
+                frame(&pose.transform(root).context("missing weapon root")?)
+                    * frame(&self.bind.rest_pose[root]).inverse(),
+            );
+        }
         ensure!(
             matrices.iter().flatten().all(|v| v.is_finite()),
             "weapon joint overflow"

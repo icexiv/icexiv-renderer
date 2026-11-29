@@ -240,6 +240,18 @@ fn bind_partial_rigs<R: physis::resource::Resource>(
 ) -> Result<Vec<PartialRig>> {
     let mut cache: HashMap<String, Option<ModelSkeleton>> = HashMap::new();
     let mut templates = est::Templates::default();
+    // Viera ear meshes are weighted to the equipped face partial, not a
+    // separate "zear" SKLB. Resolve the actual face set through EST.
+    let mut face_partial = None;
+    for p in &model.loaded_paths {
+        if p.ends_with("_fac.mdl")
+            && let Some((_, suffix)) = p.split_once("/obj/face/f")
+            && let Some(set) = suffix.split('/').next().and_then(|v| v.parse().ok())
+        {
+            face_partial = templates.lookup(source, "face", actor_race, set)?.flatten();
+            break;
+        }
+    }
     let mut connections = HashMap::new();
     for mesh in &mut model.meshes {
         let Some(table) = &mut mesh.bone_table else {
@@ -275,6 +287,9 @@ fn bind_partial_rigs<R: physis::resource::Resource>(
             if let (Some(kind @ ("face" | "hair" | "zear" | "tail")), Some(id)) =
                 (parts.next(), parts.next())
             {
+                if kind == "zear" {
+                    candidates.extend(face_partial.clone());
+                }
                 let id_path = |id: &str| format!("{root}/skeleton/{kind}/{id}/skl_{race}{id}.sklb");
                 if let Some(template) = id
                     .get(1..)
@@ -381,7 +396,7 @@ pub(super) struct Actor {
     pub(super) last_pose: SkeletonPose,
     worlds: Vec<[f32; 16]>,
     model_worlds: Vec<[f32; 16]>,
-    placement: Mat4,
+    pub(super) placement: Mat4,
     bind_sphere: ([f32; 3], f32),
     hand: usize,
     left_hand: Option<usize>,
@@ -390,6 +405,47 @@ pub(super) struct Actor {
 }
 
 impl Actor {
+    pub(crate) fn sample_entity(
+        &mut self,
+        ctx: &scene::ModelRenderContext,
+        trs: &[f32],
+    ) -> Result<()> {
+        self.last_pose = EffectPlayer::decode_actor_locals(&self.skeleton, trs)?;
+        self.worlds = assets::world_matrices(&self.skeleton, &self.last_pose);
+        self.mesh
+            .update_joint_matrices(ctx, &self.skin(&self.worlds)?);
+        Ok(())
+    }
+    pub(super) fn grip_bone_world(&self) -> [f32; 16] {
+        self.worlds[self.hand]
+    }
+    pub(super) fn scene_pose(&self) -> Result<SkeletonPose> {
+        let mut pose = self.last_pose.clone();
+        if self.placement != Mat4::IDENTITY {
+            for (i, parent) in self.skeleton.parent_indices.iter().enumerate() {
+                if *parent >= 0 {
+                    continue;
+                }
+                let bone = pose.transform(i).context("missing actor root")?;
+                let frame = self.placement
+                    * Mat4::from_scale_rotation_translation(
+                        bone.scale.into(),
+                        Quat::from_array(bone.rotation),
+                        bone.translation.into(),
+                    );
+                let (scale, rotation, translation) = frame.to_scale_rotation_translation();
+                pose.set_transform(
+                    i,
+                    BoneTransform {
+                        translation: translation.into(),
+                        rotation: rotation.to_array(),
+                        scale: scale.into(),
+                    },
+                )?;
+            }
+        }
+        Ok(pose)
+    }
     pub(super) fn bone_world(&self, name: &str) -> Option<[f32; 16]> {
         self.skeleton
             .bone_index(name)
@@ -472,7 +528,26 @@ impl EffectPlayer {
             self.offhand.is_none() || left_hand.is_some(),
             "equipped offhand requires n_buki_l on replacement actor"
         );
-        let mesh = self.renderer.context().create_model_with_skeleton(
+        let actor = Actor::build(self.renderer.context(), data, pose, hand, left_hand, grip)?;
+        let previous = self.actor.replace(actor);
+        self.particles = None;
+        if let Err(e) = self.apply_actor_pose(pose) {
+            self.actor = previous;
+            return Err(e);
+        }
+        Ok(())
+    }
+}
+impl Actor {
+    pub(super) fn build(
+        ctx: &scene::ModelRenderContext,
+        data: ActorAssets,
+        pose: &SkeletonPose,
+        hand: usize,
+        left_hand: Option<usize>,
+        grip: [f32; 16],
+    ) -> Result<Self> {
+        let mesh = ctx.create_model_with_skeleton(
             &data.model,
             data.options.with_component_preview_layout(false),
             Some(&data.skeleton),
@@ -521,14 +596,10 @@ impl EffectPlayer {
             left_world: None,
             grip,
         };
-        let previous = self.actor.replace(actor);
-        self.particles = None;
-        if let Err(e) = self.apply_actor_pose(pose) {
-            self.actor = previous;
-            return Err(e);
-        }
-        Ok(())
+        Ok(actor)
     }
+}
+impl EffectPlayer {
     /// Hot-swap the actor mesh/equipment/appearance/dyes while preserving placement,
     /// grip, active action, props, and current pose when the skeleton is unchanged.
     pub fn update_actor(&mut self, data: ActorAssets) -> Result<()> {
@@ -557,6 +628,7 @@ impl EffectPlayer {
         Ok(())
     }
     pub fn clear_actor(&mut self) -> Result<()> {
+        self.actor_anchor = None;
         if self.actor.is_some() {
             if self.pose.is_some() {
                 self.set_local_pose(&self.rest_local_pose())?;
@@ -641,6 +713,9 @@ impl EffectPlayer {
             "invalid actor placement"
         );
         let m = Mat4::from_rotation_translation(q.normalize(), position.into());
+        self.place_actor_matrix(m)
+    }
+    pub(super) fn place_actor_matrix(&mut self, m: Mat4) -> Result<()> {
         let a = self.actor.as_ref().context("no actor attached")?;
         if a.placement == m {
             return Ok(());
@@ -672,7 +747,13 @@ impl EffectPlayer {
             placement
                 .transform_point3(a.bind_sphere.0.into())
                 .to_array(),
-            a.bind_sphere.1,
+            a.bind_sphere.1
+                * placement
+                    .x_axis
+                    .truncate()
+                    .length()
+                    .max(placement.y_axis.truncate().length())
+                    .max(placement.z_axis.truncate().length()),
         );
         a.left_world = left_hand;
         a.worlds = worlds;
@@ -682,7 +763,11 @@ impl EffectPlayer {
         // Equipment VFX resolve their bind points against the actor's current
         // pose. Keep the mount data ready for a later playback recreation, and
         // push the pose into an existing particle batch.
-        let pose = self.actor.as_ref().unwrap().last_pose.clone();
+        let actor = self.actor.as_ref().unwrap();
+        if actor.vfx_mounts.attachments.is_empty() {
+            return Ok(());
+        }
+        let pose = actor.scene_pose()?;
         let mut pose_errors = Vec::new();
         if let Some(a) = self.actor.as_mut() {
             for attachment in &mut a.vfx_mounts.attachments {

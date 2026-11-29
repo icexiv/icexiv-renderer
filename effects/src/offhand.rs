@@ -248,7 +248,7 @@ impl EffectPlayer {
                 kind,
                 id: -1,
             };
-            if (kind == 1 || self.offhand.is_some())
+            if ((kind == 1 && self.pose.is_some()) || self.offhand.is_some())
                 && self
                     .action
                     .as_ref()

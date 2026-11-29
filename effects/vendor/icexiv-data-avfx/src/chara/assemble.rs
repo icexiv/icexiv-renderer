@@ -499,8 +499,7 @@ pub fn character_part_paths(customize: &CharacterCustomize) -> Vec<CharacterPart
     // 脸字节 0 基索引 → 文件号：所有种族从 f0001 起，唯硌狮女（c1601）
     // 脸文件仅 f0005-f0008（4 个），索引从 5 起（真实 SqPack 验证）。
     let head = u16::from(customize.head) + human_face_file_base(race_code);
-    // 高地人（Tribe 2）无自身脸模，游戏使用中原同性别脸（真实 SqPack 验证
-    // c0301/c0401 均无 f#### 文件）。
+    // Highlander face sets and their EST keys start at 101.
     let face_alternates = (customize.race == RACE_HYUR && customize.tribe == 2)
         .then(|| {
             let midlander = if customize.gender == 1 { 201 } else { 101 };
@@ -562,6 +561,7 @@ pub fn character_part_paths(customize: &CharacterCustomize) -> Vec<CharacterPart
 pub fn human_face_file_base(race_code: u16) -> u16 {
     match race_code {
         1601 => 5,
+        301 | 401 => 101,
         _ => 1,
     }
 }

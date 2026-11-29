@@ -4,7 +4,7 @@ import package::bindings::{FragmentOutput, VertexInput, VertexOutput, base_color
 import package::color_table::{sample_color_table_base};
 import package::debug::{debug_fragment_output};
 import package::shading::{resolve_lightshaft_color, resolve_surface_output};
-import package::skinning::{joint_data, skin_vertex};
+import package::skinning::{joint_data, skin_vertex, scene_normal};
 import package::surface::{resolve_color_table_blend, resolve_extra_properties, resolve_surface_pass_flags, resolve_surface_samples, resolve_surface_state, resolve_texture_mip_bias, resolve_uv};
 
 @vertex
@@ -22,19 +22,21 @@ fn vs_main(input: VertexInput) -> VertexOutput {
         position = skinned.position;
         normal = skinned.normal;
     }
+    position = joint_data.world * position;
+    normal = scene_normal(normal);
     var out: VertexOutput;
     out.clip_position = camera.view_proj * position;
     out.normal = normalize(normal);
     out.uv0 = input.uv0;
-    out.bitangent = input.bitangent;
+    out.bitangent = vec4<f32>((joint_data.world * vec4<f32>(input.bitangent.xyz, 0.0)).xyz,input.bitangent.w);
     out.color = input.color;
     out.uv1 = input.uv1;
     out.uv2 = input.uv2;
     out.uv3 = input.uv3;
     out.flow0 = input.flow0;
     out.flow1 = input.flow1;
-    out.normal1 = normalize(input.normal1);
-    out.bitangent1 = input.bitangent1;
+    out.normal1 = normalize(scene_normal(input.normal1));
+    out.bitangent1 = vec4<f32>((joint_data.world * vec4<f32>(input.bitangent1.xyz,0.0)).xyz,input.bitangent1.w);
     out.color1 = input.color1;
     out.world_position = position.xyz;
     out.model_position = input.position;
@@ -57,6 +59,8 @@ fn vs_outline(input: VertexInput) -> VertexOutput {
         position = skinned.position;
         normal = skinned.normal;
     }
+    position = joint_data.world * position;
+    normal = scene_normal(normal);
     var out: VertexOutput;
     out.clip_position = camera.view_proj * vec4<f32>(position.xyz + normalize(normal) * width, 1.0);
     out.normal = normalize(normal);

@@ -120,6 +120,22 @@ pub fn chara_vfx_id<R: Resource>(
 }
 
 fn read_vfx_id<R: Resource>(source: &mut R, owner: &OwnerModel) -> Result<Option<u8>> {
+    let id = read_imc_entry(source, owner)?.map_or(0, |entry| entry.vfx);
+    Ok((id != 0).then_some(id))
+}
+
+pub(super) fn chara_attribute_mask<R: Resource>(
+    source: &mut R,
+    model_path: &str,
+    variant: u16,
+) -> Result<u32> {
+    let Some(owner) = chara_owner(model_path, variant) else {
+        return Ok(0);
+    };
+    Ok(read_imc_entry(source, &owner)?.map_or(0, |entry| u32::from(entry.attribute_mask())))
+}
+
+fn read_imc_entry<R: Resource>(source: &mut R, owner: &OwnerModel) -> Result<Option<assets::ImcEntry>> {
     let bytes = match source.read(&owner.imc_path) {
         Ok(bytes) => bytes,
         Err(physis::Error::FileNotFound { .. }) => return Ok(None),
@@ -129,8 +145,7 @@ fn read_vfx_id<R: Resource>(source: &mut R, owner: &OwnerModel) -> Result<Option
     };
     let imc = ImcFile::parse(&bytes)
         .with_context(|| format!("failed to parse IMC {}", owner.imc_path))?;
-    let vfx_id = imc.entry(owner.variant, usize::from(owner.part)).vfx;
-    Ok((vfx_id != 0).then_some(vfx_id))
+    Ok(Some(*imc.entry(owner.variant, usize::from(owner.part))))
 }
 
 fn load_owners<R: Resource>(
@@ -708,6 +723,18 @@ mod tests {
             "chara/monster/m0023/obj/body/b0002/vfx/eff/vm"
         );
         assert_eq!(owner.skeleton, SkeletonId::Monster(23));
+    }
+
+    #[test]
+    fn chara_attribute_mask_uses_selected_imc_variant_without_sound_bits() {
+        let imc = [1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 252, 1, 0];
+        let path = "chara/monster/m0997/obj/body/b0001/b0001.imc";
+        let mdl = "chara/monster/m0997/obj/body/b0001/model/m0997b0001.mdl";
+        let mut source =
+            assets::resource::MemoryResource::new([(path.to_owned(), imc.to_vec())].into());
+        assert_eq!(chara_attribute_mask(&mut source, mdl, 0).unwrap(), 0);
+        assert_eq!(chara_attribute_mask(&mut source, mdl, 1).unwrap(), 1);
+        assert_eq!(chara_vfx_id(&mut source, mdl, 1).unwrap(), Some(1));
     }
 
     #[test]

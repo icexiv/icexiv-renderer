@@ -2498,6 +2498,7 @@ fn model_color_dye_table(
 /// 五条加载链共用同一套 MDL/MTRL 读取与染色逻辑，仅在路径候选上分叉。
 #[derive(Clone, Debug)]
 enum ModelPathContext {
+    Exact(String, HashMap<String, String>, u16),
     Weapon(PackedModelId),
     Equipment(EquipmentModelPathContext),
     Furniture(FurnitureModelPathContext),
@@ -2545,6 +2546,7 @@ struct CharacterModelPathContext {
 impl ModelPathContext {
     fn model_candidate_paths(&self) -> Vec<String> {
         match self {
+            Self::Exact(path, ..) => vec![path.clone()],
             Self::Weapon(model) => weapon_model_candidate_paths(*model),
             Self::Equipment(context) => {
                 equipment_model_candidate_paths(context.model, context.slot, context.race_id)
@@ -2557,6 +2559,12 @@ impl ModelPathContext {
 
     fn material_candidate_paths(&self, model_path: &str, material_name: &str) -> Vec<String> {
         match self {
+            Self::Exact(_, paths, variant) => {
+                let name = material_name.trim_start_matches('/');
+                if let Some(path) = paths.get(material_name).or_else(|| paths.get(name)) {return vec![path.clone()];}
+                let dir = model_path.split("/model/").next().unwrap_or("");
+                vec![format!("{dir}/material/v{variant:04}/{name}"),format!("{dir}/material/{name}")]
+            }
             Self::Weapon(model) => {
                 weapon_material_candidate_paths(*model, model_path, material_name)
             }
@@ -2587,6 +2595,7 @@ impl ModelPathContext {
     /// 打包 race code（c 编码）。
     fn diagnostic_model(&self) -> PackedModelId {
         match self {
+            Self::Exact(..) => PackedModelId::from_raw(0),
             Self::Weapon(model) => *model,
             Self::Equipment(context) => PackedModelId::from_raw(context.model.raw),
             Self::Furniture(context) => PackedModelId::from_raw(context.model_key as u64),
@@ -2605,6 +2614,16 @@ fn chara_diagnostic_model(model: PackedCharaModelId) -> PackedModelId {
             | (u64::from(model.base_id) << 16)
             | (u64::from(model.variant_id) << 32),
     )
+}
+
+pub fn load_exact_model<R: physis::resource::Resource>(resource:&mut R,path:String,materials:HashMap<String,String>,variant:u16)->anyhow::Result<WeaponModelData> {
+    let mut model=WeaponModelData {item_id:0,item_name:path.clone(),model_main:PackedModelId::from_raw(0),model_sub:None,
+        stain_ids:[0;2],load_diagnostics:vec![],loaded_paths:vec![],bounds:ModelBounds{center:[0.;3],min:[0.;3],max:[0.;3],radius:1.},
+        materials:vec![],textures:vec![],meshes:vec![]};
+    load_model_meshes_from_resource(resource,ModelPathContext::Exact(path,materials,variant),
+        &WeaponStainingTemplates::disabled([0,0]),&mut model.loaded_paths,&mut model.materials,&mut model.textures,&mut model.meshes,&mut HashMap::new())
+        .map_err(WeaponModelMeshLoadFailure::into_error)?;
+    Ok(model)
 }
 
 fn load_model_meshes_from_resource<R: physis::resource::Resource>(

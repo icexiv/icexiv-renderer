@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
 use web_sys::OffscreenCanvas;
 use wgpu as w;
+#[path = "web_dependencies.rs"]
+mod dependencies;
 
 fn err(e: impl std::fmt::Display) -> JsError {
     JsError::new(&e.to_string())
@@ -83,7 +85,7 @@ impl DressedActor {
     }
 }
 
-fn actor_locals(
+pub(crate) fn actor_locals(
     sample: &js_sys::Function,
     seconds: f64,
     count: usize,
@@ -102,6 +104,7 @@ fn actor_locals(
 #[wasm_bindgen]
 pub struct WeaponEffectViewer {
     actor_motion: Option<js_sys::Function>,
+    actor_uses_parent_clock: bool,
     canvas: OffscreenCanvas,
     owner: assets::WeaponModelData,
     options: scene::PreparedModelOptions,
@@ -115,6 +118,15 @@ pub struct WeaponEffectViewer {
         Option<[f32; 16]>,
         Option<crate::timeline::BindTarget>,
     )>,
+}
+#[wasm_bindgen]
+pub fn c198_windows(chains: &str, preview: &str) -> Result<String, JsError> {
+    let windows = crate::timeline::prop_windows(
+        serde_json::from_str(chains).map_err(err)?,
+        &serde_json::from_str(preview).map_err(err)?,
+    )
+    .map_err(err)?;
+    serde_json::to_string(&windows).map_err(err)
 }
 #[wasm_bindgen]
 pub fn c010_windows(clips: &str, preview: &str) -> Result<String, JsError> {
@@ -164,6 +176,7 @@ impl WeaponEffectViewer {
         let player = EffectPlayer::new_empty(device.clone(), queue, format);
         Ok(Self {
             actor_motion: None,
+            actor_uses_parent_clock: false,
             canvas,
             owner: crate::empty_model_data(),
             options: scene::PreparedModelOptions::default().with_component_preview_layout(false),
@@ -231,6 +244,7 @@ impl WeaponEffectViewer {
         player.standalone_points = points;
         Ok(Self {
             actor_motion: None,
+            actor_uses_parent_clock: false,
             canvas,
             owner,
             options,
@@ -280,12 +294,200 @@ impl WeaponEffectViewer {
     pub fn set_pan(&mut self, x: f32, y: f32) -> Result<(), JsError> {
         self.player.set_pan([x, y]).map_err(err)
     }
-    pub fn set_standalone(&mut self, spec_json: &str, files: EffectFiles) -> Result<(), JsError> {
+    pub fn graph_object(
+        &mut self,
+        node: &str,
+        spec: &str,
+        animation: Option<String>,
+        files: EffectFiles,
+    ) -> Result<String, JsError> {
+        let spec = serde_json::from_str(spec).map_err(err)?;
+        let anim = animation
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(err)?;
+        let node: crate::entities::NodeSpec = serde_json::from_str(node).map_err(err)?;
+        let id = node.id.clone();
+        self.player
+            .add_scene_object(
+                node,
+                &mut MemoryResource::new(files.files),
+                &spec,
+                anim.as_ref(),
+            )
+            .map_err(err)?;
+        serde_json::to_string(&self.player.entity_playback(&id)).map_err(err)
+    }
+    pub fn graph_weapon(
+        &mut self,
+        node: &str,
+        main: u64,
+        resident: bool,
+        animation: Option<String>,
+        files: EffectFiles,
+    ) -> Result<String, JsError> {
+        let node: crate::entities::NodeSpec = serde_json::from_str(node).map_err(err)?;
+        let id = node.id.clone();
+        let anim = animation
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(err)?;
+        self.player
+            .add_scene_weapon(
+                node,
+                &mut MemoryResource::new(files.files),
+                main,
+                resident,
+                anim.as_ref(),
+            )
+            .map_err(err)?;
+        serde_json::to_string(&self.player.entity_playback(&id)).map_err(err)
+    }
+    pub fn graph_actor(
+        &mut self,
+        node: &str,
+        data: DressedActor,
+        sample: js_sys::Function,
+    ) -> Result<(), JsError> {
+        let count = data.0.skeleton.bone_count();
+        self.player
+            .add_scene_actor(serde_json::from_str(node).map_err(err)?, data.0, move |t| {
+                actor_locals(&sample, t, count).map_err(|e| anyhow::anyhow!("{e:?}"))
+            })
+            .map_err(err)
+    }
+    pub fn entity_action_pose(
+        &mut self,
+        id: &str,
+        sample: Option<js_sys::Function>,
+    ) -> Result<(), JsError> {
+        self.player
+            .set_entity_action_pose(
+                id,
+                sample.map(|f| {
+                    Box::new(move |t: f64| {
+                        let v = f
+                            .call1(&JsValue::UNDEFINED, &t.into())
+                            .map_err(|e| anyhow::anyhow!("{e:?}"))?
+                            .dyn_into::<js_sys::Float32Array>()
+                            .map_err(|_| anyhow::anyhow!("invalid action pose"))?;
+                        Ok(v.to_vec())
+                    }) as Box<dyn FnMut(f64) -> anyhow::Result<Vec<f32>>>
+                }),
+            )
+            .map_err(err)
+    }
+    pub fn graph_evaluate(&mut self) -> Result<(), JsError> {
+        self.player.evaluate_entities().map_err(err)
+    }
+    pub fn graph_reparent(
+        &mut self,
+        id: &str,
+        parent: Option<String>,
+        anchor: Option<String>,
+        offset: Option<Vec<f32>>,
+        rigid: bool,
+    ) -> Result<(), JsError> {
+        let matrix = offset
+            .map(|v| v.try_into().map_err(|_| err("expected 4x4 transform")))
+            .transpose()?;
+        self.player
+            .set_entity_attachment(id, parent.as_deref(), anchor.as_deref(), matrix, rigid)
+            .map_err(err)
+    }
+    pub fn entity_world(&self, id: &str, bone: Option<String>) -> Result<Vec<f32>, JsError> {
+        self.player
+            .entity_world(id, bone.as_deref())
+            .map(|x| x.to_vec())
+            .map_err(err)
+    }
+    pub fn graph_clock(&self, id: &str) -> Option<f64> {
+        self.player.instances.clock(id)
+    }
+    pub fn graph_visible(&self, id: &str) -> Option<bool> {
+        self.player.instances.visible(id)
+    }
+    pub fn graph_seek(&mut self, t: f64) {
+        self.player
+            .instances
+            .seek(self.player.host_tick as f64 / 60., t);
+    }
+    pub fn graph_select(
+        &mut self,
+        id: &str,
+        name: &str,
+        duration: Option<f64>,
+        synced: bool,
+    ) -> Result<(), JsError> {
+        self.player
+            .instances
+            .select(id, name, duration, synced)
+            .map_err(err)
+    }
+    pub fn graph_enabled(&mut self, id: &str, on: bool) -> Result<(), JsError> {
+        self.player.instances.enable(id, on).map_err(err)
+    }
+    pub fn bind_actor_to_object(&mut self, anchor: &str, offset: &[f32]) -> Result<(), JsError> {
+        self.player
+            .bind_actor_to_object(
+                anchor,
+                offset
+                    .try_into()
+                    .map_err(|_| err("expected 4x4 attachment offset"))?,
+            )
+            .map_err(err)
+    }
+    pub fn set_object_motion(&mut self, time: f64, paused: bool) -> Result<(), JsError> {
+        self.player.set_object_motion(time, paused).map_err(err)
+    }
+    /// Frames actually sampled for object→actor attachments, in scene space.
+    pub fn attachment_frames(&self) -> Result<Vec<f32>, JsError> {
+        let (name, _) = self
+            .player
+            .actor_anchor
+            .as_ref()
+            .ok_or_else(|| err("no object-to-actor attachment"))?;
+        let parent = self.player.object_anchor_world(name).map_err(err)?;
+        let actor = self.player.actor.as_ref().ok_or_else(|| err("no actor"))?;
+        let mut frames = [parent.to_cols_array(), actor.placement.to_cols_array()].concat();
+        if let Some(frame) = self.player.pose.as_ref().and_then(|p| p.sampled_root) {
+            frames.extend(actor.grip_bone_world());
+            frames.extend(frame.to_cols_array());
+        }
+        Ok(frames)
+    }
+    pub fn set_standalone(
+        &mut self,
+        spec_json: &str,
+        files: EffectFiles,
+        animation_json: Option<String>,
+    ) -> Result<String, JsError> {
         let spec: crate::standalone::StandaloneSpec =
             serde_json::from_str(spec_json).map_err(err)?;
+        let animation = animation_json
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(err)?;
         self.player
-            .set_standalone(&mut MemoryResource::new(files.files), &spec)
-            .map_err(err)
+            .set_standalone_animated(
+                &mut MemoryResource::new(files.files),
+                &spec,
+                animation.as_ref(),
+            )
+            .map_err(err)?;
+        serde_json::to_string(&self.player.standalone_playback()).map_err(err)
+    }
+    pub fn select_standalone_animation(&mut self, record: &str) -> Result<(), JsError> {
+        self.player.select_standalone_animation(record).map_err(err)
+    }
+    pub fn seek_standalone_animation(&mut self, seconds: f64) -> Result<(), JsError> {
+        self.player.seek_standalone_animation(seconds).map_err(err)
+    }
+    pub fn standalone_seconds(&self) -> Option<f64> {
+        self.player.standalone_seconds()
     }
     pub fn clear_standalone(&mut self) {
         self.player.clear_standalone();
@@ -378,7 +580,22 @@ impl WeaponEffectViewer {
         self.player.set_resident_visible(visible);
         if visible && replay {
             self.player.replay_residents();
+            self.player.instances.reset_effects();
         }
+    }
+
+    /// Inspect the mounted instances, not the list of files in an input bundle.
+    pub fn has_residents(&self) -> bool {
+        let p = &self.player;
+        p.instances.has_residents()
+            || !p.mounts.attachments.is_empty()
+            || !p.standalone_mounts.attachments.is_empty()
+            || p.actor
+                .as_ref()
+                .is_some_and(|a| !a.vfx_mounts.attachments.is_empty())
+            || p.props
+                .iter()
+                .any(|prop| prop.visible && !prop.mounts.attachments.is_empty())
     }
     pub fn set_offhand(
         &mut self,
@@ -439,6 +656,14 @@ impl WeaponEffectViewer {
             .map_err(err)?;
         self.hand = None;
         self.actor_motion = Some(sample);
+        self.actor_uses_parent_clock = false;
+        Ok(())
+    }
+    pub fn set_actor_parent_clock(&mut self, enabled: bool) -> Result<(), JsError> {
+        if enabled && self.player.standalone_motion.is_none() {
+            return Err(err("parent has no motion clock"));
+        }
+        self.actor_uses_parent_clock = enabled;
         Ok(())
     }
     pub fn clear_actor(&mut self) -> Result<(), JsError> {
@@ -493,23 +718,95 @@ impl WeaponEffectViewer {
         preview: &str,
         files: EffectFiles,
     ) -> Result<(), JsError> {
+        self.install_action(None, events, preview, files)
+    }
+    pub fn install_action(
+        &mut self,
+        entity: Option<String>,
+        events: &str,
+        preview: &str,
+        files: EffectFiles,
+    ) -> Result<(), JsError> {
         if events.len() > 4 << 20 || preview.len() > 1 << 20 {
             return Err(err("action manifest too large"));
         }
+        use physis::resource::Resource;
+        let mut source = MemoryResource::new(files.files);
         let (action, draw) = crate::timeline::ActionPlayer::load(
             serde_json::from_str(events).map_err(err)?,
             serde_json::from_str(preview).map_err(err)?,
-            |path| {
-                files
-                    .files
-                    .get(path)
-                    .cloned()
-                    .ok_or_else(|| anyhow::anyhow!("missing action resource: {path}"))
-            },
+            |path| source.read(path).map_err(anyhow::Error::from),
         )
         .map_err(err)?;
-        self.player.play_action(action, draw);
+        if let Some(id) = entity {
+            self.player
+                .play_entity_action(&id, action, draw)
+                .map_err(err)?;
+        } else {
+            self.player.play_action(action, draw);
+        }
         Ok(())
+    }
+    pub fn entity_action_time(&self, id: &str) -> Option<f64> {
+        self.player.entity_action_age(id)
+    }
+    pub fn prime_entity_action(
+        &mut self,
+        id: &str,
+        w: u32,
+        h: u32,
+        yaw: f32,
+        pitch: f32,
+        zoom: f32,
+    ) -> Result<(), JsError> {
+        self.player.evaluate_entities().map_err(err)?;
+        let meshes = self.player.instances.meshes().collect::<Vec<_>>();
+        let view = self.player.renderer.context().scene_camera_snapshot(
+            &meshes,
+            [w.max(1), h.max(1)],
+            yaw,
+            pitch,
+            zoom,
+            self.player.pan,
+            Default::default(),
+        );
+        self.player
+            .entity_program(id)
+            .map_err(err)?
+            .set_camera_view(view)
+            .map_err(err)
+    }
+    pub fn seek_entity_action(&mut self, id: &str, t: f64) -> Result<(), JsError> {
+        self.player.seek_entity_action(id, t).map_err(err)
+    }
+    pub fn stop_entity_action(&mut self, id: &str) -> Result<(), JsError> {
+        self.player.stop_entity_action(id).map_err(err)
+    }
+    pub fn entity_endpoint(&mut self, id: &str, e: &str) -> Result<(), JsError> {
+        self.player
+            .bind_entity_endpoint(id, serde_json::from_str(e).map_err(err)?)
+            .map_err(err)
+    }
+    pub fn entity_occurrence_enabled(
+        &mut self,
+        id: &str,
+        i: usize,
+        on: bool,
+    ) -> Result<(), JsError> {
+        self.player
+            .entity_program(id)
+            .map_err(err)?
+            .set_occurrence_enabled(i, on);
+        Ok(())
+    }
+    pub fn entity_action_status(&mut self, id: &str, since: usize) -> Result<String, JsError> {
+        let p = self.player.entity_program(id).map_err(err)?;
+        serde_json::to_string(&(
+            p.finished(),
+            p.diagnostics.len(),
+            p.diagnostics.get(since..).unwrap_or_default(),
+        ))
+        .map_err(err)
     }
     pub fn stop_action(&mut self) {
         self.player.clear_action();
@@ -704,6 +1001,11 @@ impl WeaponEffectViewer {
             let t = self.player.host_tick as f64 / 60.;
             if let (Some(actor), Some(sample)) = (self.player.actor_skeleton(), &self.actor_motion)
             {
+                let t = if self.actor_uses_parent_clock {
+                    self.player.standalone_seconds().unwrap_or(t)
+                } else {
+                    t
+                };
                 self.player
                     .set_actor_locals(&actor_locals(sample, t, actor.bone_count())?)
                     .map_err(err)?;
@@ -805,6 +1107,11 @@ impl WeaponEffectViewer {
                             .actor_skeleton()
                             .ok_or_else(|| anyhow::anyhow!("actor removed"))?
                             .bone_count();
+                        let t = if self.actor_uses_parent_clock {
+                            player.standalone_seconds().unwrap_or(t)
+                        } else {
+                            t
+                        };
                         player.set_actor_locals(
                             &actor_locals(sample, t, n).map_err(|e| anyhow::anyhow!("{e:?}"))?,
                         )?;

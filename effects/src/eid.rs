@@ -23,7 +23,7 @@ const RECORD_BYTES: usize = 64;
 
 /// Parse a character ElementId table. Empty names and duplicate ids are
 /// ignored: the first authored record wins, matching the client lookup order.
-pub(super) fn points(bytes: &[u8]) -> Result<Vec<assets::avfx::VfxBindPoint>> {
+pub fn points(bytes: &[u8]) -> Result<Vec<assets::avfx::VfxBindPoint>> {
     ensure!(
         bytes.len() >= HEADER_BYTES,
         "EID header is shorter than {HEADER_BYTES} bytes"

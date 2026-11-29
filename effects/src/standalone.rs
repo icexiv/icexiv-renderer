@@ -3,12 +3,184 @@ use super::EffectPlayer;
 use anyhow::{Context, Result};
 use assets::{
     CharaModelKind, CharaModelLoadRequest, CharaModelType, EquipmentModelLoadRequest,
-    FurnitureModelKind, FurnitureModelLoadRequest, PackedCharaModelId, PackedEquipmentModelId,
-    WeaponModelLoadRequest, WeaponVfxAttachments,
+    FurnitureModelKind, FurnitureModelLoadRequest, ModelAnimationSet, ModelSkeleton,
+    PackedCharaModelId, PackedEquipmentModelId, SkeletonInverseBindCache, SkeletonPose,
+    WeaponModelLoadRequest, WeaponVfxAttachments, load_animation_set_from_pap_bytes,
+    sample_animation_pose,
 };
 use physis::resource::Resource;
-use scene::{ModelInstance, PreparedModelOptions};
+use scene::PreparedModelOptions;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+/// A PAP logical path in the scene's resource bundle and a named default clip.
+#[derive(Deserialize)]
+pub struct StandaloneAnimation {
+    pub pap: String,
+    pub record: String,
+}
+
+#[derive(Serialize)]
+pub struct StandaloneClip<'a> {
+    pub name: &'a str,
+    pub duration: f64,
+}
+
+#[derive(Serialize)]
+pub struct StandalonePlayback<'a> {
+    pub record: &'a str,
+    pub clips: Vec<StandaloneClip<'a>>,
+}
+
+pub(super) struct StandaloneMotion {
+    skeleton: ModelSkeleton,
+    animations: ModelAnimationSet,
+    inverse: SkeletonInverseBindCache,
+    record: usize,
+    origin_tick: u64,
+    offset: f64,
+    fixed: bool,
+    last_tick: Option<u64>,
+    pub(super) pose: SkeletonPose,
+}
+
+fn playable_duration(ms: f32) -> Option<f64> {
+    (ms.is_finite() && ms > 0.).then_some(f64::from(ms) / 1000.)
+}
+
+impl StandaloneMotion {
+    pub(crate) fn load(sk: &ModelSkeleton, pap: &[u8], record: &str, tick: u64) -> Result<Self> {
+        let mut m = Self {
+            skeleton: sk.clone(),
+            animations: load_animation_set_from_pap_bytes(pap, sk)?,
+            inverse: Default::default(),
+            record: 0,
+            origin_tick: tick,
+            offset: 0.,
+            fixed: false,
+            last_tick: None,
+            pose: SkeletonPose::rest_pose(sk),
+        };
+        m.record = m.find_record(record).or_else(|e| {
+            record
+                .parse::<usize>()
+                .ok()
+                .filter(|&i| {
+                    i < m.animations.animations.len()
+                        && playable_duration(m.animations.animations[i].duration_ms).is_some()
+                })
+                .ok_or(e)
+        })?;
+        Ok(m)
+    }
+    pub(super) fn sample_entity(
+        &mut self,
+        t: f64,
+        model: &mut scene::ModelInstance,
+        ctx: &scene::ModelRenderContext,
+    ) {
+        self.pose = sample_animation_pose(
+            &self.animations,
+            self.record,
+            (t * 1000.) as f32,
+            &self.skeleton,
+        );
+        model.update_joint_matrices(
+            ctx,
+            &self
+                .inverse
+                .joint_matrices(&self.skeleton, &self.pose, model.joint_names()),
+        );
+    }
+    pub(super) fn playback(&self) -> StandalonePlayback<'_> {
+        StandalonePlayback {
+            record: &self.animations.animations[self.record].name,
+            clips: self
+                .animations
+                .animations
+                .iter()
+                .filter_map(|c| {
+                    Some(StandaloneClip {
+                        name: &c.name,
+                        duration: playable_duration(c.duration_ms)?,
+                    })
+                })
+                .collect(),
+        }
+    }
+    pub(super) fn select(&mut self, name: &str) -> Result<()> {
+        self.record = self.find_record(name)?;
+        Ok(())
+    }
+    fn find_record(&self, name: &str) -> Result<usize> {
+        self.animations
+            .animations
+            .iter()
+            .position(|clip| clip.name == name && playable_duration(clip.duration_ms).is_some())
+            .with_context(|| format!("standalone PAP has no playable record {name}"))
+    }
+
+    pub(super) fn duration(&self) -> f64 {
+        playable_duration(self.animations.animations[self.record].duration_ms).unwrap()
+    }
+
+    fn time_at(&self, tick: u64) -> f64 {
+        loop_time(
+            self.offset,
+            if self.fixed {
+                0
+            } else {
+                tick - self.origin_tick
+            },
+            self.duration(),
+        )
+    }
+
+    pub(super) fn rebase_clock(&mut self, old_tick: u64) {
+        self.offset = self.time_at(old_tick);
+        self.origin_tick = 0;
+        self.last_tick = None;
+    }
+}
+
+fn loop_time(offset: f64, elapsed_ticks: u64, duration: f64) -> f64 {
+    // Seeking to the end must actually show the final pose while paused.
+    if elapsed_ticks == 0 {
+        offset
+    } else {
+        (offset + elapsed_ticks as f64 / 60.).rem_euclid(duration)
+    }
+}
+
+/// Attribute bits are local to each MDL's IMC slot, not the combined instance.
+fn apply_chara_attributes<R: Resource>(
+    source: &mut R,
+    data: &mut assets::CharaModelData,
+    variant: u16,
+    mounts: &mut WeaponVfxAttachments,
+) {
+    let mut masks = HashMap::new();
+    data.meshes.retain(|mesh| {
+        let required = mesh
+            .submesh
+            .as_ref()
+            .map_or(0, |submesh| submesh.attribute_index_mask);
+        if required == 0 {
+            return true;
+        }
+        let mdl = mesh
+            .path
+            .split_once('#')
+            .map_or(mesh.path.as_str(), |(path, _)| path);
+        let enabled = *masks.entry(mdl.to_owned()).or_insert_with(|| {
+            super::item_vfx::chara_attribute_mask(source, mdl, variant).unwrap_or_else(|error| {
+                mounts.diagnostics.push(format!("{mdl}: {error:#}"));
+                0
+            })
+        });
+        required & !enabled == 0
+    });
+}
 
 /// Merge one owner load result into the standalone scene's resident mounts.
 fn merge_mounts(
@@ -34,6 +206,14 @@ fn merge_mounts(
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum StandaloneSpec {
+    Mesh {
+        model: String,
+        #[serde(default)]
+        materials: HashMap<String, String>,
+        #[serde(default = "default_one")]
+        variant: u16,
+        sklb: Option<String>,
+    },
     #[serde(rename_all = "camelCase")]
     Equipment {
         model_main: String,
@@ -131,10 +311,95 @@ impl EffectPlayer {
         source: &mut R,
         spec: &StandaloneSpec,
     ) -> Result<()> {
+        self.set_standalone_animated(source, spec, None)
+    }
+
+    /// Animated standalone previews currently use the Chara model's base skeleton.
+    pub fn set_standalone_animated<R: Resource + Clone>(
+        &mut self,
+        source: &mut R,
+        spec: &StandaloneSpec,
+        animation: Option<&StandaloneAnimation>,
+    ) -> Result<()> {
+        let ctx = self.renderer.context();
+        let mut anchors = HashMap::new();
+        let (instances, mounts, motion) =
+            Self::prepare_object(source, spec, animation, self.host_tick, |data, opts, sk| {
+                if let Some(sk) = sk {
+                    let pose = SkeletonPose::rest_pose(sk);
+                    for (name, matrix) in
+                        sk.bone_names.iter().zip(assets::world_matrices(sk, &pose))
+                    {
+                        anchors
+                            .entry(name.clone())
+                            .and_modify(|v| {
+                                if *v != Some(matrix) {
+                                    *v = None;
+                                }
+                            })
+                            .or_insert(Some(matrix));
+                    }
+                }
+                ctx.create_model_with_skeleton(data, opts, sk)
+            })?;
+        self.actor_anchor = None;
+        self.standalone_anchors = anchors;
+        self.standalone = instances;
+        self.standalone_motion = motion;
+        self.set_standalone_mounts(mounts);
+        self.sample_standalone_motion(true)
+    }
+
+    pub(super) fn prepare_object<R: Resource + Clone, T>(
+        source: &mut R,
+        spec: &StandaloneSpec,
+        animation: Option<&StandaloneAnimation>,
+        host_tick: u64,
+        mut prepare: impl FnMut(
+            &assets::WeaponModelData,
+            PreparedModelOptions,
+            Option<&ModelSkeleton>,
+        ) -> T,
+    ) -> Result<(Vec<T>, WeaponVfxAttachments, Option<StandaloneMotion>)> {
+        anyhow::ensure!(
+            animation.is_none()
+                || matches!(
+                    spec,
+                    StandaloneSpec::Chara { .. }
+                        | StandaloneSpec::Mesh { .. }
+                        | StandaloneSpec::Weapon { .. }
+                ),
+            "object animation requires a rigged model"
+        );
         let opts = PreparedModelOptions::default().with_component_preview_layout(false);
-        let mut instances: Vec<ModelInstance> = Vec::new();
+        let mut instances = Vec::new();
         let mut mounts = WeaponVfxAttachments::default();
+        let mut motion = None;
         match spec {
+            StandaloneSpec::Mesh {
+                model,
+                materials,
+                variant,
+                sklb,
+            } => {
+                let data =
+                    assets::load_exact_model(source, model.clone(), materials.clone(), *variant)?;
+                let sk = sklb
+                    .as_ref()
+                    .map(|p| -> Result<_> {
+                        Ok(assets::load_skeleton_from_sklb_bytes(&source.read(p)?)?)
+                    })
+                    .transpose()?;
+                if let Some(a) = animation {
+                    motion = Some(StandaloneMotion::load(
+                        sk.as_ref().context("animated mesh needs sklb")?,
+                        &source.read(&a.pap)?,
+                        &a.record,
+                        host_tick,
+                    )?);
+                }
+                instances.push(prepare(&data, opts, sk.as_ref()));
+            }
             StandaloneSpec::Equipment {
                 model_main,
                 model_sub,
@@ -167,11 +432,7 @@ impl EffectPlayer {
                         None,
                     ),
                 );
-                instances.push(
-                    self.renderer
-                        .context()
-                        .create_model_with_skeleton(&data, opts, None),
-                );
+                instances.push(prepare(&data, opts, None));
             }
             StandaloneSpec::Weapon {
                 model_main,
@@ -191,15 +452,25 @@ impl EffectPlayer {
                     stain_ids: *stain_ids,
                 };
                 let data = assets::load_weapon_model_from_resource_request(source, &req)?;
+                let path = assets::weapon_skeleton_path(data.model_main.model_id);
+                let sk = match source.read(&path) {
+                    Ok(b) => Some(assets::load_skeleton_from_sklb_bytes(&b)?),
+                    Err(physis::Error::FileNotFound { .. }) => None,
+                    Err(e) => return Err(e.into()),
+                };
+                if let Some(a) = animation {
+                    motion = Some(StandaloneMotion::load(
+                        sk.as_ref().context("weapon animation needs SKLB")?,
+                        &source.read(&a.pap)?,
+                        &a.record,
+                        host_tick,
+                    )?);
+                }
                 merge_mounts(
                     &mut mounts,
                     super::item_vfx::load_weapon_attachments_from_resource(source, &data),
                 );
-                instances.push(
-                    self.renderer
-                        .context()
-                        .create_model_with_skeleton(&data, opts, None),
-                );
+                instances.push(prepare(&data, opts, sk.as_ref()));
             }
             StandaloneSpec::Chara {
                 chara_kind,
@@ -229,22 +500,44 @@ impl EffectPlayer {
                         chara_type,
                     },
                 };
-                let (data, _skeleton) =
+                let (mut data, skeleton) =
                     assets::load_chara_model_with_skeleton_from_resource(source, &req)?;
+                if let Some(animation) = animation {
+                    let skeleton = skeleton
+                        .as_ref()
+                        .context("standalone animation needs the model's base SKLB")?;
+                    let pap = source
+                        .read(&animation.pap)
+                        .with_context(|| format!("missing standalone PAP {}", animation.pap))?;
+                    let mut next = StandaloneMotion {
+                        skeleton: skeleton.clone(),
+                        animations: load_animation_set_from_pap_bytes(&pap, skeleton)?,
+                        inverse: SkeletonInverseBindCache::new(),
+                        record: 0,
+                        origin_tick: host_tick,
+                        offset: 0.,
+                        fixed: false,
+                        last_tick: None,
+                        pose: SkeletonPose::rest_pose(skeleton),
+                    };
+                    next.record = next.find_record(&animation.record)?;
+                    motion = Some(next);
+                }
                 merge_mounts(
                     &mut mounts,
                     super::item_vfx::load_chara_attachments_from_resource(
                         source,
                         &data.loaded_paths,
                         req.model.variant_id,
-                        None,
+                        skeleton.as_ref(),
                     ),
                 );
-                instances.push(
-                    self.renderer
-                        .context()
-                        .create_model_with_skeleton(&data, opts, None),
-                );
+                apply_chara_attributes(source, &mut data, req.model.variant_id, &mut mounts);
+                instances.push(prepare(
+                    &data,
+                    opts.with_enabled_attribute_mask(u32::MAX),
+                    skeleton.as_ref(),
+                ));
             }
             StandaloneSpec::Furniture {
                 furniture_kind,
@@ -262,11 +555,7 @@ impl EffectPlayer {
                     model_key: *model_key,
                 };
                 let data = assets::load_furniture_model_from_resource(source, &req)?;
-                instances.push(
-                    self.renderer
-                        .context()
-                        .create_model_with_skeleton(&data, opts, None),
-                );
+                instances.push(prepare(&data, opts, None));
             }
             StandaloneSpec::Chocobo {
                 head_id,
@@ -301,20 +590,21 @@ impl EffectPlayer {
                     };
                     match assets::load_chara_model_with_skeleton_from_resource(&mut filtered, &req)
                     {
-                        Ok((data, _skeleton)) => {
+                        Ok((mut data, skeleton)) => {
                             merge_mounts(
                                 &mut mounts,
                                 super::item_vfx::load_chara_attachments_from_resource(
                                     source,
                                     &data.loaded_paths,
                                     variant_id,
-                                    None,
+                                    skeleton.as_ref(),
                                 ),
                             );
-                            instances.push(self.renderer.context().create_model_with_skeleton(
+                            apply_chara_attributes(source, &mut data, variant_id, &mut mounts);
+                            instances.push(prepare(
                                 &data,
-                                opts.clone(),
-                                None,
+                                opts.clone().with_enabled_attribute_mask(u32::MAX),
+                                skeleton.as_ref(),
                             ));
                         }
                         Err(e) => {
@@ -329,13 +619,149 @@ impl EffectPlayer {
                 );
             }
         }
-        self.standalone = instances;
-        self.set_standalone_mounts(mounts);
+        Ok((instances, mounts, motion))
+    }
+
+    pub fn standalone_playback(&self) -> Option<StandalonePlayback<'_>> {
+        let motion = self.standalone_motion.as_ref()?;
+        Some(StandalonePlayback {
+            record: &motion.animations.animations[motion.record].name,
+            clips: motion
+                .animations
+                .animations
+                .iter()
+                .filter_map(|clip| {
+                    Some(StandaloneClip {
+                        name: &clip.name,
+                        duration: playable_duration(clip.duration_ms)?,
+                    })
+                })
+                .collect(),
+        })
+    }
+
+    pub fn standalone_seconds(&self) -> Option<f64> {
+        self.standalone_motion
+            .as_ref()
+            .map(|motion| motion.time_at(self.host_tick))
+    }
+    pub fn set_object_motion(&mut self, time: f64, paused: bool) -> Result<()> {
+        self.standalone_motion
+            .as_mut()
+            .context("parent has no animation clip")?
+            .fixed = paused;
+        self.seek_standalone_animation(time)
+    }
+
+    pub fn select_standalone_animation(&mut self, record: &str) -> Result<()> {
+        let motion = self
+            .standalone_motion
+            .as_mut()
+            .context("no animated standalone model")?;
+        motion.record = motion.find_record(record)?;
+        self.seek_standalone_animation(0.)
+    }
+
+    pub fn seek_standalone_animation(&mut self, seconds: f64) -> Result<()> {
+        anyhow::ensure!(seconds.is_finite(), "invalid standalone animation time");
+        let motion = self
+            .standalone_motion
+            .as_mut()
+            .context("no animated standalone model")?;
+        motion.offset = seconds.clamp(0., motion.duration());
+        motion.origin_tick = self.host_tick;
+        self.sample_standalone_motion(true)
+    }
+
+    pub(super) fn sample_standalone_motion(&mut self, force: bool) -> Result<()> {
+        let Some(motion) = self.standalone_motion.as_mut() else {
+            return Ok(());
+        };
+        if !force && motion.last_tick == Some(self.host_tick) {
+            return Ok(());
+        }
+        motion.pose = sample_animation_pose(
+            &motion.animations,
+            motion.record,
+            (motion.time_at(self.host_tick) * 1000.) as f32,
+            &motion.skeleton,
+        );
+        let model = &mut self.standalone[0];
+        let joints =
+            motion
+                .inverse
+                .joint_matrices(&motion.skeleton, &motion.pose, model.joint_names());
+        model.update_joint_matrices(self.renderer.context(), &joints);
+        if let Some(particles) = &mut self.particles {
+            for attachment in &self.standalone_mounts.attachments {
+                if attachment.data.skeleton.is_some() {
+                    particles
+                        .set_attachment_pose(&attachment.model_path, &motion.pose)
+                        .map_err(anyhow::Error::msg)?;
+                }
+            }
+        }
+        motion.last_tick = Some(self.host_tick);
         Ok(())
     }
 
     pub fn clear_standalone(&mut self) {
+        self.actor_anchor = None;
+        self.standalone_anchors.clear();
         self.standalone.clear();
+        self.standalone_motion = None;
         self.set_standalone_mounts(Default::default());
+    }
+
+    pub(super) fn object_anchor_world(&self, name: &str) -> Result<glam::Mat4> {
+        let rest = self
+            .standalone_anchors
+            .get(name)
+            .copied()
+            .flatten()
+            .with_context(|| format!("unknown or ambiguous parent bone: {name}"))?;
+        if let Some(motion) = &self.standalone_motion {
+            let i = motion
+                .skeleton
+                .bone_index(name)
+                .context("animation skeleton lacks attachment bone")?;
+            return Ok(glam::Mat4::from_cols_array(
+                &assets::world_matrices(&motion.skeleton, &motion.pose)[i],
+            ));
+        }
+        Ok(glam::Mat4::from_cols_array(&rest))
+    }
+
+    /// Link the actor's origin to an explicit bone, independently of its local pose.
+    pub fn bind_actor_to_object(&mut self, anchor: &str, offset: [f32; 16]) -> Result<()> {
+        let offset = glam::Mat4::from_cols_array(&offset);
+        anyhow::ensure!(
+            offset.is_finite() && offset.determinant().abs() > 1e-8,
+            "invalid attachment offset"
+        );
+        let placement = self.object_anchor_world(anchor)? * offset;
+        self.place_actor_matrix(placement)?;
+        self.actor_anchor = Some((anchor.to_owned(), offset));
+        Ok(())
+    }
+
+    pub(super) fn place_attached_actor(&mut self) -> Result<()> {
+        if let Some((name, offset)) = &self.actor_anchor {
+            let placement = self.object_anchor_world(name)? * *offset;
+            self.place_actor_matrix(placement)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standalone_seek_end_holds_until_the_next_tick() {
+        assert_eq!(loop_time(2., 0, 2.), 2.);
+        assert!((loop_time(2., 1, 2.) - 1. / 60.).abs() < 1e-10);
+        assert_eq!(loop_time(0.5, 120, 2.), 0.5);
     }
 }

@@ -8,7 +8,8 @@ use scene::{ModelRenderOptions, PreparedModelOptions, WeaponVfxParticles};
 pub mod actor;
 use scene::ModelRenderer;
 mod composite;
-mod eid;
+pub mod eid;
+pub mod entities;
 pub mod item_vfx;
 pub mod offhand;
 mod particles;
@@ -168,11 +169,15 @@ fn scene_note(note: &str) -> String {
 }
 
 pub struct EffectPlayer {
+    instances: entities::Instances,
     random: particles::ParticleEnvironment,
     offhand: Option<offhand::Offhand>,
     actor: Option<actor::Actor>,
     props: Vec<prop::Prop>,
     standalone: Vec<scene::ModelInstance>,
+    standalone_motion: Option<standalone::StandaloneMotion>,
+    standalone_anchors: std::collections::HashMap<String, Option<[f32; 16]>>,
+    actor_anchor: Option<(String, glam::Mat4)>,
     action: Option<(timeline::ActionPlayer, u64)>,
     renderer: ModelRenderer,
     pose: Option<pose::OwnerPose>,
@@ -274,6 +279,10 @@ impl EffectPlayer {
             offhand: None,
             props: Vec::new(),
             standalone: Vec::new(),
+            standalone_motion: None,
+            instances: Default::default(),
+            standalone_anchors: Default::default(),
+            actor_anchor: None,
             action: None,
             renderer,
             pose: pose::OwnerPose::new(&mounts),
@@ -354,6 +363,9 @@ impl EffectPlayer {
         self.particles = None;
         self.tick = 0;
         self.resident_origin = 0;
+        if let Some(motion) = &mut self.standalone_motion {
+            motion.rebase_clock(self.host_tick);
+        }
         self.host_tick = 0;
         self.remainder = 0.;
         self.material_seconds = 0.;
@@ -479,10 +491,12 @@ impl EffectPlayer {
             vfx_enabled: enabled,
             ..Default::default()
         };
-        host(self, self.host_tick as f64 / 60.)?;
+        self.sample_standalone_motion(false)?;
+        self.place_attached_actor()?;
+        self.entities_with_host(&mut host)?;
         let advance = |player: &mut Self| -> Result<()> {
             let (ctx, weapon) = player.renderer.scene_parts();
-            let instances = scene_models(
+            let mut instances = scene_models(
                 weapon,
                 player.actor.as_ref(),
                 player.offhand.as_ref(),
@@ -490,8 +504,16 @@ impl EffectPlayer {
                 &player.standalone,
                 player.owner_visible,
             );
+            instances.extend(player.instances.meshes());
             let cam =
                 ctx.scene_camera_snapshot(&instances, size, yaw, pitch, zoom, player.pan, opts);
+            player.instances.advance(
+                ctx,
+                cam,
+                (player.tick - player.resident_origin) as f32 / 60.,
+                player.host_tick,
+                &player.random,
+            )?;
             player.prepare_playback(cam)?;
             if let Some(o) = &mut player.offhand {
                 o.advance(player.renderer.context(), cam, player.tick, &player.random)?;
@@ -507,7 +529,9 @@ impl EffectPlayer {
             if enabled {
                 self.tick += 1;
             }
-            host(self, self.host_tick as f64 / 60.)?;
+            self.sample_standalone_motion(false)?;
+            self.place_attached_actor()?;
+            self.entities_with_host(&mut host)?;
             if enabled {
                 advance(self)?;
             }
@@ -519,6 +543,10 @@ impl EffectPlayer {
         if enabled {
             opts.vfx_time = self.tick as f32 / 60.;
             self.upload_documents((self.tick - self.resident_origin) as f32 / 60.);
+            self.instances.upload(
+                self.renderer.context(),
+                (self.tick - self.resident_origin) as f32 / 60.,
+            );
             if let Some(o) = &mut self.offhand {
                 o.upload(self.renderer.context(), self.tick);
             }
@@ -565,8 +593,20 @@ impl EffectPlayer {
         if let Some(o) = offhand_particles {
             auras.extend(o.unambiguous_active_aura_resources());
         }
+        if enabled && self.resident_visible {
+            for p in self.instances.playbacks() {
+                auras.extend(p.unambiguous_active_aura_resources());
+            }
+            let free = (0..opts.vfx_point_color.len())
+                .filter(|&i| opts.vfx_point_color[i][3] <= 0.)
+                .collect::<Vec<_>>();
+            for (i, (pos, color)) in free.into_iter().zip(self.instances.lights()) {
+                opts.vfx_point_position[i] = pos;
+                opts.vfx_point_color[i] = color;
+            }
+        }
         let (ctx, weapon) = self.renderer.scene_parts();
-        let instances = scene_models(
+        let mut instances = scene_models(
             weapon,
             self.actor.as_ref(),
             self.offhand.as_ref(),
@@ -575,9 +615,16 @@ impl EffectPlayer {
             self.owner_visible,
         );
         let mut batches = Vec::with_capacity(3);
+        instances.extend(self.instances.meshes());
+        if enabled && self.resident_visible {
+            batches.extend(self.instances.batches());
+        }
         batches.extend(p.map(|v| v.particles()));
         batches.extend(offhand_particles.map(|v| v.particles()));
         batches.extend(self.composite.batch.as_ref().filter(|_| enabled));
+        if enabled {
+            batches.extend(self.instances.action_batches());
+        }
         ctx.render_scene_with_vfx_batches(
             &instances,
             target,

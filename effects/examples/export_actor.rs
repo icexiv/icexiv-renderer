@@ -18,6 +18,7 @@ struct Request {
     #[serde(flatten)]
     actor: ActorRequest,
     pap: String,
+    pose_sklb:Option<String>,
     record: u16,
 }
 
@@ -126,7 +127,9 @@ fn main() -> Result<()> {
     ensure!(!source.exceeded, "actor resource budget exceeded");
     // Use the authored record, not the index of the successfully decoded clips
     // (the latter skips unsupported bindings). Resolve it to a playable name.
-    let clips = assets::load_animation_set_from_pap_bytes(&pap, &actor.skeleton)?;
+    let pose_sklb=request.pose_sklb.unwrap_or_else(||sklb.clone());
+    let source_rig=if pose_sklb!=sklb {Some(assets::load_skeleton_from_sklb_bytes(&source.read(&pose_sklb)?)?)}else{None};
+    let clips = assets::load_animation_set_from_pap_bytes(&pap, source_rig.as_ref().unwrap_or(&actor.skeleton))?;
     ensure!(
         usize::from(request.record) < usize::from(u16::from_le_bytes(pap[8..10].try_into()?)),
         "PAP record out of range"
@@ -145,7 +148,7 @@ fn main() -> Result<()> {
         .map(|(p, b)| Ok((p, store(Path::new(objects), b)?)))
         .collect::<Result<BTreeMap<_, _>>>()?;
     let manifest = serde_json::json!({"customize":request.actor.customize,"equipment":request.actor.equipment,
-        "files":files,"sklb":sklb,"pap":request.pap,"record":request.record});
+        "files":files,"sklb":sklb,"poseSklb":pose_sklb,"pap":request.pap,"record":request.record});
     println!("{}", serde_json::to_string_pretty(&manifest)?);
     Ok(())
 }

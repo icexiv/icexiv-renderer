@@ -76,6 +76,39 @@ fn window(
     }
     Ok((lo < hi).then_some((lo, hi)))
 }
+pub fn prop_windows(chains: Vec<Vec<Link>>, preview: &Preview) -> Result<Vec<Option<[f64; 2]>>> {
+    ensure!(
+        chains.len() <= 1024 && (1.0..=1000.).contains(&preview.units_per_second),
+        "invalid prop count or clock"
+    );
+    chains
+        .iter()
+        .map(|c| {
+            // A host may intentionally activate one of several conditional tracks.
+            if c.iter().any(|l| {
+                l.conditions.as_ref().is_some_and(|v| !v.is_empty())
+                    && (preview.condition_inputs.is_none() || !preview.enabled_tracks.is_empty())
+                    && !preview
+                        .enabled_tracks
+                        .iter()
+                        .any(|(path, id)| *path == l.tmb && *id == l.track)
+            }) {
+                return Ok(None);
+            }
+            Ok(window(
+                c,
+                &preview.enabled_tracks,
+                preview.condition_inputs.as_ref(),
+            )?
+            .map(|(lo, hi)| {
+                [
+                    lo as f64 / preview.units_per_second,
+                    hi as f64 / preview.units_per_second,
+                ]
+            }))
+        })
+        .collect()
+}
 #[derive(Deserialize)]
 pub struct NamedClip {
     pub chain: Vec<Link>,
@@ -604,6 +637,37 @@ impl ActionPlayer {
         let host = &mut self.hosts[index];
         if *host.elements != elements {
             host.elements = elements.into();
+        }
+        Ok(())
+    }
+    /// Replace both uses of the selector from the same sampled entity frame.
+    pub(crate) fn set_scene_endpoint(
+        &mut self,
+        target: BindTarget,
+        m: glam::Mat4,
+        elements: Vec<VfxBinderTargetSnapshot>,
+    ) -> Result<()> {
+        let (scale, rotation, position) = m.to_scale_rotation_translation();
+        let object = VfxBinderObjectSnapshot {
+            scale: scale.into(),
+            quaternion: rotation.to_array(),
+            position: position.into(),
+        };
+        object.validate().map_err(anyhow::Error::msg)?;
+        self.set_caster_elements(target, elements)?;
+        let host = self
+            .hosts
+            .iter_mut()
+            .find(|h| h.selector == target)
+            .unwrap();
+        host.object = object;
+        let next = VfxBinderTargetObjectSnapshot {
+            object: Some(object),
+            targets: host.elements.to_vec(),
+            vfx_scale: 1.,
+        };
+        if *host.second != next {
+            host.second = Arc::new(next);
         }
         Ok(())
     }

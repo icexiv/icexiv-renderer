@@ -8,11 +8,19 @@ struct JointData {
     pad0: u32,
     pad1: u32,
     pad2: u32,
+    world: mat4x4<f32>,
     matrices: array<mat4x4<f32>>,
 };
 
 @group(2) @binding(0)
 var<storage, read> joint_data: JointData;
+
+fn scene_normal(n:vec3<f32>) -> vec3<f32> {
+    let a=joint_data.world[0].xyz;
+    let b=joint_data.world[1].xyz;
+    let c=joint_data.world[2].xyz;
+    return sign(dot(a,cross(b,c))) * (mat3x3<f32>(cross(b,c),cross(c,a),cross(a,b))*n);
+}
 
 /// GPU 蒙皮：skinned_pos = Σ w·J·pos。MDL 原始权重是 u8/255 量化值，和只在
 /// 量化误差范围内≈1，这里按 Σw 归一兜底。法线用 mat3(J)——骨骼无缩放时是

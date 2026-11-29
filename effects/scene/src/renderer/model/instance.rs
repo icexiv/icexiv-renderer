@@ -432,6 +432,11 @@ pub(crate) fn sorted_scene_transparent_batches(
     yaw: f32,
     pitch: f32,
 ) -> SortedSceneTransparentDraws {
+    sorted_scene_transformed_batches(instance_batches,yaw,pitch,|_,c|c)
+}
+pub(crate) fn sorted_scene_transformed_batches(
+    instance_batches:&[&[DrawBatch]],yaw:f32,pitch:f32,world:impl Fn(usize,glam::Vec3)->glam::Vec3,
+) -> SortedSceneTransparentDraws {
     let sort_dir = transparent_sort_direction(yaw, pitch);
     let mut triangles = instance_batches
         .iter()
@@ -449,9 +454,9 @@ pub(crate) fn sorted_scene_transparent_batches(
                 })
         })
         .collect::<Vec<_>>();
-    triangles.sort_by(|(_, _, left), (_, _, right)| {
-        let left_depth = glam::Vec3::from(left.center).dot(sort_dir);
-        let right_depth = glam::Vec3::from(right.center).dot(sort_dir);
+    triangles.sort_by(|(li, _, left), (ri, _, right)| {
+        let left_depth = world(*li,left.center.into()).dot(sort_dir);
+        let right_depth = world(*ri,right.center.into()).dot(sort_dir);
         right_depth
             .partial_cmp(&left_depth)
             .unwrap_or(std::cmp::Ordering::Equal)
