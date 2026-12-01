@@ -8,7 +8,24 @@ FFXIV 模型、骨骼动作和特效预览器，提供 Rust 与 WebGPU 接口。
 
 `nix develop` 提供 Rust（含 WASM 目标）、匹配的 wasm-bindgen CLI、Node.js 和 Notist。`nix build .#native` 构建 Rust 库，`.#sdk` 构建可分发的 Web SDK，`.#action-import` 构建动作资源导出器，`.#site` 构建文档站。使用 `nix flake check` 检查构建产物。在开发环境中运行 `notist build` 可将文档写入 `notist-output/icexiv-renderer/`。
 
-## 渲染检查台
+## 原生模型检查器
+
+`icexiv-inspector` 是 `icexiv-renderer` 根 crate 的原生程序，启用 `inspector` feature 后可直接读取本机游戏的 Win32 SqPack。
+
+```sh
+cargo run --locked -j4 --features inspector -- "/path/to/FINAL FANTASY XIV"
+```
+
+Nix 用户可用 `nix run .#inspector -- "/path/to/FINAL FANTASY XIV"`，开发环境内可用 `just inspector`。省略目录即可在窗口内选择安装目录、`game` 或 `game/sqpack`。启动时支持 `FFXIV_GAME_DIR`、`--model <逻辑路径.mdl>` 和 `--paths <本地路径清单>`（每行一个 MDL 或 PAP 逻辑路径）。
+
+Rust 宿主启用同一 feature 后，可在主线程调用 `icexiv_renderer::inspector::run(options)`；`icexiv_renderer::inspector::Options` 接受 `directory`、`model` 和 `paths`，也可用 `Default::default()` 打开选择窗口。
+
+- **Models**：后台扫描本体和资料片的索引，按 DAT 条目类型列出模型，可按已知路径、匿名条目的哈希、DAT 文件名或资源类别筛选。未还原路径的模型仍可直接打开；依赖相对路径的材质或骨架可能需要补充路径。已知完整的 MDL 路径可在搜索框按回车直接定位，无需等扫描结束。视口左拖旋转，右拖或中键拖动平移，滚轮缩放，双击复位。
+- **Motion**：选择与骨架匹配的 PAP，再选包内动作记录；`Resource paths` 可指定 SKLB / PAP。空格播放或暂停，左右键逐源帧步进，Home / End 跳到两端。可拖动时间尺、吸附到帧、设循环入出点、变速、缩放和中键平移。`Events` 按 actor / track 显示内嵌 TMB 命令及其资源引用（30 单位/秒）；`Bone curves` 显示指定骨的局部平移、四元数或缩放采样曲线。事件用于检查，不执行音效、AVFX 或子时间线。
+- **Frame**：查看同一帧的 HDR 场景色、深度、横向 / 纵向 Bloom 和最终合成；单击像素可读取所选附件的原始 RGBA 或设备深度。支持法线、UV、基础色等材质调试视图。`Scene submission` 按实际提交顺序展示 draw、索引区间、shader 入口、顶点布局、剔除、深度和混合状态；从该 draw 的 `Material textures` 可直接打开对应纹理。
+- **Mesh / Textures / Rig**：隔离 LOD 0 网格，查看三角形、顶点、材质槽与缓冲大小；检查解码纹理的数组层、RGBA 通道和指针下的源像素；叠加骨架并查看当前帧的骨骼变换。
+
+## 浏览器渲染检查台
 
 开发时可用浏览器检查大量物品的模型、常驻特效和试穿效果：
 

@@ -2,6 +2,7 @@
 
 [装备模型预览](README.md)
 
+- [从物品到渲染资源](renderer.md)
 - [宿主集成](integration.md)
 - [场景描述与交互](preview-scene.md)
 - [骨骼动作与动态挂点](motion.md)

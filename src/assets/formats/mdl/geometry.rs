@@ -247,9 +247,16 @@ fn geometry_submeshes(
         let Some(relative_offset) = submesh.index_offset.checked_sub(mesh.start_index) else {
             continue;
         };
+        // Housing MDLs without an attribute table can use this field as a
+        // bounding-box index. Such a model has no visibility bits to require.
+        let attribute_index_mask = if attribute_names.is_empty() {
+            0
+        } else {
+            submesh.attribute_mask
+        };
         let mut names = Vec::new();
         for (bit, name) in attribute_names.iter().enumerate() {
-            if bit < 32 && (submesh.attribute_mask & (1_u32 << bit)) != 0 {
+            if bit < 32 && (attribute_index_mask & (1_u32 << bit)) != 0 {
                 names.push(name.clone());
             }
         }
@@ -257,8 +264,8 @@ fn geometry_submeshes(
             info: ModelSubmeshInfo {
                 index: local_index,
                 table_index,
-                attribute_index_mask: submesh.attribute_mask,
-                attribute_index_mask_hex: format!("0x{:08X}", submesh.attribute_mask),
+                attribute_index_mask,
+                attribute_index_mask_hex: format!("0x{attribute_index_mask:08X}"),
                 attribute_names: names,
                 bone_start_index: submesh.bone_start,
                 bone_count: submesh.bone_count,
@@ -505,8 +512,19 @@ pub(crate) mod tests {
         assert_eq!(meshes[1].material_index, 1);
         assert_eq!(meshes[1].material_name, "/mt_glass.mtrl");
         assert_eq!(meshes[1].submeshes[0].index_offset, 0);
+        assert_eq!(meshes[1].submeshes[0].info.attribute_index_mask, 1);
         assert_eq!(meshes[1].submeshes[0].info.attribute_names, vec!["attr_a"]);
         assert_eq!(meshes[1].indices, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn submesh_indices_without_an_attribute_table_do_not_require_visibility_bits() {
+        let bytes = fixture_mdl(false);
+        let meshes = extract_mdl_lod0_geometry("furniture.mdl", &bytes).expect("geometry");
+        let info = &meshes[1].submeshes[0].info;
+        assert_eq!(info.attribute_index_mask, 0);
+        assert_eq!(info.attribute_index_mask_hex, "0x00000000");
+        assert!(info.attribute_names.is_empty());
     }
 
     #[test]
@@ -801,6 +819,10 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn fixture_mdl_with_normal_and_glass_mesh() -> Vec<u8> {
+        fixture_mdl(true)
+    }
+
+    fn fixture_mdl(has_attribute_table: bool) -> Vec<u8> {
         const MODEL_HEADER_SIZE: usize = 56;
         const LOD_SIZE: usize = 60;
         const EXTRA_LOD_SIZE: usize = 40;
@@ -838,7 +860,7 @@ pub(crate) mod tests {
         bytes.extend_from_slice(&[0; MODEL_HEADER_SIZE]);
         write_f32(&mut bytes, model_header, 1.0);
         write_u16(&mut bytes, model_header + 0x04, 2);
-        write_u16(&mut bytes, model_header + 0x06, 1);
+        write_u16(&mut bytes, model_header + 0x06, u16::from(has_attribute_table));
         write_u16(&mut bytes, model_header + 0x08, 2);
         write_u16(&mut bytes, model_header + 0x0a, 2);
         write_u8(&mut bytes, model_header + 0x16, 1);
@@ -868,7 +890,9 @@ pub(crate) mod tests {
             write_u8(&mut bytes, mesh + 35, 1);
         }
 
-        bytes.extend_from_slice(&0_u32.to_le_bytes());
+        if has_attribute_table {
+            bytes.extend_from_slice(&0_u32.to_le_bytes());
+        }
 
         for submesh_index in 0..2 {
             let submesh = bytes.len();

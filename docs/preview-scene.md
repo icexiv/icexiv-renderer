@@ -37,4 +37,4 @@ await viewport.loadScene(both,{source});
 
 **DB 骑乘配方**：Mount 的 `ExtraSeats + 1` 决定准乘数；宿主 EID 的 `79,89,90,91,99,100,101,102` 给出各座的父骨和局部矩阵。`mountedScene()` 按驾驶员的 MountCustomize 比例缩放坐骑，乘客保留原体型；座位边设 `inheritBoneScale:false`，避免蒙皮骨的缩放压缩乘客和座距。骑手 PAP 的实际资源族、动画变体和骨架由 `papLoadTable.plt` 解析；切换父片段时采用骑手包内存在的对应记录，缺少对应记录时使用配方的 `fallbackRecord`。
 
-`tools/check-rider-graph.cjs` 验证多实例、动态换挂和并发动作。`tools/check-mount-seats.cjs` 使用四座雷迦利亚和八座真月魔导鲸，检查满座位置、人物尺度和父子动作切换。资源证据与客户端实测的区别见 [attachment-evidence.md](../design/attachment-evidence.md)。
+`tools/check-rider-graph.cjs` 验证多实例、动态换挂和并发动作。`tools/check-mount-seats.cjs` 使用四座雷迦利亚和八座真月魔导鲸，检查满座位置、人物尺度和父子动作切换。
