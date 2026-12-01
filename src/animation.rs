@@ -1,7 +1,6 @@
 //! Playback of explicitly selected PAP clips on their matching SKLB.
-use crate::{EquipmentModel, ModelError};
-use glam::{Mat3, Mat4, Quat, Vec3};
-use icexiv_data::{havok, mdl, pap::Pap, sklb::Sklb};
+use glam::{Mat4, Quat, Vec3};
+use icexiv_data::{havok, pap::Pap, sklb::Sklb};
 use std::collections::HashMap;
 
 // The c0101 resident/action.pap contains 162 clips and >2M borrowed spline
@@ -22,10 +21,6 @@ pub enum AnimationError {
     Skeleton(#[from] icexiv_data::sklb::Error),
     #[error(transparent)]
     Clip(#[from] havok::Error),
-    #[error(transparent)]
-    Mesh(#[from] mdl::Error),
-    #[error(transparent)]
-    Model(#[from] ModelError),
     #[error("cannot animate equipment: {0}")]
     Binding(&'static str),
     #[error("weighted model bone missing from skeleton: {0}")]
@@ -353,6 +348,16 @@ impl PapPose {
     pub fn bone_world(&self, name: &[u8]) -> Option<Mat4> {
         self.bones.get(name).map(|&i| self.world[i])
     }
+    /// Current world transform times inverse bind, in the model's joint palette.
+    pub fn bone_skin_matrix(&self, name: &[u8]) -> Option<Mat4> {
+        self.bones
+            .get(name)
+            .map(|&i| self.world[i] * self.inverse_bind[i])
+    }
+    /// Number of source sample frames (both endpoints included) in the base clip.
+    pub fn frame_count(&self) -> usize {
+        self.clip.borrow_dependent().spline.num_frames
+    }
     pub fn rest_bone_world(&self, name: &[u8]) -> Option<Mat4> {
         self.bones
             .get(name)
@@ -482,102 +487,10 @@ fn blend_additive(base: havok::Sample, delta: havok::Sample, w: f32) -> havok::S
     }
 }
 
-pub struct AnimatedEquipment {
-    pub(crate) model: EquipmentModel,
-    pose: PapPose,
-    skin: Vec<Option<mdl::SkinInfluences>>,
-    pub(crate) vertices: Vec<[f32; 8]>,
-}
-
-impl AnimatedEquipment {
-    pub fn new(bytes: &[u8], pose: PapPose) -> Result<Self, AnimationError> {
-        let model = EquipmentModel::from_mdl(bytes)?;
-        let mdl = mdl::Mdl::parse(bytes)?;
-        let mut skin = Vec::with_capacity(model.vertices.len());
-        let mut weighted = false;
-        for &mesh in &model.meshes {
-            let g = mdl.geometry(0, mesh)?;
-            let meta = g.metadata();
-            let mut palette = Vec::new();
-            if meta.bone_table_index != u16::MAX && mdl.bone_table_count() != 0 {
-                for bone in mdl.bone_table(meta.bone_table_index.into())? {
-                    let name = mdl.bone_name(bone.into())?;
-                    palette.push((name, pose.bones.get(name).copied()));
-                }
-            }
-            for v in 0..usize::from(meta.vertex_count) {
-                let mut influence = g.skin_influences(v)?;
-                if let Some(s) = &mut influence {
-                    for j in 0..usize::from(s.count) {
-                        if s.weights[j] == 0. {
-                            continue;
-                        }
-                        let &(name, target) = palette
-                            .get(usize::from(s.indices[j]))
-                            .ok_or(Binding("weighted joint outside mesh palette"))?;
-                        s.indices[j] = target
-                            .ok_or_else(|| {
-                                AnimationError::MissingBone(
-                                    String::from_utf8_lossy(name).into_owned(),
-                                )
-                            })?
-                            .try_into()
-                            .map_err(|_| Binding("joint index overflow"))?;
-                        weighted = true;
-                    }
-                }
-                skin.push(influence);
-            }
-        }
-        if !weighted {
-            return Err(Binding("model has no weighted vertices"));
-        }
-        let vertices = model.vertices.clone();
-        let mut animated = Self {
-            model,
-            pose,
-            skin,
-            vertices,
-        };
-        animated.deform()?;
-        Ok(animated)
-    }
-    pub fn pose(&self) -> &PapPose {
-        &self.pose
-    }
-
-    /// Fitted position, normal and UV for each rendered vertex.
-    pub fn sample(&mut self, seconds: f64) -> Result<&[[f32; 8]], AnimationError> {
-        self.pose.sample(seconds)?;
-        self.deform()?;
-        Ok(&self.vertices)
-    }
-
-    fn deform(&mut self) -> Result<(), AnimationError> {
-        let joints: Vec<_> = self
-            .pose
-            .world
-            .iter()
-            .zip(&self.pose.inverse_bind)
-            .map(|(w, inv)| *w * *inv)
-            .collect();
-        for ((out, rest), s) in self
-            .vertices
-            .iter_mut()
-            .zip(&self.model.vertices)
-            .zip(&self.skin)
-        {
-            if let Some(s) = s {
-                *out = skin_vertex(rest, s, &joints, self.model.center, self.model.radius)?;
-            }
-        }
-        Ok(())
-    }
-}
-
+#[cfg(test)]
 fn skin_vertex(
     rest: &[f32; 8],
-    s: &mdl::SkinInfluences,
+    s: &icexiv_data::mdl::SkinInfluences,
     joints: &[Mat4],
     center: Vec3,
     radius: f32,
@@ -596,7 +509,7 @@ fn skin_vertex(
     }
     m *= 1. / sum;
     let p = (m.transform_point3(Vec3::from_slice(rest) * radius + center) - center) / radius;
-    let linear = Mat3::from_mat4(m);
+    let linear = glam::Mat3::from_mat4(m);
     let n = if linear.determinant().abs() > f32::MIN_POSITIVE {
         (linear.inverse().transpose() * Vec3::from_slice(&rest[3..])).normalize_or_zero()
     } else {
@@ -714,7 +627,7 @@ mod tests {
         let joints = [world[0] * bind.inverse(), Mat4::IDENTITY];
         // Vertex at (4,0,0) is fitted about (2,0,0) with radius 2.
         // Half the weight lies in lane 7. Unused lanes need not be valid indices.
-        let mut s = mdl::SkinInfluences {
+        let mut s = icexiv_data::mdl::SkinInfluences {
             count: 8,
             weights: [0.; 8],
             indices: [65535; 8],
@@ -734,25 +647,6 @@ mod tests {
         assert!(Vec3::from_slice(&result).abs_diff_eq(Vec3::Y, 1e-6));
         assert!(Vec3::from_slice(&result[3..]).abs_diff_eq((Vec3::X + Vec3::Y).normalize(), 1e-6));
         assert_eq!(&result[6..], &[0.25, 0.75]);
-    }
-
-    /// Use a matching weighted MDL, base SKLB and PAP containing a moving normal clip.
-    #[test]
-    #[ignore = "requires extracted assets: MODEL_MDL, BASE_SKLB, CLIP_PAP, PAP_RECORD"]
-    fn seek_real_clip_on_equipment() {
-        let bytes = |key| std::fs::read(std::env::var(key).unwrap()).unwrap();
-        let index = std::env::var("PAP_RECORD").unwrap().parse().unwrap();
-        let pose = PapPose::new(&bytes("BASE_SKLB"), bytes("CLIP_PAP"), index).unwrap();
-        let duration = pose.duration_seconds();
-        let mut model = AnimatedEquipment::new(&bytes("MODEL_MDL"), pose).unwrap();
-        let a = model.sample(0.).unwrap().to_vec();
-        let b = model.sample(duration * 0.37).unwrap();
-        assert!(
-            a.iter()
-                .zip(b)
-                .any(|(a, b)| (Vec3::from_slice(a) - Vec3::from_slice(b)).length() > 1e-4)
-        );
-        assert_eq!(a, model.sample(0.).unwrap());
     }
 
     #[test]

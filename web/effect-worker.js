@@ -1,4 +1,26 @@
-import init, {DressedActor, EffectFiles, WeaponEffectViewer, c010_windows,c198_windows} from "./icexiv_effects.js";
+import init, {
+  DressedActor, EffectFiles, SkeletonClip, WeaponEffectViewer,
+  c010_windows, c198_windows, probe_scene_dependencies,
+} from "./icexiv_renderer.js";
+
+const wasmSearch = self.location?.search || "";
+let wasmInitPromise = null;
+const initWasm = () => {
+  if (!wasmInitPromise) {
+    const t0 = performance.now();
+    wasmInitPromise = init({ module_or_path: new URL("./icexiv_renderer_bg.wasm" + wasmSearch, import.meta.url) }).then(r => {
+      console.log(`[icexiv-worker] init WASM: ${(performance.now() - t0).toFixed(1)}ms`);
+      return r;
+    });
+  }
+  return wasmInitPromise;
+};
+let logNextFrame = false;
+function entriesMB(entries) {
+  let b = 0;
+  for (const [, buf] of entries || []) b += buf?.byteLength ?? 0;
+  return (b / (1024 * 1024)).toFixed(2);
+}
 
 let canvas, viewer, ownerFiles, clip;
 let actorClip;
@@ -30,8 +52,7 @@ async function prepareSequence(clips, previewJson, options) {
   const matrix = (m) => m?.length===16 && Array.from(m).every(Number.isFinite);
   if (actor && (!names.length || restLocals?.length!==names.length*10 || gapLocals?.length!==names.length*10)) throw Error("Actor C010 requires an attached actor and gapLocals or gap:'rest'");
   if (!actor && (!bone || (gapHand!==undefined&&!matrix(gapHand)) || !matrix(grip))) throw Error("Invalid C010 bone, gapHand or grip");
-  const module = await import("../icexiv_renderer.js");
-  await module.default();
+  await initWasm();
   const decoded = new Map();
   const free = () => {for (const c of decoded.values()) c.free(); decoded.clear();};
   let bytes=0;
@@ -41,7 +62,7 @@ async function prepareSequence(clips, previewJson, options) {
       if (!paps || !Object.hasOwn(paps,name)) throw Error(`Missing C010 PAP: ${name}`);
       bytes+=paps[name].byteLength;
       if (decoded.size>=64 || bytes>128*1024*1024) throw Error("C010 clip resource budget exceeded");
-      const c = module.SkeletonClip.loadNamed(options.skeletons?.[name]??sklb, paps[name], name);
+      const c = SkeletonClip.loadNamed(options.skeletons?.[name]??sklb, paps[name], name);
       decoded.set(key,c);
       if(actor)c.retargetedLocalPose(names,restLocals,0);else c.boneWorld(bone,0);
     };
@@ -81,15 +102,48 @@ function bundle(entries) {
 let queue=Promise.resolve();
 const dependencyBytes = new Map();
 const absentDependencies = new Set();
+// Minimal valid 1x1 B8G8R8A8_UNORM .tex stubs returned during dependency probing
+// for already-fetched leaf textures so probe rounds never re-copy or decode MBs
+// of texture data just to discard the pixels.
+function makeTexStub(isArray) {
+  const layers = isArray ? 2 : 1;
+  const out = new Uint8Array(80 + layers * 4);
+  const dv = new DataView(out.buffer);
+  dv.setUint32(0, isArray ? 0x10000000 : 0x00800000, true);
+  dv.setUint32(4, 0x1450, true);
+  dv.setUint16(8, 1, true);
+  dv.setUint16(10, 1, true);
+  dv.setUint16(12, 1, true);
+  out[14] = 1;
+  out[15] = isArray ? 2 : 0;
+  dv.setUint32(28, 80, true);
+  return out;
+}
+const PROBE_TEX_STUB_2D = makeTexStub(false);
+const PROBE_TEX_STUB_ARRAY = makeTexStub(true);
+function probeTexBytes(path, bytes) {
+  if (!bytes || bytes.byteLength < 80) return bytes;
+  if (!path.endsWith(".tex") && !path.endsWith(".atex")) return bytes;
+  const attr = new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true);
+  return (attr & 0x10000000) !== 0 ? PROBE_TEX_STUB_ARRAY : PROBE_TEX_STUB_2D;
+}
 self.onmessage = ({data:m}) => {queue=queue.then(()=>dispatch(m));};
 async function dispatch(m) {
   try {
     let value;
     switch (m.type) {
       case "propWindows":value=JSON.parse(c198_windows(JSON.stringify(m.chains),JSON.stringify(m.preview)));break;
+      case "probeReset":
+        dependencyBytes.clear();
+        absentDependencies.clear();
+        break;
       case "probe": {
-        await init();
-        const {probe_scene_dependencies} = await import("./icexiv_effects.js");
+        await initWasm();
+        const t0 = performance.now();
+        if (m.reset) {
+          dependencyBytes.clear();
+          absentDependencies.clear();
+        }
         for (const [path,bytes] of m.added) dependencyBytes.set(path,bytes);
         for (const path of m.absent) absentDependencies.add(path);
         const missing = new Set();
@@ -97,15 +151,16 @@ async function dispatch(m) {
           const path = name.toLowerCase().replaceAll("\\","/");
           const bytes = dependencyBytes.get(path);
           if (!bytes && !absentDependencies.has(path)) missing.add(path);
-          return exists ? Boolean(bytes) : bytes;
+          return exists ? Boolean(bytes) : probeTexBytes(path, bytes);
         };
         try {probe_scene_dependencies(m.plan,read);}
         catch (e) {if (!missing.size) throw e;}
         value = [...missing];
+        console.log(`[icexiv-worker] probe: added=${m.added.length} absent=${m.absent.length} cached=${dependencyBytes.size} -> missing=${value.length} (${(performance.now() - t0).toFixed(1)}ms)`);
         break;
       }
       case "open":
-        await init();
+        await initWasm();
         canvas = m.canvas;
         ownerFiles = m.entries;
         self.postMessage({id:m.id,phase:"unpack-model"});
@@ -114,12 +169,15 @@ async function dispatch(m) {
         viewer.frame(m.yaw,m.pitch,m.distance,0,false);
         await viewer.submitted();
         break;
-      case "openScene":
-        await init();
+      case "openScene": {
+        await initWasm();
+        const t0 = performance.now();
         canvas = m.canvas;
         ownerFiles = null;
         viewer = await WeaponEffectViewer.create_scene(canvas);
+        console.log(`[icexiv-worker] openScene (WebGPU adapter+device+pipelines): ${(performance.now() - t0).toFixed(1)}ms`);
         break;
+      }
       case "setPan":
         viewer.set_pan(m.x, m.y);
         break;
@@ -129,7 +187,40 @@ async function dispatch(m) {
       case "attachmentFrames":
         value = viewer.attachment_frames(); break;
       case "graphTransport": transport=m.entity;break;
-      case "graphEvaluate": viewer.graph_evaluate();break;
+      case "graphEvaluate": {
+        const t0 = performance.now();
+        viewer.graph_evaluate();
+        logNextFrame = true;
+        console.log(`[icexiv-worker] graphEvaluate: ${(performance.now() - t0).toFixed(1)}ms`);
+        break;
+      }
+      case "graphClear":
+        for (const rig of entityRigs.values()) rig.free?.();
+        entityRigs.clear();
+        for (const seq of entityActions.values()) seq.free?.();
+        entityActions.clear();
+        transport = undefined;
+        actionFocus = undefined;
+        viewer.graph_clear();
+        break;
+      case "graphRemove":
+        entityRigs.get(m.entity)?.free?.();
+        entityRigs.delete(m.entity);
+        entityActions.get(m.entity)?.free?.();
+        entityActions.delete(m.entity);
+        if (transport === m.entity) transport = undefined;
+        if (actionFocus === m.entity) actionFocus = undefined;
+        viewer.graph_remove(m.entity);
+        break;
+      case "graphResidents":
+        value = JSON.parse(viewer.graph_residents());
+        break;
+      case "graphResidentEnabled":
+        viewer.graph_resident_enabled(m.entity, !!m.enabled);
+        break;
+      case "graphResidentReplay":
+        viewer.graph_resident_replay(m.entity ?? undefined);
+        break;
       case "graphReparent":viewer.graph_reparent(m.entity,m.parent,m.anchor,m.offset,!!m.rigid);if(entityRigs.has(m.entity))entityRigs.get(m.entity).parent=m.parent;break;
       case "graphEnabled": viewer.graph_enabled(m.entity,m.enabled);break;
       case "entityWorld": value=viewer.entity_world(m.entity,m.bone);break;
@@ -139,10 +230,25 @@ async function dispatch(m) {
         viewer.stop_entity_action(m.entity);entityActions.get(m.entity)?.free?.();entityActions.delete(m.entity);
         if(actionFocus===m.entity)actionFocus=undefined;break;
       case "actionFocus":actionFocus=m.entity;break;
-      case "graphObject":
+      case "graphObject": {
+        const t0 = performance.now();
+        const b = bundle(m.entries);
+        const t1 = performance.now();
         value=JSON.parse(viewer.graph_object(JSON.stringify(m.link),JSON.stringify(m.spec),
-          m.animation?JSON.stringify(m.animation):undefined,bundle(m.entries)));break;
-      case "graphWeapon":value=JSON.parse(viewer.graph_weapon(JSON.stringify(m.link),BigInt(m.main),m.resident,m.animation?JSON.stringify(m.animation):undefined,bundle(m.entries)));break;
+          m.animation?JSON.stringify(m.animation):undefined,b));
+        const t2 = performance.now();
+        console.log(`[icexiv-worker] graphObject(${m.link.id}): files=${m.entries.length} (${entriesMB(m.entries)}MB) bundle=${(t1-t0).toFixed(1)}ms build=${(t2-t1).toFixed(1)}ms`);
+        break;
+      }
+      case "graphWeapon": {
+        const t0 = performance.now();
+        const b = bundle(m.entries);
+        const t1 = performance.now();
+        value=JSON.parse(viewer.graph_weapon(JSON.stringify(m.link),BigInt(m.main),m.resident,m.animation?JSON.stringify(m.animation):undefined,b));
+        const t2 = performance.now();
+        console.log(`[icexiv-worker] graphWeapon(${m.link.id}): files=${m.entries.length} (${entriesMB(m.entries)}MB) bundle=${(t1-t0).toFixed(1)}ms build=${(t2-t1).toFixed(1)}ms`);
+        break;
+      }
       case "setStandalone":
         value = JSON.parse(viewer.set_standalone(JSON.stringify(m.spec), bundle(m.entries),
           m.animation ? JSON.stringify(m.animation) : undefined));
@@ -268,18 +374,21 @@ async function dispatch(m) {
         break;
       case "graphActor":
       case "setActor": {
+        const t0 = performance.now();
         if(m.type==="setActor")clearSequence();
-        let actor,c,api;
+        let actor,c;
         try {
           if (m.pap) {
-            const motion=await import("../icexiv_renderer.js");
-            api=motion;
-            await motion.default();
-            c=m.overlay ? motion.SkeletonClip.loadLayered(m.sklb,m.pap,m.record,
+            await initWasm();
+            c=m.overlay ? SkeletonClip.loadLayered(m.sklb,m.pap,m.record,
               m.overlay.pap,m.overlay.record??0,m.overlay.weight??1) : typeof m.record==="string"
-              ? motion.SkeletonClip.loadNamed(m.sklb,m.pap,m.record) : motion.SkeletonClip.load(m.sklb,m.pap,m.record);
+              ? SkeletonClip.loadNamed(m.sklb,m.pap,m.record) : SkeletonClip.load(m.sklb,m.pap,m.record);
           }
-          actor=DressedActor.load(bundle(m.entries),m.customize,JSON.stringify(m.equipment));
+          const t1 = performance.now();
+          const b = bundle(m.entries);
+          const t2 = performance.now();
+          actor=DressedActor.load(b,m.customize,JSON.stringify(m.equipment));
+          const t3 = performance.now();
           const names=actor.bone_names(), restLocals=actor.rest_locals();
           let duration=c?.durationSeconds();
           const sample=t=>{
@@ -292,11 +401,14 @@ async function dispatch(m) {
           if(m.type==="graphActor"){
             const records=new Map([[String(m.record),c]]);
             for(const name of new Set(m.follow?[...Object.values(m.follow),m.fallback].filter(Boolean):[]))if(!records.has(name)){
-              records.set(name,api.SkeletonClip.loadNamed(m.sklb,m.pap,name));
+              records.set(name,SkeletonClip.loadNamed(m.sklb,m.pap,name));
             }
             entityRigs.set(m.link.id,{names,restLocals,parent:m.link.parent,follow:m.follow,fallback:m.fallback,
+              free(){for(const clip of records.values())clip?.free();records.clear();},
               select(name){const next=records.get(name);if(!next)throw Error(`No actor record ${name}`);c=next;return duration=c.durationSeconds();}});
             viewer.graph_actor(JSON.stringify({...m.link,duration}),owned,sample);
+            const t4 = performance.now();
+            console.log(`[icexiv-worker] graphActor(${m.link.id}): files=${m.entries.length} (${entriesMB(m.entries)}MB) pap=${(t1-t0).toFixed(1)}ms bundle=${(t2-t1).toFixed(1)}ms dress=${(t3-t2).toFixed(1)}ms gpu=${(t4-t3).toFixed(1)}ms`);
             if(duration>0)value={record:String(m.record),clips:[...records].map(([name,clip])=>({name,duration:clip.durationSeconds()}))};
           }else viewer.set_actor(owned,m.bone,m.grip,sample);
         } catch(e) {c?.free();throw e;}
@@ -324,16 +436,15 @@ async function dispatch(m) {
       case "weaponPose":
         viewer.set_local_pose(m.trs);sequence?.free();sequence=undefined;clip?.free();clip=undefined;break;
       case "followHand": {
-        const motion = await import("../icexiv_renderer.js");
-        await motion.default();
-        const next = m.overlay ? motion.SkeletonClip.loadLayered(m.sklb,m.pap,m.record,
-          m.overlay.pap,m.overlay.record??0,m.overlay.weight??1) : motion.SkeletonClip.load(m.sklb, m.pap, m.record);
+        await initWasm();
+        const next = m.overlay ? SkeletonClip.loadLayered(m.sklb,m.pap,m.record,
+          m.overlay.pap,m.overlay.record??0,m.overlay.weight??1) : SkeletonClip.load(m.sklb, m.pap, m.record);
         let weapon;
         const free=()=>{weapon?.free();next.free();};
         try {
           const duration = next.durationSeconds();
           const time=(t,d)=>m.loop&&d>0 ? t%d : Math.min(t,d);
-          if(m.weaponClip)weapon=motion.SkeletonClip.load(m.weaponClip.sklb,m.weaponClip.pap,m.weaponClip.record??0);
+          if(m.weaponClip)weapon=SkeletonClip.load(m.weaponClip.sklb,m.weaponClip.pap,m.weaponClip.record??0);
           const names=viewer.bone_names(), weaponDuration=weapon?.durationSeconds();
           viewer.follow_hand(t => {
             const hand=next.boneWorld(m.bone,time(t,duration));
@@ -345,10 +456,14 @@ async function dispatch(m) {
         } catch(e) {free();throw e;}
         sequence?.free();sequence=undefined;clip?.free();clip={free};break;
       }
-      case "frame":
+      case "frame": {
+        const logFrame = logNextFrame;
+        const tf0 = logFrame ? performance.now() : 0;
         if (canvas.width !== m.w) canvas.width = m.w;
         if (canvas.height !== m.h) canvas.height = m.h;
+        if (m.pan) viewer.set_pan(m.pan[0], m.pan[1]);
         viewer.frame(m.yaw, m.pitch, m.distance, m.dt, m.enabled);
+        const tf1 = logFrame ? performance.now() : 0;
         if(m.dt>0)for(const [id,seq] of entityActions)if(seq.loopRange && viewer.entity_action_time(id)>=seq.loopRange[1]){
           viewer.seek_entity_action(id,seq.loopRange[0]);
         }
@@ -371,7 +486,13 @@ async function dispatch(m) {
           } else if (m.report) value = viewer.diagnostics();
         }
         await viewer.submitted();
+        if (logFrame) {
+          logNextFrame = false;
+          const tf2 = performance.now();
+          console.log(`[icexiv-worker] firstFrame: encode=${(tf1-tf0).toFixed(1)}ms gpuSubmitted=${(tf2-tf1).toFixed(1)}ms total=${(tf2-tf0).toFixed(1)}ms`);
+        }
         break;
+      }
     }
     self.postMessage({id:m.id, value});
   } catch (error) { self.postMessage({id:m.id, error:`${m.type}: ${error.message ?? error}`}); }

@@ -1,4 +1,47 @@
-import type {ActionBundle, ActionPreview, ActorManifest, EquipmentPiece, Files, Matrix, ResourceReader, StandaloneAnimation, StandalonePlayback} from "./component.js";
+export type ResourceReader = (path: string, sha256: string) => Uint8Array | Promise<Uint8Array>;
+export type Files = Record<string, string>;
+/** Column-major 4×4. */
+export type Matrix = Float32Array | number[];
+export type XYZ = [number, number, number];
+export type Basis = [XYZ, XYZ, XYZ];
+export interface StandaloneAnimation { pap: string; record: string }
+export interface StandalonePlayback { record: string; clips: { name: string; duration: number }[] }
+export interface EquipmentPiece { itemId?: number; modelMain: string; modelSub?: string; equipSlotCategory: number; stainIds?: [number, number] }
+export interface ActorManifest { customize: number[]; equipment: EquipmentPiece[]; sklb: string; pap: string; record: number; files: Files }
+export interface Target { origin: number; kind: number; id: number }
+export interface ElementFrame { id: number; position: XYZ; basis: Basis }
+export interface Binding { target: Target; position: XYZ; quaternion?: [number, number, number, number]; scale?: XYZ; elements?: ElementFrame[] }
+export type DirectionalGoal = { occurrence: number; binder: number; ordinal: number } &
+  ({ basis: Basis; position: XYZ; missing?: never } | { missing: true; basis?: never; position?: never });
+export interface ControllerInput {
+  occurrence: number; allocation_available?: boolean; eligible?: boolean | null;
+  context_code?: number; state_32?: boolean; manager_ready?: boolean;
+}
+export interface ActionPreview {
+  controllers?: ControllerInput[];
+  units_per_second: number;
+  bindings: Binding[];
+  enabled_tracks?: [string, number][];
+  /** Resolved integer TMTR variable words; nonempty enabled_tracks overrides this evaluator. */
+  condition_inputs?: {variables?: Record<string, number>; actors?: Record<string, Record<string, Record<string, number>>>};
+  crossfade_clips?: boolean;
+  command_frames?: {occurrence: number; position: XYZ; basis: Basis; scale: XYZ}[];
+  directional_goals?: DirectionalGoal[];
+}
+export interface Link {
+  tmb: string; actor: number; track: number; command: number;
+  actor_start: number; track_start: number; start: number; duration: number; ability_delay: number;
+  conditions: [number,number,number][] | null;
+}
+export interface EffectCommand {
+  chain: Link[]; avfx: string; targets: [Target, Target]; scale: XYZ; position: XYZ;
+  rotation_radians: XYZ; color: [number, number, number, number]; visibility: number;
+}
+export interface ActionCommands {effects: EffectCommand[]; clips: {name: string; chain: Link[]}[]}
+export interface ActionBundle extends ActionCommands {
+  action: number; timeline: number; entry: string; files: Files; sklb: string | null;
+  paps: Record<string,string>; unresolvedClips: string[];
+}
 
 export interface WeaponPart {
   kind: "weapon"; id: string; label?: string;
@@ -67,11 +110,13 @@ export interface SceneSource {
   identityFor?(root:string):unknown;
   read(path:string, options:{root:string; signal:AbortSignal}): Promise<Uint8Array> | Uint8Array;
 }
+export interface ResidentControl { entity: string; count: number; enabled: boolean }
+export interface CameraState { yaw: number; pitch: number; zoom: number; pan: [number, number] }
 export interface SceneControls {
   parts:{id:string;label:string}[]; actions:{id:string;label:string}[];
   variants:Record<string,{id:string;label:string}[]>;animations:Record<string,StandalonePlayback>;transport?:string;
   entityActions:Record<string,string>;actionEntity?:string;
-  selected:SceneSelection; resident:boolean; timeline:boolean; playback:StandalonePlayback|null; warnings:string[];
+  selected:SceneSelection; resident:boolean; residents:ResidentControl[]; timeline:boolean; playback:StandalonePlayback|null; warnings:string[];
 }
 export class IcexivViewport extends HTMLElement {
   readonly sceneControls:SceneControls;
@@ -92,11 +137,13 @@ export class IcexivViewport extends HTMLElement {
   attachmentFrames():Promise<{parent:Float32Array;child:Float32Array;hand?:Float32Array;weaponRoot?:Float32Array}>;
   setEffectEnabled(enabled:boolean):Promise<void>;
   replayEffect():Promise<void>;
+  setEntityResidentEnabled(entity:string, enabled:boolean):Promise<void>;
+  replayEntityResident(entity?:string|null):Promise<void>;
   stepScene(ticks?:number):Promise<void>;
   readonly paused:boolean; readonly currentTime:number; readonly duration:number; readonly zoom:number;
-  readonly timeline:{duration:number;loopRange:number[]|null;roots:unknown[]}|null;
+  readonly timeline:{duration:number;loopRange:number[]|null;hasFiniteDuration:boolean;hasContinuous:boolean;roots:unknown[]}|null;
   play():void; pause():void; seek(seconds:number):void; dispose():void; frame():void;
-  setZoom(zoom:number):void; resetCamera():Promise<void>; setCameraPreset(name:string):Promise<void>;
+  setZoom(zoom:number):void; getCamera():CameraState; setCamera(state:Partial<CameraState>):Promise<void>; resetCamera():Promise<void>; setCameraPreset(name:string):Promise<void>;
   setTrackEnabled(node:unknown, enabled:boolean):Promise<void>;
   openScene():Promise<void>;
   setActorBundle(actor:ActorManifest, read:ResourceReader, overrides?:{files?:Files;customize?:number[];equipment?:EquipmentPiece[]}):Promise<void>;

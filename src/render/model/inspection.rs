@@ -1,0 +1,110 @@
+use super::*;
+use std::ops::Range;
+use std::sync::Arc;
+
+/// One indexed surface draw, in submission order, after sorting and culling.
+pub struct SurfaceDraw {
+    pub instance: usize,
+    pub batch: usize,
+    pub indices: Range<u32>,
+    pub sorted: bool,
+    pub pipeline: Arc<PipelineInspection>,
+}
+
+impl SurfacePipeline {
+    pub(super) fn draw<'a>(
+        &self,
+        pass: &mut wgpu::RenderPass<'a>,
+        (index, instance): (usize, &'a ModelInstance),
+        batch: &DrawBatch,
+        sorted: Option<Range<u32>>,
+        auras: &'a [&'a WeaponVfxAuraResource],
+        capture: &mut Option<Vec<SurfaceDraw>>,
+    ) {
+        let is_sorted = sorted.is_some();
+        let indices =
+            sorted.unwrap_or_else(|| batch.index_start..batch.index_start + batch.index_count);
+        pass.set_pipeline(&self.gpu);
+        if draw_model_batch_range(
+            pass,
+            &instance.joint_bind_group,
+            &instance.material_bind_groups,
+            &instance.surface_overlay_bind_groups,
+            auras,
+            batch,
+            indices.clone(),
+        ) && let Some(draws) = capture
+        {
+            draws.push(SurfaceDraw {
+                instance: index,
+                batch: batch.material_bind_group_index,
+                indices,
+                sorted: is_sorted,
+                pipeline: self.state.clone(),
+            });
+        }
+    }
+}
+
+/// Single-sample color outputs of the most recent scene submission. Borrow
+/// these after `render_scene`; resizing replaces the underlying attachments.
+pub struct FrameAttachments<'a> {
+    pub scene: &'a wgpu::TextureView,
+    pub bloom_horizontal: &'a wgpu::TextureView,
+    pub bloom_vertical: &'a wgpu::TextureView,
+    pub view_projection: [[f32; 4]; 4],
+    pub bloom_pipeline: &'a PipelineInspection,
+    pub compose_pipeline: &'a PipelineInspection,
+}
+
+impl ModelRenderContext {
+    /// Opt in to retaining the most recent frame's indexed surface draws.
+    pub fn capture_surface_draws(&mut self, enabled: bool) {
+        self.surface_draws = enabled.then(Vec::new);
+    }
+    pub fn surface_draws(&self) -> &[SurfaceDraw] {
+        self.surface_draws.as_deref().unwrap_or_default()
+    }
+    pub fn frame_attachments(&self) -> Option<FrameAttachments<'_>> {
+        let post = self.post_process.as_ref()?;
+        Some(FrameAttachments {
+            scene: &post.scene_view,
+            bloom_horizontal: &post.blur_a_view,
+            bloom_vertical: &post.blur_b_view,
+            view_projection: self.view_projection,
+            bloom_pipeline: &self.blur_pipeline.state,
+            compose_pipeline: &self.compose_pipeline.state,
+        })
+    }
+}
+
+/// Source index range before camera-dependent transparent sorting.
+pub struct BatchInspection<'a> {
+    pub indices: Range<u32>,
+    pub material_slot: usize,
+    pub material: &'a PreparedMaterial,
+    pub dither_depth: bool,
+    pub outline: bool,
+}
+
+impl ModelInstance {
+    pub fn batches(&self) -> impl ExactSizeIterator<Item = BatchInspection<'_>> {
+        self.draw_batches.iter().map(|b| BatchInspection {
+            indices: b.index_start..b.index_start + b.index_count,
+            material_slot: b.material_slot,
+            material: &b.prepared_material,
+            dither_depth: b.uses_dither_depth_prepass(),
+            outline: b.uses_outline_pass(),
+        })
+    }
+
+    /// Allocated vertex, index, sorted transparent index and joint buffer sizes.
+    pub fn buffer_sizes(&self) -> [u64; 4] {
+        [
+            self.vertex_buffer.size(),
+            self.index_buffer.size(),
+            self.transparent_index_buffer.size(),
+            self.joint_buffer.size(),
+        ]
+    }
+}

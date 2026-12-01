@@ -60,51 +60,62 @@ export function modelPartScene(manifest, part, basic = false) {
   return {scene:entityScene(scene), groups};
 }
 
-// CPU-only discovery worker. A missing candidate is not an I/O failure. The
-// source does not enumerate a manifest: it only answers actual loader reads.
-async function readDependencies(plan, root, required, source, signal, progress) {
-  const worker = new Worker(new URL("./effects/effect-worker.js",import.meta.url),{type:"module"});
+const sdkSearch = new URL(import.meta.url).search;
+function shortAssetName(path) {
+  return String(path || "").split("/").at(-1) || path;
+}
+
+// CPU-only discovery via the viewport's shared worker (one 4.5MB WASM instance total).
+// A missing candidate is not an I/O failure. The source does not enumerate a manifest:
+// it only answers actual loader reads.
+async function readDependencies(plan, root, required, source, signal, progress, probeRpc) {
+  signal.throwIfAborted();
+  const tStart = performance.now();
+  let fetchMs = 0, probeMs = 0, rounds = 0;
   const entries = new Map(), absent = new Set(), request = JSON.stringify(plan);
-  let rejectPending, size = 0, count = 0;
-  const abort = () => rejectPending?.(signal.reason);
-  const round = (added,notFound) => new Promise((resolve,reject) => {
-    rejectPending = reject;
-    worker.onerror = e => reject(Error(e.message));
-    worker.onmessage = ({data}) => data.error ? reject(Error(data.error)) : resolve(data.value);
+  let size = 0, count = 0;
+  let pending = [...new Set(required.filter(Boolean))];
+  for (let n = 0; n < 256; n++) {
+    rounds = n + 1;
     signal.throwIfAborted();
-    worker.postMessage({type:"probe",plan:request,added,absent:notFound});
-  });
-  signal.addEventListener("abort",abort);
-  try {
-    let pending = [...new Set(required.filter(Boolean))];
-    for (let n=0; n<256; n++) {
-      signal.throwIfAborted();
-      if ((count += pending.length)>16384) throw Error("Scene dependency probe budget exceeded");
-      const added=[], notFound=[], paths=pending.values();
-      await Promise.all(Array.from({length:Math.min(4,pending.length)}, async () => {
-        for (const path of paths) {
-          signal.throwIfAborted();
-          try {
-            const bytes = await source.read(path,{root,signal});
-            if (!(bytes instanceof Uint8Array) || bytes.byteLength>64<<20 ||
-              (size+=bytes.byteLength)>128<<20 || entries.size>=1024) throw Error(`Invalid or oversized resource: ${path}`);
-            entries.set(path,bytes);added.push([path,bytes]);
-          } catch (e) {
-            if (e.name !== "NotFoundError" || required.includes(path)) throw e;
-            absent.add(path);notFound.push(path);
-          }
+    if ((count += pending.length) > 16384) throw Error("Scene dependency probe budget exceeded");
+    const added = [], notFound = [], paths = pending.values();
+    let remaining = pending.length;
+    const roundTotal = entries.size + remaining;
+    if (remaining > 0) progress(entries.size, roundTotal, shortAssetName(pending[0]));
+    const tf0 = performance.now();
+    await Promise.all(Array.from({ length: Math.min(8, pending.length) }, async () => {
+      for (const path of paths) {
+        signal.throwIfAborted();
+        try {
+          const bytes = await source.read(path, { root, signal });
+          if (!(bytes instanceof Uint8Array) || bytes.byteLength > 64 << 20 ||
+            (size += bytes.byteLength) > 128 << 20 || entries.size >= 1024) throw Error(`Invalid or oversized resource: ${path}`);
+          entries.set(path, bytes);
+          added.push([path, bytes]);
+        } catch (e) {
+          if (e.name !== "NotFoundError" || required.includes(path)) throw e;
+          absent.add(path);
+          notFound.push(path);
+        } finally {
+          remaining--;
+          progress(entries.size, entries.size + remaining, shortAssetName(path));
         }
-      }));
-      progress(entries.size);
-      pending = await round(added,notFound);
-      if (!pending.length) return [...entries];
-      if (pending.some(p=>absent.has(p)||entries.has(p))) throw Error("Dependency discovery made no progress");
+      }
+    }));
+    fetchMs += performance.now() - tf0;
+    signal.throwIfAborted();
+    const tp0 = performance.now();
+    pending = await probeRpc({ plan: request, added, absent: notFound, reset: n === 0 });
+    probeMs += performance.now() - tp0;
+    signal.throwIfAborted();
+    if (!pending.length) {
+      console.log(`[icexiv-viewport] readDependencies(${plan.kind}, ${shortAssetName(root)}): rounds=${rounds} files=${entries.size} absent=${absent.size} (${(size / (1024 * 1024)).toFixed(2)}MB) fetch=${fetchMs.toFixed(1)}ms probe=${probeMs.toFixed(1)}ms total=${(performance.now() - tStart).toFixed(1)}ms`);
+      return [...entries];
     }
-    throw Error("Scene dependency depth exceeded");
-  } finally {
-    signal.removeEventListener("abort",abort);
-    worker.terminate();
+    if (pending.some(p => absent.has(p) || entries.has(p))) throw Error("Dependency discovery made no progress");
   }
+  throw Error("Scene dependency depth exceeded");
 }
 
 /** Unified PBR + VFX + Actor WebGPU scene viewport. Pair with <icexiv-controls>. */
@@ -119,11 +130,11 @@ export class IcexivViewport extends HTMLElement {
   #props = []; #disabledProps = new Set(); #pendingSeek = null;
   #scene; #source; #selection;
   #loadAbort; #loadTail = Promise.resolve();
-  #playback; #warnings = []; #hasResidents = false;
+  #playback; #warnings = []; #hasResidents = false; #residents = [];
   #graphParts; #variantGroups; #transport;
-  #instances; #animations=new Map();
+  #instances; #animations=new Map(); #entitySignatures=new Map();
   #aliases; #assembling=false;
-  #programs=new Map(); #focus;
+  #programs=new Map(); #focus; #actionTimeline = null;
   #prepared=[]; #preparedBytes=0;
 
   constructor() {
@@ -135,7 +146,7 @@ export class IcexivViewport extends HTMLElement {
       canvas { display: block; width: 100%; height: var(--viewport-height, clamp(16rem, 45vw, 29rem)); touch-action: none; cursor: grab; background: rgb(${STUDIO_RGB.join(" ")}); }
       canvas:active { cursor: grabbing; }
       canvas:focus-visible { outline: 2px solid var(--accent, #17665d); outline-offset: -3px; }
-    </style><canvas tabindex="0" aria-label="3D 预览画布，拖动旋转，滚轮缩放，方向键微调，Home 复位"></canvas>`;
+    </style><canvas tabindex="0" aria-label="3D 预览画布，左键拖动旋转，右键或 Shift 拖动平移，滚轮缩放，方向键微调，Home 复位"></canvas>`;
     this.#bindCanvas(root.querySelector("canvas"));
   }
 
@@ -150,23 +161,104 @@ export class IcexivViewport extends HTMLElement {
     this.dispatchEvent(new CustomEvent(name, { bubbles: true, detail }));
   }
 
+  #pointers = new Map();
+  #pinch = null;
+  #windowWheel = null;
+
   #bindCanvas(c) {
-    c.onpointerdown = (e) => {
-      if (!e.isPrimary || e.button !== 0) return;
-      c.setPointerCapture(e.pointerId);
-      this.#drag = [e.clientX, e.clientY];
-    };
-    c.onlostpointercapture = () => { this.#drag = null; };
-    c.onpointermove = (e) => {
-      if (!this.#drag || !c.hasPointerCapture(e.pointerId)) return;
-      this.#orbit((this.#drag[0] - e.clientX) * 0.01, (e.clientY - this.#drag[1]) * 0.01);
-      this.#drag = [e.clientX, e.clientY];
-    };
-    c.addEventListener("wheel", (e) => {
-      if (e.ctrlKey) return;
+    c.oncontextmenu = (e) => e.preventDefault();
+    const handleWheel = (e) => {
       e.preventDefault();
-      this.#scale(Math.exp(-Math.sign(e.deltaY) * 0.09));
-    }, { passive: false });
+      if (e.ctrlKey) {
+        this.#scale(Math.exp(-Math.max(-80, Math.min(80, e.deltaY)) * 0.01));
+      } else {
+        const dy = e.deltaMode === 1 ? e.deltaY * 18 : e.deltaMode === 2 ? e.deltaY * 120 : e.deltaY;
+        this.#scale(Math.exp(-Math.max(-140, Math.min(140, dy)) * 0.0018));
+      }
+    };
+    const stopDrag = () => {
+      this.#drag = null;
+      if (this.#windowWheel) {
+        window.removeEventListener("wheel", this.#windowWheel, { passive: false });
+        this.#windowWheel = null;
+      }
+    };
+    const updatePinch = () => {
+      if (this.#pointers.size < 2) { this.#pinch = null; return; }
+      const [a, b] = [...this.#pointers.values()];
+      this.#pinch = {
+        dist: Math.hypot(b.x - a.x, b.y - a.y) || 1,
+        cx: (a.x + b.x) * 0.5,
+        cy: (a.y + b.y) * 0.5,
+      };
+    };
+    c.onpointerdown = (e) => {
+      if (e.pointerType === "touch") {
+        e.preventDefault();
+        c.setPointerCapture(e.pointerId);
+        this.#pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (this.#pointers.size >= 2) {
+          stopDrag();
+          updatePinch();
+        } else {
+          this.#drag = { id: e.pointerId, x: e.clientX, y: e.clientY, mode: "orbit" };
+        }
+        return;
+      }
+      if (!e.isPrimary) return;
+      const pan = e.button === 2 || e.button === 1 || (e.button === 0 && e.shiftKey);
+      if (e.button !== 0 && !pan) return;
+      e.preventDefault();
+      c.setPointerCapture(e.pointerId);
+      this.#drag = { id: e.pointerId, x: e.clientX, y: e.clientY, mode: pan ? "pan" : "orbit" };
+      if (!this.#windowWheel) {
+        this.#windowWheel = (we) => {
+          if (we.target === c) return;
+          handleWheel(we);
+        };
+        window.addEventListener("wheel", this.#windowWheel, { passive: false });
+      }
+    };
+    const releasePointer = (e) => {
+      this.#pointers.delete(e.pointerId);
+      if (this.#pointers.size < 2) this.#pinch = null;
+      if (this.#pointers.size === 1) {
+        const [id, pt] = this.#pointers.entries().next().value;
+        this.#drag = { id, x: pt.x, y: pt.y, mode: "orbit" };
+      } else if (this.#drag?.id === e.pointerId) {
+        stopDrag();
+      }
+    };
+    c.onpointerup = releasePointer;
+    c.onpointercancel = releasePointer;
+    c.onlostpointercapture = releasePointer;
+    c.onpointermove = (e) => {
+      if (e.pointerType === "touch" && this.#pointers.has(e.pointerId)) {
+        this.#pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (this.#pointers.size >= 2 && this.#pinch) {
+          const [a, b] = [...this.#pointers.values()];
+          const dist = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+          const cx = (a.x + b.x) * 0.5;
+          const cy = (a.y + b.y) * 0.5;
+          this.#scale(dist / this.#pinch.dist);
+          this.#orbit(-(cx - this.#pinch.cx) * 0.008, (cy - this.#pinch.cy) * 0.008);
+          this.#pinch = { dist, cx, cy };
+          return;
+        }
+      }
+      if (!this.#drag || this.#drag.id !== e.pointerId || !c.hasPointerCapture(e.pointerId)) return;
+      const dx = e.clientX - this.#drag.x;
+      const dy = e.clientY - this.#drag.y;
+      if (this.#drag.mode === "pan") {
+        const scale = 0.004 / Math.max(0.35, this.#zoom);
+        this.#panBy(-dx * scale, dy * scale);
+      } else {
+        this.#orbit(-dx * 0.01, dy * 0.01);
+      }
+      this.#drag.x = e.clientX;
+      this.#drag.y = e.clientY;
+    };
+    c.addEventListener("wheel", handleWheel, { passive: false });
     c.onkeydown = (e) => {
       const move = { ArrowLeft: [-0.14, 0], ArrowRight: [0.14, 0], ArrowUp: [0, 0.12], ArrowDown: [0, -0.12] }[e.key];
       if (move) this.#orbit(...move);
@@ -178,14 +270,35 @@ export class IcexivViewport extends HTMLElement {
   }
 
   #orbit(y, p) { this.#yaw += y; this.#pitch = Math.max(-1.35, Math.min(1.35, this.#pitch + p)); this.frame(); }
-  #scale(f) { this.#zoom = Math.min(2.4, Math.max(0.5, this.#zoom * f)); this.frame(); }
+  #scale(f) { this.#zoom = Math.min(4.5, Math.max(0.35, this.#zoom * f)); this.frame(); }
+  #panBy(dx, dy) {
+    this.#pan[0] = Math.max(-1.5, Math.min(1.5, this.#pan[0] + dx));
+    this.#pan[1] = Math.max(-1.5, Math.min(1.5, this.#pan[1] + dy));
+    this.frame();
+  }
 
-  setZoom(zoom) { this.#zoom = Math.min(2.4, Math.max(0.5, Number(zoom) || 1)); this.frame(); }
+  setZoom(zoom) { this.#zoom = Math.min(4.5, Math.max(0.35, Number(zoom) || 1)); this.frame(); }
+
+  getCamera() {
+    return { yaw: this.#yaw, pitch: this.#pitch, zoom: this.#zoom, pan: [...this.#pan] };
+  }
+
+  async setCamera({ yaw, pitch, zoom, pan } = {}) {
+    if (Number.isFinite(yaw)) this.#yaw = yaw;
+    if (Number.isFinite(pitch)) this.#pitch = Math.max(-1.35, Math.min(1.35, pitch));
+    if (Number.isFinite(zoom)) this.#zoom = Math.min(4.5, Math.max(0.35, zoom));
+    if (Array.isArray(pan) && pan.length >= 2) {
+      this.#pan = [
+        Math.max(-1.5, Math.min(1.5, Number(pan[0]) || 0)),
+        Math.max(-1.5, Math.min(1.5, Number(pan[1]) || 0)),
+      ];
+    }
+    this.frame();
+  }
 
   async setCameraPreset(name) {
     const p = PRESETS[name] || HOME;
     this.#yaw = p.yaw; this.#pitch = p.pitch; this.#zoom = p.zoom; this.#pan = [...p.pan];
-    if (this.#worker) await this.#send("setPan", { x: p.pan[0], y: p.pan[1] });
     this.frame();
   }
 
@@ -206,8 +319,8 @@ export class IcexivViewport extends HTMLElement {
     });
   }
 
-  #progress(phase, done = 0, total = 0) {
-    this.#emit("loadprogress", { phase, done, total });
+  #progress(phase, done = 0, total = 0, detail = "") {
+    this.#emit("loadprogress", { phase, done, total, detail });
   }
 
   async #entries(entries, epoch, phase, read) {
@@ -243,7 +356,7 @@ export class IcexivViewport extends HTMLElement {
     this.#progress("engine");
     const canvas = this.shadowRoot.querySelector("canvas").transferControlToOffscreen();
     this.#canvasUsed = true;
-    const worker = this.#worker = new Worker(new URL("./effects/effect-worker.js", import.meta.url), { type: "module" });
+    const worker = this.#worker = new Worker(new URL("./effect-worker.js" + sdkSearch, import.meta.url), { type: "module" });
     worker.onmessage = ({ data: { id, value, error, phase } }) => {
       if (phase) { if (this.#pending.has(id)) this.#progress(phase); return; }
       const call = this.#pending.get(id); this.#pending.delete(id);
@@ -282,10 +395,11 @@ export class IcexivViewport extends HTMLElement {
     const choices = xs => (xs ?? []).map(({id, label}) => ({id, label: label ?? id}));
     return { parts: choices(this.#graphParts), actions: choices(this.#scene?.actions),
       selected: {...this.#selection}, resident: this.#hasResidents,
+      residents: this.#residents.map(r => ({...r})),
       variants:Object.fromEntries(Array.from(this.#variantGroups??[],([k,v])=>[k,choices(v)])),
       animations:Object.fromEntries(this.#animations),transport:this.#transport,
       entityActions:Object.fromEntries([...this.#programs].map(([id,p])=>[id,p.id])),actionEntity:this.#focus,
-      timeline: this.#actionActive, playback:this.#playback ?? null, warnings:[...this.#warnings] };
+      timeline: Boolean(this.#timeline?.roots?.length), playback:this.#playback ?? null, warnings:[...this.#warnings] };
   }
   selectPart(part, options) { return this.#select({part,variants:undefined}, options); }
   selectVariant(entity,id,options){return this.#select({part:undefined,variants:{...this.#selection?.variants,[entity]:id}},options);}
@@ -324,6 +438,85 @@ export class IcexivViewport extends HTMLElement {
     return this.loadScene(this.#scene, {...options, source:this.#source, selection:{...this.#selection,...change}});
   }
 
+  #rebuildTimeline() {
+    const roots = [];
+    const actionTl = this.#actionActive ? this.#actionTimeline : null;
+    let duration = 0;
+    let loopRange = null;
+
+    const hasRider = Boolean(this.#instances?.some(n => n.id.startsWith("rider:")));
+    const animLabel = id => {
+      if (id === "item") return hasRider ? "坐骑动作" : "模型动作";
+      if (id.startsWith("rider:")) return "骑手动作";
+      if (id === "wearer" || id === "actor") return "角色动作";
+      return `骨骼动画 (${id})`;
+    };
+    const residentLabel = id => {
+      if (this.#residents.length <= 1) return "常驻特效";
+      if (id === "item") return hasRider ? "坐骑特效" : "物品特效";
+      if (id === "wearer" || id === "actor") return "角色特效";
+      return `常驻特效 (${id})`;
+    };
+
+    if (actionTl?.roots?.length) {
+      roots.push(...actionTl.roots);
+      duration = Math.max(duration, actionTl.duration ?? 0);
+      loopRange = actionTl.loopRange ?? null;
+    }
+
+    for (const [entityId, pb] of this.#animations) {
+      if (this.#programs.has(entityId)) continue;
+      const active = pb.clips.find(c => c.name === pb.record) ?? pb.clips[0];
+      const dur = active?.duration ?? 0;
+      if (dur <= 0) continue;
+      duration = Math.max(duration, dur);
+      const inst = this.#instances?.find(n => n.id === entityId);
+      const synced = Boolean(inst?.motion?.clock === "parent" && inst?.motion?.followRecords && this.#animations.has(inst.link?.parent));
+      const label = animLabel(entityId);
+      roots.push({
+        name: `${label} · ${active.name}`,
+        label,
+        kind: "anim",
+        range: [0, dur],
+        contentDuration: dur,
+        enabled: true,
+        toggleable: false,
+        synced,
+        clips: synced ? [] : pb.clips,
+        activeClip: pb.record,
+        meta: { type: "entity-anim", entity: entityId },
+        children: [],
+      });
+    }
+
+    const hasFiniteDuration = duration > 0;
+    const residentSpan = hasFiniteDuration ? duration : 1;
+    for (const res of this.#residents) {
+      const label = residentLabel(res.entity);
+      roots.push({
+        name: `${label} · ${res.count} 组粒子`,
+        label,
+        kind: "resident",
+        continuous: true,
+        range: [0, residentSpan],
+        contentDuration: residentSpan,
+        enabled: res.enabled,
+        toggleable: true,
+        replayable: true,
+        meta: { type: "resident", entity: res.entity, count: res.count },
+        children: [],
+      });
+    }
+
+    this.#timeline = roots.length ? {
+      duration: hasFiniteDuration ? duration : 0,
+      loopRange,
+      hasFiniteDuration,
+      hasContinuous: this.#residents.length > 0,
+      roots,
+    } : null;
+  }
+
   /** Parts are alternatives; the actor, bone attachment and selected action
    * coexist. Only the resource source knows storage locations. */
   async loadScene(scene, { source, signal, selection = scene.initial ?? {} } = {}) {
@@ -354,7 +547,29 @@ export class IcexivViewport extends HTMLElement {
     const cancel = this.#loadAbort = new AbortController();
     const active = signal ? AbortSignal.any([signal, cancel.signal]) : cancel.signal;
     const run = async () => {
+      const tLoad0 = performance.now();
       active.throwIfAborted();
+      // Start the single persistent Worker (shared for both WebGPU rendering and CPU probing —
+      // only ONE 4.5MB WASM instance is ever compiled!).
+      let startedFresh = false;
+      const startPromise = !this.#worker ? (() => {
+        startedFresh = true;
+        this.#assembling = true;
+        const p = this.#startScene();
+        p.catch(() => {});
+        return p;
+      })() : null;
+
+      const probeRpc = async (args) => {
+        if (startPromise) await startPromise;
+        else if (!this.#worker) {
+          startedFresh = true;
+          this.#assembling = true;
+          await this.#startScene();
+        }
+        return this.#send("probe", args);
+      };
+
       const resourceSets=new Map();
       const collect = async (root, phase, plan, required = []) => {
         const key=JSON.stringify([root,plan,required]);
@@ -364,8 +579,8 @@ export class IcexivViewport extends HTMLElement {
           const hit=this.#prepared.findIndex(e=>e.key===key && e.identity===identity);
           if(hit>=0){const [entry]=this.#prepared.splice(hit,1);this.#prepared.push(entry);return entry.entries;}
         }
-        this.#progress(phase);
-        const entries = await readDependencies(plan,root,required,source,active,n=>this.#progress(phase,n));
+        this.#progress(phase, 0, required.filter(Boolean).length);
+        const entries = await readDependencies(plan,root,required,source,active,(done,total,detail)=>this.#progress(phase,done,total,detail),probeRpc);
         active.throwIfAborted();
         resourceSets.set(key,entries);
         if(identity!=null){
@@ -375,93 +590,282 @@ export class IcexivViewport extends HTMLElement {
         }
         return entries;
       };
+
+      try {
+      // Phase A: prepare and fetch ALL dependencies without disturbing the active scene.
       const actionFiles = action ? await collect(action.program.entry, "action-files",{
         kind:"action",effects:action.program.effects??[],props:(action.program.props??[]).map(p=>p.modelMain),
         preview:action.preview??{units_per_second:30,bindings:[]},
       },action.program.clips?.length ? [action.program.sklb,...Object.values(action.program.papSkeletons??{}),...Object.values(action.program.paps??{})] : []) : null;
       active.throwIfAborted();
-      this.#release();
-      this.#assembling=true;
-      try {
-      await this.#startScene();
-      this.#instances=instances;
-      this.#aliases=aliases;
-      for(const n of instances){
+
+      const prepared = [];
+      for (const n of instances) {
         active.throwIfAborted();
-        const {link,asset,motion}=n;
-        let playback;
-        if(asset.kind==="actor"){
-          const c=sceneCustomize(asset), clip=motion?.clip??asset, equipment=asset.equipment??[];
-          const sourceRig=motion?.clip?.sklb??(motion?.clip?asset.sklb:asset.poseSklb??asset.sklb);
-          const entries=await collect(asset.sklb,"actor-files",{kind:"actor",actor:{customize:Array.from(c),equipment}},[asset.sklb,sourceRig,clip.pap]);
-          const files=new Map(entries);
-          playback=await this.#send("graphActor",{link,entries,customize:c,equipment,sklb:files.get(sourceRig),pap:files.get(clip.pap),record:clip.record??0,loop:true,
-            follow:motion?.followRecords,fallback:motion?.fallbackRecord??clip.record});
-        } else if(asset.kind==="weapon" || asset.kind==="prop"){
-          const animation=motion?.clip;
-          const entries=await collect(asset.model,"model-files",{kind:"prop",main:asset.main},[animation?.pap]);
-          playback=await this.#send("graphWeapon",{link,entries,main:asset.main,resident:asset.resident??true,animation});
+        const {link, asset, motion} = n;
+        const assetSig = JSON.stringify([asset, motion ?? null, link.endpoints ?? null]);
+        const linkSig = JSON.stringify([link.parent ?? null, link.anchor ?? null, Boolean(link.rigidAnchor), link.transform ?? null]);
+        let add;
+        if (asset.kind === "actor") {
+          const c = sceneCustomize(asset), clip = motion?.clip ?? asset, equipment = asset.equipment ?? [];
+          const sourceRig = motion?.clip?.sklb ?? (motion?.clip ? asset.sklb : asset.poseSklb ?? asset.sklb);
+          const entries = await collect(asset.sklb, "actor-files", {kind: "actor", actor: {customize: Array.from(c), equipment}}, [asset.sklb, sourceRig, clip.pap]);
+          const files = new Map(entries);
+          add = () => this.#send("graphActor", {
+            link, entries, customize: c, equipment, sklb: files.get(sourceRig), pap: files.get(clip.pap),
+            record: clip.record ?? 0, loop: true, follow: motion?.followRecords, fallback: motion?.fallbackRecord ?? clip.record,
+          });
+        } else if (asset.kind === "weapon" || asset.kind === "prop") {
+          const animation = motion?.clip;
+          const entries = await collect(asset.model, "model-files", {kind: "prop", main: asset.main}, [animation?.pap]);
+          add = () => this.#send("graphWeapon", {link, entries, main: asset.main, resident: asset.resident ?? true, animation});
         } else {
-          const animation=motion?.clip??asset.animation;
-          const spec=asset.kind==="mesh"?{kind:"mesh",model:asset.model,materials:asset.materials,variant:asset.variant,sklb:animation?.sklb??asset.sklb??asset.animation?.sklb}:asset.spec;
-          const clip=animation && {...animation,record:String(animation.record??0)};
-          const entries=await collect(asset.model,"model-files",{kind:"object",spec,animation:clip});
-          playback=await this.#send("graphObject",{link,spec,animation:clip,entries});
+          const animation = motion?.clip ?? asset.animation;
+          const spec = asset.kind === "mesh"
+            ? {kind: "mesh", model: asset.model, materials: asset.materials, variant: asset.variant, sklb: animation?.sklb ?? asset.sklb ?? asset.animation?.sklb}
+            : asset.spec;
+          const clip = animation && {...animation, record: String(animation.record ?? 0)};
+          const entries = await collect(asset.model, "model-files", {kind: "object", spec, animation: clip});
+          add = () => this.#send("graphObject", {link, spec, animation: clip, entries});
         }
-        if(playback)this.#animations.set(n.id,playback);
+        prepared.push({n, assetSig, linkSig, add});
       }
-      this.#actorPlaying=instances.some(n=>(n.asset.pap||n.asset.animation||n.motion?.clip)&&!n.motion?.paused);
-      // The transport defaults to the first animated ancestor. Each animated instance remains addressable.
-      const first=this.#animations.entries().next().value;
-      if(first){
-        this.#playback=first[1];this.#duration=this.#playback.clips.find(c=>c.name===this.#playback.record).duration;
-        await this.#send("graphTransport",{entity:first[0]});
-        this.#transport=first[0];
-      }
-      await this.#send("graphEvaluate");
       active.throwIfAborted();
-      if (action) {
-        const warnings = await this.#playPreparedAction(action.program, action.preview, actionFiles, actionOnActor ? "actor" : "hand",target.id);
-        this.#programs.set(target.id,{id:action.id,timeline:this.#timeline});this.#focus=target.id;
-        if (warnings?.length) this.#emit("renderwarning", warnings);
+
+      // Phase B: commit into the persistent Worker / WebGPU context without destroying it.
+      const tPhaseB = performance.now();
+      this.#assembling = true;
+        if (startPromise) {
+          await startPromise;
+          if (this.#pan[0] || this.#pan[1]) await this.#send("setPan", {x: this.#pan[0], y: this.#pan[1]});
+        } else if (!this.#worker) {
+          startedFresh = true;
+          await this.#startScene();
+          if (this.#pan[0] || this.#pan[1]) await this.#send("setPan", {x: this.#pan[0], y: this.#pan[1]});
+        }
+
+        const prevInstances = this.#instances;
+        const prevSigs = this.#entitySignatures;
+        const nextAnimations = new Map();
+        const nextSigs = new Map();
+
+        const fullRebuild = async () => {
+          await this.#send("graphClear");
+          this.#programs.clear();
+          this.#focus = undefined;
+          this.#actionTimeline = null;
+          nextAnimations.clear();
+          nextSigs.clear();
+          for (let i = 0; i < prepared.length; i++) {
+            const item = prepared[i];
+            this.#progress(item.n.asset.kind === "actor" ? "unpack-actor" : "unpack-model", i + 1, prepared.length, item.n.id);
+            const playback = await item.add();
+            if (playback) nextAnimations.set(item.n.id, playback);
+            nextSigs.set(item.n.id, {assetSig: item.assetSig, linkSig: item.linkSig, parent: item.n.link.parent ?? null, playback});
+          }
+        };
+
+        const keptIds = new Set();
+        if (!startedFresh && prevInstances?.length) {
+          for (const item of prepared) {
+            if (prevSigs.get(item.n.id)?.assetSig === item.assetSig) keptIds.add(item.n.id);
+          }
+        }
+
+        if (keptIds.size > 0) {
+          try {
+            for (const id of this.#programs.keys()) await this.#send("stopEntityAction", {entity: id});
+            this.#programs.clear();
+            this.#focus = undefined;
+            this.#actionTimeline = null;
+
+            const detached = new Set();
+            for (const item of prepared) {
+              if (!keptIds.has(item.n.id)) continue;
+              const prev = prevSigs.get(item.n.id);
+              if (prev?.parent && !keptIds.has(prev.parent)) {
+                await this.#send("graphReparent", {entity: item.n.id, parent: null, anchor: null, offset: IDENTITY, rigid: false});
+                detached.add(item.n.id);
+              }
+            }
+            for (const old of [...prevInstances].reverse()) {
+              if (!keptIds.has(old.id)) {
+                await this.#send("graphRemove", {entity: old.id}).catch(() => {});
+              }
+            }
+            const toAdd = prepared.filter(item => !keptIds.has(item.n.id));
+            let addedIdx = 0;
+            for (const item of prepared) {
+              if (keptIds.has(item.n.id)) {
+                const prev = prevSigs.get(item.n.id);
+                if (prev?.playback) nextAnimations.set(item.n.id, prev.playback);
+                nextSigs.set(item.n.id, {assetSig: item.assetSig, linkSig: item.linkSig, parent: item.n.link.parent ?? null, playback: prev?.playback});
+              } else {
+                addedIdx++;
+                this.#progress(item.n.asset.kind === "actor" ? "unpack-actor" : "unpack-model", addedIdx, toAdd.length, item.n.id);
+                const playback = await item.add();
+                if (playback) nextAnimations.set(item.n.id, playback);
+                nextSigs.set(item.n.id, {assetSig: item.assetSig, linkSig: item.linkSig, parent: item.n.link.parent ?? null, playback});
+              }
+            }
+            for (const item of prepared) {
+              if (!keptIds.has(item.n.id)) continue;
+              const prev = prevSigs.get(item.n.id);
+              if (detached.has(item.n.id) || prev?.linkSig !== item.linkSig) {
+                const {link} = item.n;
+                await this.#send("graphReparent", {
+                  entity: item.n.id,
+                  parent: link.parent ?? null,
+                  anchor: link.anchor ?? null,
+                  offset: link.transform ?? IDENTITY,
+                  rigid: Boolean(link.rigidAnchor),
+                });
+              }
+            }
+          } catch {
+            await fullRebuild();
+          }
+        } else {
+          await fullRebuild();
+        }
+
+        this.#instances = instances;
+        this.#aliases = aliases;
+        this.#animations = nextAnimations;
+        this.#entitySignatures = nextSigs;
+        this.#warnings = [];
+        this.#props = [];
+        this.#disabledProps.clear();
+        this.#pendingSeek = null;
+        this.#standaloneMotion = false;
+        this.#actionActive = false;
+        this.#loopRange = null;
+        this.#playback = undefined;
+        this.#transport = undefined;
+        this.#duration = 0;
+        this.#currentTime = 0;
+
+        this.#actorPlaying = instances.some(n => (n.asset.pap || n.asset.animation || n.motion?.clip) && !n.motion?.paused);
+        const first = this.#animations.entries().next().value;
+        if (first) {
+          this.#playback = first[1];
+          this.#duration = this.#playback.clips.find(c => c.name === this.#playback.record)?.duration ?? 0;
+          await this.#send("graphTransport", {entity: first[0]});
+          this.#transport = first[0];
+        }
+        this.#progress("first-frame");
         await this.#send("graphEvaluate");
+        active.throwIfAborted();
+
+        if (action) {
+          this.#progress("unpack-effect");
+          const warnings = await this.#playPreparedAction(action.program, action.preview, actionFiles, actionOnActor ? "actor" : "hand", target.id);
+          this.#programs.set(target.id, {id: action.id, timeline: this.#actionTimeline});
+          this.#focus = target.id;
+          if (warnings?.length) this.#emit("renderwarning", warnings);
+          await this.#send("graphEvaluate");
+        }
+
+        this.#residents = await this.#send("graphResidents");
+        this.#hasResidents = this.#residents.length > 0;
+        this.#residentPlaying = this.#residents.some(r => r.enabled);
+        this.#rebuildTimeline();
+        active.throwIfAborted();
+
+        this.#scene = scene;
+        this.#graphParts = alternatives;
+        this.#variantGroups = variants;
+        this.#source = source;
+        this.#selection = {
+          variants: selection.variants,
+          part: alternatives ? selection.variants?.[[...variants.keys()][0]] ?? selection.part ?? alternatives[0].id : undefined,
+          action: action?.id ?? null,
+        };
+        for (const [entity, id] of Object.entries(selection.entityActions ?? {})) {
+          if (this.#programs.get(entity)?.id !== id) await this.selectEntityAction(entity, id, {signal: active});
+        }
+
+        this.#paused = !(this.#actorPlaying || this.#residentPlaying || this.#actionActive || Boolean(this.#playback));
+        this.#assembling = false;
+        this.#lastTime = undefined;
+        const tLoadEnd = performance.now();
+        console.log(`[icexiv-viewport] loadScene done: entities=[${instances.map(n=>n.id).join(',')}] kept=[${[...keptIds].join(',')}] phaseA=${(tPhaseB-tLoad0).toFixed(1)}ms phaseB=${(tLoadEnd-tPhaseB).toFixed(1)}ms total=${(tLoadEnd-tLoad0).toFixed(1)}ms`);
+        this.#wake();
+        this.#emit("timeupdate", {currentTime: this.#currentTime, duration: this.#duration});
+        this.#emit("scenechange", this.sceneControls);
+        return this.sceneControls;
+      } catch (e) {
+        this.#assembling = false;
+        if (startedFresh) this.#release();
+        throw e;
       }
-      this.#hasResidents = this.#worker ? await this.#send("hasResidents") : false;
-      if (this.#hasResidents) await this.setEffectEnabled(true);
-      if (!this.#hasResidents) this.#residentPlaying = false;
-      active.throwIfAborted();
-      this.#scene = scene;
-      this.#graphParts = alternatives;
-      this.#variantGroups=variants;
-      this.#source = source;
-      this.#selection = {variants:selection.variants,part:alternatives ? selection.variants?.[[...variants.keys()][0]]??selection.part ?? alternatives[0].id : undefined, action:action?.id ?? null};
-      for(const [entity,id] of Object.entries(selection.entityActions??{})){
-        if(this.#programs.get(entity)?.id!==id)await this.selectEntityAction(entity,id,{signal:active});
-      }
-      this.#paused = !(this.#actorPlaying || this.#residentPlaying || this.#actionActive);
-      this.#assembling=false;
-      this.#wake();
-      this.#emit("scenechange", this.sceneControls);
-      return this.sceneControls;
-      } catch(e){this.#release();throw e;}
     };
     const pending = this.#loadTail.then(run);
     this.#loadTail = pending.catch(() => {});
     return pending;
   }
 
+  async setEntityResidentEnabled(entity, enabled) {
+    const entry = this.#residents.find(r => r.entity === entity);
+    if (!entry) throw Error(`No resident effect on ${entity}`);
+    await this.#send("graphResidentEnabled", {entity, enabled: Boolean(enabled)});
+    entry.enabled = Boolean(enabled);
+    this.#residentPlaying = this.#residents.some(r => r.enabled);
+    if (this.#residentPlaying && this.#paused && !this.#actionActive && !this.#actorPlaying && !this.#playback) {
+      this.#paused = false;
+    }
+    this.#rebuildTimeline();
+    this.#wake();
+    this.#emit("scenechange", this.sceneControls);
+  }
+
+  async replayEntityResident(entity = null) {
+    if (!this.#hasResidents) throw Error("No resident effect loaded");
+    await this.#send("graphResidentReplay", {entity: entity ?? undefined});
+    if (entity) {
+      const entry = this.#residents.find(r => r.entity === entity);
+      if (entry && !entry.enabled) {
+        await this.#send("graphResidentEnabled", {entity, enabled: true});
+        entry.enabled = true;
+      }
+    } else {
+      for (const entry of this.#residents) {
+        if (!entry.enabled) {
+          await this.#send("graphResidentEnabled", {entity: entry.entity, enabled: true});
+          entry.enabled = true;
+        }
+      }
+    }
+    this.#residentPlaying = this.#residents.some(r => r.enabled);
+    if (this.#paused && !this.#actionActive && !this.#actorPlaying && !this.#playback) this.#paused = false;
+    this.#rebuildTimeline();
+    this.#wake();
+    this.#emit("scenechange", this.sceneControls);
+  }
+
   async setEffectEnabled(enabled) {
     if (!this.sceneControls.resident) throw Error("No resident effect loaded");
-    await this.#send("residents", { enabled, replay: false });
-    this.#residentPlaying = Boolean(enabled);
+    const on = Boolean(enabled);
+    if (this.#residents.length) {
+      for (const entry of this.#residents) {
+        await this.#send("graphResidentEnabled", {entity: entry.entity, enabled: on});
+        entry.enabled = on;
+      }
+    }
+    await this.#send("residents", { enabled: on, replay: false });
+    this.#residentPlaying = on;
+    this.#rebuildTimeline();
     this.#wake();
+    this.#emit("scenechange", this.sceneControls);
   }
 
   async replayEffect() {
     if (!this.sceneControls.resident) throw Error("No resident effect loaded");
+    if (this.#residents.length) return this.replayEntityResident(null);
     await this.#send("residents", { enabled: true, replay: true });
     this.#residentPlaying = true;
     this.#wake();
+    this.#emit("scenechange", this.sceneControls);
   }
 
   async setActorBundle(manifest, read, overrides = {}) {
@@ -540,7 +944,12 @@ export class IcexivViewport extends HTMLElement {
     if(!clip)throw Error(`Unknown clip for ${entity}: ${record}`);
     for(const [id,name] of await this.#send("selectStandaloneAnimation",{entity,record}))this.#animations.get(id).record=name;
     playback.record=record;
-    if(entity===this.#transport && !this.#actionActive){this.#duration=clip.duration;this.#currentTime=0;}
+    if(entity===this.#transport && !this.#actionActive){
+      this.#duration=clip.duration;
+      this.#currentTime=0;
+      this.#emit("timeupdate", {currentTime: 0, duration: this.#duration});
+    }
+    this.#rebuildTimeline();
     this.#emit("scenechange",this.sceneControls);this.frame();
   }
   async setTransportEntity(entity){
@@ -548,7 +957,11 @@ export class IcexivViewport extends HTMLElement {
     if(!playback)throw Error(`Entity has no motion: ${entity}`);
     await this.#send("graphTransport",{entity});
     this.#transport=entity;this.#playback=playback;
-    if(!this.#actionActive)this.#duration=playback.clips.find(c=>c.name===playback.record).duration;
+    if(!this.#actionActive){
+      this.#duration=playback.clips.find(c=>c.name===playback.record)?.duration ?? 0;
+      this.#emit("timeupdate", {currentTime: this.#currentTime, duration: this.#duration});
+    }
+    this.#rebuildTimeline();
     this.#emit("scenechange",this.sceneControls);this.frame();
   }
 
@@ -629,13 +1042,14 @@ export class IcexivViewport extends HTMLElement {
     });
     if (epoch !== this.#epoch) return warnings;
 
-    this.#timeline = tl;
+    this.#actionTimeline = tl;
     this.#duration = tl.duration;
     this.#loopRange = tl.loopRange;
     this.#currentTime = 0;
     this.#actionActive = true;
     this.#paused = false;
     this.#reported = false;
+    this.#rebuildTimeline();
     await this.#syncPropsAt(0);
     this.#emit("ready");
     this.#emit("play");
@@ -653,7 +1067,7 @@ export class IcexivViewport extends HTMLElement {
       const p=action.program;
       const active=signal?AbortSignal.any([this.#loadAbort.signal,signal]):this.#loadAbort.signal;
       entries=await readDependencies({kind:"action",effects:p.effects??[],props:(p.props??[]).map(v=>v.modelMain),preview:action.preview},
-        p.entry,[p.sklb,...Object.values(p.paps??{}),...Object.values(p.papSkeletons??{})],this.#source,active,()=>{});
+        p.entry,[p.sklb,...Object.values(p.paps??{}),...Object.values(p.papSkeletons??{})],this.#source,active,()=>{},args=>this.#send("probe",args));
       active.throwIfAborted();
     }
     if(this.#programs.has(entity)){
@@ -662,13 +1076,15 @@ export class IcexivViewport extends HTMLElement {
     if(action){
       for(const {entity:from,...e} of actionEndpoints(action,inst))await this.#send("entityEndpoint",{entity:this.#aliases?.get(from)??from,endpoint:{...e,owner:entity}});
       await this.#playPreparedAction(action.program,action.preview,entries,inst.asset.kind==="actor"?"actor":"hand",entity);
-      this.#programs.set(entity,{id,timeline:this.#timeline});this.#focus=entity;
+      this.#programs.set(entity,{id,timeline:this.#actionTimeline});this.#focus=entity;
     }else if(this.#focus===entity){
-      this.#focus=this.#programs.keys().next().value;this.#timeline=this.#programs.get(this.#focus)?.timeline??null;
-      this.#duration=this.#timeline?.duration??0;this.#loopRange=this.#timeline?.loopRange??null;
+      this.#focus=this.#programs.keys().next().value;this.#actionTimeline=this.#programs.get(this.#focus)?.timeline??null;
+      this.#duration=this.#actionTimeline?.duration??(this.#playback?.clips.find(c=>c.name===this.#playback.record)?.duration ?? 0);
+      this.#loopRange=this.#actionTimeline?.loopRange??null;
       await this.#send("actionFocus",{entity:this.#focus});
     }
     this.#actionActive=this.#programs.size>0;
+    this.#rebuildTimeline();
     this.#selection={...this.#selection,action:this.#programs.get(this.#focus)?.id??null,entityActions:Object.fromEntries([...this.#programs].map(([k,p])=>[k,p.id]))};
     await this.#send("graphEvaluate");this.#wake();this.#emit("scenechange",this.sceneControls);return this.sceneControls;
   }
@@ -680,7 +1096,8 @@ export class IcexivViewport extends HTMLElement {
     const p=this.#programs.get(entity);
     if(!p)throw Error(`No action on ${entity}`);
     await this.#send("actionFocus",{entity});
-    this.#focus=entity;this.#timeline=p.timeline;this.#duration=p.timeline.duration;this.#loopRange=p.timeline.loopRange;
+    this.#focus=entity;this.#actionTimeline=p.timeline;this.#duration=p.timeline.duration;this.#loopRange=p.timeline.loopRange;
+    this.#rebuildTimeline();
     this.#selection={...this.#selection,action:p.id};
     this.#emit("scenechange",this.sceneControls);this.frame();
   }
@@ -716,12 +1133,16 @@ export class IcexivViewport extends HTMLElement {
     if (!this.#worker) return;
     const [w,h] = this.#resize();
     for (let i=0;i<ticks;i++) await this.#send("frame",{w,h,yaw:this.#yaw,pitch:this.#pitch,
-      distance:orbitDistance(this.#zoom,w,h),dt:1/60,enabled:this.#residentPlaying});
+      distance:orbitDistance(this.#zoom,w,h),pan:this.#pan,dt:1/60,enabled:this.#residentPlaying});
   }
 
   async setTrackEnabled(node, enabled) {
     const meta = node?.meta;
     if (!meta || !this.#worker) return;
+    if (meta.type === "resident") {
+      await this.setEntityResidentEnabled(meta.entity, enabled);
+      return;
+    }
     if (meta.type === "vfx") {
       await this.#send("setActionOccurrenceEnabled", { occurrence: meta.occurrence, enabled });
     } else if (meta.type === "prop") {
@@ -768,6 +1189,7 @@ export class IcexivViewport extends HTMLElement {
         const result = await this.#send("frame", {
           w, h, yaw: this.#yaw, pitch: this.#pitch,
           distance: orbitDistance(this.#zoom, w, h),
+          pan: this.#pan,
           dt,
           enabled: this.#actionActive || this.#residentPlaying,
           report: this.#actionActive && !this.#reported,
@@ -817,12 +1239,12 @@ export class IcexivViewport extends HTMLElement {
   }
 
   #release() {
-    this.#programs.clear();this.#focus=undefined;
+    this.#programs.clear();this.#focus=undefined;this.#actionTimeline=null;
     this.#assembling=false;this.#aliases=undefined;
-    this.#instances=undefined;this.#animations.clear();
+    this.#instances=undefined;this.#animations.clear();this.#entitySignatures.clear();
     this.#playback=this.#transport=this.#variantGroups=this.#graphParts=undefined;
     this.#warnings = [];
-    this.#hasResidents = false;
+    this.#hasResidents = false;this.#residents = [];
     this.#duration = this.#currentTime = 0;
     this.#loopRange = null;
     this.#scene = this.#source = this.#selection = undefined;
@@ -840,6 +1262,12 @@ export class IcexivViewport extends HTMLElement {
     cancelAnimationFrame(this.#raf);
     this.#raf = 0;
     window.removeEventListener("resize", this.frame);
+    if (this.#windowWheel) {
+      window.removeEventListener("wheel", this.#windowWheel, { passive: false });
+      this.#windowWheel = null;
+    }
+    this.#pointers.clear();
+    this.#pinch = null;
     this.#observer?.disconnect();
     this.#visibility?.disconnect();
     document.removeEventListener("visibilitychange", this.#wake);

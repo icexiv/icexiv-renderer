@@ -41,6 +41,50 @@ function shortLeaf(path) {
   return leaf.replace(/\.(?:avfx|scd|mdl|pap|tmb)$/i, "");
 }
 
+const CLIP_LABELS = [
+  [/^cbnm_id0$/i, "待机"],
+  [/^cbnm_id(\d+)$/i, (_, n) => `待机 ${n}`],
+  [/^cbnm_01f_lp0$/i, "行走"],
+  [/^cbnm_01b_lp0$/i, "后退"],
+  [/^cbnm_02f_lp0$/i, "冲刺 / 飞行"],
+  [/^cbnm_02f_st0$/i, "起飞"],
+  [/^cbnm_02f_ed0$/i, "降落"],
+  [/^cbnm_02f_mv/i, "飞行移动"],
+  [/^cbnm_fmt_id0$/i, "空中悬停"],
+  [/^cbnm_fmt_takeoff$/i, "起飞"],
+  [/^cbnm_fmt_landing$/i, "降落"],
+  [/^cbnm_fmt_glide/i, "滑翔"],
+  [/^cbnm_fmt_01f/i, "慢飞"],
+  [/^cbnm_fmt_01b/i, "空中后退"],
+  [/^cbnm_fmt_02f/i, "快速飞行"],
+  [/^cbnm_fmt_up$/i, "上升"],
+  [/^cbnm_fmt_down$/i, "下降"],
+  [/^cbnm_mt_id0$/i, "骑乘待机"],
+  [/^cbnm_mt_02f_lp0$/i, "骑乘飞行"],
+  [/^cbnm_mt_02f_st0$/i, "骑乘起飞"],
+  [/^cbnm_mt_02f_ed0$/i, "骑乘降落"],
+  [/^cbnm_run|^cbnm_mv/i, "奔跑"],
+  [/^cbnm_wl/i, "行走"],
+  [/^cbnm_jump_(\d+)$/i, (_, n) => `跳跃 ${n}`],
+  [/^cbnm_j(?:mp|p)/i, "跳跃"],
+  [/^cbnm_swu_dive/i, "下潜"],
+  [/^cbnm_swu_rise/i, "上浮"],
+  [/^cbnm_sw/i, "游泳"],
+  [/^cbnm_sp(\d*)$/i, (_, n) => (n ? `特殊动作 ${n}` : "特殊动作")],
+];
+
+export function formatClipLabel(name) {
+  const raw = String(name || "");
+  for (const [re, label] of CLIP_LABELS) {
+    const m = raw.match(re);
+    if (m) {
+      const cn = typeof label === "function" ? label(...m) : label;
+      return `${cn} (${raw})`;
+    }
+  }
+  return raw;
+}
+
 /**
  * Project an FFXIV action bundle + preview config into a TimelinePanel tree:
  * `{ duration, loopRange, roots }`.
@@ -249,10 +293,12 @@ export function buildTimelineTracks(roots, expanded) {
 
 /** Expandable multi-track timeline panel (aligned with ranim-timeline.js). */
 export class TimelinePanel {
-  constructor(host, seek, onToggleTrack) {
+  constructor(host, seek, onToggleTrack, { onReplayTrack, onSelectClip } = {}) {
     this.host = host;
     this._seek = seek;
     this._onToggleTrack = onToggleTrack;
+    this._onReplayTrack = onReplayTrack;
+    this._onSelectClip = onSelectClip;
     this._data = null;
     this._roots = null;
     this._nodes = new Map();
@@ -271,12 +317,13 @@ export class TimelinePanel {
           display: block; min-width: 0; background: var(--surface);
           font-size: 12px; line-height: 1.4;
           --clip-anim: #397fae; --clip-vfx: #8b5cf6;
+          --clip-resident: #d97706;
           --clip-prop: #9a6d39; --clip-audio: #327f61;
         }
         * { box-sizing: border-box; }
         button { font: inherit; cursor: pointer; }
         button:disabled { opacity: .35; cursor: default; }
-        button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+        button:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
         .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 12px; border-top: 1px solid var(--border); }
         .title { font-size: 12px; font-weight: 600; color: var(--muted); }
         .zoom { display: flex; align-items: center; gap: 5px; }
@@ -290,19 +337,23 @@ export class TimelinePanel {
         .ruler-label, .label { position: sticky; left: 0; z-index: 5; background: var(--subtle); border-right: 1px solid var(--border); }
         .ruler-label { display: flex; align-items: center; padding: 0 12px; color: var(--muted); font-size: 11px; }
         .ruler-grid { position: relative; background: var(--subtle); cursor: ew-resize; overflow: hidden; touch-action: none; }
+        .ruler-grid[data-continuous-only] { cursor: default; display: flex; align-items: center; padding: 0 10px; color: var(--muted); font-size: 11px; }
         .tick { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--line); }
         .tick span { position: absolute; top: 5px; left: 5px; color: var(--muted); font: 10px var(--mono); white-space: nowrap; }
         .tick[data-end] span { left: auto; right: 5px; }
         .ruler-cursor { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--accent); pointer-events: none; }
         .ruler-cursor::before { content: ''; position: absolute; top: 0; left: -4px; border: 5px solid transparent; border-top-color: var(--accent); }
         .row { height: 32px; border-bottom: 1px solid var(--line); }
-        .label { display: flex; align-items: center; padding-left: calc(7px + var(--depth) * 13px); gap: 3px; }
+        .label { display: flex; align-items: center; padding-left: calc(7px + var(--depth) * 13px); padding-right: 4px; gap: 3px; }
         .tree-toggle { flex: 0 0 16px; width: 16px; height: 20px; padding: 0; border: 0; color: var(--muted); background: transparent; font-size: 10px; }
         .tree-spacer { flex: 0 0 16px; width: 16px; text-align: center; color: var(--muted); font-size: 9px; }
         .track-check { flex: 0 0 auto; margin: 0 2px 0 0; accent-color: var(--accent); cursor: pointer; }
-        .node-label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 5px; height: 100%; padding: 0 8px 0 0; border: 0; background: transparent; text-align: left; color: var(--text); }
+        .track-replay { flex: 0 0 auto; display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 1px solid transparent; border-radius: 3px; background: transparent; color: var(--muted); font-size: 12px; }
+        .track-replay:hover { background: var(--hover); color: var(--text); border-color: var(--border); }
+        .track-clip-select { flex: 0 1 92px; min-width: 54px; height: 22px; padding: 0 4px; font: 11px var(--mono); color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; }
+        .node-label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 5px; height: 100%; padding: 0 4px 0 0; border: 0; background: transparent; text-align: left; color: var(--text); }
         .node-label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
-        .node-label small { margin-left: auto; color: var(--muted); font: 10px var(--mono); }
+        .node-label small { margin-left: auto; color: var(--muted); font: 10px var(--mono); white-space: nowrap; }
         .label[data-selected] { background: var(--accent-soft); }
         .time-grid { position: relative; overflow: hidden;
           background-image: linear-gradient(to right, var(--line) 1px, transparent 1px); background-size: var(--grid-step) 100%; }
@@ -310,6 +361,16 @@ export class TimelinePanel {
         .clip { position: absolute; top: 6px; height: 20px; min-width: 3px; padding: 0 5px; border: 1px solid color-mix(in srgb, var(--clip-color) 32%, var(--surface));
           border-radius: 3px; background: color-mix(in srgb, var(--clip-color) 12%, var(--surface)); color: color-mix(in srgb, var(--clip-color) 70%, var(--text));
           font: 11px var(--mono); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .clip[data-continuous] {
+          border-style: dashed;
+          background: repeating-linear-gradient(
+            -45deg,
+            color-mix(in srgb, var(--clip-color) 14%, var(--surface)),
+            color-mix(in srgb, var(--clip-color) 14%, var(--surface)) 8px,
+            color-mix(in srgb, var(--clip-color) 7%, var(--surface)) 8px,
+            color-mix(in srgb, var(--clip-color) 7%, var(--surface)) 16px
+          );
+        }
         .clip[data-expandable] { padding-left: 22px; }
         .clip:hover { background: color-mix(in srgb, var(--clip-color) 20%, var(--surface)); }
         .clip[data-selected] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
@@ -392,12 +453,17 @@ export class TimelinePanel {
 
   setTime(time) {
     this._time = time;
-    if (!this._visible || !this._data) return;
+    if (!this._visible || !this._data || !this._hasFiniteDuration()) return;
     const fraction = Math.max(0, Math.min(1, time / this._scaleDuration()));
     this._cursor?.style.setProperty("left", `calc(var(--label-width) + var(--chart-width) * ${fraction})`);
     this._rulerCursor?.style.setProperty("left", `${fraction * 100}%`);
     this._ruler?.setAttribute("aria-valuenow", String(time));
     this._ruler?.setAttribute("aria-valuetext", seconds(time));
+  }
+
+  _hasFiniteDuration() {
+    if (!this._data) return false;
+    return this._data.hasFiniteDuration !== undefined ? Boolean(this._data.hasFiniteDuration) : (this._data.duration ?? 0) > 0;
   }
 
   _scaleDuration() { return Math.max(this._data?.duration ?? 0, 0.1); }
@@ -406,9 +472,11 @@ export class TimelinePanel {
 
   _render() {
     const available = (this._data?.roots?.length ?? 0) > 0;
+    const finite = this._hasFiniteDuration();
     this._root.querySelector(".empty").hidden = available;
     this._scroller.hidden = !available;
-    for (const button of this._root.querySelectorAll(".zoom button")) button.disabled = !available;
+    this._root.querySelector(".zoom").hidden = !finite;
+    for (const button of this._root.querySelectorAll(".zoom button")) button.disabled = !available || !finite;
     if (!available) {
       this._sheet.replaceChildren();
       this._cursor = this._ruler = this._rulerCursor = null;
@@ -423,21 +491,30 @@ export class TimelinePanel {
     const ruler = element("div", "ruler");
     ruler.append(element("div", "ruler-label", "轨道"));
     this._ruler = element("div", "ruler-grid");
-    this._ruler.tabIndex = 0;
-    this._ruler.setAttribute("role", "slider");
-    this._ruler.setAttribute("aria-label", "时间轴游标");
-    this._ruler.setAttribute("aria-valuemin", "0");
-    this._ruler.setAttribute("aria-valuemax", String(this._data.duration));
-    this._ruler.addEventListener("keydown", (event) => {
-      const delta = this._data.duration / 100;
-      const time = { ArrowLeft: this._time - delta, ArrowRight: this._time + delta, Home: 0, End: this._data.duration }[event.key];
-      if (time !== undefined) { event.preventDefault(); this._seekTime(time); }
-    });
+    if (finite) {
+      this._ruler.tabIndex = 0;
+      this._ruler.setAttribute("role", "slider");
+      this._ruler.setAttribute("aria-label", "时间轴游标");
+      this._ruler.setAttribute("aria-valuemin", "0");
+      this._ruler.setAttribute("aria-valuemax", String(this._data.duration));
+      this._ruler.addEventListener("keydown", (event) => {
+        const delta = this._data.duration / 100;
+        const time = { ArrowLeft: this._time - delta, ArrowRight: this._time + delta, Home: 0, End: this._data.duration }[event.key];
+        if (time !== undefined) { event.preventDefault(); this._seekTime(time); }
+      });
+    } else {
+      this._ruler.toggleAttribute("data-continuous-only", true);
+      this._ruler.textContent = "持续循环模拟";
+    }
     ruler.append(this._ruler);
     this._sheet.replaceChildren(ruler);
     for (const row of buildTimelineTracks(this._roots, this._expanded)) this._sheet.append(this._row(row));
-    this._cursor = element("div", "cursor");
-    this._sheet.append(this._cursor);
+    if (finite) {
+      this._cursor = element("div", "cursor");
+      this._sheet.append(this._cursor);
+    } else {
+      this._cursor = null;
+    }
     this._selection(this._selected);
     this._layout();
   }
@@ -471,10 +548,33 @@ export class TimelinePanel {
     name.dataset.node = node.id;
     name.dataset.select = "";
     name.title = node.name;
-    name.append(element("span", "", node.label), element("small", "", seconds(node.end - node.start)));
+    const durText = node.continuous ? "持续" : seconds(node.end - node.start);
+    name.append(element("span", "", node.label), element("small", "", durText));
     name.addEventListener("click", () => this._selection(node.id));
     name.toggleAttribute("data-disabled", !this._isNodeEnabled(node));
     label.append(name);
+
+    if (node.clips?.length > 1 && !node.synced && this._onSelectClip) {
+      const sel = document.createElement("select");
+      sel.className = "track-clip-select";
+      sel.setAttribute("aria-label", `${node.label} 动作片段`);
+      for (const c of node.clips) sel.add(new Option(formatClipLabel(c.name), c.name));
+      sel.value = node.activeClip ?? node.clips[0].name;
+      sel.addEventListener("change", () => this._onSelectClip(node, sel.value));
+      label.append(sel);
+    }
+
+    if (node.replayable && this._onReplayTrack) {
+      const replay = element("button", "track-replay", "↺");
+      replay.type = "button";
+      replay.title = "重播该特效";
+      replay.setAttribute("aria-label", `重播 ${node.label}`);
+      replay.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._onReplayTrack(node);
+      });
+      label.append(replay);
+    }
 
     const grid = element("div", "time-grid");
     for (const band of bands) {
@@ -484,20 +584,31 @@ export class TimelinePanel {
     }
     for (const clip of clips) {
       const enabled = this._isNodeEnabled(clip);
-      const button = element("button", "clip", clip.label);
+      const barText = clip.continuous ? `${clip.label} · 持续循环`
+        : clip.activeClip ? formatClipLabel(clip.activeClip) : clip.label;
+      const button = element("button", "clip", barText);
       button.type = "button";
       button.dataset.node = clip.id;
       button.dataset.select = "";
-      button.title = `${clip.name}\n${seconds(clip.start)} — ${seconds(clip.end)}${enabled ? "" : " · 已禁用"}`;
+      button.title = clip.continuous
+        ? `${clip.name}\n持续循环模拟${enabled ? "" : " · 已隐藏"}`
+        : `${clip.name}\n${seconds(clip.start)} — ${seconds(clip.end)}${enabled ? "" : " · 已禁用"}`;
       button.toggleAttribute("data-expandable", expandable(clip));
+      button.toggleAttribute("data-continuous", Boolean(clip.continuous));
       button.toggleAttribute("data-disabled", !enabled);
-      const color = clip.kind === "vfx" ? "var(--clip-vfx)"
+      const color = clip.kind === "resident" ? "var(--clip-resident)"
+        : clip.kind === "vfx" ? "var(--clip-vfx)"
         : clip.kind === "prop" ? "var(--clip-prop)"
         : clip.kind === "audio" ? "var(--clip-audio)"
         : clip.kind === "children" ? "var(--clip-prop)"
         : "var(--clip-anim)";
       button.style.setProperty("--clip-color", color);
-      this._place(button, clip);
+      if (clip.continuous) {
+        button.style.left = "0%";
+        button.style.width = "100%";
+      } else {
+        this._place(button, clip);
+      }
       button.addEventListener("click", () => this._selection(clip.id));
       grid.append(button);
       if (expandable(clip)) {
@@ -543,16 +654,23 @@ export class TimelinePanel {
     name.textContent = node ? node.name : "点击片段查看资源与时间区间";
     name.title = node?.name ?? "";
     const enabled = node ? this._isNodeEnabled(node) : true;
-    this._root.querySelector(".selection-range").textContent = node
-      ? `${seconds(node.start)} — ${seconds(node.end)} · ${seconds(node.end - node.start)}${enabled ? "" : " · 已禁用"}` : "";
+    this._root.querySelector(".selection-range").textContent = !node ? ""
+      : node.continuous ? `持续循环模拟${enabled ? "" : " · 已隐藏"}`
+      : `${seconds(node.start)} — ${seconds(node.end)} · ${seconds(node.end - node.start)}${enabled ? "" : " · 已禁用"}`;
   }
 
   _layout() {
     if (!this._data || !this._ruler) return;
-    this._labelWidth = Math.min(200, Math.max(120, this._scroller.clientWidth * 0.28));
-    this._chartWidth = Math.max(180, this._scroller.clientWidth - this._labelWidth) * this._zoom;
+    this._labelWidth = Math.min(240, Math.max(148, this._scroller.clientWidth * 0.30));
+    const finite = this._hasFiniteDuration();
+    this._chartWidth = Math.max(180, this._scroller.clientWidth - this._labelWidth) * (finite ? this._zoom : 1);
     this._sheet.style.setProperty("--label-width", `${this._labelWidth}px`);
     this._sheet.style.setProperty("--chart-width", `${this._chartWidth}px`);
+    if (!finite) {
+      this._sheet.style.setProperty("--grid-step", "100%");
+      this._rulerCursor = null;
+      return;
+    }
     const rough = this._scaleDuration() / Math.max(1, this._chartWidth / 85);
     const power = 10 ** Math.floor(Math.log10(rough));
     const step = [1, 2, 5, 10].map((v) => v * power).find((v) => v >= rough);
@@ -579,7 +697,7 @@ export class TimelinePanel {
   }
 
   _zoomBy(factor, anchor = 0.5) {
-    if (!this._data || !this._chartWidth) return;
+    if (!this._data || !this._chartWidth || !this._hasFiniteDuration()) return;
     this._stopScrub();
     const width = this._scroller.clientWidth - this._labelWidth;
     const position = (this._scroller.scrollLeft + width * anchor) / this._chartWidth;
@@ -588,9 +706,10 @@ export class TimelinePanel {
     this._scroller.scrollLeft = position * this._chartWidth - width * anchor;
   }
 
-  _seekTime(time) { this._seek(Math.max(0, Math.min(this._data.duration, time))); }
+  _seekTime(time) { if (this._hasFiniteDuration()) this._seek(Math.max(0, Math.min(this._data.duration, time))); }
 
   _startScrub(event) {
+    if (!this._hasFiniteDuration()) return;
     const grid = event.target.closest(".ruler-grid");
     if (!grid || event.button !== 0) return;
     event.preventDefault();

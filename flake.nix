@@ -51,14 +51,29 @@
             root = ./.;
             fileset = pkgs.lib.fileset.unions paths;
           };
+        desktopLibraryPath = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux (
+          pkgs.lib.makeLibraryPath (with pkgs; [
+            vulkan-loader
+            wayland
+            libxkbcommon
+            libx11
+            libxcursor
+            libxi
+            libxrandr
+          ])
+        );
         common = {
           pname = "icexiv-renderer";
           version = (fromTOML (builtins.readFile ./Cargo.toml)).package.version;
           src = source [
             ./Cargo.toml
             ./Cargo.lock
+            ./build.rs
+            ./shaders
+            ./crates
             ./src
             ./examples
+            ./tests
             ./web
             ./package.json
             ./README.md
@@ -86,50 +101,32 @@
         native = build {
           installPhaseCommand = "install -Dm644 target/release/libicexiv_renderer.rlib $out/lib/libicexiv_renderer.rlib";
         };
+        inspector = craneLib.buildPackage (common // {
+          pname = "icexiv-inspector";
+          cargoExtraArgs = "--locked --features inspector";
+          cargoBuildExtraArgs = "--bin icexiv-inspector";
+          cargoTestExtraArgs = "--lib -- --test-threads=4";
+          nativeBuildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.makeWrapper ];
+          postInstall = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+            wrapProgram "$out/bin/icexiv-inspector" --prefix LD_LIBRARY_PATH : "${desktopLibraryPath}"
+          '';
+          meta.mainProgram = "icexiv-inspector";
+        });
         action-import = craneLib.buildPackage {
           pname = "icexiv-action";
           version = common.version;
           src = pkgs.lib.fileset.toSource {
-            root = ./effects/tools;
+            root = ./tools/action;
             fileset = pkgs.lib.fileset.unions [
-              ./effects/tools/Cargo.toml
-              ./effects/tools/Cargo.lock
-              ./effects/tools/import_action.rs
-              ./effects/tools/pack_action.rs
-              ./effects/tools/data_snapshot
+              ./tools/action/Cargo.toml
+              ./tools/action/Cargo.lock
+              ./tools/action/import_action.rs
+              ./tools/action/pack_action.rs
+              ./tools/action/data_snapshot
             ];
           };
           CARGO_BUILD_JOBS = "3";
           doCheck = false;
-        };
-        effectSrc = pkgs.lib.fileset.toSource {
-          root = ./effects;
-          fileset = pkgs.lib.fileset.unions [ ./effects/Cargo.toml ./effects/Cargo.lock ./effects/src ./effects/scene ./effects/vendor ];
-        };
-        effectSdk = craneLib.mkCargoDerivation {
-          pname = "icexiv-weapon-effects-web";
-          version = common.version;
-          src = effectSrc;
-          cargoVendorDir = craneLib.vendorCargoDeps {
-            src = effectSrc;
-            # The companion playback ABI uses an archived revision outside data's main ref.
-            overrideVendorGitCheckout = packages: drv:
-              if pkgs.lib.any (p: p.name == "icexiv-data") packages then drv.overrideAttrs (_: {
-                src = pkgs.fetchFromGitHub {
-                  owner = "icexiv"; repo = "icexiv-data";
-                  rev = "7fa1b24b9cac1b9892e8f6cdf290eb857fc9c08d";
-                  hash = "sha256-CiwelWkbT9V8QV6ZRCuOLbqXRIYd3fjgl1G52S+LevM=";
-                };
-              }) else drv;
-          };
-          cargoArtifacts = null;
-          doInstallCargoArtifacts = false;
-          CARGO_BUILD_TARGET = "wasm32-unknown-unknown";
-          nativeBuildInputs = [ cli ];
-          buildPhaseCargoCommand = "cargo build --locked --release --lib -j4";
-          installPhaseCommand = ''
-            wasm-bindgen --target web --out-dir "$out" target/wasm32-unknown-unknown/release/icexiv_effects.wasm
-          '';
         };
         sdk = build {
           CARGO_BUILD_TARGET = "wasm32-unknown-unknown";
@@ -138,9 +135,7 @@
             mkdir -p $out
             wasm-bindgen --target web --out-dir $out/pkg target/wasm32-unknown-unknown/release/icexiv_renderer.wasm
             cp package.json README.md $out/
-            cp web/component.js web/component.d.ts web/icexiv-viewport.js web/icexiv-viewport.d.ts web/scene-graph.js web/icexiv-controls.js web/icexiv-timeline.js $out/pkg/
-            mkdir -p $out/pkg/effects
-            cp ${effectSdk}/* web/effect-worker.js $out/pkg/effects/
+            cp web/icexiv-viewport.js web/icexiv-viewport.d.ts web/scene-graph.js web/icexiv-controls.js web/icexiv-timeline.js web/effect-worker.js $out/pkg/
           '';
         };
         site =
@@ -160,21 +155,20 @@
       {
         packages = {
           default = native;
-          inherit native sdk site action-import;
+          inherit native inspector sdk site action-import;
         };
-        checks = { inherit native sdk site action-import; };
+        checks = { inherit native inspector sdk site action-import; };
         formatter = pkgs.nixfmt;
         devShells.default = craneLib.devShell {
           packages = [
             cli
+            pkgs.just
             pkgs.miniserve
             pkgs.nodejs
             pkgs.nixfmt
             notist.packages.${system}.default
           ];
-          LD_LIBRARY_PATH = pkgs.lib.optionalString pkgs.stdenv.isLinux (
-            pkgs.lib.makeLibraryPath [ pkgs.vulkan-loader ]
-          );
+          LD_LIBRARY_PATH = desktopLibraryPath;
         };
       }
     );

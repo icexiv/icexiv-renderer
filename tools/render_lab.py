@@ -222,8 +222,8 @@ def main() -> None:
         args.data_root,
         args.keep_duplicates,
     )
-    if not (RENDERER / "pkg/component.js").is_file():
-        raise SystemExit("missing pkg/component.js: run `just build` first")
+    if not (RENDERER / "pkg/icexiv-viewport.js").is_file():
+        raise SystemExit("missing pkg/icexiv-viewport.js: run `just build` first")
 
 
 if __name__ == "__main__":

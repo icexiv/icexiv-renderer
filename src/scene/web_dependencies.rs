@@ -1,0 +1,106 @@
+//! Discover dependency paths with the same CPU loaders used to build the scene.
+//! The worker's callback returns bytes already available *this round*. Unresolved
+//! reads are fetched asynchronously between rounds, never from a draw callback.
+use crate::scene::{EffectAssets, EffectPlayer};
+use super::err;
+use crate::assets::resource::Resource;
+use serde::Deserialize;
+use wasm_bindgen::prelude::*;
+
+#[derive(Clone)]
+struct Probe(js_sys::Function);
+impl Resource for Probe {
+    fn read(&mut self, path: &str) -> crate::assets::resource::Result<Vec<u8>> {
+        let bytes = self
+            .0
+            .call2(&JsValue::NULL, &path.into(), &JsValue::FALSE)
+            .ok()
+            .and_then(|v| v.dyn_into::<js_sys::Uint8Array>().ok())
+            .ok_or_else(|| crate::assets::resource::Error::FileNotFound { path: path.into() })?;
+        Ok(bytes.to_vec())
+    }
+    fn exists(&mut self, path: &str) -> bool {
+        self.0
+            .call2(&JsValue::NULL, &path.into(), &JsValue::TRUE)
+            .ok()
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum Request {
+    Weapon {
+        main: String,
+        resident: bool,
+        rig: bool,
+    },
+    Prop {
+        main: String,
+    },
+    Actor {
+        actor: crate::scene::actor::ActorRequest,
+    },
+    Object {
+        spec: crate::scene::standalone::StandaloneSpec,
+        animation: Option<crate::scene::standalone::StandaloneAnimation>,
+    },
+    Action {
+        effects: Vec<crate::scene::timeline::Event>,
+        preview: crate::scene::timeline::Preview,
+        props: Vec<String>,
+    },
+}
+
+#[wasm_bindgen]
+pub fn probe_scene_dependencies(request: &str, read: js_sys::Function) -> Result<(), JsError> {
+    if request.len() > 8 << 20 {
+        return Err(err("scene dependency request too large"));
+    }
+    let plan = serde_json::from_str(request).map_err(err)?;
+    probe(plan, &mut Probe(read)).map_err(err)
+}
+
+fn probe(plan: Request, source: &mut Probe) -> anyhow::Result<()> {
+    match plan {
+        Request::Weapon {
+            main,
+            resident,
+            rig,
+        } => {
+            let main = main.parse()?;
+            if rig {
+                EffectAssets::load_owner(source, main)?;
+            }
+            if resident {
+                EffectAssets::load(source, main)?;
+            } else if !rig {
+                EffectAssets::owner(source, main)?;
+            }
+        }
+        Request::Actor { actor } => {
+            crate::scene::actor::ActorAssets::load(source, &actor.dressed()?)?;
+        }
+        Request::Prop { main } => {
+            crate::scene::prop::PropAssets::load(source, main.parse()?)?;
+        }
+        Request::Object { spec, animation } => {
+            if let Some(a) = animation {
+                let _ = source.read(&a.pap);
+            }
+            EffectPlayer::prepare_object(source, &spec, None, 0, |_, _, _| ())?;
+        }
+        Request::Action {
+            effects,
+            preview,
+            props,
+        } => {
+            for main in props {
+                crate::scene::prop::PropAssets::load(source, main.parse()?)?;
+            }
+            crate::scene::timeline::ActionPlayer::load(effects, preview, |path| Ok(source.read(path)?))?;
+        }
+    }
+    Ok(())
+}
