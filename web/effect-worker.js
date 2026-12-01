@@ -175,7 +175,7 @@ async function dispatch(m) {
         canvas = m.canvas;
         ownerFiles = null;
         viewer = await WeaponEffectViewer.create_scene(canvas);
-        console.log(`[icexiv-worker] openScene (WebGPU adapter+device+pipelines): ${(performance.now() - t0).toFixed(1)}ms`);
+        console.log(`[icexiv-worker] openScene (WebGPU adapter+device+pipelines, bc=${viewer.has_bc_compression()}): ${(performance.now() - t0).toFixed(1)}ms`);
         break;
       }
       case "setPan":

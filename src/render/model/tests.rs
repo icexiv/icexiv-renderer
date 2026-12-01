@@ -2738,6 +2738,7 @@ fn array_pair_mips_preserve_halves_layers_and_packed_normal_payloads() {
         array_layer_height: 2,
         rgba,
         rgba_f32: None,
+        bc: None,
     };
     let first = texture(
         crate::render::ModelTextureKind::TileNormalArray,
@@ -4408,6 +4409,7 @@ fn test_texture(kind: crate::render::ModelTextureKind) -> crate::render::ModelTe
         array_layer_height: 1,
         rgba: vec![0, 0, 0, 255],
         rgba_f32: None,
+        bc: None,
     }
 }
 

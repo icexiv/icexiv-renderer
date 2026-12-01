@@ -3004,6 +3004,50 @@ fn default_render_backfaces() -> bool {
     true
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ModelTextureBcFormat {
+    Bc1,
+    Bc2,
+    Bc3,
+    Bc5,
+    Bc7,
+}
+
+impl ModelTextureBcFormat {
+    pub fn block_bytes(self) -> u32 {
+        match self {
+            Self::Bc1 => 8,
+            Self::Bc2 | Self::Bc3 | Self::Bc5 | Self::Bc7 => 16,
+        }
+    }
+
+    pub fn raw_tex_format_id(self) -> u32 {
+        match self {
+            Self::Bc1 => 0x3420,
+            Self::Bc2 => 0x3430,
+            Self::Bc3 => 0x3431,
+            Self::Bc5 => 0x6230,
+            Self::Bc7 => 0x6432,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelTextureBcMip {
+    pub width: u16,
+    pub height: u16,
+    pub data: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelTextureBc {
+    pub format: ModelTextureBcFormat,
+    pub mips: Vec<ModelTextureBcMip>,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelTexture {
@@ -3021,6 +3065,24 @@ pub struct ModelTexture {
     /// Optional per-pixel float channels for non-unorm semantic data.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rgba_f32: Option<Vec<[f32; 4]>>,
+    /// Optional hardware BC-compressed mip chain for direct WebGPU upload (zero CPU decode).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bc: Option<ModelTextureBc>,
+}
+
+impl ModelTexture {
+    /// Returns base-mip RGBA8 pixels, lazily decoding from `self.bc` if `self.rgba` is empty.
+    pub fn decoded_rgba(&self) -> std::borrow::Cow<'_, [u8]> {
+        if !self.rgba.is_empty() {
+            return std::borrow::Cow::Borrowed(&self.rgba);
+        }
+        if let Some(bc) = &self.bc
+            && let Some(rgba) = crate::assets::texture_decode::decode_bc_base_to_rgba(bc)
+        {
+            return std::borrow::Cow::Owned(rgba);
+        }
+        std::borrow::Cow::Borrowed(&self.rgba)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -5140,6 +5202,7 @@ mod color_table_bake_tests {
             array_layer_height: 0,
             rgba: vec![128; 4],
             rgba_f32: None,
+            bc: None,
         };
         let prepare = |texture: ModelTexture| {
             let mut material = test_material();
@@ -5191,6 +5254,7 @@ mod color_table_bake_tests {
             array_layer_height: 0,
             rgba: vec![0, 0, 0, 255],
             rgba_f32: None,
+            bc: None,
         };
         let mut material = test_material();
         material.shader_package_name = Some("character.shpk".to_string());
@@ -6671,6 +6735,7 @@ mod color_table_bake_tests {
             array_layer_height: 1,
             rgba: vec![128; usize::from(array_size) * 4],
             rgba_f32: None,
+            bc: None,
         }
     }
 

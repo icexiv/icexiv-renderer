@@ -158,8 +158,10 @@ impl WeaponEffectViewer {
             })
             .await
             .map_err(err)?;
+        let required_features = adapter.features() & w::Features::TEXTURE_COMPRESSION_BC;
         let (device, queue) = adapter
             .request_device(&w::DeviceDescriptor {
+                required_features,
                 required_limits: crate::render::ModelRenderContext::required_limits(adapter.limits()),
                 ..Default::default()
             })
@@ -217,8 +219,10 @@ impl WeaponEffectViewer {
             })
             .await
             .map_err(err)?;
+        let required_features = adapter.features() & w::Features::TEXTURE_COMPRESSION_BC;
         let (device, queue) = adapter
             .request_device(&w::DeviceDescriptor {
+                required_features,
                 required_limits: crate::render::ModelRenderContext::required_limits(adapter.limits()),
                 ..Default::default()
             })
@@ -291,6 +295,12 @@ impl WeaponEffectViewer {
         self.player.pose = Some(crate::scene::pose::OwnerPose::from_bind(skeleton));
         Ok(())
     }
+    pub fn has_bc_compression(&self) -> bool {
+        self.device
+            .features()
+            .contains(w::Features::TEXTURE_COMPRESSION_BC)
+    }
+
     pub fn set_pan(&mut self, x: f32, y: f32) -> Result<(), JsError> {
         self.player.set_pan([x, y]).map_err(err)
     }

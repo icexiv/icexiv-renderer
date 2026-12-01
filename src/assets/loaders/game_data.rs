@@ -1124,6 +1124,7 @@ fn decode_and_push_shared_texture_array(
         array_layer_height: decoded.array_layer_height,
         rgba: decoded.rgba,
         rgba_f32: None,
+        bc: None,
     });
     push_loaded_path(loaded_paths, path.to_string());
     Ok(index)
@@ -3169,7 +3170,10 @@ fn load_weapon_texture_from_resource<R: crate::assets::resource::Resource>(
         let Ok(bytes) = resource.read(&path) else {
             continue;
         };
-        let Some(decoded) = crate::assets::texture_decode::decode_tex_bytes_rgba_with_layout(&bytes) else {
+        let Some(decoded) = crate::assets::texture_decode::decode_tex_bytes_for_model(
+            &bytes,
+            kind != WeaponModelTextureKind::Index,
+        ) else {
             continue;
         };
         let index = textures.len();
@@ -3183,6 +3187,7 @@ fn load_weapon_texture_from_resource<R: crate::assets::resource::Resource>(
             array_layer_height: decoded.array_layer_height,
             rgba: decoded.rgba,
             rgba_f32: None,
+            bc: decoded.bc,
         });
         push_loaded_path(loaded_paths, path);
         return Some(index);
@@ -4358,7 +4363,8 @@ fn load_character_decal_texture_from_resource<R: crate::assets::resource::Resour
         let Ok(bytes) = resource.read(&path) else {
             continue;
         };
-        let Some(decoded) = crate::assets::texture_decode::decode_tex_bytes_rgba_with_layout(&bytes) else {
+        let Some(decoded) = crate::assets::texture_decode::decode_tex_bytes_for_model(&bytes, true)
+        else {
             continue;
         };
         let index = textures.len();
@@ -4372,6 +4378,7 @@ fn load_character_decal_texture_from_resource<R: crate::assets::resource::Resour
             array_layer_height: decoded.array_layer_height,
             rgba: decoded.rgba,
             rgba_f32: None,
+            bc: decoded.bc,
         });
         push_loaded_path(loaded_paths, path);
         return Some(index);
@@ -4396,7 +4403,8 @@ async fn load_character_decal_texture_from_async_resource<R: AsyncGameResource>(
         let Ok(bytes) = resource.read(&path).await else {
             continue;
         };
-        let Some(decoded) = crate::assets::texture_decode::decode_tex_bytes_rgba_with_layout(&bytes) else {
+        let Some(decoded) = crate::assets::texture_decode::decode_tex_bytes_for_model(&bytes, true)
+        else {
             continue;
         };
         let index = textures.len();
@@ -4410,6 +4418,7 @@ async fn load_character_decal_texture_from_async_resource<R: AsyncGameResource>(
             array_layer_height: decoded.array_layer_height,
             rgba: decoded.rgba,
             rgba_f32: None,
+            bc: decoded.bc,
         });
         push_loaded_path(loaded_paths, path);
         return Some(index);
@@ -7623,7 +7632,10 @@ async fn load_weapon_texture_from_async_resource<R: AsyncGameResource>(
         let Ok(bytes) = resource.read(&path).await else {
             continue;
         };
-        let Some(decoded) = crate::assets::texture_decode::decode_tex_bytes_rgba_with_layout(&bytes) else {
+        let Some(decoded) = crate::assets::texture_decode::decode_tex_bytes_for_model(
+            &bytes,
+            kind != WeaponModelTextureKind::Index,
+        ) else {
             continue;
         };
         let index = textures.len();
@@ -7637,6 +7649,7 @@ async fn load_weapon_texture_from_async_resource<R: AsyncGameResource>(
             array_layer_height: decoded.array_layer_height,
             rgba: decoded.rgba,
             rgba_f32: None,
+            bc: decoded.bc,
         });
         push_loaded_path(loaded_paths, path);
         return Some(index);
@@ -7884,7 +7897,13 @@ fn color_table_diffuse_composition(
 }
 
 fn texture_has_alpha(texture: &WeaponModelTexture) -> bool {
-    texture.rgba.chunks_exact(4).any(|pixel| pixel[3] < 250)
+    if !texture.rgba.is_empty() {
+        return texture.rgba.chunks_exact(4).any(|pixel| pixel[3] < 250);
+    }
+    texture
+        .bc
+        .as_ref()
+        .is_some_and(crate::assets::texture_decode::bc_has_alpha)
 }
 
 fn texture_alpha_affects_material_transparency(texture: &WeaponModelTexture) -> bool {
@@ -8150,7 +8169,7 @@ fn bake_weapon_color_table_textures(
     let width = index_texture.width;
     let height = index_texture.height;
     let tile_ramp_width = width.checked_mul(2)?;
-    let id_rgba = index_texture.rgba.clone();
+    let id_rgba = index_texture.decoded_rgba().into_owned();
     let baked = bake_color_table_maps(rows, &id_rgba)?;
     let material_key = normalize_game_resource_path(material_path);
 
@@ -8870,6 +8889,7 @@ fn push_or_replace_baked_texture_with_float_channels(
             array_layer_height: height,
             rgba,
             rgba_f32,
+            bc: None,
         };
         return index;
     }
@@ -8885,6 +8905,7 @@ fn push_or_replace_baked_texture_with_float_channels(
         array_layer_height: height,
         rgba,
         rgba_f32,
+        bc: None,
     });
     index
 }
@@ -10177,6 +10198,7 @@ mod weapon_material_tests {
                 array_layer_height: 1,
                 rgba: vec![0, 0, 0, 255],
                 rgba_f32: None,
+                bc: None,
             }],
             meshes: Vec::new(),
         };
@@ -11157,6 +11179,7 @@ mod weapon_material_tests {
             array_layer_height: 1,
             rgba: vec![0, 255, 0, 255],
             rgba_f32: None,
+            bc: None,
         }];
         let rows = weapon_color_table_rows(&color_table).expect("color table rows");
 
@@ -11215,6 +11238,7 @@ mod weapon_material_tests {
             array_layer_height: 1,
             rgba: vec![0, 255, 0, 255],
             rgba_f32: None,
+            bc: None,
         }];
 
         let baked = bake_weapon_color_table_textures(
@@ -11550,6 +11574,7 @@ mod weapon_material_tests {
                 array_layer_height: 1,
                 rgba: vec![128, 128, 255, 255],
                 rgba_f32: None,
+                bc: None,
             },
             WeaponModelTexture {
                 path: "index.tex".to_string(),
@@ -11561,6 +11586,7 @@ mod weapon_material_tests {
                 array_layer_height: 1,
                 rgba: vec![0, 0, 0, 255],
                 rgba_f32: None,
+                bc: None,
             },
         ];
         let fallback_index = loaded_color_table_reference_index_texture(
@@ -13386,6 +13412,7 @@ mod weapon_material_tests {
                 array_layer_height: 1,
                 rgba: vec![128, 64, 32, 77],
                 rgba_f32: None,
+                bc: None,
             },
             WeaponModelTexture {
                 path: "baked://material#colorset-diffuse".to_string(),
@@ -13397,6 +13424,7 @@ mod weapon_material_tests {
                 array_layer_height: 1,
                 rgba: vec![64, 128, 192, 255],
                 rgba_f32: Some(vec![[6.7929688, 2.0, 0.5, 1.0]]),
+                bc: None,
             },
         ];
 
@@ -13648,6 +13676,7 @@ mod weapon_material_tests {
             array_layer_height: 1,
             rgba: vec![255, 255, 255, alpha],
             rgba_f32: None,
+            bc: None,
         }
     }
 
@@ -16190,6 +16219,7 @@ mod dressed_character_tests {
                     array_layer_height: 1,
                     rgba: vec![0, 0, 0, 255],
                     rgba_f32: None,
+                    bc: None,
                 }],
                 meshes: Vec::new(),
             },

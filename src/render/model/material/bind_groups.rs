@@ -51,31 +51,13 @@ pub(crate) fn cached_material_texture<'a>(
 ) -> &'a wgpu::Texture {
     cache.entry(key).or_insert_with(|| match key {
         MaterialTextureKey::Mipped { index, semantic } => {
-            let texture = &textures[index];
-            create_mipped_rgba_texture(
-                device,
-                queue,
-                label,
-                texture.width.max(1) as u32,
-                texture.height.max(1) as u32,
-                &texture.rgba,
-                semantic,
-            )
+            create_mipped_model_texture(device, queue, label, &textures[index], semantic)
         }
         MaterialTextureKey::MippedFallback { rgba, semantic } => {
             create_mipped_rgba_texture(device, queue, label, 1, 1, &rgba, semantic)
         }
         MaterialTextureKey::Rgba { index, format } => {
-            let texture = &textures[index];
-            create_rgba_texture(
-                device,
-                queue,
-                label,
-                texture.width.max(1) as u32,
-                texture.height.max(1) as u32,
-                &texture.rgba,
-                format,
-            )
+            create_unmipped_model_texture(device, queue, label, &textures[index], format)
         }
         MaterialTextureKey::RgbaFallback { rgba, format } => {
             create_rgba_texture(device, queue, label, 1, 1, &rgba, format)

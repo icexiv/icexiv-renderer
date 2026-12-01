@@ -55,6 +55,7 @@ pub fn run(options: Options) -> eframe::Result {
     if let WgpuSetup::CreateNew(setup) = &mut native.wgpu_options.wgpu_setup {
         setup.device_descriptor = Arc::new(|adapter| wgpu::DeviceDescriptor {
             label: Some("IceXIV inspection device"),
+            required_features: adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC,
             required_limits: crate::render::ModelRenderContext::required_limits(adapter.limits()),
             ..Default::default()
         });

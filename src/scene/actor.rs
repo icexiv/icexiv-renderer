@@ -324,7 +324,7 @@ fn bind_partial_rigs<R: crate::assets::resource::Resource>(
             if !cache.contains_key(p) {
                 let partial = match source.read(p) {
                     Ok(bytes) => {
-                        if bytes.get(..8) == Some(b"blks0031")
+                        if matches!(bytes.get(..8), Some(b"blks0031" | b"blks1031"))
                             && let Some(index) = bytes.get(16..18)
                         {
                             connections.insert(

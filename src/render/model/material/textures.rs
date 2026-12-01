@@ -205,6 +205,143 @@ pub(crate) fn array_pair_mip_chain(
     levels
 }
 
+fn bc_wgpu_format(
+    format: crate::assets::ModelTextureBcFormat,
+    is_srgb: bool,
+) -> Option<wgpu::TextureFormat> {
+    use crate::assets::ModelTextureBcFormat as F;
+    Some(match (format, is_srgb) {
+        (F::Bc1, true) => wgpu::TextureFormat::Bc1RgbaUnormSrgb,
+        (F::Bc1, false) => wgpu::TextureFormat::Bc1RgbaUnorm,
+        (F::Bc2, true) => wgpu::TextureFormat::Bc2RgbaUnormSrgb,
+        (F::Bc2, false) => wgpu::TextureFormat::Bc2RgbaUnorm,
+        (F::Bc3, true) => wgpu::TextureFormat::Bc3RgbaUnormSrgb,
+        (F::Bc3, false) => wgpu::TextureFormat::Bc3RgbaUnorm,
+        (F::Bc5, false) => wgpu::TextureFormat::Bc5RgUnorm,
+        (F::Bc5, true) => return None,
+        (F::Bc7, true) => wgpu::TextureFormat::Bc7RgbaUnormSrgb,
+        (F::Bc7, false) => wgpu::TextureFormat::Bc7RgbaUnorm,
+    })
+}
+
+fn try_create_bc_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    bc: &crate::assets::ModelTextureBc,
+    is_srgb: bool,
+    mipped: bool,
+) -> Option<wgpu::Texture> {
+    if !device
+        .features()
+        .contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
+    {
+        return None;
+    }
+    let gpu_format = bc_wgpu_format(bc.format, is_srgb)?;
+    let base = bc.mips.first()?;
+    if base.width < 4 || base.height < 4 || base.width % 4 != 0 || base.height % 4 != 0 {
+        return None;
+    }
+    let mip_slice = if mipped { &bc.mips[..] } else { &bc.mips[..1] };
+    let block_bytes = bc.format.block_bytes();
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: u32::from(base.width),
+            height: u32::from(base.height),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: mip_slice.len() as u32,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: gpu_format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    for (mip_level, mip) in mip_slice.iter().enumerate() {
+        let width = u32::from(mip.width);
+        let height = u32::from(mip.height);
+        let blocks_x = width.div_ceil(4);
+        let blocks_y = height.div_ceil(4);
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: mip_level as u32,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &mip.data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(blocks_x * block_bytes),
+                rows_per_image: Some(blocks_y),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+    Some(texture)
+}
+
+pub(crate) fn create_mipped_model_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    texture: &ModelTexture,
+    semantic: RgbaMipSemantic,
+) -> wgpu::Texture {
+    if let Some(bc) = &texture.bc
+        && let Some(gpu) = try_create_bc_texture(
+            device,
+            queue,
+            label,
+            bc,
+            matches!(semantic, RgbaMipSemantic::SrgbColor),
+            true,
+        )
+    {
+        return gpu;
+    }
+    let rgba = texture.decoded_rgba();
+    create_mipped_rgba_texture(
+        device,
+        queue,
+        label,
+        texture.width.max(1) as u32,
+        texture.height.max(1) as u32,
+        &rgba,
+        semantic,
+    )
+}
+
+pub(crate) fn create_unmipped_model_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    texture: &ModelTexture,
+    format: wgpu::TextureFormat,
+) -> wgpu::Texture {
+    if let Some(bc) = &texture.bc
+        && let Some(gpu) = try_create_bc_texture(device, queue, label, bc, format.is_srgb(), false)
+    {
+        return gpu;
+    }
+    let rgba = texture.decoded_rgba();
+    create_rgba_texture(
+        device,
+        queue,
+        label,
+        texture.width.max(1) as u32,
+        texture.height.max(1) as u32,
+        &rgba,
+        format,
+    )
+}
+
 pub(crate) fn create_mipped_rgba_texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,

@@ -332,7 +332,13 @@ impl Inspector {
         if let Some(t) = model.data.textures.get(self.tex) {
             ui.separator();
             ui.label(&t.path);
-            ui.monospace(format!("{:?} · {} B RGBA8", t.texel_layout, t.rgba.len()));
+            let payload_info = if let Some(bc) = &t.bc {
+                let bytes: usize = bc.mips.iter().map(|m| m.data.len()).sum();
+                format!("{:?} · {:?} ({} mips, {} B)", t.texel_layout, bc.format, bc.mips.len(), bytes)
+            } else {
+                format!("{:?} · {} B RGBA8", t.texel_layout, t.rgba.len())
+            };
+            ui.monospace(payload_info);
             if t.array_size > 1 {
                 ui.add(
                     egui::DragValue::new(&mut self.layer)
@@ -356,8 +362,8 @@ impl Inspector {
             tex.height
         });
         let offset = self.layer * w * h;
-        let Some(data) = tex
-            .rgba
+        let decoded_rgba = tex.decoded_rgba();
+        let Some(data) = decoded_rgba
             .get(4 * offset..4 * (offset + w * h))
             .filter(|_| w > 0 && h > 0)
         else {
