@@ -1,14 +1,52 @@
 import init, {
   DressedActor, EffectFiles, SkeletonClip, WeaponEffectViewer,
-  c010_windows, c198_windows, probe_scene_dependencies,
+  c010_windows, c198_windows, probe_scene_dependencies, wasm_panics,
 } from "./icexiv_renderer.js";
+
+const MAX_WORKER_LOGS = 250;
+const workerLogs = [];
+const rawConsole = {
+  log: console.log.bind(console),
+  warn: console.warn.bind(console),
+  error: console.error.bind(console),
+};
+function formatLogArgs(args) {
+  return args.map(a => {
+    if (typeof a === "string") return a;
+    if (a instanceof Error) return a.stack || a.message || String(a);
+    try { return JSON.stringify(a); } catch { return String(a); }
+  }).join(" ");
+}
+function recordWorkerLog(level, message) {
+  const entry = {
+    t: Number(performance.now().toFixed(1)),
+    source: "worker",
+    level,
+    message: String(message ?? "").slice(0, 2000),
+  };
+  if (workerLogs.length >= MAX_WORKER_LOGS) workerLogs.shift();
+  workerLogs.push(entry);
+  try { self.postMessage({ log: entry }); } catch {}
+}
+console.log = (...args) => { rawConsole.log(...args); recordWorkerLog("info", formatLogArgs(args)); };
+console.warn = (...args) => { rawConsole.warn(...args); recordWorkerLog("warn", formatLogArgs(args)); };
+console.error = (...args) => { rawConsole.error(...args); recordWorkerLog("error", formatLogArgs(args)); };
+self.addEventListener?.("error", e => {
+  recordWorkerLog("error", `Unhandled worker error: ${e?.message || e}`);
+});
+self.addEventListener?.("unhandledrejection", e => {
+  const r = e?.reason;
+  recordWorkerLog("error", `Unhandled worker rejection: ${r?.message ?? r}`);
+});
 
 const wasmSearch = self.location?.search || "";
 let wasmInitPromise = null;
+let wasmReady = false;
 const initWasm = () => {
   if (!wasmInitPromise) {
     const t0 = performance.now();
     wasmInitPromise = init({ module_or_path: new URL("./icexiv_renderer_bg.wasm" + wasmSearch, import.meta.url) }).then(r => {
+      wasmReady = true;
       console.log(`[icexiv-worker] init WASM: ${(performance.now() - t0).toFixed(1)}ms`);
       return r;
     });
@@ -23,6 +61,23 @@ function entriesMB(entries) {
 }
 
 let canvas, viewer, ownerFiles, clip;
+let deviceLoss;
+function useViewer(next) {
+  viewer = next;
+  deviceLoss = undefined;
+  try {
+    const gpuDiagnostics = JSON.parse(next.gpu_diagnostics());
+    self.postMessage({ gpuDiagnostics });
+  } catch (e) {
+    recordWorkerLog("warn", `gpu_diagnostics snapshot failed: ${e?.message ?? e}`);
+  }
+  next.device_lost().then(message => {
+    if (viewer === next) {
+      deviceLoss = message;
+      recordWorkerLog("error", message);
+    }
+  });
+}
 let actorClip;
 let transport;
 let actionWarningCount;
@@ -130,6 +185,25 @@ function probeTexBytes(path, bytes) {
 self.onmessage = ({data:m}) => {queue=queue.then(()=>dispatch(m));};
 async function dispatch(m) {
   try {
+    if (m.type === "collectDiagnostics") {
+      let gpu = null;
+      try { if (viewer) gpu = JSON.parse(viewer.gpu_diagnostics()); } catch {}
+      let panics = [];
+      try { if (wasmReady) panics = wasm_panics(); } catch {}
+      self.postMessage({
+        id: m.id,
+        value: {
+          deviceLoss: deviceLoss ?? null,
+          gpu,
+          panics,
+          cachedDependencyFiles: dependencyBytes.size,
+          absentProbeCount: absentDependencies.size,
+          logs: [...workerLogs],
+        },
+      });
+      return;
+    }
+    if (deviceLoss) throw Error(deviceLoss);
     let value;
     switch (m.type) {
       case "propWindows":value=JSON.parse(c198_windows(JSON.stringify(m.chains),JSON.stringify(m.preview)));break;
@@ -164,7 +238,7 @@ async function dispatch(m) {
         canvas = m.canvas;
         ownerFiles = m.entries;
         self.postMessage({id:m.id,phase:"unpack-model"});
-        viewer = await WeaponEffectViewer.create(canvas, BigInt(m.main), bundle(ownerFiles));
+        useViewer(await WeaponEffectViewer.create(canvas, BigInt(m.main), bundle(ownerFiles)));
         self.postMessage({id:m.id,phase:"first-frame"});
         viewer.frame(m.yaw,m.pitch,m.distance,0,false);
         await viewer.submitted();
@@ -174,7 +248,7 @@ async function dispatch(m) {
         const t0 = performance.now();
         canvas = m.canvas;
         ownerFiles = null;
-        viewer = await WeaponEffectViewer.create_scene(canvas);
+        useViewer(await WeaponEffectViewer.create_scene(canvas));
         console.log(`[icexiv-worker] openScene (WebGPU adapter+device+pipelines, bc=${viewer.has_bc_compression()}): ${(performance.now() - t0).toFixed(1)}ms`);
         break;
       }
@@ -230,6 +304,13 @@ async function dispatch(m) {
         viewer.stop_entity_action(m.entity);entityActions.get(m.entity)?.free?.();entityActions.delete(m.entity);
         if(actionFocus===m.entity)actionFocus=undefined;break;
       case "actionFocus":actionFocus=m.entity;break;
+      case "territory": {
+        if (m.entries) {
+          const files = new Map(m.entries);
+          viewer.set_territory(m.territory, (path, exists) => exists ? files.has(path) : files.get(path));
+        } else viewer.clear_territory();
+        break;
+      }
       case "graphObject": {
         const t0 = performance.now();
         const b = bundle(m.entries);
@@ -275,7 +356,7 @@ async function dispatch(m) {
         viewer.clear_standalone();
         break;
       case "addProp":
-        viewer.add_prop(m.propId, BigInt(m.main), m.bone, m.grip, bundle(m.entries));
+        viewer.add_prop(m.propId, BigInt(m.main), m.bone, m.grip, bundle(m.entries), m.timeline && JSON.stringify(m.timeline));
         break;
       case "setPropVisible":
         viewer.set_prop_visible(m.propId, !!m.visible);
@@ -336,11 +417,12 @@ async function dispatch(m) {
         // Both admissions use the same host variable/override snapshot.
         const previewJson = JSON.stringify(m.preview);
         const next = await prepareSequence(manifest.clips,previewJson,m.motion);
+        viewer.set_pan(m.pan[0],m.pan[1]);
         if(m.entity){
           try{
             viewer.install_action(m.entity,JSON.stringify(manifest.effects),previewJson,bundle(m.entries));
             viewer.entity_action_pose(m.entity,next.sample);
-            viewer.prime_entity_action(m.entity,...m.camera);
+            viewer.prime_action_camera(m.entity,...m.camera);
             entityActions.get(m.entity)?.free?.();entityActions.set(m.entity,next);
             actionFocus=m.entity;next.warned=0;next.loopRange=m.loopRange;
             value=next.warnings;
@@ -358,6 +440,7 @@ async function dispatch(m) {
             catch(e) {viewer.stop_action();actionWarningCount=undefined;throw e;}
             sequence=next;
           }
+          viewer.prime_action_camera(undefined,...m.camera);
           value = viewer.diagnostics();
           actionWarningCount = viewer.action_warning_count();
           value.push(...next.warnings);
@@ -365,9 +448,9 @@ async function dispatch(m) {
         break;
       }
       case "stop-action": clearSequence();viewer.stop_action(); actionWarningCount = undefined; break;
-      case "action-elements": viewer.set_action_elements(JSON.stringify(m.selector),JSON.stringify(m.elements));break;
-      case "directional-goal": viewer.set_directional_goal(JSON.stringify(m.frame));break;
-      case "action-target": viewer.set_action_target(JSON.stringify(m.binding));break;
+      case "action-elements": viewer.set_action_elements(JSON.stringify(m.selector),JSON.stringify(m.elements),m.entity);break;
+      case "directional-goal": viewer.set_directional_goal(JSON.stringify(m.frame),m.entity);break;
+      case "action-target": viewer.set_action_target(JSON.stringify(m.binding),m.entity);break;
       case "weaponSkeleton":
         if(m.entries)viewer.prepare_skeleton(bundle(m.entries));
         value = { names: viewer.bone_names(), rest: viewer.rest_local_pose() };
@@ -493,7 +576,21 @@ async function dispatch(m) {
         }
         break;
       }
+      case "captureScreenshot": {
+        if (!viewer || !canvas?.convertToBlob) throw Error("当前没有可截图的渲染画面");
+        if (m.pan) viewer.set_pan(m.pan[0], m.pan[1]);
+        viewer.frame(m.yaw, m.pitch, m.distance, 0, m.enabled);
+        const blobPromise = canvas.convertToBlob({ type: m.mime || "image/webp", quality: m.quality ?? 0.86 });
+        await viewer.submitted();
+        value = await blobPromise;
+        break;
+      }
     }
+    if (deviceLoss) throw Error(deviceLoss);
     self.postMessage({id:m.id, value});
-  } catch (error) { self.postMessage({id:m.id, error:`${m.type}: ${error.message ?? error}`}); }
+  } catch (error) {
+    const errText = `${m.type}: ${deviceLoss ?? error.message ?? error}`;
+    recordWorkerLog("error", errText);
+    self.postMessage({id:m.id, deviceLost:Boolean(deviceLoss), error:errText});
+  }
 }

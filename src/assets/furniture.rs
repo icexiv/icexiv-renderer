@@ -9,6 +9,8 @@
 //!   而是 SGB 资源，内部字符串区列出引用的 MDL、关联 SGB 与其他文件
 //!   （.mtrl/.tex 等）。
 
+pub(crate) mod collision;
+
 use serde::{Deserialize, Serialize};
 
 pub const FURNITURE_CATALOG_SCHEMA_VERSION: u32 = 1;

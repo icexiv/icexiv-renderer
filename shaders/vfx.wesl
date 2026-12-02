@@ -4,7 +4,7 @@
 // per-layer color-to-alpha and per-group draw mode, fed by the CPU avfx sampler
 // (`xiv_companion_data::avfx_sim`).
 
-import package::camera::Camera;
+import package::camera::{Camera, effector_irradiance};
 
 struct VfxGroupParams {
     // TC2/TC3/TC4 的颜色合成（TCCT：0 乘、1 加、2 减、3 max、4 min；
@@ -153,6 +153,7 @@ struct VfxVertexOutput {
     @location(12) @interpolate(flat) fresnel_enabled: u32,
     // x = AvfxMain.SPFR, y = Ptcl.DsSp. Ordinary paths keep both at zero.
     @location(13) @interpolate(flat) soft_particle_params: vec4<f32>,
+    @location(14) normal_uv: vec2<f32>,
 };
 
 // AVFXTools InitQuad faces local -Z; culling uses counterclockwise front faces.
@@ -472,7 +473,11 @@ fn disc_vertex(vertex_index: u32, instance: VfxInstanceInput) -> VfxVertexOutput
     }
     let world = position + linear * point_local;
     // Geometry uses the warped fraction; color and UV use the regular U grid.
-    let color = floor(clamp(mix(instance.disc_color_inner, instance.disc_color_outer, uv.x), vec4<f32>(0.0), vec4<f32>(10.0)) * 1000.0) * 0.001;
+    let mixed = mix(instance.disc_color_inner, instance.disc_color_outer, uv.x);
+    // The shared Apricot vertex packer chooses its upper bound for NaN.
+    let nan_lane = (bitcast<vec4<u32>>(mixed) & vec4<u32>(0x7fffffffu)) > vec4<u32>(0x7f800000u);
+    let bounded = select(clamp(mixed, vec4<f32>(0.0), vec4<f32>(10.0)), vec4<f32>(10.0), nan_lane);
+    let color = floor(bounded * 1000.0) * 0.001;
     var output = fill_output(
         vec4<f32>(world, 1.0),
         array<vec4<f32>, 4>(instance.uv1, instance.uv2, instance.uv3, instance.uv4),
@@ -646,6 +651,26 @@ fn laser_vertex(vertex_index: u32, instance: VfxInstanceInput) -> VfxVertexOutpu
     return output;
 }
 
+// Quad Data.bMP streams TL/TR/BL/BR in screen coordinates. The client
+// projects its local SRT with identity view/projection and scales X by H/W.
+@vertex
+fn vs_parallel_mask(
+    @builtin(vertex_index) vertex_index: u32,
+    instance: VfxInstanceInput,
+) -> VfxVertexOutput {
+    let corner = POWDER_CORNERS[vertex_index];
+    let base_uv = vec2<f32>(0.5 + corner.x * 0.5, 0.5 - corner.y * 0.5);
+    let pos = instance.position_facing.xyz + instance.axis_x.xyz * corner.x + instance.axis_y.xyz * corner.y;
+    var output = fill_output(
+        vec4<f32>(pos, 1.),
+        array<vec4<f32>, 4>(instance.uv1, instance.uv2, instance.uv3, instance.uv4),
+        array<vec2<f32>, 4>(base_uv, base_uv, base_uv, base_uv),
+        instance.uvd, instance.axis_x.w, instance.distortion, instance.color,
+    );
+    output.clip_position = vec4<f32>(2. * pos.x * camera.viewport.y / camera.viewport.x, 2. * pos.y, pos.z, 1.);
+    return output;
+}
+
 @vertex
 fn vs_main(
     @builtin(vertex_index) vertex_index: u32,
@@ -748,7 +773,7 @@ struct VfxMeshInstance {
     position_facing: vec4<f32>,
     // xyz: 线性变换的三列；axis_x.w: TD 的 UV 旋转。
     axis_x: vec4<f32>,
-    // w: FrsT.
+    // axis_y.w: FrsT; axis_z.w: Model morph weight.
     axis_y: vec4<f32>,
     axis_z: vec4<f32>,
     color: vec4<f32>,
@@ -778,6 +803,32 @@ fn vs_mesh(
     vertex: VfxMeshVertexInput,
     @builtin(instance_index) instance_index: u32,
 ) -> VfxVertexOutput {
+    return mesh_output(vertex, instance_index);
+}
+
+struct VfxMorphVertexInput {
+    @location(6) position: vec4<f32>,
+    @location(7) color: vec4<f32>,
+    @location(8) normal: vec4<f32>,
+    @location(9) tangent: vec4<f32>,
+};
+
+@vertex
+fn vs_morph_mesh(
+    vertex: VfxMeshVertexInput,
+    morph_vertex: VfxMorphVertexInput,
+    @builtin(instance_index) instance_index: u32,
+) -> VfxVertexOutput {
+    let weight = mesh_instances[instance_index].axis_z.w;
+    var morphed = vertex;
+    morphed.position = fma(vec4<f32>(weight), morph_vertex.position - vertex.position, vertex.position);
+    morphed.color = fma(vec4<f32>(weight), morph_vertex.color - vertex.color, vertex.color);
+    morphed.normal = fma(vec4<f32>(weight), morph_vertex.normal - vertex.normal, vertex.normal);
+    morphed.tangent = fma(vec4<f32>(weight), morph_vertex.tangent - vertex.tangent, vertex.tangent);
+    return mesh_output(morphed, instance_index);
+}
+
+fn mesh_output(vertex: VfxMeshVertexInput, instance_index: u32) -> VfxVertexOutput {
     let instance = mesh_instances[instance_index];
     let linear = mat3x3<f32>(instance.axis_x.xyz, instance.axis_y.xyz, instance.axis_z.xyz);
     let position = instance.position_facing.xyz;
@@ -810,13 +861,11 @@ fn vs_mesh(
     // marker and bit16..30 for the storage index needed by pixel-position UVs.
     output.distortion_targets |= 0x80000000u | ((instance_index & 0x7FFFu) << 16u);
     let kind = i32(instance.axis_y.w);
-    if (kind >= 1 && kind <= 3) || (vfx_params.flags & 2048u) != 0u {
-        // Apricot uses the model linear matrix, not its inverse transpose.
-        output.normal = vec3<f32>(transformed * vertex.normal.xyz);
-    }
+    // Reflection and scene lighting also consume the transformed surface normal.
+    output.normal = transformed * vertex.normal.xyz;
     if (vfx_params.flags & 2048u) != 0u {
         let normal_uv_set = (vfx_params.uv_set_sel >> 10u) & 3u;
-        let normal_uv = move_uv(
+        output.normal_uv = move_uv(
             instance.normal_uv,
             base_uvs[normal_uv_set],
             instance.normal_params.x,
@@ -825,9 +874,6 @@ fn vs_mesh(
             transformed * vertex.tangent.xyz,
             instance.normal_params.y,
         );
-        output.fresnel_color_begin = vec4<f32>(1.0);
-        output.fresnel_color_end = vec4<f32>(1.0);
-        output.fresnel_enabled = 1u;
     }
     if kind >= 1 && kind <= 3 {
         var direction = instance.fresnel_direction_power.xyz;
@@ -912,7 +958,7 @@ fn particle_base_color(input: VfxVertexOutput) -> vec4<f32> {
     let pixel_uv = input.clip_position.xy / camera.viewport.xy;
     let mesh = (input.distortion_targets & 0x80000000u) != 0u;
     var distortion_uv = input.uvd;
-    var normal_uv = vec2<f32>(0.0);
+    var normal_uv = input.normal_uv;
     if mesh {
         let instance_index = (input.distortion_targets >> 16u) & 0x7FFFu;
         let instance = mesh_instances[instance_index];
@@ -925,8 +971,6 @@ fn particle_base_color(input: VfxVertexOutput) -> vec4<f32> {
             f32(instance.distortion.w & 0xFFFFu) / 65535.0 * (2.0 * 3.14159265),
             f32(instance.distortion.w >> 16u) / 65535.0 * (2.0 * 3.14159265),
         );
-        let normal_set = (vfx_params.uv_set_sel >> 10u) & 3u;
-        normal_uv = array<vec2<f32>, 4>(input.uv1, input.uv2, input.uv3, input.uv4)[normal_set];
         for (var i = 0u; i < 4u; i++) {
             if (vfx_params.pixel_uv_mask & (1u << i)) != 0u {
                 uvs[i] = model_pixel_uv(instance, transforms[i], rotations[i], pixel_uv);
@@ -1049,6 +1093,21 @@ fn particle_base_color(input: VfxVertexOutput) -> vec4<f32> {
         tex_color = max(tex_color, vec4<f32>(0.0));
     }
     var color = tex_color * input.color;
+    var normal = input.normal * inverseSqrt(max(dot(input.normal, input.normal), 1e-20));
+    if (vfx_params.flags & 2048u) != 0u {
+        let sample = textureSampleBias(
+            vfx_texture_n,
+            vfx_sampler_n,
+            normal_uv,
+            vfx_params.auxiliary_lod_bias.z,
+        ).rgb - vec3<f32>(0.5);
+        let tangent = input.fresnel_direction_power.xyz
+            * inverseSqrt(max(dot(input.fresnel_direction_power.xyz, input.fresnel_direction_power.xyz), 1e-20));
+        let bitangent = cross(normal, tangent);
+        let mapped = vec3<f32>(sample.xy * input.fresnel_direction_power.w, sample.z);
+        normal = tangent * mapped.x + bitangent * mapped.y + normal * mapped.z;
+        normal *= inverseSqrt(max(dot(normal, normal), 1e-20));
+    }
     if (vfx_params.flags & 4096u) != 0u {
         let mesh_index = (input.distortion_targets >> 16u) & 0x7FFFu;
         let instance = mesh_instances[mesh_index];
@@ -1060,7 +1119,6 @@ fn particle_base_color(input: VfxVertexOutput) -> vec4<f32> {
         let world_h = camera.inverse_view_proj * vec4<f32>(ndc, 1.0);
         let world = world_h.xyz / world_h.w;
         let view_ray = normalize(world - camera.camera_position.xyz);
-        let normal = input.normal * inverseSqrt(max(dot(input.normal, input.normal), 1e-20));
         let reflection_dir = reflect(view_ray, normal);
         var reflection = textureSampleBias(
             vfx_reflection_cube,
@@ -1097,18 +1155,6 @@ fn particle_base_color(input: VfxVertexOutput) -> vec4<f32> {
             case 4u: { color = vec4<f32>(min(color.rgb, reflection * rate), color.a); }
             default: { /* Unknown TCCT is a no-op in the client fallback path. */ }
         }
-    }
-    // A flat interpolant can vary between primitives; it is not a uniform
-    // condition for implicit-LOD sampling. Keep the normal-map lookup under
-    // the uniform material flag, outside the per-fragment Fresnel branch.
-    var mapped_normal = vec3<f32>(0.0);
-    if (vfx_params.flags & 2048u) != 0u {
-        mapped_normal = textureSampleBias(
-            vfx_texture_n,
-            vfx_sampler_n,
-            normal_uv,
-            vfx_params.auxiliary_lod_bias.z,
-        ).rgb - vec3<f32>(0.5);
     }
     if input.fresnel_enabled != 0u {
         var direction = input.fresnel_direction_power.xyz;
@@ -1153,16 +1199,6 @@ fn particle_base_color(input: VfxVertexOutput) -> vec4<f32> {
                 exponent = 0.0;
             }
         }
-        // Keep zero-scale meshes and coincident camera positions finite.
-        var normal = input.normal * inverseSqrt(max(dot(input.normal, input.normal), 1e-20));
-        if (vfx_params.flags & 2048u) != 0u {
-            let tangent = input.fresnel_direction_power.xyz
-                * inverseSqrt(max(dot(input.fresnel_direction_power.xyz, input.fresnel_direction_power.xyz), 1e-20));
-            let bitangent = cross(normal, tangent);
-            let mapped = vec3<f32>(mapped_normal.xy * input.fresnel_direction_power.w, mapped_normal.z);
-            normal = tangent * mapped.x + bitangent * mapped.y + normal * mapped.z;
-            normal *= inverseSqrt(max(dot(normal, normal), 1e-20));
-        }
         let view = direction * inverseSqrt(max(dot(direction, direction), 1e-20));
         let factor = pow(max(abs(dot(view, normal)), 1e-5), exponent);
         color *= mix(fresnel_begin, fresnel_end, factor);
@@ -1171,21 +1207,14 @@ fn particle_base_color(input: VfxVertexOutput) -> vec4<f32> {
     // Apricot scene; the offline preview uses the same camera key light and a
     // neutral studio fog so both flags remain distinguishable from no-ops.
     let scene_flags = (vfx_params.flags >> 19u) & 7u;
-    if scene_flags != 0u {
-        let ambient = f32(scene_flags & 1u);
-        let directional = f32((scene_flags >> 1u) & 1u);
+    let lighting_normal = select(-normalize(camera.view_dir.xyz), normal, dot(normal, normal) > 1e-16);
+    if (scene_flags & 6u) != 0u {
         var light = vec3<f32>(1.0);
-        if ambient != 0.0 {
+        if (scene_flags & 2u) != 0u {
             light *= vec3<f32>(0.90);
         }
-        if directional != 0.0 {
-            let normal_length = length(input.normal);
-            let normal = select(
-                -normalize(camera.view_dir.xyz),
-                input.normal * inverseSqrt(max(normal_length * normal_length, 1e-20)),
-                normal_length > 1e-8,
-            );
-            let ndotl = clamp(dot(normal, normalize(camera.light_dir.xyz)), 0.0, 1.0);
+        if (scene_flags & 4u) != 0u {
+            let ndotl = clamp(dot(lighting_normal, normalize(camera.light_dir.xyz)), 0.0, 1.0);
             light *= mix(vec3<f32>(0.82), vec3<f32>(1.12), vec3<f32>(ndotl));
         }
         color = vec4<f32>(color.rgb * light, color.a);
@@ -1200,25 +1229,8 @@ fn particle_base_color(input: VfxVertexOutput) -> vec4<f32> {
     );
     let light_world_h = camera.inverse_view_proj * vec4<f32>(light_ndc, 1.0);
     let light_world = light_world_h.xyz / max(light_world_h.w, 1.0e-8);
-    var point_light = vec3<f32>(0.0);
-    for (var light_index = 0u; light_index < 2u; light_index++) {
-        let light_color = camera.point_color[light_index];
-        if light_color.w > 0.0 {
-            let offset = camera.point_position[light_index].xyz - light_world;
-            let distance = length(offset);
-            let normal_length = length(input.normal);
-            let normal = select(
-                -normalize(camera.view_dir.xyz),
-                input.normal * inverseSqrt(max(normal_length * normal_length, 1e-20)),
-                normal_length > 1e-8,
-            );
-            let ndotl = clamp(dot(normal, offset / max(distance, 1.0e-5)), 0.0, 1.0);
-            let decay = max(camera.point_position[light_index].w, 0.5);
-            let attenuation = min(1.0, light_color.w / pow(max(distance, 1.0e-3), decay));
-            point_light += light_color.rgb * ndotl * attenuation;
-        }
-    }
-    color = vec4<f32>(color.rgb * (vec3<f32>(1.0) + point_light), color.a);
+    let incident = effector_irradiance(camera, lighting_normal, light_world, vec2<f32>(1.));
+    color = vec4<f32>(color.rgb * (vec3<f32>(1.0) + incident), color.a);
     color *= vfx_params.document_color;
     if (scene_flags & 1u) != 0u {
         let screen_uv = input.clip_position.xy / camera.viewport.xy;
@@ -1246,7 +1258,7 @@ fn particle_base_color(input: VfxVertexOutput) -> vec4<f32> {
     return vec4<f32>(rgb, max(color.a, 0.0));
 }
 
-// Forward Apricot only; projected decals call particle_base_color directly.
+// Forward Apricot color targets, including projected decals.
 fn compose_color(input: VfxVertexOutput) -> vec4<f32> {
     let base = particle_base_color(input);
     let tone = camera.particle_tone;

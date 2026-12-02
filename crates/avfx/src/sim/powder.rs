@@ -1,4 +1,8 @@
-use super::SplitMix64;
+pub(super) mod client;
+
+pub(super) const PREWARM_SLOT_LIMIT: usize = 25_000_000;
+
+use super::{SplitMix64, VfxClientRandomState};
 use crate::parser::AvfxParticleSimple;
 
 pub(super) fn packed_position(point: [f32; 3], has_vertex_binding: bool) -> [f32; 3] {
@@ -177,6 +181,7 @@ fn geometric_power_sum(ratio: f64, mut count: f64) -> (f64, f64) {
 pub(super) struct SpawnerState {
     pub slots: Vec<SlotState>,
     line_random: Option<SplitMix64>,
+    movement: Option<Movement>,
 }
 
 pub(super) struct SlotState {
@@ -196,10 +201,89 @@ pub(super) enum SlotPhase {
     Dead,
 }
 
+/// Powder stores the last accepted birth position and the direct parent's
+/// translation from the preceding 0.1-frame substep.
+#[derive(Default)]
+struct Movement {
+    origin: [f32; 3],
+    last_parent: [f32; 3],
+    spawner: [f32; 3],
+    parent: [f32; 3],
+    follow_parent: bool,
+    remaining: i32,
+}
+
+impl Movement {
+    fn parent_delta(&self) -> [f32; 3] {
+        std::array::from_fn(|i| self.parent[i] - self.last_parent[i])
+    }
+
+    fn spawn(
+        &mut self,
+        slots: &mut [SlotState],
+        index: &mut usize,
+        simple: &AvfxParticleSimple,
+        allowed: bool,
+        birth: &mut impl FnMut(usize, &SimpleSlot, Option<[f32; 3]>) -> ([f32; 3], [f32; 3]),
+    ) -> Result<(), &'static str> {
+        if self.last_parent.map(f32::to_bits) == [0; 3] && self.origin.map(f32::to_bits) == [0; 3] {
+            self.last_parent = self.parent;
+            self.origin = self.spawner;
+            return Ok(());
+        }
+        let length = |[x, y, z]: [f32; 3]| ((y * y + x * x) + z * z).sqrt();
+        let travel = std::array::from_fn(|i| self.spawner[i] - self.origin[i]);
+        let length_spawner = length(travel);
+        let mut distance = if self.follow_parent {
+            (length_spawner - length(self.parent_delta())).abs()
+        } else {
+            length_spawner
+        };
+        let spacing = simple.create_interval_on_movement;
+        let count = truncate_i32(distance / spacing) as u32;
+        if count == 0 {
+            return Ok(());
+        }
+        let reciprocal = 1.0 / length_spawner;
+        let offset = travel.map(|v| (v * reciprocal) * spacing);
+        if !distance.is_finite() || !offset.iter().all(|axis| axis.is_finite()) {
+            return Err("bMV movement has no finite emission direction");
+        }
+        for _ in 0..count {
+            if distance >= spacing {
+                self.remaining = i32::from(simple.create_interval_count as i16) - 1;
+                slots[*index].activate(allowed, |slot| birth(*index, slot, Some(self.origin)));
+                distance -= spacing;
+                self.origin = std::array::from_fn(|i| self.origin[i] + offset[i]);
+            } else if self.remaining > 0 {
+                self.remaining -= 1;
+                slots[*index].activate(allowed, |slot| birth(*index, slot, Some(self.origin)));
+            }
+            if *index + 1 >= slots.len() {
+                break;
+            }
+            *index += 1;
+        }
+        Ok(())
+    }
+}
+
+/// Original 0.1-frame loop including the positive f32 remainder at boundaries.
+pub(super) fn substeps(frames: f32) -> usize {
+    let mut remaining = frames.min(10.0);
+    let mut steps = 0;
+    while remaining > 0.0 {
+        steps += 1;
+        remaining -= 0.1;
+    }
+    steps
+}
+
 impl SpawnerState {
     pub fn new(definitions: impl Iterator<Item = SimpleSlot>) -> Self {
         Self {
             line_random: None,
+            movement: None,
             slots: definitions
                 .map(|definition| SlotState {
                     definition,
@@ -220,23 +304,49 @@ impl SpawnerState {
         state
     }
 
+    pub(super) fn set_movement(
+        &mut self,
+        simple: &AvfxParticleSimple,
+        spawner: [f32; 3],
+        parent: [f32; 3],
+        follow_parent: bool,
+    ) {
+        let movement = self.movement.get_or_insert_with(|| Movement {
+            remaining: i32::from(simple.create_interval_count as i16),
+            ..Default::default()
+        });
+        movement.spawner = spawner;
+        movement.parent = parent;
+        movement.follow_parent = follow_parent;
+    }
+
     pub fn advance(
         &mut self,
         simple: &AvfxParticleSimple,
         frames: f32,
         birth_allowed: bool,
-        mut birth: impl FnMut(usize, &SimpleSlot) -> ([f32; 3], [f32; 3]),
-    ) {
-        // Deliberately preserve the client's f32 subtraction and positive
-        // remainder test; ceil(delta * 10) differs near substep boundaries.
-        let mut remaining = frames.min(10.0);
-        while remaining > 0.0 {
-            for (index, slot) in self.slots.iter_mut().enumerate() {
+        mut line_random: Option<&mut VfxClientRandomState>,
+        mut birth: impl FnMut(usize, &SimpleSlot, Option<[f32; 3]>) -> ([f32; 3], [f32; 3]),
+    ) -> Result<(), &'static str> {
+        for _ in 0..substeps(frames) {
+            let mut index = 0;
+            while index < self.slots.len() {
+                let slot = &mut self.slots[index];
                 slot.age += 0.1;
                 match slot.phase {
                     SlotPhase::Waiting => {
-                        if slot.age >= slot.definition.first_birth {
-                            slot.activate(birth_allowed, |definition| birth(index, definition));
+                        if let Some(movement) = &mut self.movement {
+                            movement.spawn(
+                                &mut self.slots,
+                                &mut index,
+                                simple,
+                                birth_allowed,
+                                &mut birth,
+                            )?;
+                        } else if slot.age >= slot.definition.first_birth {
+                            slot.activate(birth_allowed, |definition| {
+                                birth(index, definition, None)
+                            });
                         }
                     }
                     SlotPhase::Active => {
@@ -252,24 +362,35 @@ impl SpawnerState {
                                 slot.position[axis] += slot.velocity[axis] * 0.1;
                             }
                         }
+                        if let Some(movement) = &self.movement
+                            && movement.follow_parent
+                            && simple.injection_vertex_bind_model_index as i8 == -1
+                        {
+                            let delta = movement.parent_delta();
+                            for axis in 0..3 {
+                                slot.position[axis] += delta[axis];
+                            }
+                        }
                         let life = simple.create_interval_life as i16;
                         // Line draws a fresh CrLR offset on every active substep.
                         // Powder retains the slot's initialization offset.
                         let life_offset = if life > 0 {
-                            self.line_random
-                                .as_mut()
-                                .map_or(slot.definition.life_offset, |rng| {
-                                    let range = simple.create_life_random as i16 as i32;
-                                    random_integer(rng, -range, range)
-                                })
+                            let range = i32::from(simple.create_life_random as i16);
+                            if let Some(rng) = line_random.as_deref_mut() {
+                                client::integer(rng, -range, range)
+                            } else if let Some(rng) = self.line_random.as_mut() {
+                                random_integer(rng, -range, range)
+                            } else {
+                                slot.definition.life_offset
+                            }
                         } else {
                             0
                         };
                         if life > 0 && slot.age >= f32::from(life) + life_offset as f32 {
                             slot.retire(
                                 simple.create_new_after_delete,
-                                birth_allowed,
-                                |definition| birth(index, definition),
+                                birth_allowed && self.movement.is_none(),
+                                |definition| birth(index, definition, None),
                             );
                         }
                         // Client checks UV retirement after the lifetime
@@ -283,17 +404,21 @@ impl SpawnerState {
                             {
                                 slot.retire(
                                     simple.create_new_after_delete,
-                                    birth_allowed,
-                                    |definition| birth(index, definition),
+                                    birth_allowed && self.movement.is_none(),
+                                    |definition| birth(index, definition, None),
                                 );
                             }
                         }
                     }
                     SlotPhase::Dead => {}
                 }
+                index += 1;
             }
-            remaining -= 0.1;
+            if let Some(movement) = &mut self.movement {
+                movement.last_parent = movement.parent;
+            }
         }
+        Ok(())
     }
 }
 
@@ -332,6 +457,8 @@ pub(super) struct SimpleSlot {
     pub life_offset: i32,
     pub birth_offset: [f32; 3],
     pub binding_offset: [f32; 3],
+    pub captured_position: Option<[f32; 3]>,
+    pub captured_binding: Option<[f32; 3]>,
     pub velocity: [f32; 3],
     uv_start: u32,
     uv_flip: bool,
@@ -354,18 +481,20 @@ pub(super) fn birth_model_ordinal(simple: &AvfxParticleSimple, slot: u64) -> u64
 impl SimpleSlot {
     /// Line's 0x1403ebc30 update retires by CrIL only; unlike Powder it
     /// has no UvLC/UvIv retirement branch. Keep the shared birth sampling.
-    pub fn new_line(simple: &AvfxParticleSimple, seed: u64, parent: u64, slot: u64) -> Self {
-        let mut value = Self::new(simple, seed, parent, slot);
-        let nominal_life = simple.create_interval_life as i16 as i32;
-        value.life = if nominal_life > 0 {
-            ((nominal_life + value.life_offset) as f32).max(0.1)
-        } else {
-            f32::INFINITY
-        };
+    pub fn new_line(
+        simple: &AvfxParticleSimple,
+        seed: u64,
+        parent: u64,
+        slot: u64,
+        normal: Option<[f32; 3]>,
+    ) -> Self {
+        let mut value = Self::new_with_direction(simple, seed, parent, slot, normal);
+        value.life = slot_life(simple, value.life_offset, value.uv_start, true);
         value
     }
 
-    pub fn new(simple: &AvfxParticleSimple, seed: u64, parent: u64, slot: u64) -> Self {
+    #[cfg(test)]
+    fn new(simple: &AvfxParticleSimple, seed: u64, parent: u64, slot: u64) -> Self {
         Self::new_with_direction(simple, seed, parent, slot, None)
     }
 
@@ -433,8 +562,22 @@ impl SimpleSlot {
         // copy the head's packed position, including its birth scatter.
         let source_slot = block_first_slot(simple, slot);
         let mut motion_rng = SplitMix64::seeded(seed, parent, source_slot, 0x7050_5752);
+        let radial = (simple.injection_direction_type as i8 == 1).then(|| {
+            let [start, end] = simple.injection_radial_dir.map(f32::cos);
+            let y = start - (start - end) * motion_rng.next_f32();
+            polar_direction(y, motion_rng.next_f32())
+        });
         let birth_offset = if simple.injection_position_type as i8 == 2 {
             [0.0; 3]
+        } else if simple.injection_position_type as i8 == 0
+            && let Some(direction) = radial
+        {
+            // 0x1403e5bb0: three independent radii along the components of
+            // the same direction later used for velocity. Model prefill has
+            // its own symmetric scatter before this initializer runs.
+            std::array::from_fn(|axis| {
+                simple.create_area[axis] * motion_rng.next_f32() * direction[axis]
+            })
         } else {
             std::array::from_fn(|axis| {
                 (motion_rng.next_f32() * 2.0 - 1.0) * simple.create_area[axis]
@@ -456,21 +599,17 @@ impl SimpleSlot {
         // block head. The motion RNG already uses that head; UV and lifetime
         // offsets keep their separate per-slot inputs.
         let direction = match simple.injection_direction_type as i8 {
-            // 0x1403e4aee invokes 0x140404880 before the direction switch:
-            // IRD is a polar band around +Y, sampled uniformly in cosine.
-            1 => {
-                let [start, end] = simple.injection_radial_dir.map(f32::cos);
-                let y = start - (start - end) * motion_rng.next_f32();
-                polar_direction(y, motion_rng.next_f32())
-            }
+            1 => normalize_injection_direction(radial.expect("radial direction was sampled")),
             2 => [1.0, 0.0, 0.0],
             3 => [0.0, 1.0, 0.0],
             4 => [0.0, 0.0, 1.0],
-            5 if model_normal.is_some() => normalize_injection_direction(model_normal.unwrap()),
+            // The native default branch reads a slot normal. Fresh preview
+            // storage is zero when the model prefill supplied no normal.
+            5 => normalize_injection_direction(model_normal.unwrap_or([0.0; 3])),
             _ => {
                 // SIDT=0 samples the whole sphere and never consumes IRD.
                 let y = 1.0 - 2.0 * motion_rng.next_f32();
-                polar_direction(y, motion_rng.next_f32())
+                normalize_injection_direction(polar_direction(y, motion_rng.next_f32()))
             }
         };
         let speed = simple.velocity_min
@@ -479,34 +618,14 @@ impl SimpleSlot {
         // velocity * 100 into signed bytes. 0x1403fbc78 / 0x1403fbe2b
         // unpack them before any birth-matrix transform, without renormalizing.
         let velocity = packed_position(direction.map(|component| component * speed), true);
-        let nominal_life = simple.create_interval_life as i16 as i32;
-        let mut life = if nominal_life > 0 {
-            (nominal_life + life_offset) as f32
-        } else {
-            f32::INFINITY
-        };
-        let loops = simple.uv_loop_count as i8 as i32;
-        let interval = simple.uv_interval as i8 as i32;
-        if loops > 0 && interval != 0 {
-            let steps = cells[0] * cells[1] * loops as u32;
-            // 0x1403f94ef gates expiry on UvLC, not UvIv. The signed
-            // quotient is truncated to u16: a negative interval reaches
-            // 65535 on its first whole tick, even though drawing holds UVs.
-            if steps.saturating_sub(uv_start) <= u16::MAX as u32 {
-                let uv_life = if interval < 0 {
-                    -interval as f32
-                } else {
-                    (steps as f32 - uv_start as f32) * interval as f32
-                };
-                life = life.min(uv_life);
-            }
-        }
         Self {
             first_birth: delay.max(0) as f32,
-            life: life.max(0.1),
+            life: slot_life(simple, life_offset, uv_start, false),
             life_offset,
             birth_offset,
             binding_offset,
+            captured_position: None,
+            captured_binding: None,
             velocity,
             uv_start,
             uv_flip,
@@ -572,7 +691,7 @@ fn polar_direction(y: f32, azimuth_sample: f32) -> [f32; 3] {
     // Z=cos(phi)*sin(acos(Y)); 0x1403e4f42 subsequently normalizes it.
     let radius = y.acos().sin();
     let azimuth = azimuth_sample * std::f32::consts::TAU;
-    normalize_injection_direction([radius * azimuth.sin(), y, radius * azimuth.cos()])
+    [radius * azimuth.sin(), y, radius * azimuth.cos()]
 }
 
 fn normalize_injection_direction(value: [f32; 3]) -> [f32; 3] {
@@ -588,6 +707,33 @@ fn normalize_injection_direction(value: [f32; 3]) -> [f32; 3] {
     } else {
         value
     }
+}
+
+fn slot_life(simple: &AvfxParticleSimple, life_offset: i32, uv_start: u32, is_line: bool) -> f32 {
+    let nominal_life = simple.create_interval_life as i16 as i32;
+    let mut life = if nominal_life > 0 {
+        (nominal_life + life_offset) as f32
+    } else {
+        f32::INFINITY
+    };
+    let loops = simple.uv_loop_count as i8 as i32;
+    let interval = simple.uv_interval as i8 as i32;
+    if !is_line && loops > 0 && interval != 0 {
+        let cells = uv_cells(simple);
+        let steps = cells[0] * cells[1] * loops as u32;
+        // 0x1403f94ef gates expiry on UvLC, not UvIv. The signed
+        // quotient is truncated to u16: a negative interval reaches
+        // 65535 on its first whole tick, even though drawing holds UVs.
+        if steps.saturating_sub(uv_start) <= u16::MAX as u32 {
+            let uv_life = if interval < 0 {
+                -interval as f32
+            } else {
+                (steps as f32 - uv_start as f32) * interval as f32
+            };
+            life = life.min(uv_life);
+        }
+    }
+    life.max(0.1)
 }
 
 fn uv_cells(simple: &AvfxParticleSimple) -> [u32; 2] {
@@ -740,6 +886,62 @@ mod tests {
     }
 
     #[test]
+    fn client_line_lifetimes_match_interleaved_original_slot_buffers() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            life: i32,
+            recreate: bool,
+            amplitude: i32,
+            rows: Vec<(usize, f32, [u32; 4], Vec<(u8, u32)>)>,
+        }
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("fixtures/line-slot-lifetimes.json")).unwrap();
+        for case in cases {
+            let simple = AvfxParticleSimple {
+                create_interval_life: case.life,
+                create_new_after_delete: case.recreate,
+                create_life_random: case.amplitude,
+                ..Default::default()
+            };
+            let make_state = |delays: &[f32]| {
+                SpawnerState::new_line(
+                    delays.iter().enumerate().map(|(i, &delay)| {
+                        let mut slot = SimpleSlot::new_line(&simple, 0, 0, i as u64, None);
+                        slot.first_birth = delay;
+                        slot
+                    }),
+                    0,
+                )
+            };
+            let mut states = [make_state(&[0., 1., 2.]), make_state(&[1., 0.])];
+            let mut random =
+                VfxClientRandomState::from_words([123456789, 362436069, 521288629, 88675123]);
+            for (owner, frames, words, expected) in case.rows {
+                let active = &mut states[owner];
+                active
+                    .advance(&simple, frames, true, Some(&mut random), |_, _, _| {
+                        ([0.; 3], [0.; 3])
+                    })
+                    .unwrap();
+                assert_eq!(random.words(), words);
+                let actual = active
+                    .slots
+                    .iter()
+                    .map(|s| {
+                        let phase = match s.phase {
+                            SlotPhase::Waiting => 0,
+                            SlotPhase::Active => 1,
+                            SlotPhase::Dead => 2,
+                        };
+                        (phase, s.age.to_bits())
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+
+    #[test]
     fn line_lifetime_is_redrawn_per_substep_and_ignores_uv_retirement() {
         let simple = AvfxParticleSimple {
             create_interval_life: 2,
@@ -751,12 +953,18 @@ mod tests {
             ..Default::default()
         };
         let run = || {
-            let mut state =
-                SpawnerState::new_line(std::iter::once(SimpleSlot::new_line(&simple, 7, 0, 0)), 13);
+            let mut state = SpawnerState::new_line(
+                std::iter::once(SimpleSlot::new_line(&simple, 7, 0, 0, None)),
+                13,
+            );
             let mut previous = 0;
             let mut births = Vec::new();
             for step in 0..400 {
-                state.advance(&simple, 0.1, true, |_, _| ([0.0; 3], [1.0, 0.0, 0.0]));
+                state
+                    .advance(&simple, 0.1, true, None, |_, _, _| {
+                        ([0.0; 3], [1.0, 0.0, 0.0])
+                    })
+                    .unwrap();
                 if state.slots[0].generation != previous {
                     births.push(step);
                     previous = state.slots[0].generation;
@@ -780,6 +988,90 @@ mod tests {
     }
 
     #[test]
+    fn movement_slots_match_client_positions_phases_ages_and_checkpoints() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            loc: bool,
+            recreate: bool,
+            frames: Vec<Frame>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Frame {
+            dt: f32,
+            spawner: [f32; 3],
+            input_parent: [f32; 3],
+            origin: [f32; 3],
+            parent: [f32; 3],
+            left: i32,
+            slots: Vec<[f32; 5]>,
+        }
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("fixtures/powder-movement-steps.json")).unwrap();
+        for case in cases {
+            let simple = AvfxParticleSimple {
+                create_interval_count: 2,
+                create_interval_on_movement: 1.0,
+                create_interval_life: 1,
+                create_new_after_delete: case.recreate,
+                injection_vertex_bind_model_index: -1,
+                coord_accuracy: [1.0; 3],
+                ..Default::default()
+            };
+            let mut state = SpawnerState::new((0..5).map(|i| SimpleSlot::new(&simple, 1, 0, i)));
+            for (step, frame) in case.frames.into_iter().enumerate() {
+                state.set_movement(&simple, frame.spawner, frame.input_parent, case.loc);
+                state
+                    .advance(&simple, frame.dt, true, None, |_, _, position| {
+                        (position.unwrap(), [0.0; 3])
+                    })
+                    .unwrap();
+                let movement = state.movement.as_ref().unwrap();
+                assert_eq!(
+                    movement.origin.map(f32::to_bits),
+                    frame.origin.map(f32::to_bits),
+                    "step {step}"
+                );
+                assert_eq!(movement.last_parent, frame.parent);
+                assert_eq!(movement.remaining, frame.left);
+                for (i, (slot, expected)) in state.slots.iter().zip(frame.slots).enumerate() {
+                    let got = [
+                        slot.phase as u8 as f32,
+                        slot.age,
+                        slot.position[0],
+                        slot.position[1],
+                        slot.position[2],
+                    ];
+                    assert_eq!(
+                        got.map(f32::to_bits),
+                        expected.map(f32::to_bits),
+                        "slot {i} step {step} loc {} recreate {}",
+                        case.loc,
+                        case.recreate
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn moving_parent_without_a_spawner_direction_reports_the_nonfinite_native_step() {
+        let simple = AvfxParticleSimple {
+            create_interval_on_movement: 1.0,
+            ..Default::default()
+        };
+        let mut state = SpawnerState::new(std::iter::once(SimpleSlot::new(&simple, 1, 0, 0)));
+        state.set_movement(&simple, [1., 0., 0.], [0.; 3], true);
+        state
+            .advance(&simple, 0.1, true, None, |_, _, _| unreachable!())
+            .unwrap();
+        state.set_movement(&simple, [1., 0., 0.], [0., 2., 0.], true);
+        let error = state
+            .advance(&simple, 0.1, true, None, |_, _, _| unreachable!())
+            .unwrap_err();
+        assert!(error.contains("no finite emission direction"));
+    }
+
+    #[test]
     fn incremental_slots_wait_activate_move_reject_rebirth_and_remain_dead() {
         let simple = AvfxParticleSimple {
             create_interval_life: 1,
@@ -789,29 +1081,29 @@ mod tests {
             ..Default::default()
         };
         let mut state = SpawnerState::new(std::iter::once(SimpleSlot::new(&simple, 1, 2, 0)));
-        let birth = |_, _: &SimpleSlot| ([3.0, 0.0, 0.0], [2.0, 0.0, 0.0]);
-        state.advance(&simple, 0.0, true, birth);
+        let birth = |_, _: &SimpleSlot, _| ([3.0, 0.0, 0.0], [2.0, 0.0, 0.0]);
+        state.advance(&simple, 0.0, true, None, birth).unwrap();
         assert_eq!(state.slots[0].phase, SlotPhase::Waiting);
-        state.advance(&simple, 0.1, false, birth);
+        state.advance(&simple, 0.1, false, None, birth).unwrap();
         assert_eq!(state.slots[0].age, 0.1);
         assert_eq!(state.slots[0].phase, SlotPhase::Waiting);
-        state.advance(&simple, 0.1, true, birth);
+        state.advance(&simple, 0.1, true, None, birth).unwrap();
         assert_eq!(state.slots[0].age, 0.0);
         assert_eq!(state.slots[0].position[0], 3.0);
-        state.advance(&simple, 0.1, true, birth);
+        state.advance(&simple, 0.1, true, None, birth).unwrap();
         assert_eq!(state.slots[0].position[0], 3.2);
-        state.advance(&simple, 0.9, false, birth);
+        state.advance(&simple, 0.9, false, None, birth).unwrap();
         assert_eq!(state.slots[0].phase, SlotPhase::Waiting);
         assert!(state.slots[0].age >= 1.0);
-        state.advance(&simple, 0.1, true, birth);
+        state.advance(&simple, 0.1, true, None, birth).unwrap();
         assert_eq!(state.slots[0].age, 0.0);
         assert_eq!(state.slots[0].position[0], 3.0);
         let mut final_life = simple.clone();
         final_life.create_new_after_delete = false;
-        state.advance(&final_life, 1.0, true, birth);
+        state.advance(&final_life, 1.0, true, None, birth).unwrap();
         assert_eq!(state.slots[0].phase, SlotPhase::Dead);
         let position = state.slots[0].position;
-        state.advance(&simple, 1.0, true, birth);
+        state.advance(&simple, 1.0, true, None, birth).unwrap();
         assert_eq!(state.slots[0].phase, SlotPhase::Dead);
         assert_eq!(state.slots[0].position, position);
     }
@@ -824,20 +1116,24 @@ mod tests {
             ..Default::default()
         };
         let make = || SpawnerState::new(std::iter::once(SimpleSlot::new(&simple, 1, 2, 0)));
-        let birth = |_, _: &SimpleSlot| ([0.0; 3], [1.0; 3]);
+        let birth = |_, _: &SimpleSlot, _| ([0.0; 3], [1.0; 3]);
         let mut capped = make();
         let mut ten = make();
-        capped.advance(&simple, 100.0, true, birth);
-        ten.advance(&simple, 10.0, true, birth);
+        capped.advance(&simple, 100.0, true, None, birth).unwrap();
+        ten.advance(&simple, 10.0, true, None, birth).unwrap();
         assert_eq!(capped.slots[0].age, ten.slots[0].age);
         assert_eq!(capped.slots[0].position, ten.slots[0].position);
         let before = capped.slots[0].age;
-        capped.advance(&simple, 10.0, true, birth);
+        capped.advance(&simple, 10.0, true, None, birth).unwrap();
         assert!(capped.slots[0].age > before + 9.9);
         let mut fractional = make();
-        fractional.advance(&simple, 0.01, true, birth);
+        fractional
+            .advance(&simple, 0.01, true, None, birth)
+            .unwrap();
         assert_eq!(fractional.slots[0].age, 0.0);
-        fractional.advance(&simple, 0.01, true, birth);
+        fractional
+            .advance(&simple, 0.01, true, None, birth)
+            .unwrap();
         assert_eq!(fractional.slots[0].age, 0.1);
         assert_eq!(fractional.slots[0].position, [0.1; 3]);
     }
@@ -852,12 +1148,12 @@ mod tests {
             ..Default::default()
         };
         let mut state = SpawnerState::new(std::iter::once(SimpleSlot::new(&simple, 1, 2, 0)));
-        let birth = |_, _: &SimpleSlot| ([0.0; 3], [4.0; 3]);
-        state.advance(&simple, 0.1, true, birth);
-        state.advance(&simple, 0.1, true, birth);
+        let birth = |_, _: &SimpleSlot, _| ([0.0; 3], [4.0; 3]);
+        state.advance(&simple, 0.1, true, None, birth).unwrap();
+        state.advance(&simple, 0.1, true, None, birth).unwrap();
         assert_eq!(state.slots[0].position, [0.0; 3]);
         assert_eq!(state.slots[0].velocity, [2.0; 3]);
-        state.advance(&simple, 0.1, true, birth);
+        state.advance(&simple, 0.1, true, None, birth).unwrap();
         assert_eq!(state.slots[0].position, [0.1; 3]);
         assert_eq!(state.slots[0].velocity, [1.0; 3]);
     }
@@ -874,12 +1170,12 @@ mod tests {
         };
         let mut state = SpawnerState::new(std::iter::once(SimpleSlot::new(&simple, 1, 2, 0)));
         let mut births = 0;
-        let mut birth = |_, _: &SimpleSlot| {
+        let mut birth = |_, _: &SimpleSlot, _| {
             births += 1;
             ([0.0; 3], [0.0; 3])
         };
-        state.advance(&simple, 0.1, true, &mut birth);
-        state.advance(&simple, 1.0, true, &mut birth);
+        state.advance(&simple, 0.1, true, None, &mut birth).unwrap();
+        state.advance(&simple, 1.0, true, None, &mut birth).unwrap();
         assert_eq!(state.slots[0].age, 0.0);
         assert_eq!(state.slots[0].phase, SlotPhase::Active);
         assert_eq!(births, 2); // no third birth from checking the expired old age

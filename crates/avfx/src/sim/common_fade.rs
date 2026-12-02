@@ -91,7 +91,7 @@ impl VfxCommonNumericState {
 }
 
 impl VfxCommonFadeState {
-    /// Common control 0x1403b0730. Mode uses the low two bits. The flag
+    /// Common control 0x1403b16c0 (Win32 2026.11.03). Mode uses the low two bits. The flag
     /// inhibits fade-completion retirement, not the age/life-limit callback.
     /// The original function applies this same operation to all descendants.
     pub fn configure(&mut self, flags: &mut u32, duration: i32, mode: u32, flag: bool) {
@@ -101,7 +101,7 @@ impl VfxCommonFadeState {
             (*flags & 0xffc7_ffff) | ((mode & 3) << 19) | (u32::from(flag) << 21) | 0x4000_0000;
     }
 
-    /// Original fade callback 0x1403af8c0, after numeric +100 has produced
+    /// Original fade callback 0x1403b0850 (Win32 2026.11.03), after numeric +100 has produced
     /// base alpha. Consume the actual scaled delta, including zero/negative
     /// and nonfinite inputs; this core does not sanitize native arithmetic.
     /// A finished fade-out retires only at age > duration, never at equality.

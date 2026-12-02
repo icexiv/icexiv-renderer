@@ -208,6 +208,14 @@ fn stone_live_element_and_camera() -> Result<()> {
             preview(),
             |path| Ok(std::fs::read(root.join(path))?),
         )?;
+        for message in &p.diagnostics {
+            assert!(
+                !message.contains("depth offset is not connected")
+                    && !message.contains("near clip (0, 1) is parsed but not connected")
+                    && !message.contains("VFX light sources are not connected"),
+                "stale renderer diagnostic for Stone: {message}"
+            );
+        }
         let mut camera = icexiv_renderer::assets::VfxCameraViewSnapshot::from_view_matrices(
             glam::Mat4::IDENTITY.to_cols_array(),
             glam::Mat4::IDENTITY.to_cols_array(),
@@ -294,7 +302,7 @@ fn stone_resolved_directional_goal_is_not_the_target_origin() -> Result<()> {
             assert_eq!(
                 p.diagnostics
                     .iter()
-                    .any(|s| s.contains("missing resolved Linear")),
+                    .any(|s| s.contains("goal DamageCircle requires a posed target model")),
                 !adapt
             );
             assert_eq!(

@@ -310,6 +310,7 @@ impl Viewport {
                 self.options,
                 None,
                 &[],
+                &[],
             );
             self.last = Some(key);
             self.displayed = None;

@@ -78,6 +78,104 @@ pub(crate) fn cached_material_texture<'a>(
     })
 }
 
+// Own the resources for a batch whose sampled bindings can be reused by a material effect.
+enum MaterialBinding {
+    Buffer(wgpu::Buffer),
+    Texture(wgpu::TextureView),
+    Sampler(wgpu::Sampler),
+}
+
+impl MaterialBinding {
+    fn resource(&self) -> wgpu::BindingResource<'_> {
+        match self {
+            Self::Buffer(buffer) => buffer.as_entire_binding(),
+            Self::Texture(view) => wgpu::BindingResource::TextureView(view),
+            Self::Sampler(sampler) => wgpu::BindingResource::Sampler(sampler),
+        }
+    }
+}
+
+pub(crate) struct MaterialBindings {
+    pub(crate) group: wgpu::BindGroup,
+    sources: Option<Box<[MaterialBinding; 32]>>,
+    dissolve_slots: [u32; 2],
+    pub(crate) separate_aura: bool,
+}
+
+impl MaterialBindings {
+    fn new(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        dissolve_slots: [u32; 2],
+        separate_aura: bool,
+        bindings: [MaterialBinding; 32],
+    ) -> Self {
+        let entries: [_; 32] = std::array::from_fn(|i| wgpu::BindGroupEntry {
+            binding: i as u32,
+            resource: bindings[i].resource(),
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("weapon material bind group"),
+            layout,
+            entries: &entries,
+        });
+        let retain = separate_aura
+            || (!super::super::context::supports_hardware_sampling(&device.limits())
+                && dissolve_slots != [0; 2]);
+        Self {
+            group,
+            sources: retain.then(|| Box::new(bindings)),
+            dissolve_slots,
+            separate_aura,
+        }
+    }
+
+    pub(crate) fn samples_noise(&self) -> bool {
+        self.dissolve_slots[0] != 0
+    }
+
+    pub(crate) fn can_bind_dissolve(&self) -> bool {
+        self.dissolve_slots != [0; 2] && self.sources.is_some()
+    }
+
+    pub(crate) fn bind_effects(
+        &self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        dissolve: Option<(&[wgpu::TextureView; 2], &wgpu::Sampler)>,
+        aura: Option<&wgpu::TextureView>,
+    ) -> wgpu::BindGroup {
+        let bindings = self
+            .sources
+            .as_ref()
+            .expect("vacant material array bindings");
+        let mut entries: [_; 32] = std::array::from_fn(|i| wgpu::BindGroupEntry {
+            binding: i as u32,
+            resource: bindings[i].resource(),
+        });
+        if let Some(view) = aura {
+            entries[15].resource = wgpu::BindingResource::TextureView(view);
+        }
+        if let Some((views, sampler)) = dissolve {
+            for (source, slot) in self.dissolve_slots.into_iter().enumerate() {
+                let (image, filtering) = match slot {
+                    1 => (17, 29), // tile atlas
+                    2 => (18, 30), // detail atlas
+                    3 => (16, 28), // debug multi-map
+                    _ => continue,
+                };
+                entries[image].resource = wgpu::BindingResource::TextureView(&views[source]);
+                entries[filtering].resource = wgpu::BindingResource::Sampler(sampler);
+            }
+        }
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("material with ModelSkin texture bindings"),
+            layout,
+            entries: &entries,
+        })
+    }
+}
+
 pub(crate) fn create_material_bind_groups<M: ModelRenderData + ?Sized>(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -85,7 +183,7 @@ pub(crate) fn create_material_bind_groups<M: ModelRenderData + ?Sized>(
     overlay_layout: &wgpu::BindGroupLayout,
     model: &M,
     draw_batches: &[DrawBatch],
-) -> (Vec<wgpu::BindGroup>, Vec<wgpu::BindGroup>) {
+) -> (Vec<MaterialBindings>, Vec<wgpu::BindGroup>) {
     // Pair related atlases horizontally to stay below common WebGPU per-stage texture limits.
     let tile_array_pair_texture = create_array_pair_texture(
         device,
@@ -124,6 +222,12 @@ pub(crate) fn create_material_bind_groups<M: ModelRenderData + ?Sized>(
     // the whole batch loop so each distinct source/semantic combination is
     // created (and uploaded) only once per model.
     let mut texture_cache = MaterialTextureCache::new();
+    let mut colorset_buffers = HashMap::new();
+    let neutral_colorset = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("neutral ColorTable diffuse storage"),
+        contents: bytemuck::cast_slice(&[1u32, 1, 0x3c003c00, 0x3c003c00]),
+        usage: wgpu::BufferUsages::STORAGE,
+    });
     let overlay_uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("weapon default surface overlay uniform"),
         contents: bytemuck::bytes_of(&SurfaceOverlayUniform {
@@ -152,13 +256,13 @@ pub(crate) fn create_material_bind_groups<M: ModelRenderData + ?Sized>(
                 batch.draw_role,
                 &tile_array_pair_view,
                 &detail_array_pair_view,
-                &mut texture_cache,
+                &mut texture_cache, &mut colorset_buffers, &neutral_colorset,
             )
         })
         .collect()
 }
 
-pub(crate) fn create_material_bind_group<M: ModelRenderData + ?Sized>(
+fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     layout: &wgpu::BindGroupLayout,
@@ -171,16 +275,61 @@ pub(crate) fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     tile_array_pair_view: &wgpu::TextureView,
     detail_array_pair_view: &wgpu::TextureView,
     texture_cache: &mut MaterialTextureCache,
-) -> (wgpu::BindGroup, wgpu::BindGroup) {
+    colorset_buffers: &mut HashMap<usize,wgpu::Buffer>,
+    neutral_colorset: &wgpu::Buffer,
+) -> (MaterialBindings, wgpu::BindGroup) {
     let effective_mask_texture = effective_mask_texture(material);
     let effective_normal_texture = effective_normal_texture(material, prepared_material);
     let uv_sources = material_uv_source_params(prepared_material);
     let uv_scroll_masks = material_uv_scroll_mask_params(prepared_material);
     let sheen_sphere_params = material_sheen_sphere_params(material, prepared_material);
-    let character_channels = material_character_color_channels(material);
+    let mut character_channels = material_character_color_channels(material);
+    // Skin face paint can occupy the otherwise unused ColorTable diffuse slot,
+    // leaving the fragment stage within WebGPU's 16-texture limit with Aura.
+    let material_face_decal = character_channels.decal_uv[3] > 0.0
+        && material.colorset_diffuse_texture.is_none();
+    if material_face_decal {
+        character_channels.decal_uv[3] = 2.0;
+    }
+    let colorset_params = material_colorset_params(material, model);
+    let colorset = material.colorset_diffuse_texture.and_then(|index| {
+        model.textures().get(index).map(|texture| (index, texture))
+    });
+    // Only the AB ramp reads this slot as an unfiltered texture. Keep exactly
+    // the same RGBA16F words in storage when another sampled view can use it.
+    let separate_aura = !material_face_decal
+        && (colorset_params[0] == 0.0 || colorset.is_some_and(|(_, texture)| {
+            let bytes = 8 + u64::from(texture.width) * u64::from(texture.height) * 8;
+            texture.width >= 2 && texture.height != 0 && bytes <= device.limits().max_storage_buffer_binding_size
+        }));
+    let colorset_buffer = if let Some((index, source)) =
+        colorset.filter(|_| separate_aura && colorset_params[0] != 0.0)
+    {
+        colorset_buffers.entry(index).or_insert_with(|| {
+            let (width, height, pixels) = float_ramp_bytes(Some(source), [1.; 4]);
+            let mut bytes = Vec::with_capacity(8 + pixels.len());
+            bytes.extend_from_slice(&width.to_le_bytes());
+            bytes.extend_from_slice(&height.to_le_bytes());
+            bytes.extend_from_slice(&pixels);
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("ColorTable diffuse AB half-float texels"),
+                contents: &bytes,
+                usage: wgpu::BufferUsages::STORAGE,
+            })
+        }).clone()
+    } else {
+        neutral_colorset.clone()
+    };
     let iris_params = material_iris_params(material, prepared_material);
     let uv_scales = material_uv_scales(material, prepared_material);
+    let arrays = material_array_params(prepared_material);
+    let has_multi_map = material.multi_map_texture.and_then(|index| model.textures().get(index)).is_some();
+    let noise_slot = if arrays[2] < 0.5 { 1 } else if !has_multi_map { 3 } else { 0 };
+    let distortion_slot = if arrays[3] < 0.5 { 2 } else if !has_multi_map && noise_slot != 3 { 3 } else { 0 };
     let uniform = MaterialUniform {
+        dissolve_slots: [
+            noise_slot, distortion_slot, u32::from(has_multi_map), u32::from(separate_aura),
+        ],
         diffuse_color: [
             material.diffuse_color[0],
             material.diffuse_color[1],
@@ -256,9 +405,9 @@ pub(crate) fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         toon_params: material_toon_params(material, prepared_material),
         sheen_sphere_params,
         detail_params: material_detail_params(material, prepared_material),
-        array_params: material_array_params(prepared_material),
+        array_params: arrays,
         tile_lod_params: material_tile_lod_params(material, model, prepared_material),
-        colorset_params: material_colorset_params(material, model),
+        colorset_params,
         detail_color: material_detail_color(material),
         multi_detail_color: material_multi_detail_color(material),
         shader_diffuse_color: material_shader_diffuse_color(material),
@@ -781,35 +930,15 @@ pub(crate) fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         &index_label,
     )
     .create_view(&wgpu::TextureViewDescriptor::default());
-    let (colorset_diffuse_key, colorset_diffuse_label) = material
-        .colorset_diffuse_texture
-        .and_then(|index| model.textures().get(index).map(|texture| (index, texture)))
+    let colorset_diffuse_texture_view = colorset
+        .filter(|_| !separate_aura && !material_face_decal)
         .map(|(index, texture)| {
-            (
-                MaterialTextureKey::FloatRamp {
-                    index,
-                    neutral: [1.0; 4].map(f32::to_bits),
-                },
-                format!("weapon colorset diffuse ramp texture {}", texture.path),
-            )
-        })
-        .unwrap_or_else(|| {
-            (
-                MaterialTextureKey::FloatRampFallback {
-                    neutral: [1.0; 4].map(f32::to_bits),
-                },
-                "weapon neutral colorset diffuse ramp texture".to_string(),
-            )
+            cached_material_texture(
+                device, queue, model.textures(), texture_cache,
+                MaterialTextureKey::FloatRamp { index, neutral: [1.0; 4].map(f32::to_bits) },
+                &format!("weapon colorset diffuse ramp texture {}", texture.path),
+            ).create_view(&Default::default())
         });
-    let colorset_diffuse_texture_view = cached_material_texture(
-        device,
-        queue,
-        model.textures(),
-        texture_cache,
-        colorset_diffuse_key,
-        &colorset_diffuse_label,
-    )
-    .create_view(&wgpu::TextureViewDescriptor::default());
     let (multi_map_key, multi_map_label) = material
         .multi_map_texture
         .and_then(|index| model.textures().get(index).map(|texture| (index, texture)))
@@ -948,16 +1077,16 @@ pub(crate) fn create_material_bind_group<M: ModelRenderData + ?Sized>(
                 "weapon transparent face decal texture".to_string(),
             )
         });
-    let decal_texture_view = cached_material_texture(
+    let decal_texture = cached_material_texture(
         device,
         queue,
         model.textures(),
         texture_cache,
         decal_key,
         &decal_label,
-    )
-    // One-layer face decals share this array-compatible slot with target Aura textures.
-    .create_view(&wgpu::TextureViewDescriptor {
+    );
+    let face_view = decal_texture.create_view(&Default::default());
+    let decal_texture_view = decal_texture.create_view(&wgpu::TextureViewDescriptor {
         dimension: Some(wgpu::TextureViewDimension::D2Array),
         ..Default::default()
     });
@@ -971,132 +1100,45 @@ pub(crate) fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         },
     );
 
-    let material_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("weapon material bind group"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_buffer.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(&texture_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::Sampler(&base_color_sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: wgpu::BindingResource::TextureView(&normal_texture_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 4,
-                resource: wgpu::BindingResource::TextureView(&mask_texture_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 5,
-                resource: wgpu::BindingResource::TextureView(&emissive_texture_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 6,
-                resource: wgpu::BindingResource::TextureView(&material_properties_texture_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 7,
-                resource: wgpu::BindingResource::TextureView(&specular_texture_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 8,
-                resource: wgpu::BindingResource::Sampler(&normal_sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 9,
-                resource: wgpu::BindingResource::TextureView(&tile_properties_texture_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 10,
-                resource: wgpu::BindingResource::TextureView(&sheen_properties_texture_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 11,
-                resource: wgpu::BindingResource::TextureView(&sphere_properties_texture_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 12,
-                resource: wgpu::BindingResource::TextureView(&tile_matrix_texture_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 13,
-                resource: wgpu::BindingResource::Sampler(&tile_matrix_sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 14,
-                resource: wgpu::BindingResource::TextureView(&index_texture_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 15,
-                resource: wgpu::BindingResource::TextureView(&colorset_diffuse_texture_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 16,
-                resource: wgpu::BindingResource::TextureView(&multi_map_texture_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 17,
-                resource: wgpu::BindingResource::TextureView(tile_array_pair_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 18,
-                resource: wgpu::BindingResource::TextureView(detail_array_pair_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 19,
-                resource: wgpu::BindingResource::Sampler(&mask_sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 20,
-                resource: wgpu::BindingResource::Sampler(&emissive_sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 21,
-                resource: wgpu::BindingResource::Sampler(&material_properties_sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 22,
-                resource: wgpu::BindingResource::Sampler(&specular_sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 23,
-                resource: wgpu::BindingResource::Sampler(&tile_sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 24,
-                resource: wgpu::BindingResource::Sampler(&sheen_sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 25,
-                resource: wgpu::BindingResource::Sampler(&sphere_sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 26,
-                resource: wgpu::BindingResource::Sampler(&index_sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 28,
-                resource: wgpu::BindingResource::Sampler(&multi_map_sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 29,
-                resource: wgpu::BindingResource::Sampler(&tile_array_sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 30,
-                resource: wgpu::BindingResource::Sampler(&detail_array_sampler),
-            },
+    use MaterialBinding::{Buffer, Sampler, Texture};
+    let material_bind_group = MaterialBindings::new(
+        device, layout,
+        [noise_slot, distortion_slot], separate_aura,
+        [
+            Buffer(uniform_buffer),
+            Texture(texture_view),
+            Sampler(base_color_sampler),
+            Texture(normal_texture_view),
+            Texture(mask_texture_view),
+            Texture(emissive_texture_view),
+            Texture(material_properties_texture_view),
+            Texture(specular_texture_view),
+            Sampler(normal_sampler),
+            Texture(tile_properties_texture_view),
+            Texture(sheen_properties_texture_view),
+            Texture(sphere_properties_texture_view),
+            Texture(tile_matrix_texture_view),
+            Sampler(tile_matrix_sampler),
+            Texture(index_texture_view),
+            Texture(colorset_diffuse_texture_view.unwrap_or(face_view)),
+            Texture(multi_map_texture_view),
+            Texture(tile_array_pair_view.clone()),
+            Texture(detail_array_pair_view.clone()),
+            Sampler(mask_sampler),
+            Sampler(emissive_sampler),
+            Sampler(material_properties_sampler),
+            Sampler(specular_sampler),
+            Sampler(tile_sampler),
+            Sampler(sheen_sampler),
+            Sampler(sphere_sampler),
+            Sampler(index_sampler),
+            Sampler(decal_sampler.clone()),
+            Sampler(multi_map_sampler),
+            Sampler(tile_array_sampler),
+            Sampler(detail_array_sampler),
+            Buffer(colorset_buffer),
         ],
-    });
+    );
     let overlay_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("weapon surface overlay bind group"),
         layout: overlay_layout,
@@ -1113,6 +1155,7 @@ pub(crate) fn create_material_bind_group<M: ModelRenderData + ?Sized>(
                 binding: 2,
                 resource: wgpu::BindingResource::Sampler(&decal_sampler),
             },
+            wgpu::BindGroupEntry { binding: 3, resource: overlay_uniform.as_entire_binding() },
         ],
     });
     (material_bind_group, overlay_bind_group)
@@ -1243,4 +1286,6 @@ pub(crate) struct MaterialUniform {
     pub(crate) iris_ring_color: [f32; 4],
     pub(crate) iris_ring_a: [f32; 4],
     pub(crate) iris_ring_b: [f32; 4],
+    // TC1 binding, TD binding, authored multi-map present, diffuse AB ramp in storage.
+    pub(crate) dissolve_slots: [u32; 4],
 }

@@ -18,7 +18,8 @@ pub struct VfxDecal {
 }
 
 impl VfxDecal {
-    /// Client table 0x142159ca8, used by Document's independent Decal list.
+    /// Win32 2026.11.03 table 0x14215cce8, read by Document's Decal traversal
+    /// at 0x1403b4de1. The main view submits masks 4, 1, then 2.
     /// Bits 0/1 select ordinary passes; bits 2/3 select GBuffer passes.
     /// Combined values select both passes, not a third independent target.
     /// This uses authored DDTT; the external scene override is not applied here.
@@ -40,8 +41,7 @@ impl VfxDecal {
             .is_some_and(|passes| passes & mask != 0)
     }
 
-    /// Target-family eligibility only: the preview does not yet reproduce the
-    /// separate client passes or their scene-dependent gates.
+    /// The main view submits each selected forward receiver separately.
     pub fn uses_forward_target(self) -> bool {
         self.participates_in_draw_pass(3)
     }

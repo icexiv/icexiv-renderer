@@ -191,6 +191,36 @@ impl EffectPlayer {
     pub fn offhand_elements(&self) -> Option<&[VfxBinderTargetSnapshot]> {
         self.offhand.as_ref().map(|o| o.elements.as_slice())
     }
+    /// Read the character's two equipped objects after the current pose was sampled.
+    pub(super) fn equipped_weapon_trails(&self) -> crate::assets::VfxWeaponTrailPoints {
+        let from_elements = |elements: &[VfxBinderTargetSnapshot]| {
+            super::pose::weapon_trail(|id| elements.iter().find(|e| e.id == id).map(|e| e.matrix.position))
+        };
+        let mounted = |path: Option<&str>| {
+            let path = path?;
+            let weapon = self.mounts.attachments.iter().find(|mount| mount.model_path == path)?;
+            let rig = weapon.data.skeleton.as_ref()?;
+            // OwnerPose::resolve updates the mount's current local transforms before simulation.
+            let pose = crate::assets::SkeletonPose::rest_pose(rig);
+            let bones = crate::assets::world_matrices(rig, &pose);
+            super::pose::posed_weapon_trail(&weapon.data.bind_points, Some(rig), &bones, Mat4::IDENTITY)
+        };
+        let main_hand = if self.mounts.attachments.is_empty() {
+            from_elements(&self.standalone_elements).or_else(|| {
+                let rig = &self.pose.as_ref()?.bind;
+                let bones = crate::assets::world_matrices(rig, &crate::assets::SkeletonPose::rest_pose(rig));
+                super::pose::posed_weapon_trail(&self.standalone_points, Some(rig), &bones, Mat4::IDENTITY)
+            })
+        } else {
+            mounted(self.mounts.model_skin_targets.weapon.as_deref())
+        };
+        let off_hand = match &self.offhand {
+            Some(weapon) => from_elements(&weapon.elements),
+            None => mounted(self.mounts.model_skin_targets.off_hand.as_deref()),
+        };
+        [main_hand, off_hand]
+    }
+
     /// Publish the explicitly selected caster weapon's ElementIds to an action.
     /// With no separately installed offhand, the single loaded owner can itself
     /// be the selected secondary weapon (the weapon-only preview convention).
@@ -271,6 +301,7 @@ impl EffectPlayer {
 }
 
 impl Offhand {
+    pub(super) fn owner_path(&self) -> &str { &self.owner }
     fn pose(&mut self, ctx: &ModelRenderContext, hand: [f32; 16]) -> Result<()> {
         if self.last_hand == Some(hand) {
             return Ok(());
@@ -309,17 +340,26 @@ impl Offhand {
         view: VfxCameraViewSnapshot,
         tick: u64,
         random: &super::particles::ParticleEnvironment,
+        actor: Option<&actor::Actor>,
     ) -> Result<()> {
         if self.mounts.attachments.is_empty() {
             return Ok(());
         }
         if self.playback.is_none() {
+            let mut models = vec![&self.mesh];
+            if let Some(actor) = actor {
+                self.mounts.model_skin_targets.body.clone_from(&actor.vfx_mounts.model_skin_targets.body);
+                models.push(&actor.mesh);
+            } else {
+                self.mounts.model_skin_targets.body.clear();
+            }
             self.playback = Some(
                 ctx.create_weapon_vfx_particles_with_stream(
-                    &self.mesh,
+                    &models,
+                    crate::render::model::ModelSkinHost { models: [&models; 4], targets: &self.mounts.model_skin_targets },
                     &self.mounts,
                     view,
-                    Some(random.0.clone()),
+                    Some(random.streams.clone()),
                 )
                 .map_err(anyhow::Error::msg)?,
             );
@@ -330,9 +370,11 @@ impl Offhand {
         p.advance_to((tick - self.origin) as f32 / 60.);
         Ok(())
     }
-    pub(super) fn upload(&mut self, ctx: &ModelRenderContext, tick: u64) {
+    pub(super) fn upload(&mut self, ctx: &ModelRenderContext, tick: u64, actor: Option<&actor::Actor>) {
         if let Some(p) = &mut self.playback {
-            p.update(ctx, &self.mesh, (tick - self.origin) as f32 / 60.);
+            let mut models = vec![&self.mesh];
+            models.extend(actor.map(|actor| &actor.mesh));
+            p.update_with_offset(ctx, &models, (tick - self.origin) as f32 / 60., |path| self.mesh.mdl_preview_offset(path));
         }
     }
     pub(super) fn diagnostics(&self) -> Vec<String> {

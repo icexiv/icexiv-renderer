@@ -73,6 +73,7 @@ pub struct ActorAssets {
     pub skeleton: ModelSkeleton,
     pub options: PreparedModelOptions,
     partials: Vec<PartialRig>,
+    damage_bounds: super::damage_circle::DamageCircleRig,
     bind_points: Vec<crate::assets::avfx::VfxBindPoint>,
     vfx_mounts: WeaponVfxAttachments,
 }
@@ -149,24 +150,40 @@ impl ActorAssets {
             );
         }
         let skeleton = skeleton.context("actor base SKLB not loaded")?;
-        let partials = bind_partial_rigs(
+        let (partials, partials_by_model) = bind_partial_rigs(
             source,
             &mut data.model,
             &skeleton,
             request.customize.race_code(),
         )?;
         let visible = crate::assets::character_enabled_attribute_names(&request.customize, &data.model);
-        let mut seen_points = HashSet::new();
-        let mut bind_points = Vec::new();
-        for path in &data.model.loaded_paths {
-            if path.ends_with(".mdl")
-                && let Ok(bytes) = source.read(path)
-                && let Ok(pts) = super::pose::mdl_points(&bytes)
-            {
-                for pt in pts {
-                    if seen_points.insert(pt.id) {
-                        bind_points.push(pt);
-                    }
+        let mut damage_bounds = super::damage_circle::DamageCircleRig::default();
+        let mut next_joint = skeleton.bone_count();
+        let partial_offsets: HashMap<_, _> = partials.iter().map(|rig| {
+            let offset = next_joint;
+            next_joint += rig.skeleton.bone_count();
+            (rig.path.as_str(), (offset, &rig.skeleton))
+        }).collect();
+        let actor_eid = crate::assets::character_skeleton_path(request.customize.race_code())
+            .replace("/skl_", "/eid_")
+            .replace(".sklb", ".eid");
+        let mut bind_points = match source.read(&actor_eid) {
+            Ok(raw) => super::eid::points(&raw).with_context(|| actor_eid.clone())?,
+            Err(crate::assets::resource::Error::FileNotFound { .. }) => Vec::new(),
+            Err(e) => return Err(e.into()),
+        };
+        let mut seen_points: HashSet<_> = bind_points.iter().map(|p| p.id).collect();
+        for path in data.model.loaded_paths.iter().filter(|p| p.ends_with(".mdl")) {
+            let bytes = source.read(path)?;
+            damage_bounds.append(&bytes, |name| {
+                partials_by_model.get(path).into_iter().flatten().find_map(|candidate| {
+                    let (offset, rig) = partial_offsets.get(candidate.as_str())?;
+                    Some(offset + rig.bone_index(name)?)
+                }).or_else(|| skeleton.bone_index(name))
+            }).with_context(|| path.clone())?;
+            for pt in super::pose::mdl_points(&bytes)? {
+                if seen_points.insert(pt.id) {
+                    bind_points.push(pt);
                 }
             }
         }
@@ -174,9 +191,7 @@ impl ActorAssets {
         // the individual equipment MDL. Load each requested piece's IMC variant
         // and merge its mounts into the actor.
         let mut vfx_mounts = WeaponVfxAttachments::default();
-        let actor_eid = crate::assets::character_skeleton_path(request.customize.race_code())
-            .replace("/skl_", "/eid_")
-            .replace(".sklb", ".eid");
+        vfx_mounts.model_skin_targets.body.extend(data.model.loaded_paths.iter().filter(|p| p.ends_with(".mdl")).cloned());
         for piece in &request.equipment {
             let Some(slot) = crate::assets::equipment_slot_info(piece.equip_slot_category) else {
                 continue;
@@ -219,6 +234,7 @@ impl ActorAssets {
             model: data.model,
             skeleton,
             partials,
+            damage_bounds,
             bind_points,
             vfx_mounts,
             options: PreparedModelOptions::default()
@@ -240,7 +256,7 @@ fn bind_partial_rigs<R: crate::assets::resource::Resource>(
     model: &mut WeaponModelData,
     base: &ModelSkeleton,
     actor_race: u16,
-) -> Result<Vec<PartialRig>> {
+) -> Result<(Vec<PartialRig>, HashMap<String, Vec<String>>)> {
     let mut cache: HashMap<String, Option<ModelSkeleton>> = HashMap::new();
     let mut templates = est::Templates::default();
     // Viera ear meshes are weighted to the equipped face partial, not a
@@ -256,6 +272,7 @@ fn bind_partial_rigs<R: crate::assets::resource::Resource>(
         }
     }
     let mut connections = HashMap::new();
+    let mut partials_by_model = HashMap::new();
     for mesh in &mut model.meshes {
         let Some(table) = &mut mesh.bone_table else {
             continue;
@@ -343,6 +360,14 @@ fn bind_partial_rigs<R: crate::assets::resource::Resource>(
                 cache.insert(p.clone(), partial);
             }
         }
+        if !candidates.is_empty() {
+            let assigned = partials_by_model.entry(path.to_owned()).or_insert_with(Vec::new);
+            for candidate in &candidates {
+                if !assigned.contains(candidate) {
+                    assigned.push(candidate.clone());
+                }
+            }
+        }
         for (slot, name) in table.bone_names.iter_mut().enumerate() {
             if !used[slot] {
                 *name = None;
@@ -386,14 +411,16 @@ fn bind_partial_rigs<R: crate::assets::resource::Resource>(
         }
     }
     rigs.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(rigs)
+    Ok((rigs, partials_by_model))
 }
 
 pub(super) struct Actor {
     pub(super) mesh: ModelInstance,
     skeleton: ModelSkeleton,
     palette: Vec<(usize, Mat4, Option<(usize, usize)>)>,
+    base_inverse: Vec<Mat4>,
     partials: Vec<PartialRig>,
+    damage_bounds: super::damage_circle::DamageCircleRig,
     bind_points: Vec<crate::assets::avfx::VfxBindPoint>,
     pub(super) vfx_mounts: WeaponVfxAttachments,
     pub(super) last_pose: SkeletonPose,
@@ -453,6 +480,19 @@ impl Actor {
         self.skeleton
             .bone_index(name)
             .and_then(|i| self.worlds.get(i).copied())
+    }
+
+    pub(super) fn damage_circle(&self, world: Mat4) -> Result<Option<crate::assets::avfx::VfxDamageCircleModel>> {
+        let mut bones = crate::assets::world_matrices(&self.skeleton, &self.last_pose);
+        for rig in &self.partials {
+            rig.append_bone_worlds(&mut bones, &self.base_inverse);
+        }
+        let mut elements = crate::assets::bind_point_pose_targets(&self.bind_points, &self.skeleton, &self.last_pose)
+            .map_err(anyhow::Error::msg)?;
+        for element in &mut elements {
+            element.matrix.position = world.transform_point3(element.matrix.position.into()).into();
+        }
+        Ok(self.damage_bounds.posed(&self.skeleton, &bones, world, &elements))
     }
 
     pub(super) fn action_elements(&self) -> Result<Vec<crate::assets::VfxBinderTargetSnapshot>> {
@@ -538,6 +578,9 @@ impl EffectPlayer {
             self.actor = previous;
             return Err(e);
         }
+        if let Some(offhand) = &mut self.offhand {
+            offhand.playback = None;
+        }
         Ok(())
     }
 }
@@ -557,6 +600,7 @@ impl Actor {
         );
         ensure!(mesh.joint_count() > 0, "actor has no skinned meshes");
         let bind = crate::assets::world_matrices(&data.skeleton, &SkeletonPose::rest_pose(&data.skeleton));
+        let base_inverse: Vec<_> = bind.iter().map(|m| Mat4::from_cols_array(m).inverse()).collect();
         let mut partial_slots = HashMap::new();
         for (r, rig) in data.partials.iter().enumerate() {
             for (i, &anchor) in rig.anchors.iter().enumerate() {
@@ -577,7 +621,7 @@ impl Actor {
                         None,
                     )
                 };
-                let inverse = Mat4::from_cols_array(&bind[i]).inverse();
+                let inverse = base_inverse[i];
                 ensure!(inverse.is_finite(), "singular actor bind: {name}");
                 Ok((i, inverse, partial))
             })
@@ -593,7 +637,9 @@ impl Actor {
             last_pose: pose.clone(),
             skeleton: data.skeleton,
             palette,
+            base_inverse,
             partials: data.partials,
+            damage_bounds: data.damage_bounds,
             bind_points: data.bind_points,
             vfx_mounts: data.vfx_mounts,
             model_worlds: bind.clone(),
@@ -644,6 +690,9 @@ impl EffectPlayer {
             self.clear_offhand();
             self.clear_props();
             self.actor = None;
+            if let Some(action) = self.action_player_mut() {
+                action.update_equipped_caster_trails([None; 2]);
+            }
             self.particles = None;
         }
         Ok(())

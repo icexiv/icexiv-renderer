@@ -12,9 +12,8 @@ pub(super) fn uv_rows(
     angle: f32,
     trig: Option<VfxClientTrigMode>,
 ) -> [[f32; 4]; 2] {
-    let [cos, sin] = match trig.filter(|_| angle.is_finite() && angle.abs() <= std::f32::consts::PI)
-    {
-        Some(trig) => client_trig::spline_transverse(angle, trig),
+    let [cos, sin] = match trig.filter(|_| client_trig::supports(angle)) {
+        Some(trig) => client_trig::cos_sin(angle, trig),
         None => {
             let (sin, cos) = angle.sin_cos();
             [cos, sin]
@@ -57,8 +56,8 @@ pub(super) fn fresnel_axis(
     trig: Option<VfxClientTrigMode>,
 ) -> [f32; 3] {
     let [x, y, z] = rotation.map(|angle| {
-        match trig.filter(|_| angle.is_finite() && angle.abs() <= std::f32::consts::PI) {
-            Some(trig) => client_trig::spline_transverse(angle, trig),
+        match trig.filter(|_| client_trig::supports(angle)) {
+            Some(trig) => client_trig::cos_sin(angle, trig),
             None => {
                 let (sin, cos) = angle.sin_cos();
                 [cos, sin]

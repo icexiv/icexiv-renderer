@@ -5,15 +5,23 @@ pub(super) fn sample(
     animation: &EmitterAnimation,
     data: &ConeEmitterData,
     frame: f32,
+    birth_draws: Option<super::ShapeBirthDraws>,
     rng: &mut SplitMix64,
 ) -> ([f32; 3], [f32; 3], f32) {
     let ages = animation.clock.ages(frame);
-    // First coefficients belong to the emitter, not to individual births.
-    // The seed source remains the preview's deterministic random sequence.
-    let mut first = SplitMix64::seeded(animation.random.clone().next_u64(), 0, 0, 0x434F_4E45);
-    let first: [u16; 7] = std::array::from_fn(|_| first.next_u64() as u16);
+    let first = if let Some(super::EmitterShapeFirst::Cone(first)) = animation.shape_first {
+        first
+    } else {
+        let mut rng = SplitMix64::seeded(animation.random.clone().next_u64(), 0, 0, 0x434F_4E45);
+        std::array::from_fn(|_| rng.next_u64() as u16)
+    };
     let mut value = |main: &AvfxCurve, random: &AvfxCurve, index: usize| {
-        curve_value_at(main, random, ages, first[index], rng)
+        let speed_draw = if index == 5 {
+            birth_draws.and_then(|d| d.speed)
+        } else {
+            None
+        };
+        curve_value_at_draw(main, random, ages, first[index], speed_draw, rng)
     };
     let inner = value(&data.inner_size, &data.inner_size_random, 3);
     let outer = value(&data.outer_size, &data.outer_size_random, 4);
@@ -30,20 +38,22 @@ pub(super) fn sample(
 
     // 0x1403d1980 rotates +Z about a random axis in XY, then applies Data.ROT.
     // The same direction sets the shell birth point and the injection velocity.
-    let azimuth = unit(rng) * std::f32::consts::TAU - std::f32::consts::PI;
-    let angle = (spread - -spread) * unit(rng) - spread;
+    let [azimuth_unit, angle_unit, distance_unit] = birth_draws
+        .map_or_else(
+            || std::array::from_fn(|_| rng.next_u64() as u16),
+            |d| d.coordinates,
+        )
+        .map(|word| f32::from(word) / 65535.0);
+    let azimuth = azimuth_unit * std::f32::consts::TAU - std::f32::consts::PI;
+    let angle = (spread - -spread) * angle_unit - spread;
     let (sin_azimuth, cos_azimuth) = azimuth.sin_cos();
     let (sin_angle, cos_angle) = angle.sin_cos();
     let direction = quat_rotate(
         quat_from_euler(data.rotation.order, angles),
         [sin_azimuth * sin_angle, -cos_azimuth * sin_angle, cos_angle],
     );
-    let distance = (outer - inner) * unit(rng) + inner;
+    let distance = (outer - inner) * distance_unit + inner;
     (direction.map(|v| v * distance), direction, speed)
-}
-
-fn unit(rng: &mut SplitMix64) -> f32 {
-    f32::from(rng.next_u64() as u16) / 65535.0
 }
 
 #[cfg(test)]
@@ -73,12 +83,23 @@ pub(super) fn curve_value_at(
     first: u16,
     rng: &mut SplitMix64,
 ) -> f32 {
+    curve_value_at_draw(main, random, ages, first, None, rng)
+}
+
+pub(super) fn curve_value_at_draw(
+    main: &AvfxCurve,
+    random: &AvfxCurve,
+    ages: CurveAges,
+    first: u16,
+    birth_draw: Option<u16>,
+    rng: &mut SplitMix64,
+) -> f32 {
     let base = main.value_at(ages.local, ages.total, 0.0);
     if random.keys.is_empty() || random.random_type & 7 >= 6 {
         return base;
     }
     let draw = if matches!(random.random_type & 7, 3..=5) {
-        rng.next_u64() as u16
+        birth_draw.unwrap_or_else(|| rng.next_u64() as u16)
     } else {
         first
     };

@@ -15,6 +15,7 @@ pub(super) struct PartialRig {
     pub path: String,
     pub skeleton: ModelSkeleton,
     pub anchors: Vec<usize>,
+    bind: Vec<Mat4>,
     inverse: Vec<Mat4>,
     delta: Vec<Mat4>,
     playback: Option<(PartialClip, u64, bool)>,
@@ -69,10 +70,8 @@ impl PartialRig {
                 }
             })
             .collect::<Result<Vec<_>>>()?;
-        let inverse: Vec<_> = bind
-            .into_iter()
-            .map(|m| Mat4::from_cols_array(&m).inverse())
-            .collect();
+        let bind: Vec<_> = bind.iter().map(Mat4::from_cols_array).collect();
+        let inverse: Vec<_> = bind.iter().map(|m| m.inverse()).collect();
         ensure!(
             inverse.iter().all(|m| m.is_finite()),
             "singular partial bind in {path}"
@@ -81,10 +80,17 @@ impl PartialRig {
             path,
             skeleton,
             anchors,
+            bind,
             inverse,
             delta: vec![Mat4::IDENTITY; n],
             playback: None,
         })
+    }
+    pub(super) fn append_bone_worlds(&self, bones: &mut Vec<[f32; 16]>, base_inverse: &[Mat4]) {
+        for (i, &anchor) in self.anchors.iter().enumerate() {
+            let anchor_skin = Mat4::from_cols_array(&bones[anchor]) * base_inverse[anchor];
+            bones.push((anchor_skin * self.delta[i] * self.bind[i]).to_cols_array());
+        }
     }
     fn pose(&mut self, pose: &SkeletonPose) -> Result<()> {
         let d = crate::assets::world_matrices(&self.skeleton, pose)

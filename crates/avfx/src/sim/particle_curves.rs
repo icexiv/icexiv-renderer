@@ -11,6 +11,7 @@
 //! Draw reads Len/CF/Sft, Wd/WdB/WdE, textures, then conditional WdC.
 //! This does not reproduce Common/geometry factories or resource providers.
 use super::VfxClientScalarPairState;
+use super::motion::{InjectionInput, rotated_injection, injection_add};
 use super::{
     VfxClientColorCurveDefaults, VfxClientColorCurveState, VfxClientRandomState,
     VfxClientScalarCurveState, VfxClientVectorCurveState,
@@ -322,7 +323,7 @@ pub(super) struct VfxClientParticleInjectionCache(Arc<Mutex<InjectionCache>>);
 
 #[derive(Clone, Debug, Default)]
 struct InjectionCache {
-    input: Arc<OnceLock<VfxClientParticleInjectionInput>>,
+    input: Arc<OnceLock<InjectionInput>>,
     birth: Arc<OnceLock<[f32; 3]>>,
     velocity: Option<[f32; 3]>,
     displacement: [f32; 3],
@@ -374,66 +375,6 @@ fn injection_step(displacement: &mut [f32; 3], velocity: [f32; 3], delta: f32, a
     injection_add(displacement, velocity.map(|v| delta * v), ars);
 }
 
-fn injection_add(displacement: &mut [f32; 3], change: [f32; 3], ars: Option<f32>) {
-    for axis in 0..3 {
-        displacement[axis] = match ars {
-            Some(value) => change[axis] * value + displacement[axis],
-            None if axis == 0 => displacement[axis] + change[axis],
-            None => change[axis] + displacement[axis],
-        };
-    }
-}
-
-/// Explicit original +18c/+104/+198 inputs. The joint VR kernel currently has
-/// controlled CPU proof for finite angles within [-floatPI,floatPI]; production
-/// must supply birth data before Numeric decides whether VR consumes random.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct VfxClientParticleInjectionInput {
-    pub velocity: [f32; 3],
-    pub basis: [[f32; 3]; 3],
-    pub local_direction: bool,
-}
-
-fn rotated_injection(
-    mut change: [f32; 3],
-    length: f32,
-    angles: [f32; 3],
-    input: VfxClientParticleInjectionInput,
-    mode: super::VfxClientTrigMode,
-) -> [f32; 3] {
-    if angles == [0.0; 3] {
-        return change;
-    }
-    let [cx, sx] = super::client_trig::spline_transverse(angles[0], mode);
-    let [cy, sy] = super::client_trig::spline_transverse(angles[1], mode);
-    let [cz, sz] = super::client_trig::spline_transverse(angles[2], mode);
-    // The original rotates (0,0,L) sequentially, retaining zero products and
-    // each scalar operation; the simplified trigonometric formula rounds apart.
-    let a = length * 0.0 + 0.0;
-    let b = (cx * 0.0 + 0.0) - sx * length;
-    let c = cx * length + (sx * 0.0 + 0.0);
-    let x = (cy * a + b * 0.0) + c * sy;
-    let y = (a * 0.0 + b) + c * 0.0;
-    let z = (b * 0.0 - a * sy) + cy * c;
-    let local = [
-        (cz * x - y * sz) + z * 0.0,
-        (x * sz + cz * y) + z * 0.0,
-        (x * 0.0 + y * 0.0) + z,
-    ];
-    change = std::array::from_fn(|axis| {
-        (input.basis[0][axis] * local[0] + input.basis[1][axis] * local[1])
-            + input.basis[2][axis] * local[2]
-    });
-    if input.local_direction {
-        // The transpose branch sums Y before X, unlike the forward multiply.
-        change = std::array::from_fn(|axis| {
-            (input.basis[axis][1] * change[1] + input.basis[axis][0] * change[0])
-                + input.basis[axis][2] * change[2]
-        });
-    }
-    change
-}
-
 impl VfxClientParticleCurveEnvironment {
     pub(super) fn advance_motion(
         &self,
@@ -442,7 +383,7 @@ impl VfxClientParticleCurveEnvironment {
         p: &AvfxParticle,
         ages: [f32; 2],
         delta: f32,
-        input: VfxClientParticleInjectionInput,
+        input: InjectionInput,
         mode: super::VfxClientTrigMode,
         displacement: &mut [f32; 3],
         random: &mut VfxClientRandomState,
@@ -464,10 +405,7 @@ impl VfxClientParticleCurveEnvironment {
                         random,
                     )
                 });
-                if angles
-                    .iter()
-                    .any(|angle: &f32| !angle.is_finite() || angle.abs() > std::f32::consts::PI)
-                {
+                if !angles.into_iter().all(super::client_trig::supports) {
                     return Err("staged VR exceeds verified client CRT angle domain".into());
                 }
                 change = rotated_injection(change, length, angles, input, mode);
@@ -480,7 +418,7 @@ impl VfxClientParticleCurveEnvironment {
 }
 
 impl VfxClientParticleInjectionCache {
-    pub(super) fn bind_input(&self, input: VfxClientParticleInjectionInput) {
+    pub(super) fn bind_input(&self, input: InjectionInput) {
         let mut cache = self.0.lock().expect("particle motion cache poisoned");
         let input = *cache.input.get_or_init(|| input);
         let velocity = *cache.birth.get_or_init(|| input.velocity);
@@ -500,15 +438,9 @@ impl VfxClientParticleInjectionCache {
         mode: super::VfxClientTrigMode,
         random: &mut VfxClientRandomState,
     ) -> Result<(), String> {
-        let input = self
-            .0
-            .lock()
-            .expect("particle motion cache poisoned")
-            .input
-            .get()
-            .copied();
-        if let Some(input) = input {
-            let mut cache = self.0.lock().expect("particle motion cache poisoned");
+        let mut cache = self.0.lock().expect("particle motion cache poisoned");
+        if let Some(mut input) = cache.input.get().copied() {
+            input.velocity = cache.velocity.expect("bound particle motion owns velocity");
             environment.advance_motion(
                 index,
                 state,
@@ -521,6 +453,7 @@ impl VfxClientParticleInjectionCache {
                 random,
             )
         } else if state.injection_rotation.is_none() {
+            drop(cache);
             let ars = environment.resistance(index, state, particle, ages, random);
             self.advance(delta, ars);
             Ok(())
@@ -545,6 +478,21 @@ impl VfxClientParticleInjectionCache {
             .birth
             .get()
             .is_none()
+    }
+
+    pub(super) fn reflect(&self, normal: [f32; 3]) {
+        let mut cache = self.0.lock().expect("particle motion cache poisoned");
+        let velocity = cache
+            .velocity
+            .expect("collision queried resolved particle motion");
+        // 0x1403e7e10 damps stored +18c before its y,x,z dot product.
+        // Accumulated injection at +68 survives the hit.
+        let damped = velocity.map(|v| v * 0.9);
+        let dot = (damped[1] * normal[1] + damped[0] * normal[0]) + damped[2] * normal[2];
+        cache.velocity = Some(std::array::from_fn(|i| {
+            let projected = normal[i] * dot;
+            damped[i] - (projected + projected)
+        }));
     }
 
     pub(super) fn advance(&self, delta: f32, ars: Option<f32>) {
@@ -578,6 +526,7 @@ impl VfxClientParticleInjectionCache {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct VfxClientParticleCurveState {
+    pub simple_slots: Option<super::powder::client::Constructor>,
     pub texture_index: VfxClientScalarCurveState,
     pub palette_offset: VfxClientScalarCurveState,
     pub gravity: Option<VfxClientScalarCurveState>,
@@ -652,6 +601,7 @@ impl VfxClientParticleCurveState {
                 polygon: None,
                 disc: None,
                 line: None,
+                simple_slots: None,
                 polyline: None,
                 vectors: [scale, rotation, position],
                 cache: [[1.0; 3], [0.0; 3], [0.0; 3]],
@@ -819,6 +769,27 @@ pub(super) mod tests {
         AvfxCurve3Axis, AvfxCurveKey, AvfxParticleDataModelSkin, AvfxParticleTexture,
         AvfxParticleTexturePalette,
     };
+    #[test]
+    fn oblique_reflection_preserves_prior_injection_and_historical_snapshots() {
+        let cache = VfxClientParticleInjectionCache::default();
+        let birth = [2., -3., 4.];
+        cache.displacement(birth);
+        cache.advance(1., None);
+        let history = cache.snapshot();
+        cache.reflect([0.36, 0.48, -0.8]);
+        assert_eq!(cache.displacement(birth), birth);
+        // 3e70c0 integrates the reflected +18c over the original +68 displacement.
+        for (delta, expected) in [
+            (1., [1087038103, 3222538792, 1073366016]),
+            (1., [1093329559, 3218090144, 3182919680]),
+            (0.5, [1095605053, 3215209160, 3213776384]),
+        ] {
+            cache.advance(delta, None);
+            assert_eq!(cache.displacement(birth).map(f32::to_bits), expected);
+        }
+        assert_eq!(history.displacement(birth), birth);
+    }
+
     fn scalar(mode: u32, present: bool, value: f32) -> AvfxCurve {
         AvfxCurve {
             random_type: mode,
@@ -1320,7 +1291,7 @@ pub(super) mod tests {
             [[0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
             [[-1.0, 0.25, 0.0], [0.0, 2.0, 0.5], [0.125, 0.0, 3.0]],
         ];
-        let input = VfxClientParticleInjectionInput {
+        let input = InjectionInput {
             velocity: velocities[case["velocityProfile"].as_u64().unwrap() as usize],
             basis: bases[case["basisProfile"].as_u64().unwrap() as usize],
             local_direction: case["localDirection"] == 1,

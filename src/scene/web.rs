@@ -11,11 +11,34 @@ fn err(e: impl std::fmt::Display) -> JsError {
     JsError::new(&e.to_string())
 }
 
+const MAX_RING_ENTRIES: usize = 64;
+static WASM_PANICS: std::sync::Mutex<std::collections::VecDeque<String>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+fn push_ring(ring: &std::sync::Mutex<std::collections::VecDeque<String>>, msg: String) {
+    if let Ok(mut guard) = ring.lock() {
+        if guard.len() >= MAX_RING_ENTRIES {
+            guard.pop_front();
+        }
+        guard.push_back(msg);
+    }
+}
+
 #[wasm_bindgen(start)]
 pub fn diagnostics() {
     std::panic::set_hook(Box::new(|info| {
-        web_sys::console::error_1(&info.to_string().into())
+        let text = info.to_string();
+        push_ring(&WASM_PANICS, text.clone());
+        web_sys::console::error_1(&text.into());
     }));
+}
+
+#[wasm_bindgen]
+pub fn wasm_panics() -> Vec<String> {
+    WASM_PANICS
+        .lock()
+        .map(|g| g.iter().cloned().collect())
+        .unwrap_or_default()
 }
 
 /// Logical files of one owner + its effect closure, filled by a host's asset resolver.
@@ -111,6 +134,10 @@ pub struct WeaponEffectViewer {
     surface: w::Surface<'static>,
     device: w::Device,
     config: w::SurfaceConfiguration,
+    adapter_info: w::AdapterInfo,
+    adapter_features: w::Features,
+    adapter_limits: w::Limits,
+    uncaptured_errors: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
     player: EffectPlayer,
     hand: Option<(js_sys::Function, [f32; 16])>,
     action_hand: Option<(
@@ -140,51 +167,101 @@ pub fn c010_windows(clips: &str, preview: &str) -> Result<String, JsError> {
     .map_err(err)?;
     serde_json::to_string(&result).map_err(err)
 }
+impl WeaponEffectViewer {
+    fn action_for_endpoint(&mut self, entity: Option<&str>) -> Result<&mut super::timeline::ActionPlayer, JsError> {
+        match entity {
+            Some(id) => self.player.entity_program(id).map_err(err),
+            None => self.player.action_player_mut().ok_or_else(|| err("no active action")),
+        }
+    }
+}
+
+struct OpenedWebGpu {
+    surface: w::Surface<'static>,
+    device: w::Device,
+    queue: w::Queue,
+    config: w::SurfaceConfiguration,
+    format: w::TextureFormat,
+    adapter_info: w::AdapterInfo,
+    adapter_features: w::Features,
+    adapter_limits: w::Limits,
+    uncaptured_errors: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
+}
+
+async fn open_webgpu(canvas: &OffscreenCanvas) -> Result<OpenedWebGpu, JsError> {
+    let instance = w::Instance::new(w::InstanceDescriptor {
+        backends: w::Backends::BROWSER_WEBGPU,
+        ..w::InstanceDescriptor::new_without_display_handle()
+    });
+    let surface = instance
+        .create_surface(w::SurfaceTarget::OffscreenCanvas(canvas.clone()))
+        .map_err(err)?;
+    let adapter = instance
+        .request_adapter(&w::RequestAdapterOptions {
+            compatible_surface: Some(&surface),
+            ..Default::default()
+        })
+        .await
+        .map_err(err)?;
+    let adapter_info = adapter.get_info();
+    let adapter_features = adapter.features();
+    let adapter_limits = adapter.limits();
+    let required_features = adapter_features & w::Features::TEXTURE_COMPRESSION_BC;
+    let (device, queue) = adapter
+        .request_device(&w::DeviceDescriptor {
+            required_features,
+            required_limits: crate::render::ModelRenderContext::required_limits(adapter_limits.clone()),
+            ..Default::default()
+        })
+        .await
+        .map_err(err)?;
+    let uncaptured_errors = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
+    let errs_sink = std::sync::Arc::clone(&uncaptured_errors);
+    device.on_uncaptured_error(std::sync::Arc::new(move |error: w::Error| {
+        let msg = format!("WebGPU uncaptured error: {error}");
+        push_ring(&errs_sink, msg.clone());
+        web_sys::console::error_1(&msg.into());
+    }));
+    let mut config = surface
+        .get_default_config(&adapter, canvas.width().max(1), canvas.height().max(1))
+        .ok_or_else(|| err("no WebGPU surface"))?;
+    let format = config.format.add_srgb_suffix();
+    if format != config.format {
+        config.view_formats.push(format);
+    }
+    surface.configure(&device, &config);
+    Ok(OpenedWebGpu {
+        surface,
+        device,
+        queue,
+        config,
+        format,
+        adapter_info,
+        adapter_features,
+        adapter_limits,
+        uncaptured_errors,
+    })
+}
+
 #[wasm_bindgen]
 impl WeaponEffectViewer {
     /// Open an empty unified PBR + VFX scene with no mandatory weapon owner.
     pub async fn create_scene(canvas: OffscreenCanvas) -> Result<Self, JsError> {
-        let instance = w::Instance::new(w::InstanceDescriptor {
-            backends: w::Backends::BROWSER_WEBGPU,
-            ..w::InstanceDescriptor::new_without_display_handle()
-        });
-        let surface = instance
-            .create_surface(w::SurfaceTarget::OffscreenCanvas(canvas.clone()))
-            .map_err(err)?;
-        let adapter = instance
-            .request_adapter(&w::RequestAdapterOptions {
-                compatible_surface: Some(&surface),
-                ..Default::default()
-            })
-            .await
-            .map_err(err)?;
-        let required_features = adapter.features() & w::Features::TEXTURE_COMPRESSION_BC;
-        let (device, queue) = adapter
-            .request_device(&w::DeviceDescriptor {
-                required_features,
-                required_limits: crate::render::ModelRenderContext::required_limits(adapter.limits()),
-                ..Default::default()
-            })
-            .await
-            .map_err(err)?;
-        let mut config = surface
-            .get_default_config(&adapter, canvas.width().max(1), canvas.height().max(1))
-            .ok_or_else(|| err("no WebGPU surface"))?;
-        let format = config.format.add_srgb_suffix();
-        if format != config.format {
-            config.view_formats.push(format);
-        }
-        surface.configure(&device, &config);
-        let player = EffectPlayer::new_empty(device.clone(), queue, format);
+        let gpu = open_webgpu(&canvas).await?;
+        let player = EffectPlayer::new_empty(gpu.device.clone(), gpu.queue, gpu.format);
         Ok(Self {
             actor_motion: None,
             actor_uses_parent_clock: false,
             canvas,
             owner: crate::scene::empty_model_data(),
             options: crate::render::PreparedModelOptions::default().with_component_preview_layout(false),
-            surface,
-            device,
-            config,
+            surface: gpu.surface,
+            device: gpu.device,
+            config: gpu.config,
+            adapter_info: gpu.adapter_info,
+            adapter_features: gpu.adapter_features,
+            adapter_limits: gpu.adapter_limits,
+            uncaptured_errors: gpu.uncaptured_errors,
             player,
             hand: None,
             action_hand: None,
@@ -205,41 +282,11 @@ impl WeaponEffectViewer {
             .ok_or_else(|| err("missing owner MDL"))?;
         let points =
             crate::scene::pose::mdl_points(&source.read(owner_path).map_err(err)?).map_err(err)?;
-        let instance = w::Instance::new(w::InstanceDescriptor {
-            backends: w::Backends::BROWSER_WEBGPU,
-            ..w::InstanceDescriptor::new_without_display_handle()
-        });
-        let surface = instance
-            .create_surface(w::SurfaceTarget::OffscreenCanvas(canvas.clone()))
-            .map_err(err)?;
-        let adapter = instance
-            .request_adapter(&w::RequestAdapterOptions {
-                compatible_surface: Some(&surface),
-                ..Default::default()
-            })
-            .await
-            .map_err(err)?;
-        let required_features = adapter.features() & w::Features::TEXTURE_COMPRESSION_BC;
-        let (device, queue) = adapter
-            .request_device(&w::DeviceDescriptor {
-                required_features,
-                required_limits: crate::render::ModelRenderContext::required_limits(adapter.limits()),
-                ..Default::default()
-            })
-            .await
-            .map_err(err)?;
-        let mut config = surface
-            .get_default_config(&adapter, canvas.width().max(1), canvas.height().max(1))
-            .ok_or_else(|| err("no WebGPU surface"))?;
-        let format = config.format.add_srgb_suffix();
-        if format != config.format {
-            config.view_formats.push(format);
-        }
-        surface.configure(&device, &config);
+        let gpu = open_webgpu(&canvas).await?;
         let renderer = crate::scene::ModelRenderer::new_with_skeleton_and_prepared_options(
-            device.clone(),
-            queue,
-            format,
+            gpu.device.clone(),
+            gpu.queue,
+            gpu.format,
             &owner,
             options.clone(),
             None,
@@ -252,9 +299,13 @@ impl WeaponEffectViewer {
             canvas,
             owner,
             options,
-            surface,
-            device,
-            config,
+            surface: gpu.surface,
+            device: gpu.device,
+            config: gpu.config,
+            adapter_info: gpu.adapter_info,
+            adapter_features: gpu.adapter_features,
+            adapter_limits: gpu.adapter_limits,
+            uncaptured_errors: gpu.uncaptured_errors,
             player,
             hand: None,
             action_hand: None,
@@ -520,6 +571,14 @@ impl WeaponEffectViewer {
     pub fn standalone_seconds(&self) -> Option<f64> {
         self.player.standalone_seconds()
     }
+    pub fn set_territory(&mut self, id: u32, read: js_sys::Function) -> Result<(), JsError> {
+        self.player.set_territory(id, &mut dependencies::Probe(read)).map_err(err)
+    }
+
+    pub fn clear_territory(&mut self) {
+        self.player.clear_territory();
+    }
+
     pub fn clear_standalone(&mut self) {
         self.player.clear_standalone();
     }
@@ -530,13 +589,15 @@ impl WeaponEffectViewer {
         bone: String,
         grip: &[f32],
         files: EffectFiles,
+        timeline: Option<String>,
     ) -> Result<(), JsError> {
+        let timeline = timeline.map(|v| serde_json::from_str(&v)).transpose().map_err(err)?;
         let grip: [f32; 16] = grip
             .try_into()
             .map_err(|_| err("expected 16-element prop grip matrix"))?;
         let data = crate::scene::prop::PropAssets::load(&mut MemoryResource::new(files.files), main)
             .map_err(err)?;
-        self.player.add_prop(id, data, bone, grip).map_err(err)
+        self.player.add_prop(id, data, bone, grip, timeline).map_err(err)
     }
     pub fn set_prop_visible(&mut self, id: &str, visible: bool) -> Result<(), JsError> {
         self.player.set_prop_visible(id, visible).map_err(err)
@@ -781,9 +842,10 @@ impl WeaponEffectViewer {
     pub fn entity_action_time(&self, id: &str) -> Option<f64> {
         self.player.entity_action_age(id)
     }
-    pub fn prime_entity_action(
+    /// Install the displayed camera before a host can seek the newly loaded action.
+    pub fn prime_action_camera(
         &mut self,
-        id: &str,
+        entity: Option<String>,
         w: u32,
         h: u32,
         yaw: f32,
@@ -791,19 +853,10 @@ impl WeaponEffectViewer {
         zoom: f32,
     ) -> Result<(), JsError> {
         self.player.evaluate_entities().map_err(err)?;
-        let meshes = self.player.instances.meshes().collect::<Vec<_>>();
-        let view = self.player.renderer.context().scene_camera_snapshot(
-            &meshes,
-            [w.max(1), h.max(1)],
-            yaw,
-            pitch,
-            zoom,
-            self.player.pan,
-            Default::default(),
-        );
-        self.player
-            .entity_program(id)
-            .map_err(err)?
+        let view =
+            self.player
+                .camera_view([w.max(1), h.max(1)], yaw, pitch, zoom, Default::default());
+        self.action_for_endpoint(entity.as_deref())?
             .set_camera_view(view)
             .map_err(err)
     }
@@ -980,26 +1033,22 @@ impl WeaponEffectViewer {
         }
         Ok(())
     }
-    pub fn set_action_target(&mut self, binding: &str) -> Result<(), JsError> {
+    pub fn set_action_target(&mut self, binding: &str, entity: Option<String>) -> Result<(), JsError> {
         if binding.len() > 1 << 20 {
             return Err(err("target binding too large"));
         }
-        self.player
-            .set_action_target(serde_json::from_str(binding).map_err(err)?)
+        self.action_for_endpoint(entity.as_deref())?
+            .set_target_binding(serde_json::from_str(binding).map_err(err)?)
             .map_err(err)
     }
-    pub fn set_action_elements(&mut self, selector: &str, elements: &str) -> Result<(), JsError> {
+    pub fn set_action_elements(&mut self, selector: &str, elements: &str, entity: Option<String>) -> Result<(), JsError> {
         if elements.len() > 1 << 20 {
             return Err(err("ElementId input too large"));
         }
         let target = serde_json::from_str(selector).map_err(err)?;
         let elements: Vec<crate::scene::timeline::Element> =
             serde_json::from_str(elements).map_err(err)?;
-        self.player
-            .action
-            .as_mut()
-            .ok_or_else(|| err("no active action"))?
-            .0
+        self.action_for_endpoint(entity.as_deref())?
             .set_caster_elements(
                 target,
                 elements
@@ -1015,15 +1064,11 @@ impl WeaponEffectViewer {
             )
             .map_err(err)
     }
-    pub fn set_directional_goal(&mut self, frame: &str) -> Result<(), JsError> {
+    pub fn set_directional_goal(&mut self, frame: &str, entity: Option<String>) -> Result<(), JsError> {
         if frame.len() > 4096 {
             return Err(err("directional goal input too large"));
         }
-        self.player
-            .action
-            .as_mut()
-            .ok_or_else(|| err("no active action"))?
-            .0
+        self.action_for_endpoint(entity.as_deref())?
             .set_directional_goal(serde_json::from_str(frame).map_err(err)?)
             .map_err(err)
     }
@@ -1073,6 +1118,20 @@ impl WeaponEffectViewer {
         self.player.reset();
         Ok(())
     }
+    /// Resolve once when the browser reports this device has been lost.
+    pub fn device_lost(&self) -> js_sys::Promise {
+        let (tx, rx) = futures_channel::oneshot::channel::<String>();
+        let sender = std::sync::Mutex::new(Some(tx));
+        self.device.set_device_lost_callback(move |reason, message| {
+            if let Some(tx) = sender.lock().unwrap().take() {
+                let _ = tx.send(format!("WebGPU device lost ({reason:?}): {message}"));
+            }
+        });
+        wasm_bindgen_futures::future_to_promise(async move {
+            Ok(JsValue::from_str(&rx.await.map_err(err)?))
+        })
+    }
+
     /// Backpressure the worker's frame loop on GPU completion, not just submission.
     pub fn submitted(&self) -> js_sys::Promise {
         let (tx, rx) = futures_channel::oneshot::channel();
@@ -1089,6 +1148,44 @@ impl WeaponEffectViewer {
     }
     pub fn diagnostics(&self) -> Vec<String> {
         self.player.diagnostics()
+    }
+    pub fn gpu_diagnostics(&self) -> Result<String, JsError> {
+        let info = &self.adapter_info;
+        let lim = &self.adapter_limits;
+        let uncaptured: Vec<String> = self
+            .uncaptured_errors
+            .lock()
+            .map(|g| g.iter().cloned().collect())
+            .unwrap_or_default();
+        let report = serde_json::json!({
+            "adapter": {
+                "name": info.name,
+                "vendor": info.vendor,
+                "device": info.device,
+                "deviceType": format!("{:?}", info.device_type),
+                "driver": info.driver,
+                "driverInfo": info.driver_info,
+                "backend": format!("{:?}", info.backend),
+            },
+            "surfaceFormat": format!("{:?}", self.config.format),
+            "canvasSize": [self.config.width, self.config.height],
+            "bcCompression": self.has_bc_compression(),
+            "enabledFeatures": format!("{:?}", self.device.features()),
+            "adapterFeatures": format!("{:?}", self.adapter_features),
+            "limits": {
+                "maxTextureDimension2D": lim.max_texture_dimension_2d,
+                "maxBufferSize": lim.max_buffer_size,
+                "maxStorageBufferBindingSize": lim.max_storage_buffer_binding_size,
+                "maxUniformBufferBindingSize": lim.max_uniform_buffer_binding_size,
+                "maxSampledTexturesPerShaderStage": lim.max_sampled_textures_per_shader_stage,
+                "maxColorAttachments": lim.max_color_attachments,
+            },
+            "uncapturedErrors": uncaptured,
+            "diagnostics": self.diagnostics(),
+            "offhandDiagnostics": self.offhand_diagnostics(),
+            "panics": wasm_panics(),
+        });
+        serde_json::to_string(&report).map_err(err)
     }
     pub fn set_particle_tone(
         &mut self,

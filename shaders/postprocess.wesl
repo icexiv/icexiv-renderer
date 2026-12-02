@@ -2,6 +2,8 @@ struct PostUniform {
     // blur: xy: texel offset, z: bloom threshold (scene-linear), w: extract bright-pass flag
     // compose: x: bloom strength, y: exposure, z: encode sRGB in shader (non-sRGB target), w: unused
     params: vec4<f32>,
+    mask: vec4<f32>,
+    filter_params: vec4<f32>,
 };
 
 struct VertexOutput {
@@ -20,6 +22,9 @@ var<uniform> post: PostUniform;
 
 @group(0) @binding(3)
 var bloom_texture: texture_2d<f32>;
+
+@group(0) @binding(4)
+var parallel_mask_texture: texture_2d<f32>;
 
 @vertex
 fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
@@ -109,4 +114,106 @@ fn linear_to_srgb_channel(value: f32) -> f32 {
     let low = clamped * 12.92;
     let high = 1.055 * pow(clamped, 1.0 / 2.4) - 0.055;
     return select(high, low, clamped <= 0.0031308);
+}
+
+// Apricot screen effects sample the resolved HDR color before bloom. params
+// carries kernel, strength and projected center. mask carries radii, edge
+// gradation and viewport aspect.
+fn scene_tap(uv: vec2<f32>) -> vec4<f32> {
+    return textureSampleLevel(source_texture, source_sampler, uv, 0.);
+}
+
+fn donut_strength(delta: vec2<f32>, outer2: f32) -> f32 {
+    let inner_uv = delta / max(post.mask.x, 1e-12);
+    let inner = select(1., 1. + post.mask.z * (dot(inner_uv, inner_uv) - 1.), post.mask.x > 0.);
+    return post.params.y * clamp(min(inner, 0.5 + post.mask.z * (1. - outer2)), 0., 1.);
+}
+
+@fragment
+fn scene_effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {
+    let uv = input.uv;
+    let base = scene_tap(uv);
+    let center = post.params.zw;
+    let from_center = uv - center;
+    let outer_uv = from_center / post.mask.y;
+    let outer2 = dot(outer_uv, outer_uv);
+    var gain = post.params.y;
+    let f = post.filter_params;
+    var filtered = base;
+    if post.params.x == 1. {
+        // GaussianBlur.shcd interpolates eight UV pairs from VSSampling16.
+        // The posteffect manager installs these offsets in cSamplingOffset.
+        let offsets = array<vec2<f32>, 16>(
+            vec2<f32>(-1.5, -1.5), vec2<f32>(1.5, -1.5),
+            vec2<f32>(-1.5, 1.5), vec2<f32>(1.5, 1.5),
+            vec2<f32>(-1., -2.), vec2<f32>(0., -2.), vec2<f32>(1., -2.),
+            vec2<f32>(-2., -1.), vec2<f32>(-2., 0.), vec2<f32>(-2., 1.),
+            vec2<f32>(2., -1.), vec2<f32>(2., 0.), vec2<f32>(2., 1.),
+            vec2<f32>(-1., 2.), vec2<f32>(0., 2.), vec2<f32>(1., 2.),
+        );
+        let weights = array<f32, 16>(
+            0.0570505, 0.0570505, 0.0570505, 0.0570505,
+            0.053594, 0.0607299, 0.053594, 0.053594, 0.0607299, 0.053594,
+            0.053594, 0.0607299, 0.053594, 0.053594, 0.0607299, 0.053594,
+        );
+        let footprint = f.x * 16. / vec2<f32>(textureDimensions(source_texture));
+        var sum = vec4<f32>(0.);
+        for (var i = 0u; i < 16u; i++) {
+            sum += scene_tap(uv + offsets[i] * footprint) * weights[i];
+        }
+        return base * 0.100127 + sum;
+    }
+    if post.params.x == 4. {
+        // Full-resolution ChromaticAberration.shcd. Each channel samples an
+        // affine transform about the effect center. Translation rotates by 120
+        // degrees and scale interpolates by 0, 1/2 and 1 of the authored change.
+        let bend = mix(clamp(f.x, 0., 1.), 1., min(outer2, 1.));
+        let directions = array<vec2<f32>, 3>(
+            vec2<f32>(0., 1.), vec2<f32>(-0.8660254, -0.50000006),
+            vec2<f32>(0.86602545, -0.49999991),
+        );
+        filtered = vec4<f32>(0.);
+        for (var c = 0u; c < 3u; c++) {
+            let scale = 1. + f32(c) * 0.5 * f.y;
+            let transformed = (from_center + directions[c] * f.zw) * scale + center;
+            filtered[c] = scene_tap(mix(uv, transformed, bend))[c];
+        }
+        gain = donut_strength(from_center, outer2);
+    } else if post.params.x == 3. {
+        // ParallelBlur.shcd normalizes the original and two symmetric tap
+        // pairs. bOS disables the negative taps independently of AStr.
+        let direction = f.yz / vec2<f32>(post.mask.w, 1.);
+        let negative = 1. - f.w;
+        var sum = base;
+        var weights = 1.;
+        for (var i = 1; i <= 2; i++) {
+            let delta = direction * (f.x * f32(i) / 8.);
+            let weight = 1. - f32(i) / 3.;
+            sum += (scene_tap(uv + delta) + negative * scene_tap(uv - delta)) * weight / (1. + negative);
+            weights += weight;
+        }
+        return sum / weights;
+    } else if post.params.x == 6. {
+        let mask_alpha = clamp(textureSampleLevel(parallel_mask_texture, source_sampler, uv, 0.).a, 0., 1.);
+        let weight = post.params.y * mix(mask_alpha, 1., clamp(post.mask.x, 0., 1.));
+        let blurred = textureSampleLevel(bloom_texture, source_sampler, uv, 0.).rgb;
+        return vec4<f32>(mix(base.rgb, blurred, weight), base.a);
+    } else {
+        // DonutMerge.shcd applies the smaller of the inner and outer ramps.
+        gain = donut_strength(from_center, outer2);
+        if post.params.x == 2. {
+            // RadialBlur.shcd takes four taps toward the projected center.
+            var sum = base;
+            var weights = 1.;
+            for (var i = 1; i < 4; i++) {
+                let weight = 1. - f32(i) * 0.25;
+                sum += weight * scene_tap(uv - from_center * f.x * f32(i) / 3.);
+                weights += weight;
+            }
+            return sum / weights;
+        } else if post.params.x == 5. {
+            filtered = textureSampleLevel(bloom_texture, source_sampler, uv, 0.);
+        }
+    }
+    return mix(base, filtered, gain);
 }

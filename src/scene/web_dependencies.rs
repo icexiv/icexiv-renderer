@@ -8,7 +8,7 @@ use serde::Deserialize;
 use wasm_bindgen::prelude::*;
 
 #[derive(Clone)]
-struct Probe(js_sys::Function);
+pub(super) struct Probe(pub(super) js_sys::Function);
 impl Resource for Probe {
     fn read(&mut self, path: &str) -> crate::assets::resource::Result<Vec<u8>> {
         let bytes = self
@@ -36,6 +36,7 @@ enum Request {
         resident: bool,
         rig: bool,
     },
+    Territory { id: u32 },
     Prop {
         main: String,
     },
@@ -81,6 +82,14 @@ fn probe(plan: Request, source: &mut Probe) -> anyhow::Result<()> {
         }
         Request::Actor { actor } => {
             crate::scene::actor::ActorAssets::load(source, &actor.dressed()?)?;
+        }
+        Request::Territory { id } => {
+            let plan = crate::scene::territory::Plan::read(source, id)?;
+            let mut missing = None;
+            for path in plan.paths() {
+                if !source.exists(path) { missing.get_or_insert(path); }
+            }
+            if let Some(path) = missing { anyhow::bail!("missing territory collision resource {path}"); }
         }
         Request::Prop { main } => {
             crate::scene::prop::PropAssets::load(source, main.parse()?)?;

@@ -98,10 +98,12 @@ pub struct WeaponModelSnapshotOptions {
     /// 固定的 VFX 粒子批次（合成特效/确定性快照用）。
     pub vfx_quads: Vec<crate::assets::VfxQuad>,
     pub vfx_quad_tone: Vec<bool>,
+    pub vfx_quad_styles: Vec<crate::render::model::VfxParticleStyle>,
     pub vfx_quad_document_colors: Vec<[f32; 4]>,
     /// 固定的 VFX 网格实例（Model/LightModel 本体路径，确定性快照用）。
     pub vfx_mesh_instances: Vec<crate::assets::VfxMeshInstance>,
     pub vfx_mesh_tone: Vec<bool>,
+    pub vfx_mesh_styles: Vec<crate::render::model::VfxParticleStyle>,
     pub vfx_mesh_document_colors: Vec<[f32; 4]>,
     /// 网格粒子引用的绘制模型集合（顺序即实例的 model_index）。
     pub vfx_meshes: Vec<crate::assets::VfxDrawModel>,
@@ -289,9 +291,11 @@ impl Default for WeaponModelSnapshotOptions {
             render_repetitions: 1,
             vfx_quads: Vec::new(),
             vfx_quad_tone: Vec::new(),
+            vfx_quad_styles: Vec::new(),
             vfx_quad_document_colors: Vec::new(),
             vfx_mesh_instances: Vec::new(),
             vfx_mesh_tone: Vec::new(),
+            vfx_mesh_styles: Vec::new(),
             vfx_mesh_document_colors: Vec::new(),
             vfx_meshes: Vec::new(),
             vfx_textures: Vec::new(),
@@ -674,8 +678,8 @@ async fn render_model_snapshot_async<M: ModelRenderData + ?Sized>(
             let mut batch = renderer
                 .context()
                 .create_vfx_particles(&options.vfx_textures, &options.vfx_meshes);
-            batch.update_documents(renderer.context(), &options.vfx_quads, &options.vfx_quad_tone, &options.vfx_quad_document_colors);
-            batch.update_mesh_documents(renderer.context(), &options.vfx_mesh_instances, &options.vfx_mesh_tone, &options.vfx_mesh_document_colors);
+            batch.update_documents_with_styles(renderer.context(), &options.vfx_quads, &options.vfx_quad_tone, &options.vfx_quad_document_colors, &options.vfx_quad_styles);
+            batch.update_mesh_documents_with_styles(renderer.context(), &options.vfx_mesh_instances, &options.vfx_mesh_tone, &options.vfx_mesh_document_colors, &options.vfx_mesh_styles);
             eprintln!(
                 "[vfx batch] quads={} mesh_instances={} mesh_draw_ranges={:?} meshes_gpu={}",
                 batch.count,
@@ -804,8 +808,9 @@ async fn render_model_snapshot_async<M: ModelRenderData + ?Sized>(
             .into_iter()
             .collect()
     };
+    let dissolves: Vec<_> = weapon_vfx_particles.iter().flat_map(|particles| particles.active_dissolves()).collect();
     for _ in 0..options.render_repetitions.max(1) {
-        renderer.render_to_with_auras(
+        renderer.render_to_with_overlays(
             &target_view,
             &depth_view,
             [options.width, options.height],
@@ -816,6 +821,7 @@ async fn render_model_snapshot_async<M: ModelRenderData + ?Sized>(
             options.render_options,
             rendered_vfx,
             &auras,
+            &dissolves,
         );
     }
 
@@ -939,8 +945,8 @@ async fn render_scene_snapshot_async(
         .then(|| {
             let mut batch =
                 context.create_vfx_particles(&options.vfx_textures, &options.vfx_meshes);
-            batch.update_documents(&context, &options.vfx_quads, &options.vfx_quad_tone, &options.vfx_quad_document_colors);
-            batch.update_mesh_documents(&context, &options.vfx_mesh_instances, &options.vfx_mesh_tone, &options.vfx_mesh_document_colors);
+            batch.update_documents_with_styles(&context, &options.vfx_quads, &options.vfx_quad_tone, &options.vfx_quad_document_colors, &options.vfx_quad_styles);
+            batch.update_mesh_documents_with_styles(&context, &options.vfx_mesh_instances, &options.vfx_mesh_tone, &options.vfx_mesh_document_colors, &options.vfx_mesh_styles);
             batch
         });
     context.render_scene(
@@ -954,6 +960,7 @@ async fn render_scene_snapshot_async(
         options.pan,
         options.render_options,
         vfx_particles.as_ref(),
+        &[],
         &[],
     );
 
@@ -978,7 +985,7 @@ async fn render_scene_snapshot_async(
     })
 }
 
-fn create_target_texture(
+pub(crate) fn create_target_texture(
     device: &wgpu::Device,
     width: u32,
     height: u32,
@@ -1000,7 +1007,7 @@ fn create_target_texture(
     })
 }
 
-fn create_depth_texture(
+pub(crate) fn create_depth_texture(
     device: &wgpu::Device,
     width: u32,
     height: u32,
@@ -1022,7 +1029,7 @@ fn create_depth_texture(
     })
 }
 
-fn read_texture_rgba(
+pub(crate) fn read_texture_rgba(
     renderer: &ModelRenderer,
     texture: &wgpu::Texture,
     width: u32,
@@ -1038,7 +1045,7 @@ fn read_texture_rgba(
     )
 }
 
-fn read_texture_rgba16f(
+pub(crate) fn read_texture_rgba16f(
     renderer: &ModelRenderer,
     texture: &wgpu::Texture,
     width: u32,

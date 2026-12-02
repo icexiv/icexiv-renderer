@@ -15,20 +15,25 @@ pub fn vfx_bind_point_matrices(
     let world = crate::assets::skeleton::world_matrices(skeleton, pose);
     points
         .iter()
-        .map(|point| {
-            let parent = point
-                .parent_bone
-                .as_deref()
-                .and_then(|name| skeleton.bone_index(name))
-                .unwrap_or(0);
-            world.get(parent).map_or_else(
-                || point.local_matrix(),
-                |matrix| crate::assets::skeleton::mat4_mul(*matrix, point.local_matrix()),
-            )
-        })
+        .map(|point| bind_point_world_matrix(point, Some(skeleton), &world))
         .collect()
 }
 
+pub(crate) fn bind_point_world_matrix(
+    point: &VfxBindPoint,
+    skeleton: Option<&crate::assets::skeleton::ModelSkeleton>,
+    bones: &[[f32; 16]],
+) -> [f32; 16] {
+    let parent = point
+        .parent_bone
+        .as_deref()
+        .and_then(|name| skeleton?.bone_index(name))
+        .unwrap_or(0);
+    let local = point.local_matrix();
+    bones.get(parent).map_or(local, |bone| {
+        crate::assets::skeleton::mat4_mul(*bone, local)
+    })
+}
 
 /// Convert bone world * ElementId local matrices into an explicit target
 /// provider. Preserve all affine columns, including mirrored/sheared axes.
@@ -102,9 +107,7 @@ pub struct WeaponVfxAttachment {
 #[serde(rename_all = "camelCase")]
 pub struct WeaponVfxAttachments {
     pub attachments: Vec<WeaponVfxAttachment>,
-    /// Successfully loaded primary/secondary preview MDLs used for the
-    /// weapon-preview subset of the client's Aura target slots. A target stays
-    /// available even when its MDL has no AVFX mount.
+    /// Loaded MDLs belonging to the caster's model slots, including pieces without a mount.
     pub model_skin_targets: WeaponVfxModelTargets,
     /// Mount failures retained when another attachment loaded successfully.
     pub diagnostics: Vec<String>,
@@ -135,35 +138,35 @@ fn diagnostic_without_particle_index(message: &str) -> String {
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WeaponVfxModelTargets {
+    /// Drawn MDLs composing the character model in target slot zero.
+    pub body: Vec<String>,
     pub weapon: Option<String>,
     pub off_hand: Option<String>,
+    /// Character summon slot selected by Aura/Dissolve bit 3.
+    pub summon: Option<String>,
 }
 
-impl WeaponVfxAttachments {
-    /// Loaded paths selected by the weapon/off-hand bits of AuraFilter, in
-    /// client slot order. Character and summon need other host resources.
-    pub fn model_skin_target_paths(&self, aura_target: i32) -> impl Iterator<Item = &str> {
-        let flags = aura_target as u32;
-        [
-            (flags & 2 != 0)
-                .then_some(self.model_skin_targets.weapon.as_deref())
-                .flatten(),
-            (flags & 4 != 0)
-                .then_some(self.model_skin_targets.off_hand.as_deref())
-                .flatten(),
-        ]
-        .into_iter()
-        .flatten()
+impl WeaponVfxModelTargets {
+    /// Loaded MDLs selected by the body, hand and summon bits, in slot order.
+    pub fn model_skin_target_paths(&self, aura_target: i32) -> impl Iterator<Item = (u8, &str)> {
+        let body = self.body.iter().map(|p| (1, p.as_str()));
+        body.chain(self.weapon.iter().map(|p| (2, p.as_str())))
+            .chain(self.off_hand.iter().map(|p| (4, p.as_str())))
+            .chain(self.summon.iter().map(|p| (8, p.as_str())))
+            .filter(move |(bit, _)| aura_target & i32::from(*bit) != 0)
     }
 
     /// A single loaded target, when unambiguous. Use the plural iterator to
     /// route a combined AuraFilter to all of its loaded target slots.
     pub fn model_skin_target_path(&self, aura_target: i32) -> Option<&str> {
         let mut paths = self.model_skin_target_paths(aura_target);
-        let first = paths.next()?;
+        let (_, first) = paths.next()?;
         paths.next().is_none().then_some(first)
     }
 
+}
+
+impl WeaponVfxAttachments {
     pub fn all_diagnostics(&self) -> impl Iterator<Item = String> + '_ {
         self.diagnostics
             .iter()
@@ -279,6 +282,7 @@ mod bind_point_skeleton_tests {
             model_skin_targets: WeaponVfxModelTargets {
                 weapon: Some("main.mdl".into()),
                 off_hand: Some("sub.mdl".into()),
+                ..Default::default()
             },
             ..Default::default()
         };
@@ -291,17 +295,17 @@ mod bind_point_skeleton_tests {
             (16, vec![]),
         ] {
             assert_eq!(
-                mounts.model_skin_target_paths(flags).collect::<Vec<_>>(),
+                mounts.model_skin_targets.model_skin_target_paths(flags).map(|(_, p)| p).collect::<Vec<_>>(),
                 expected
             );
         }
-        assert_eq!(mounts.model_skin_target_path(6), None);
+        assert_eq!(mounts.model_skin_targets.model_skin_target_path(6), None);
         mounts.model_skin_targets.off_hand = None;
         assert_eq!(
-            mounts.model_skin_target_paths(6).collect::<Vec<_>>(),
+            mounts.model_skin_targets.model_skin_target_paths(6).map(|(_, p)| p).collect::<Vec<_>>(),
             ["main.mdl"]
         );
-        assert_eq!(mounts.model_skin_target_path(6), Some("main.mdl"));
+        assert_eq!(mounts.model_skin_targets.model_skin_target_path(6), Some("main.mdl"));
     }
     #[test]
     fn element_target_pose_keeps_parent_basis_and_uses_root_for_unknown_bones() {

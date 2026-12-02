@@ -1,5 +1,9 @@
 use super::{VfxClientRandomState, VfxClientScalarCurveState, scalar_random};
 use crate::parser::AvfxColorCurve;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 
 /// Shared startup descriptors must be supplied by the compiled environment.
 /// No Default: controlled probe values are not proof of live startup values.
@@ -78,6 +82,7 @@ impl VfxClientColorCurveState {
 pub(super) struct VfxClientColorCurveEnvironment {
     pub(super) particle_construction: bool,
     particle_math: super::VfxClientTrigMode,
+    direction_pairs: Arc<Mutex<HashMap<usize, [super::VfxClientScalarPairState; 3]>>>,
     defaults: VfxClientColorCurveDefaults,
     random: super::client_random::VfxClientRandomCell,
     model_skin: Option<super::model_skin_curves::VfxClientModelSkinCurveEnvironment>,
@@ -88,6 +93,7 @@ impl Clone for VfxClientColorCurveEnvironment {
     fn clone(&self) -> Self {
         Self {
             defaults: self.defaults,
+            direction_pairs: self.direction_pairs.clone(),
             particle_construction: self.particle_construction,
             particle_math: self.particle_math,
             random: self.random.share(),
@@ -104,12 +110,17 @@ impl VfxClientColorCurveEnvironment {
     ) -> Self {
         Self {
             defaults,
+            direction_pairs: Default::default(),
             particle_construction: false,
             particle_math: super::VfxClientTrigMode::Sse2,
             random: random.share(),
             model_skin: None,
             particle: None,
         }
+    }
+
+    pub(super) fn emitter_motion_settings(&self) -> (u32, super::VfxClientTrigMode, super::client_random::VfxClientRandomCell) {
+        (self.defaults.empty_random_type, self.particle_math, self.random.share())
     }
 
     pub(super) fn with_model_skin(
@@ -172,6 +183,69 @@ impl VfxClientColorCurveEnvironment {
         })
     }
 
+    pub(super) fn construct_direction_first(
+        &self,
+        emitter: &crate::AvfxEmitter,
+    ) -> [super::VfxClientScalarCurveState; 3] {
+        self.random.with_mut(|random| {
+            super::emitter_motion::EmitterFirst::construct(
+                emitter,
+                self.defaults.empty_random_type,
+                random,
+            )
+            .direction
+        })
+    }
+
+    pub(super) fn draw_shape_birth(
+        &self,
+        index: usize,
+        emitter: &crate::AvfxEmitter,
+        model_count: usize,
+        first: Option<[super::VfxClientScalarCurveState; 3]>,
+        ages: [f32; 2],
+    ) -> Option<super::ShapeBirthDraws> {
+        self.random.with_mut(|random| {
+            let mut birth =
+                super::ShapeBirthDraws::capture(emitter.data.as_ref()?, model_count, random)?;
+            if let Some(first) = first {
+                let mut cache = self
+                    .direction_pairs
+                    .lock()
+                    .expect("emitter direction cache poisoned");
+                birth.direction = Some(super::emitter_shape::injection_direction(
+                    emitter,
+                    first,
+                    ages,
+                    cache.entry(index).or_default(),
+                    random,
+                    self.particle_math,
+                ));
+            }
+            Some(birth)
+        })
+    }
+
+    pub(super) fn construct_shape_first(
+        &self,
+        data: &crate::parser::AvfxEmitterData,
+    ) -> Option<super::EmitterShapeFirst> {
+        self.random.with_mut(|random| {
+            super::EmitterShapeFirst::construct(data, self.defaults.empty_random_type, random)
+        })
+    }
+
+    pub(super) fn parameter_link_settings(
+        &self,
+    ) -> (
+        VfxClientColorCurveDefaults,
+        [f32; 3],
+        super::client_random::VfxClientRandomCell,
+    ) {
+        let fallback = self.model_skin.as_ref().map_or([0.; 3], |env| env.defaults.vector_random_fallback);
+        (self.defaults, fallback, self.random.share())
+    }
+
     pub(super) fn construct_particle(
         &self,
         particle: &crate::parser::AvfxParticle,
@@ -197,6 +271,60 @@ impl VfxClientColorCurveEnvironment {
     ) {
         self.random
             .with_mut(|random| state.construct_derived(particle, self.defaults, random));
+    }
+
+    pub(super) fn construct_simple_slots(
+        &self,
+        particle: &crate::parser::AvfxParticle,
+        models: &[crate::parser::VfxModelGeometry],
+    ) -> Option<super::powder::client::Constructor> {
+        use crate::parser::ParticleType;
+        if !particle.simple_anim_enable
+            || !matches!(
+                particle.particle_type,
+                Some(ParticleType::Powder | ParticleType::Line)
+            )
+        {
+            return None;
+        }
+        let simple = particle.simple.as_ref()?;
+        Some(
+            self.random.with_mut(|random| {
+                super::powder::client::Constructor::capture(simple, models, random)
+            }),
+        )
+    }
+
+    pub(super) fn prewarm_line_slots(
+        &self,
+        slots: &mut super::powder::SpawnerState,
+        simple: &crate::parser::AvfxParticleSimple,
+        delta: f32,
+    ) -> super::VfxClientRandomState {
+        self.random.with_mut(|random| {
+            let start = *random;
+            // Line lifetime and phase depend on time and first-birth delay.
+            // World-space geometry is reconstructed later from the saved parent.
+            slots
+                .advance(
+                    simple,
+                    delta,
+                    simple.injection_position_type as i8 != 2,
+                    Some(random),
+                    |_, _, _| ([0.; 3], [0.; 3]),
+                )
+                .expect("Line has no movement-triggered Powder update");
+            start
+        })
+    }
+
+    pub(super) fn construct_powder_lifetimes(
+        &self,
+        slots: &mut super::powder::client::Constructor,
+        simple: &crate::parser::AvfxParticleSimple,
+    ) {
+        self.random
+            .with_mut(|random| slots.capture_powder_life(simple, random));
     }
     pub(super) fn evaluate_particle_shape_properties(
         &self,

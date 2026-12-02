@@ -1,13 +1,16 @@
+mod dissolve;
+pub(crate) use dissolve::PreparedDissolve;
+
 use super::{
     ModelInstance, ModelRenderContext, SurfaceOverlayUniform, VfxAuraGpuTexture,
     VfxDocumentSortRange, VfxParticles, VfxTextureInput,
 };
-use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use super::vfx::{VfxParticleStyle, vfx_clip_fade};
 use wgpu::util::DeviceExt;
 use crate::assets::{
-    AvfxEffector, AvfxEffectorData, AvfxParticle, AvfxParticleData, ModelSkeleton, SkeletonPose, VfxAuraTextureArrayRgba,
+    AvfxParticle, AvfxParticleData, ModelSkeleton, SkeletonPose, VfxAuraTextureArrayRgba,
     VfxBindPoint, VfxBinderCameraSnapshot, VfxBinderTargetSnapshot, VfxCameraViewSnapshot,
     VfxClientBinderCurveDefaults, VfxClientColorCurveDefaults, VfxClientModelSkinCurveDefaults,
     VfxClientRandomState, VfxClientTrigMode, VfxDrawModel, VfxMeshInstance,
@@ -16,16 +19,11 @@ use crate::assets::{
     VfxPlayback, VfxQuad, VfxRuntime, VfxSharedRandomStream, WeaponVfxAttachments,
 };
 
-/// Per-definition material metadata for a private playback copy. Mesh packets
-/// (unlike quads) omit their Ptcl index; a model geometry index cannot recover
-/// it. In icexiv-data 7fa1b24 sim.rs, DOTy is *only copied* to mesh output,
-/// never read by simulation. Carry a definition ticket in that lane until
-/// `mesh` restores its exact authored i32. This does not change the signed-byte
-/// MdNo pool, random selection, morph lookup, geometry, or emitter indices.
-pub struct ParticleMaterials(Vec<(i32, bool, VfxParticleStyle)>);
+/// Scene material parameters indexed by AVFX particle definition.
+pub struct ParticleMaterials(Vec<(bool, VfxParticleStyle)>);
 impl ParticleMaterials {
-    pub fn prepare(private_file: &mut crate::assets::AvfxFile) -> Self {
-        let global = &private_file.global;
+    pub fn prepare(file: &crate::assets::AvfxFile) -> Self {
+        let global = &file.global;
         let global_fog = global.global_fog_enabled;
         let global_ambient = global.is_full_env_light;
         let global_directional = global.directional_light_source != 0
@@ -39,24 +37,10 @@ impl ParticleMaterials {
             global.far_clip_end,
         ]);
         Self(
-            private_file
-                .particles
-                .iter_mut()
-                .enumerate()
-                .map(|(i, p)| {
-                    let lane = p.depth_offset_type;
-                    if matches!(
-                        p.particle_type,
-                        Some(
-                            crate::assets::ParticleType::Model
-                                | crate::assets::ParticleType::LightModel
-                        )
-                    ) {
-                        p.depth_offset_type =
-                            i32::try_from(i).expect("bounded AVFX definition count");
-                    }
+            file.particles
+                .iter()
+                .map(|p| {
                     (
-                        lane,
                         p.is_apply_tone_map,
                         VfxParticleStyle {
                             fog: p.is_apply_fog || global_fog,
@@ -77,14 +61,16 @@ impl ParticleMaterials {
                 .collect(),
         )
     }
-    pub fn quad(&self, q: &VfxQuad) -> (bool, VfxParticleStyle) {
-        let (_, enabled, style) = self.0[q.particle_index];
-        (enabled, style)
-    }
-    pub fn mesh(&self, m: &mut VfxMeshInstance) -> (bool, VfxParticleStyle) {
-        let (authored, enabled, style) = self.0[m.depth_offset_type as usize];
-        m.depth_offset_type = authored;
-        (enabled, style)
+    pub fn sample(
+        &self,
+        particle_index: usize,
+        position: [f32; 3],
+        root: [f32; 3],
+        camera: Option<[f32; 3]>,
+    ) -> (bool, VfxParticleStyle) {
+        let (tone, mut style) = self.0[particle_index];
+        style.clip_fade = vfx_clip_fade(&style, position, root, camera);
+        (tone, style)
     }
 }
 
@@ -116,6 +102,8 @@ impl VfxParticles {
 pub struct WeaponVfxParticles {
     particles: VfxParticles,
     samples: WeaponVfxPlayback,
+    dissolve_resources: Vec<PreparedDissolve>,
+    active_dissolves: Vec<usize>,
     aura_resources: Vec<WeaponVfxAuraResource>,
     aura_bindings: WeaponVfxAuraBindings,
     aura_diagnostics: Vec<String>,
@@ -124,18 +112,30 @@ pub struct WeaponVfxParticles {
 /// A prepared per-definition Aura target.
 pub struct WeaponVfxAuraResource {
     // Logical MDL paths can repeat between hands (or between actors).
+    pub(super) creation_order: Cell<Option<u64>>,
     pub(super) owner_palette: wgpu::BindGroup,
     pub attachment_index: usize,
     pub particle_index: usize,
     pub target_model_path: String,
+    pub body_filter: u32,
+    pub(crate) slot_bit: u8,
+    pub(crate) target_list_index: Option<usize>,
+    pub(crate) summon_index: Option<usize>,
     pub priority: u8,
     pub texture: VfxAuraGpuTexture,
+    material_override: Option<AuraMaterialOverride>,
     pub sampler: wgpu::Sampler,
     pub(crate) overlay_bind_group: wgpu::BindGroup,
     pub(crate) uniform_buffer: wgpu::Buffer,
     pub(crate) fresnel_type: i32,
     pub(crate) current_uniform: Cell<SurfaceOverlayUniform>,
     pub(crate) current_camera_facing: Cell<Option<VfxModelSkinCameraFacing>>,
+}
+
+struct AuraMaterialOverride {
+    device: wgpu::Device,
+    layout: wgpu::BindGroupLayout,
+    groups: RefCell<HashMap<usize, (wgpu::BindGroup, wgpu::BindGroup)>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -151,6 +151,7 @@ struct AuraBinding {
 }
 
 struct AuraTargetSlot {
+    slot_bit: u8,
     target_model_path: String,
     priority: u8,
     binding: Option<AuraBinding>,
@@ -163,6 +164,7 @@ struct AuraTargetSlot {
 
 #[derive(Clone, Copy)]
 struct AuraCandidate<'a> {
+    slot_bit: u8,
     target_model_path: &'a str,
     priority: u8,
     attachment_index: usize,
@@ -174,11 +176,12 @@ fn advance_aura_slots<'a>(
     slots: &mut Vec<AuraTargetSlot>,
     candidates: impl IntoIterator<Item = AuraCandidate<'a>>,
 ) {
-    let mut highest: Vec<(&str, u8, Option<(AuraBinding, usize, Option<u64>)>)> = Vec::new();
+    let mut highest: Vec<((&str, u8), u8, Option<(AuraBinding, usize, Option<u64>)>)> = Vec::new();
     for candidate in candidates {
+        let key = (candidate.target_model_path, candidate.slot_bit);
         if let Some((_, priority, binding)) = highest
             .iter_mut()
-            .find(|(target, _, _)| *target == candidate.target_model_path)
+            .find(|(target, _, _)| *target == key)
         {
             if candidate.priority > *priority {
                 *priority = candidate.priority;
@@ -209,7 +212,7 @@ fn advance_aura_slots<'a>(
             }
         } else {
             highest.push((
-                candidate.target_model_path,
+                key,
                 candidate.priority,
                 Some((
                     candidate.binding,
@@ -219,10 +222,10 @@ fn advance_aura_slots<'a>(
             ));
         }
     }
-    for (target, priority, binding) in highest {
+    for ((target, slot_bit), priority, binding) in highest {
         if let Some(slot) = slots
             .iter_mut()
-            .find(|slot| slot.target_model_path == target)
+            .find(|slot| slot.target_model_path == target && slot.slot_bit == slot_bit)
         {
             let earlier = binding.is_some_and(|(binding, attachment, order)| {
                 match (order, slot.creation_order) {
@@ -246,6 +249,7 @@ fn advance_aura_slots<'a>(
             }
         } else {
             slots.push(AuraTargetSlot {
+                slot_bit,
                 target_model_path: target.to_owned(),
                 priority,
                 binding: binding.map(|(binding, _, _)| binding),
@@ -260,6 +264,7 @@ fn advance_aura_slots<'a>(
 }
 
 struct AuraResourceTarget {
+    slot_bit: u8,
     target_model_path: String,
     priority: u8,
     attachment_index: usize,
@@ -281,6 +286,7 @@ impl WeaponVfxAuraBindings {
             resources: inputs
                 .iter()
                 .map(|input| AuraResourceTarget {
+                    slot_bit: input.slot_bit,
                     target_model_path: input.target_model_path.clone(),
                     priority: input.priority,
                     attachment_index: input.attachment_index,
@@ -295,6 +301,7 @@ impl WeaponVfxAuraBindings {
             resources: resources
                 .iter()
                 .map(|resource| AuraResourceTarget {
+                    slot_bit: resource.slot_bit,
                     target_model_path: resource.target_model_path.clone(),
                     priority: resource.priority,
                     attachment_index: resource.attachment_index,
@@ -342,6 +349,7 @@ impl WeaponVfxAuraBindings {
                     self.resources
                         .get(active.resource_index)
                         .map(|resource| AuraCandidate {
+                            slot_bit: resource.slot_bit,
                             target_model_path: &resource.target_model_path,
                             priority: resource.priority,
                             attachment_index: resource.attachment_index,
@@ -366,6 +374,28 @@ impl WeaponVfxAuraBindings {
                 slot.last_camera_facing = active.instance.aura_camera_facing;
             }
         }
+    }
+}
+
+impl WeaponVfxAuraResource {
+    pub(super) fn material_group(&self, batch: usize, material: &super::MaterialBindings) -> Option<wgpu::BindGroup> {
+        let bindings = self.material_override.as_ref()?;
+        let (_, texture) = self.texture.separate.as_ref()?;
+        let mut groups = bindings.groups.borrow_mut();
+        if let Some((original, active)) = groups.get(&batch) && original == &material.group {
+            return Some(active.clone());
+        }
+        let group = material.bind_effects(&bindings.device, &bindings.layout, None, Some(texture));
+        groups.insert(batch, (material.group.clone(), group.clone()));
+        Some(group)
+    }
+
+    pub(crate) fn upload_instance(&self, context: &ModelRenderContext, instance: &VfxModelSkinInstance) {
+        let uniform = model_skin_aura_uniform(instance);
+        self.creation_order.set(instance.aura_creation_order);
+        self.current_uniform.set(uniform);
+        self.current_camera_facing.set(instance.aura_camera_facing);
+        context.queue().write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
     }
 }
 
@@ -469,13 +499,21 @@ impl WeaponVfxAuraResource {
     }
 }
 
+pub(crate) type AuraTextureCache = HashMap<(usize, usize), Result<VfxAuraGpuTexture, super::VfxAuraTextureUploadError>>;
+
+/// Render instances bound to the body, hands and first summoned-model slot.
+pub(crate) struct ModelSkinHost<'a> {
+    pub targets: &'a crate::assets::WeaponVfxModelTargets,
+    pub models: [&'a [&'a ModelInstance]; 4],
+}
+
 impl ModelRenderContext {
     pub fn create_weapon_vfx_particles(
         &self,
         model: &ModelInstance,
         data: &WeaponVfxAttachments,
     ) -> WeaponVfxParticles {
-        self.create_weapon_vfx_particles_inner(model, data, None, None, None)
+        self.create_weapon_vfx_particles_inner(&[model], ModelSkinHost { models: [&[model]; 4], targets: &data.model_skin_targets }, data, None, None, None)
     }
 
     /// Install camera inputs before constructing Binder and particle birth state.
@@ -489,7 +527,7 @@ impl ModelRenderContext {
         for attachment in &data.attachments {
             local_camera(camera, model.mdl_preview_offset(&attachment.model_path)).validate()?;
         }
-        Ok(self.create_weapon_vfx_particles_inner(model, data, Some(camera), None, None))
+        Ok(self.create_weapon_vfx_particles_inner(&[model], ModelSkinHost { models: [&[model]; 4], targets: &data.model_skin_targets }, data, Some(camera), None, None))
     }
 
     /// Install the actual inverse view and viewport before Camera Binder birth.
@@ -499,51 +537,90 @@ impl ModelRenderContext {
         data: &WeaponVfxAttachments,
         view: VfxCameraViewSnapshot,
     ) -> Result<WeaponVfxParticles, String> {
-        self.create_weapon_vfx_particles_with_stream(model, data, view, None)
+        self.create_weapon_vfx_particles_with_stream(&[model], ModelSkinHost { models: [&[model]; 4], targets: &data.model_skin_targets }, data, view, None)
     }
 
     /// A supplied stream is owned and rewound by the whole scene, not a mount.
-    pub fn create_weapon_vfx_particles_with_stream(
+    pub(crate) fn create_weapon_vfx_particles_with_stream(
         &self,
-        model: &ModelInstance,
+        models: &[&ModelInstance],
+        host: ModelSkinHost<'_>,
         data: &WeaponVfxAttachments,
         view: VfxCameraViewSnapshot,
-        stream: Option<std::sync::Arc<VfxSharedRandomStream>>,
+        stream: Option<std::sync::Arc<super::document::ParticleStreams>>,
     ) -> Result<WeaponVfxParticles, String> {
         view.validate()?;
         // Validate all model-local inputs and authored constructor fields before
         // allocating GPU resources or constructing any mounted playback tree.
         for attachment in &data.attachments {
-            let local = local_camera_view(view, model.mdl_preview_offset(&attachment.model_path));
+            let local = local_camera_view(view, models.iter().find_map(|model| model.mdl_preview_offset(&attachment.model_path)));
             attachment
                 .data
                 .runtime()
                 .with_preview_camera_host_rotation([0.0; 3])?
                 .with_preview_camera_view(local)?;
         }
-        Ok(self.create_weapon_vfx_particles_inner(model, data, None, Some(view), stream))
+        Ok(self.create_weapon_vfx_particles_inner(models, host, data, None, Some(view), stream))
     }
 
     fn create_weapon_vfx_particles_inner(
         &self,
-        model: &ModelInstance,
+        models: &[&ModelInstance],
+        host: ModelSkinHost<'_>,
         data: &WeaponVfxAttachments,
         camera: Option<VfxBinderCameraSnapshot>,
         camera_view: Option<VfxCameraViewSnapshot>,
-        stream: Option<std::sync::Arc<VfxSharedRandomStream>>,
+        stream: Option<std::sync::Arc<super::document::ParticleStreams>>,
     ) -> WeaponVfxParticles {
-        let (textures, models) = attachment_resources(data);
+        let (textures, particle_models) = attachment_resources(data);
+        let target = |bit: u8, path: &str| host.models[bit.trailing_zeros() as usize].iter().copied().find(|model| model.accepts_aura_target(path));
         let (aura_inputs, mut aura_diagnostics) =
-            model_skin_aura_inputs_for_surfaces(data, |path| model.accepts_aura_target(path));
-        let aura_resources: Vec<WeaponVfxAuraResource> = aura_inputs
+            model_skin_aura_inputs_for_surfaces(data, host.targets, |bit, path| target(bit, path).is_some());
+        let aura_resources = self.upload_aura_inputs(&mut Default::default(), aura_inputs, target, |idx| &data.attachments[idx].data.avfx_path, &mut aura_diagnostics);
+        let dissolve_resources: Vec<_> = data.attachments.iter().enumerate().flat_map(|(index, a)| {
+            self.prepare_dissolves(index, &a.data.avfx_path, &a.data.file, &a.data.textures, &host, &mut aura_diagnostics)
+        }).collect();
+        WeaponVfxParticles {
+            particles: self.create_vfx_particles(&textures, &particle_models),
+            samples: WeaponVfxPlayback::new_with_inputs_and_stream(
+                data,
+                &aura_resources,
+                &dissolve_resources,
+                camera,
+                camera_view,
+                stream,
+                |path| models.iter().find_map(|model| model.mdl_preview_offset(path)),
+            ),
+            dissolve_resources, active_dissolves: Vec::new(),
+            aura_bindings: WeaponVfxAuraBindings::from_resources(&aura_resources),
+            aura_resources,
+            aura_diagnostics,
+        }
+    }
+    fn upload_aura_inputs<'m, 'p>(
+        &self, uploaded: &mut AuraTextureCache, aura_inputs: Vec<WeaponVfxAuraInput>,
+        target: impl Fn(u8, &str) -> Option<&'m ModelInstance>,
+        source_name: impl Fn(usize) -> &'p str,
+        aura_diagnostics: &mut Vec<String>,
+    ) -> Vec<WeaponVfxAuraResource> {
+        aura_inputs
             .into_iter()
             .filter_map(|input| {
-                let texture = match self.upload_vfx_aura_texture_array(&input.packed) {
-                    Ok(texture) => texture,
+                let owner = target(input.slot_bit, &input.target_model_path)?;
+                if input.packed.separate.is_some() && !owner.accepts_separate_aura(&input.target_model_path, input.body_filter) {
+                    aura_diagnostics.push(format!(
+                        "{} Ptcl[{}] has no vacant binding for its independent Aura texture on {}",
+                        source_name(input.attachment_index), input.particle_index, input.target_model_path
+                    ));
+                    return None;
+                }
+                let key = (input.attachment_index, input.particle_index);
+                let texture = match uploaded.entry(key).or_insert_with(|| self.upload_vfx_aura_texture_array(&input.packed)) {
+                    Ok(texture) => texture.clone(),
                     Err(error) => {
                         aura_diagnostics.push(format!(
                             "{} Ptcl[{}] Aura GPU upload: {error:?}",
-                            data.attachments[input.attachment_index].data.avfx_path,
+                            source_name(input.attachment_index),
                             input.particle_index
                         ));
                         return None;
@@ -579,14 +656,25 @@ impl ModelRenderContext {
                                 binding: 2,
                                 resource: wgpu::BindingResource::Sampler(&sampler),
                             },
+                            wgpu::BindGroupEntry { binding: 3, resource: texture.routing.as_entire_binding() },
                         ],
                     });
                 Some(WeaponVfxAuraResource {
-                    owner_palette: model.palette_identity().clone(),
+                    creation_order: Cell::new(None),
+                    owner_palette: owner.palette_identity().clone(),
                     attachment_index: input.attachment_index,
                     particle_index: input.particle_index,
                     target_model_path: input.target_model_path,
+                    body_filter: input.body_filter,
+                    slot_bit: input.slot_bit,
+                    target_list_index: None,
+                    summon_index: None,
                     priority: input.priority,
+                    material_override: texture.separate.as_ref().map(|_| AuraMaterialOverride {
+                        device: self.device().clone(),
+                        layout: self.material_bind_group_layout().clone(),
+                        groups: RefCell::default(),
+                    }),
                     texture,
                     sampler,
                     overlay_bind_group,
@@ -596,22 +684,20 @@ impl ModelRenderContext {
                     current_camera_facing: Cell::new(None),
                 })
             })
-            .collect();
-        WeaponVfxParticles {
-            particles: self.create_vfx_particles(&textures, &models),
-            samples: WeaponVfxPlayback::new_with_inputs_and_stream(
-                data,
-                &aura_resources,
-                camera,
-                camera_view,
-                stream,
-                |path| model.mdl_preview_offset(path),
-            ),
-            aura_bindings: WeaponVfxAuraBindings::from_resources(&aura_resources),
-            aura_resources,
-            aura_diagnostics,
-        }
+            .collect()
     }
+
+    pub(crate) fn prepare_action_aura(
+        &self, uploaded: &mut AuraTextureCache, asset: usize, path: &str, file: &crate::assets::AvfxFile,
+        textures: &[Option<crate::assets::VfxTextureRgba>],
+        host: ModelSkinHost<'_>,
+    ) -> (Vec<WeaponVfxAuraResource>, Vec<String>) {
+        let target = |bit: u8, path: &str| host.models[bit.trailing_zeros() as usize].iter().copied().find(|m| m.accepts_aura_target(path));
+        let (inputs, mut notes) = prepare_file_aura_inputs(asset, path, file, textures, host.targets, |bit,p| target(bit,p).is_some());
+        let resources = self.upload_aura_inputs(uploaded, inputs, target, |_| path, &mut notes);
+        (resources, notes)
+    }
+
 }
 
 impl WeaponVfxParticles {
@@ -619,7 +705,7 @@ impl WeaponVfxParticles {
     /// identify resources inside this instance's playback.
     pub fn set_instance_pose(&mut self, pose:Option<&SkeletonPose>, world:glam::Mat4)->Result<(),String>{
         let (s,r,t)=world.to_scale_rotation_translation();
-        let object=crate::assets::VfxBinderObjectSnapshot{position:t.into(),quaternion:r.to_array(),scale:s.into()};
+        let object=crate::assets::VfxBinderObjectSnapshot{logical_position:None,position:t.into(),quaternion:r.to_array(),scale:s.into()};
         object.validate()?;
         for a in &mut self.samples.attachments{
             if a.object_source {a.instance=Some(object);}
@@ -672,7 +758,7 @@ impl WeaponVfxParticles {
     // retired. Register its birth before processing that elapsed interval.
     fn observe_initial_aura(&mut self, time: f32) {
         if self.samples.last_input_time.is_none() && time.is_finite() && time > 0.
-            && !self.aura_resources.is_empty()
+            && (!self.aura_resources.is_empty() || !self.dissolve_resources.is_empty())
         {
             self.note_aura_time(0.);
             self.samples.advance_to(0.);
@@ -720,7 +806,7 @@ impl WeaponVfxParticles {
     }
 
     pub fn update(&mut self, context: &ModelRenderContext, model: &ModelInstance, time: f32) {
-        self.update_with_offset(context, model, time, |path| model.mdl_preview_offset(path));
+        self.update_with_offset(context, &[model], time, |path| model.mdl_preview_offset(path));
     }
 
     /// As [`Self::update`], but a unified scene may own attachments from more
@@ -730,17 +816,33 @@ impl WeaponVfxParticles {
     pub fn update_with_offset(
         &mut self,
         context: &ModelRenderContext,
-        model: &ModelInstance,
+        models: &[&ModelInstance],
         time: f32,
         offset: impl Fn(&str) -> Option<[f32; 3]>,
     ) {
         if time.is_finite() && time >= 0.0 {
             self.samples
-                .refresh_model_skin_targets(|path| model.accepts_aura_target(path));
+                .refresh_model_skin_targets(|path| models.iter().any(|model| model.accepts_aura_target(path) || model.accepts_dissolve_target(path)));
         }
         self.observe_initial_aura(time);
         self.note_aura_time(time);
         self.samples.sample(time, self.particles.capacity(), &offset);
+        self.particles.scene_effects.clear();
+        self.active_dissolves.clear();
+        if time.is_finite() && time >= 0. {
+            for (index, resource) in self.dissolve_resources.iter().enumerate() {
+                let attachment = &self.samples.attachments[resource.attachment_index];
+                let Some(offset) = offset(&attachment.model_path) else { continue };
+                if attachment.playback.observed_dissolve_instances().any(|p| resource.upload(context, p, offset)) {
+                    self.active_dissolves.push(index);
+                }
+            }
+            for attachment in &self.samples.attachments {
+                if let Some(offset) = offset(&attachment.model_path) {
+                    self.particles.append_scene_effects(attachment.registration_serial, &attachment.document, &attachment.playback, offset);
+                }
+            }
+        }
         self.sync_aura_slots();
         self.particles
             .document_sort_ranges
@@ -750,6 +852,7 @@ impl WeaponVfxParticles {
                 continue;
             };
             let resource = &self.aura_resources[binding.resource_index];
+            resource.creation_order.set(slot.creation_order);
             resource.current_uniform.set(uniform);
             resource.current_camera_facing.set(slot.last_camera_facing);
             context
@@ -772,12 +875,17 @@ impl WeaponVfxParticles {
         );
     }
 
-    pub fn preview_point_lights(&self) -> ([[f32; 4]; 2], [[f32; 4]; 2]) {
-        self.samples.preview_point_lights()
-    }
 
     pub fn particles(&self) -> &VfxParticles {
         &self.particles
+    }
+
+    pub(crate) fn has_surface_resources(&self) -> bool {
+        !self.aura_resources.is_empty() || !self.dissolve_resources.is_empty()
+    }
+
+    pub(crate) fn active_dissolves(&self) -> impl Iterator<Item=&super::VfxDissolveResource> {
+        self.active_dissolves.iter().map(|&index| &self.dissolve_resources[index].gpu)
     }
 
     pub fn aura_resources(&self) -> &[WeaponVfxAuraResource] {
@@ -831,8 +939,10 @@ pub struct WeaponVfxAuraInput {
     pub attachment_index: usize,
     pub particle_index: usize,
     pub target_model_path: String,
+    pub body_filter: u32,
+    pub(crate) slot_bit: u8,
     pub priority: u8,
-    pub packed: VfxAuraTextureArrayRgba,
+    pub packed: std::sync::Arc<VfxAuraTextureArrayRgba>,
     pub border: [i32; 2],
     pub filter: i32,
     pub fresnel_type: i32,
@@ -873,7 +983,7 @@ pub fn prepare_weapon_vfx_aura_inputs<M: super::ModelRenderData + ?Sized>(
     options: super::PreparedModelOptions,
 ) -> (Vec<WeaponVfxAuraInput>, Vec<String>) {
     let flattened = super::instance::flatten_model_with_options_and_skeleton(model, options, None);
-    model_skin_aura_inputs_for_surfaces(data, |path| {
+    model_skin_aura_inputs_for_surfaces(data, &data.model_skin_targets, |_, path| {
         flattened
             .draw_batches
             .iter()
@@ -883,95 +993,106 @@ pub fn prepare_weapon_vfx_aura_inputs<M: super::ModelRenderData + ?Sized>(
 
 #[cfg(test)]
 fn model_skin_aura_inputs(data: &WeaponVfxAttachments) -> (Vec<WeaponVfxAuraInput>, Vec<String>) {
-    model_skin_aura_inputs_for_surfaces(data, |_| true)
+    model_skin_aura_inputs_for_surfaces(data, &data.model_skin_targets, |_, _| true)
 }
 
 fn model_skin_aura_inputs_for_surfaces(
     data: &WeaponVfxAttachments,
-    accepts: impl Fn(&str) -> bool,
+    targets: &crate::assets::WeaponVfxModelTargets,
+    accepts: impl Fn(u8, &str) -> bool,
 ) -> (Vec<WeaponVfxAuraInput>, Vec<String>) {
     let mut inputs = Vec::new();
     let mut diagnostics = Vec::new();
     for (attachment_index, attachment) in data.attachments.iter().enumerate() {
-        for (particle_index, particle) in attachment.data.file.particles.iter().enumerate() {
-            let AvfxParticleData::ModelSkin(model_skin) = &particle.data else {
-                continue;
-            };
-            let flags = model_skin.aura_target as u32;
-            for (bit, role, loaded) in [
-                (1, "character", false),
-                (2, "weapon", data.model_skin_targets.weapon.is_some()),
-                (4, "off hand", data.model_skin_targets.off_hand.is_some()),
-                (8, "summon", false),
-            ] {
-                if flags & bit != 0 && !loaded {
-                    diagnostics.push(format!(
-                        "{} Ptcl[{particle_index}] has no loaded Aura target for {role} (AuTT={})",
-                        attachment.data.avfx_path, model_skin.aura_target
-                    ));
-                }
-            }
-            if flags & 15 == 0 {
+        let (prepared, notes) = prepare_file_aura_inputs(attachment_index,
+            &attachment.data.avfx_path, &attachment.data.file, &attachment.data.textures,
+            targets, &accepts);
+        inputs.extend(prepared);
+        diagnostics.extend(notes);
+    }
+    (inputs, diagnostics)
+}
+
+fn prepare_file_aura_inputs(
+    attachment_index: usize,
+    avfx_path: &str,
+    file: &crate::assets::AvfxFile,
+    textures: &[Option<crate::assets::VfxTextureRgba>],
+    targets: &crate::assets::WeaponVfxModelTargets,
+    accepts: impl Fn(u8, &str) -> bool,
+) -> (Vec<WeaponVfxAuraInput>, Vec<String>) {
+    let mut inputs = Vec::new();
+    let mut diagnostics = Vec::new();
+    for (particle_index, particle) in file.particles.iter().enumerate() {
+        let AvfxParticleData::ModelSkin(model_skin) = &particle.data else {
+            continue;
+        };
+        let flags = model_skin.aura_target as u32;
+        for (bit, role, loaded) in [
+            (1, "character", !targets.body.is_empty()),
+            (2, "weapon", targets.weapon.is_some()),
+            (4, "off hand", targets.off_hand.is_some()),
+            (8, "summon", targets.summon.is_some()),
+        ] {
+            if flags & bit != 0 && !loaded {
                 diagnostics.push(format!(
-                    "{} Ptcl[{particle_index}] has no loaded Aura target for AuTT={}",
-                    attachment.data.avfx_path, model_skin.aura_target
+                    "{} Ptcl[{particle_index}] has no loaded Aura target for {role} (AuTT={})",
+                    avfx_path, model_skin.aura_target
                 ));
             }
-            let target_paths = data
-                .model_skin_target_paths(model_skin.aura_target)
-                .filter(|path| {
-                    if accepts(path) {
-                        true
-                    } else {
-                        diagnostics.push(format!(
-                            "{} Ptcl[{particle_index}] has no compatible Aura surface in {}",
-                            attachment.data.avfx_path, path
-                        ));
-                        false
-                    }
-                })
-                .collect::<Vec<_>>();
-            if target_paths.is_empty() {
-                continue;
-            }
-            let packed = match VfxAuraTextureArrayRgba::from_model_skin_particle(
-                particle,
-                &attachment.data.textures,
-            ) {
-                Ok(packed) => packed,
-                Err(error) => {
-                    diagnostics.push(format!(
-                        "{} Ptcl[{particle_index}] Aura texture array: {error:?}",
-                        attachment.data.avfx_path
-                    ));
-                    continue;
-                }
-            };
-            let Some((border, filter)) = model_skin_aura_sampler(particle) else {
-                diagnostics.push(format!(
-                    "{} Ptcl[{particle_index}] has no Aura sampler source",
-                    attachment.data.avfx_path
-                ));
-                continue;
-            };
-            let make_input = |target_model_path: &str, packed| WeaponVfxAuraInput {
-                attachment_index,
-                particle_index,
-                target_model_path: target_model_path.to_string(),
-                priority: attachment.data.file.global.a_pri as u8,
-                packed,
-                border,
-                filter,
-                fresnel_type: model_skin.fresnel_type & 3,
-            };
-            let (last, others) = target_paths
-                .split_last()
-                .expect("nonempty compatible targets");
-            for target in others {
-                inputs.push(make_input(target, packed.clone()));
-            }
-            inputs.push(make_input(last, packed));
         }
+        if flags & 15 == 0 {
+            diagnostics.push(format!(
+                "{} Ptcl[{particle_index}] has no loaded Aura target for AuTT={}",
+                avfx_path, model_skin.aura_target
+            ));
+        }
+        let target_paths = targets
+            .model_skin_target_paths(model_skin.aura_target)
+            .filter(|(slot,path)| {
+                if accepts(*slot,path) {
+                    true
+                } else {
+                    diagnostics.push(format!(
+                        "{} Ptcl[{particle_index}] has no compatible Aura surface in {}",
+                        avfx_path, path
+                    ));
+                    false
+                }
+            })
+            .collect::<Vec<_>>();
+        if target_paths.is_empty() {
+            continue;
+        }
+        let packed = match VfxAuraTextureArrayRgba::from_model_skin_particle(
+            particle,
+            textures,
+        ) {
+            Ok(packed) => packed,
+            Err(error) => {
+                diagnostics.push(format!(
+                    "{} Ptcl[{particle_index}] Aura texture array: {error:?}",
+                    avfx_path
+                ));
+                continue;
+            }
+        };
+        // All three layers may be disabled. The neutral texture is constant
+        // at every coordinate, so its sampler cannot change the Aura color.
+        let (border, filter) = model_skin_aura_sampler(particle).unwrap_or(([0, 0], 0));
+        let packed = std::sync::Arc::new(packed);
+        inputs.extend(target_paths.into_iter().map(|(slot_bit, target_model_path)| WeaponVfxAuraInput {
+            attachment_index,
+            particle_index,
+            target_model_path: target_model_path.to_string(),
+            slot_bit,
+            body_filter: if slot_bit == 1 { flags & 0x3e0 } else { 0 },
+            priority: file.global.a_pri as u8,
+            packed: packed.clone(),
+            border,
+            filter,
+            fresnel_type: model_skin.fresnel_type & 3,
+        }));
     }
     (inputs, diagnostics)
 }
@@ -1025,6 +1146,7 @@ fn local_camera_view(
 }
 
 struct AttachmentRuntime {
+    document: super::document::ActiveDocument,
     instance:Option<crate::assets::VfxBinderObjectSnapshot>,
     object_source:bool,
     materials: ParticleMaterials,
@@ -1046,67 +1168,6 @@ struct AttachmentRuntime {
     model_base: usize,
     model_count: usize,
     particle_base: usize,
-    effectors: Vec<AvfxEffector>,
-}
-
-/// Evaluate one `Efct` point light at a frame. The preview has no live
-/// emitter/lightfield graph, so the light sits at the effect root plus its
-/// authored position curves; color includes the author's brightness/alpha.
-fn evaluate_point_light(
-    effector: &AvfxEffector,
-    frame: f32,
-    model_offset: [f32; 3],
-) -> Option<([f32; 4], [f32; 4])> {
-    let Some(AvfxEffectorData::PointLight {
-        color,
-        distance_scale,
-        position,
-        attenuation,
-        ..
-    }) = &effector.data
-    else {
-        return None;
-    };
-    let mut age = frame;
-    let (loop_start, loop_end) = (effector.loop_start as f32, effector.loop_end as f32);
-    if loop_end > loop_start && loop_start >= 0.0 && age >= loop_end {
-        age = loop_start + (age - loop_start).rem_euclid(loop_end - loop_start);
-    }
-    let rgba = color.rgba(age);
-    let alpha = rgba[3].clamp(0.0, 1.0);
-    if !rgba[..3].iter().all(|value| value.is_finite()) || alpha <= 0.0 {
-        return None;
-    }
-    let shift = position
-        .as_ref()
-        .map_or([0.0; 3], |curve| curve.evaluate(age, 0.0));
-    if !shift.iter().all(|value| value.is_finite()) {
-        return None;
-    }
-    let distance = distance_scale
-        .as_ref()
-        .map_or(0.0, |curve| curve.value_at(age, age, 0.0));
-    let reach = if distance.is_finite() && distance > 0.0 {
-        distance
-    } else {
-        1.0e6
-    };
-    let decay = attenuation.map_or(1.0, |value| {
-        if value >= 3 {
-            0.0
-        } else {
-            value as f32 + 1.0
-        }
-    });
-    Some((
-        [
-            model_offset[0] + shift[0],
-            model_offset[1] + shift[1],
-            model_offset[2] + shift[2],
-            decay,
-        ],
-        [rgba[0] * alpha, rgba[1] * alpha, rgba[2] * alpha, reach],
-    ))
 }
 
 impl AttachmentRuntime {
@@ -1149,15 +1210,12 @@ impl AttachmentRuntime {
 // The weapon preview owns one caster with prepared main/off-hand resources.
 // These are preview identities, not game object handles or an IFY resolver.
 fn preview_model_skin_input(
-    paths: &[Option<String>; 2],
+    paths: &[Vec<String>; 4],
     accepts: impl Fn(&str) -> bool,
 ) -> VfxModelSkinTargetInput {
     let surface = |index: usize| {
-        paths[index]
-            .as_deref()
-            .filter(|path| accepts(path))
-            .map(|_| VfxModelSkinSurface {
-                identity: if index == 0 { 2 } else { 4 },
+        paths[index].iter().any(|path| accepts(path)).then(|| VfxModelSkinSurface {
+                identity: 1 << index,
                 type_code: 3,
             })
     };
@@ -1166,7 +1224,7 @@ fn preview_model_skin_input(
         character: Some(VfxModelSkinCharacterTargets {
             // Model replacement creates new attachment playback/resources.
             generation: 1,
-            surfaces: [None, surface(0), surface(1), None],
+            surfaces: std::array::from_fn(surface),
         }),
         ..Default::default()
     }
@@ -1182,9 +1240,9 @@ pub struct WeaponVfxPlayback {
     mesh_styles: Vec<VfxParticleStyle>,
     random_stream: std::sync::Arc<VfxSharedRandomStream>,
     owns_stream: bool,
-    model_skin_creation_order: VfxModelSkinCreationOrder,
+    model_skin_creation_order: std::sync::Arc<VfxModelSkinCreationOrder>,
     last_input_time: Option<f32>,
-    model_skin_paths: [Option<String>; 2],
+    model_skin_paths: [Vec<String>; 4],
     attachments: Vec<AttachmentRuntime>,
     document_sort_ranges: Vec<VfxDocumentSortRange>,
     aura_instances: Vec<WeaponVfxAuraInstance>,
@@ -1193,8 +1251,6 @@ pub struct WeaponVfxPlayback {
     meshes: Vec<VfxMeshInstance>,
     quad_scratch: Vec<VfxQuad>,
     mesh_scratch: Vec<VfxMeshInstance>,
-    preview_point_position: [[f32; 4]; 2],
-    preview_point_color: [[f32; 4]; 2],
 }
 
 impl WeaponVfxPlayback {
@@ -1213,6 +1269,7 @@ impl WeaponVfxPlayback {
                     input.particle_index,
                     index,
                     input.target_model_path.as_str(),
+                    input.slot_bit,
                 )
             }),
             camera,
@@ -1224,9 +1281,6 @@ impl WeaponVfxPlayback {
 
     pub fn quads(&self) -> &[VfxQuad] {
         &self.quads
-    }
-    pub fn preview_point_lights(&self) -> ([[f32; 4]; 2], [[f32; 4]; 2]) {
-        (self.preview_point_position, self.preview_point_color)
     }
     pub fn meshes(&self) -> &[VfxMeshInstance] {
         &self.meshes
@@ -1284,15 +1338,16 @@ impl WeaponVfxPlayback {
         camera_view: Option<VfxCameraViewSnapshot>,
         offset: impl Fn(&str) -> Option<[f32; 3]>,
     ) -> Self {
-        Self::new_with_inputs_and_stream(data, aura_resources, camera, camera_view, None, offset)
+        Self::new_with_inputs_and_stream(data, aura_resources, &[], camera, camera_view, None, offset)
     }
 
     fn new_with_inputs_and_stream(
         data: &WeaponVfxAttachments,
         aura_resources: &[WeaponVfxAuraResource],
+        dissolve_resources: &[PreparedDissolve],
         camera: Option<VfxBinderCameraSnapshot>,
         camera_view: Option<VfxCameraViewSnapshot>,
-        stream: Option<std::sync::Arc<VfxSharedRandomStream>>,
+        stream: Option<std::sync::Arc<super::document::ParticleStreams>>,
         offset: impl Fn(&str) -> Option<[f32; 3]>,
     ) -> Self {
         Self::new_with_resource_indexes(
@@ -1303,8 +1358,11 @@ impl WeaponVfxPlayback {
                     resource.particle_index,
                     index,
                     resource.target_model_path.as_str(),
+                    resource.slot_bit,
                 )
-            }),
+            }).chain(dissolve_resources.iter().enumerate().map(|(i,r)| (
+                r.attachment_index, r.particle_index, aura_resources.len() + i, r.gpu.target_model_path.as_str(), r.slot_bit
+            ))),
             camera,
             camera_view,
             stream,
@@ -1316,32 +1374,30 @@ impl WeaponVfxPlayback {
     // of preparation -> retained playback -> every surface's output packet.
     fn new_with_resource_indexes<'a>(
         data: &WeaponVfxAttachments,
-        resources: impl IntoIterator<Item = (usize, usize, usize, &'a str)>,
+        resources: impl IntoIterator<Item = (usize, usize, usize, &'a str, u8)>,
         camera: Option<VfxBinderCameraSnapshot>,
         camera_view: Option<VfxCameraViewSnapshot>,
-        stream: Option<std::sync::Arc<VfxSharedRandomStream>>,
+        stream: Option<std::sync::Arc<super::document::ParticleStreams>>,
         offset: impl Fn(&str) -> Option<[f32; 3]>,
     ) -> Self {
         // Reproducible preview seed, not a live TLS snapshot. All mounts share
         // this stream in their input order, including constructors and REST.
         let owns_stream = stream.is_none();
-        let random_stream = stream.unwrap_or_else(|| {
-            std::sync::Arc::new(VfxSharedRandomStream::new(
-                VfxClientRandomState::from_words([123456789, 362436069, 521288629, 88675123]),
-            ))
-        });
-        let model_skin_creation_order = VfxModelSkinCreationOrder::new();
+        let streams = stream.unwrap_or_default();
+        let random_stream = streams.rng.clone();
+        let model_skin_creation_order = streams.aura_order.clone();
         let mut indexes = HashMap::<usize, HashMap<usize, Vec<usize>>>::new();
-        let mut prepared_paths = HashSet::new();
+        let mut prepared_paths: [Vec<String>; 4] = Default::default();
         let mut resource_slots = HashMap::<usize, HashMap<usize, u8>>::new();
-        for (attachment, particle, resource, path) in resources {
-            let slots = u8::from(data.model_skin_targets.weapon.as_deref() == Some(path)) * 2
-                | u8::from(data.model_skin_targets.off_hand.as_deref() == Some(path)) * 4;
+        for (attachment, particle, resource, path, slot_bit) in resources {
+            let slot_paths = &mut prepared_paths[slot_bit.trailing_zeros() as usize];
+            if !slot_paths.iter().any(|p| p == path) {
+                slot_paths.push(path.to_owned());
+            }
             resource_slots
                 .entry(attachment)
                 .or_default()
-                .insert(resource, slots);
-            prepared_paths.insert(path);
+                .insert(resource, slot_bit);
             indexes
                 .entry(attachment)
                 .or_default()
@@ -1349,14 +1405,7 @@ impl WeaponVfxPlayback {
                 .or_default()
                 .push(resource);
         }
-        let model_skin_paths = [
-            data.model_skin_targets.weapon.as_ref(),
-            data.model_skin_targets.off_hand.as_ref(),
-        ]
-        .map(|path| {
-            path.filter(|path| prepared_paths.contains(path.as_str()))
-                .cloned()
-        });
+        let model_skin_paths = prepared_paths;
         let model_skin_input = preview_model_skin_input(&model_skin_paths, |_| true);
         let mut texture_base = 0;
         let mut model_base = 0;
@@ -1388,9 +1437,11 @@ impl WeaponVfxPlayback {
                 // Explicit preview baseline: current EXE initial image has
                 // empty RanT=0, RGBA=1, XYZ random fallback=0. These are not a
                 // capture of runtime-mutated globals or complete client RNG.
-                let mut file = attachment.data.file.clone();
-                let materials = ParticleMaterials::prepare(&mut file);
-                let mut source = VfxRuntime::with_bind_points(&file, &attachment.data.bind_points)
+                let file = &attachment.data.file;
+                let materials = ParticleMaterials::prepare(file);
+                let mut source = VfxRuntime::with_bind_points(file, &attachment.data.bind_points)
+                    .with_binder_listener(crate::assets::VfxBinderListener::Character)
+                    .expect("resident Character listener has no external matrix")
                     .with_shared_model_skin_creation_order(&model_skin_creation_order)
                     .with_shared_client_random_stream(&random_stream, VfxClientTrigMode::Sse2)
                     .with_client_particle_constructor()
@@ -1403,7 +1454,7 @@ impl WeaponVfxPlayback {
                     .file
                     .binders
                     .iter()
-                    .any(|binder| binder.binder_type == 2)
+                    .any(|binder| matches!(binder.binder_type, 0..=4))
                 {
                     source =
                         source.with_client_binder_curve_defaults(VfxClientBinderCurveDefaults {
@@ -1430,7 +1481,7 @@ impl WeaponVfxPlayback {
                         ]
                         .into_iter()
                         .flatten()
-                        .any(|point| point.bind_target_point_type == 0)
+                        .any(|point| matches!(point.bind_target_point_type, 0..=2))
                     });
                 if object_source {
                     // Packets and bone targets are in the owner MDL's local
@@ -1472,6 +1523,7 @@ impl WeaponVfxPlayback {
                         .expect("empty preview target-object list");
                 }
                 let runtime = AttachmentRuntime {
+                    document: streams.register(),
                     instance:None,object_source,
                     materials,
                     model_path: attachment.model_path.clone(),
@@ -1487,7 +1539,7 @@ impl WeaponVfxPlayback {
                         .iter()
                         .any(|binder| binder.binder_type == 3),
                     target_error,
-                    playback: VfxPlayback::new_with_model_skin(source, &model_skin_indexes),
+                    playback: VfxPlayback::new_with_model_surfaces(source, &model_skin_indexes),
                     soft_key_offset: attachment.data.file.global.soft_key_offset,
                     // The preview registers these mounts in input order. The
                     // client counter is global; its absolute value is unknown.
@@ -1501,7 +1553,6 @@ impl WeaponVfxPlayback {
                     model_base,
                     model_count,
                     particle_base,
-                    effectors: attachment.data.file.effectors.clone(),
                 };
                 texture_base += texture_count;
                 model_base += model_count;
@@ -1527,8 +1578,6 @@ impl WeaponVfxPlayback {
             meshes: Vec::new(),
             quad_scratch: Vec::new(),
             mesh_scratch: Vec::new(),
-            preview_point_position: [[0.0; 4]; 2],
-            preview_point_color: [[0.0; 4]; 2],
         }
     }
 
@@ -1553,8 +1602,8 @@ impl WeaponVfxPlayback {
         if self.last_input_time.is_some_and(|previous| time < previous) {
             if self.owns_stream {
                 self.random_stream.reset();
+                self.model_skin_creation_order.reset();
             }
-            self.model_skin_creation_order.reset();
             // Match initial construction order: ALL constructors precede any
             // input update. Interleaving reset+Time per mount changes First.
             for attachment in &mut self.attachments {
@@ -1723,35 +1772,6 @@ impl WeaponVfxPlayback {
             .trigger_document(scheduler_index, trigger_number)
     }
 
-    fn preview_lights(&mut self, time: f32, offset: impl Fn(&str) -> Option<[f32; 3]>) {
-        let mut positions = [[0.0; 4]; 2];
-        let mut colors = [[0.0; 4]; 2];
-        let mut count = 0usize;
-        let frame = time * 30.0;
-        for attachment in &self.attachments {
-            if count >= positions.len() {
-                break;
-            }
-            let Some(model_offset) = offset(&attachment.model_path) else {
-                continue;
-            };
-            for effector in &attachment.effectors {
-                if count >= positions.len() {
-                    break;
-                }
-                let Some((position, color)) =
-                    evaluate_point_light(effector, frame, model_offset)
-                else {
-                    continue;
-                };
-                positions[count] = position;
-                colors[count] = color;
-                count += 1;
-            }
-        }
-        self.preview_point_position = positions;
-        self.preview_point_color = colors;
-    }
 
     pub fn sample(
         &mut self,
@@ -1809,20 +1829,26 @@ impl WeaponVfxPlayback {
             if self.quads.len() < capacity {
                 self.quads.extend(
                     self.quad_scratch
-                        .iter()
+                        .drain(..)
                         .take(capacity - self.quads.len())
-                        .map(|quad| {
-                            let (tone, mut style) = attachment.materials.quad(quad);
-                            style.clip_fade = vfx_clip_fade(&style, quad.position, clip_camera);
+                        .map(|mut quad| {
+                            let (tone, style) = attachment.materials.sample(
+                                quad.particle_index, quad.position, [0.0; 3], clip_camera,
+                            );
                             self.quad_tone.push(tone);
                             self.quad_styles.push(style);
-                            let mut quad = *quad;
                             quad.draw_order = quad
                                 .draw_order
                                 .map(|order| order.saturating_add(order_base));
                             quad.particle_index += attachment.particle_base;
                             for (position, offset) in quad.position.iter_mut().zip(offset) {
                                 *position += offset;
+                            }
+                            if offset != [0.; 3] && let Some(line) = quad.polyline.as_deref_mut() {
+                                for point in line.positions[..usize::from(line.point_count)].iter_mut()
+                                    .chain(line.weapon_edges.iter_mut().flatten().flatten()) {
+                                    for axis in 0..3 { point[axis] += offset[axis]; }
+                                }
                             }
                             quad.texture_indexes = quad
                                 .texture_indexes
@@ -1839,12 +1865,16 @@ impl WeaponVfxPlayback {
                 self.meshes.extend(
                     self.mesh_scratch
                         .iter()
-                        .filter(|mesh| mesh.model_index < attachment.model_count)
+                        .filter(|mesh| {
+                            mesh.model_index < attachment.model_count
+                                && mesh.morph.is_none_or(|target| target.model_index < attachment.model_count)
+                        })
                         .take(capacity - self.meshes.len())
                         .map(|mesh| {
                             let mut mesh = *mesh;
-                            let (tone, mut style) = attachment.materials.mesh(&mut mesh);
-                            style.clip_fade = vfx_clip_fade(&style, mesh.position, clip_camera);
+                            let (tone, style) = attachment.materials.sample(
+                                mesh.particle_index, mesh.position, [0.0; 3], clip_camera,
+                            );
                             self.mesh_tone.push(tone);
                             self.mesh_styles.push(style);
                             mesh.draw_order = mesh
@@ -1864,7 +1894,11 @@ impl WeaponVfxPlayback {
                                 attachment.texture_index(mesh.texture_normal_index);
                             mesh.reflection_texture_index =
                                 attachment.texture_index(mesh.reflection_texture_index);
+                            mesh.particle_index += attachment.particle_base;
                             mesh.model_index += attachment.model_base;
+                            if let Some(target) = &mut mesh.morph {
+                                target.model_index += attachment.model_base;
+                            }
                             mesh
                         }),
                 );
@@ -1873,7 +1907,6 @@ impl WeaponVfxPlayback {
             // being merged into a range that cannot later be reordered.
             order_base = order_base.saturating_add(order_span).saturating_add(1);
         }
-        self.preview_lights(time, &offset);
     }
 }
 
@@ -1892,9 +1925,9 @@ mod tests {
             dir_light_type: 2,
             ..Default::default()
         });
-        let materials = ParticleMaterials::prepare(&mut file);
+        let materials = ParticleMaterials::prepare(&file);
         assert_eq!(
-            materials.0[0].2,
+            materials.0[0].1,
             VfxParticleStyle {
                 fog: true,
                 ambient_light: true,
@@ -1923,55 +1956,14 @@ mod tests {
             clip_base_point: 1,
             ..Default::default()
         });
-        let materials = ParticleMaterials::prepare(&mut file);
-        let style = materials.0[0].2;
+        let materials = ParticleMaterials::prepare(&file);
+        let style = materials.0[0].1;
         assert_eq!(style.clip_near, Some([3.0, 6.0]));
         assert_eq!(style.clip_far, Some([7.0, 13.0]));
         assert!(style.clip_from_caster);
         assert_eq!(style.own_clip, Some([1.0, 2.0, 30.0, 45.0]));
     }
 
-    #[test]
-    fn point_effector_evaluates_position_reach_and_decay() {
-        let curve = |value: f32| AvfxCurve {
-            keys: vec![AvfxCurveKey {
-                time: 0,
-                interpolation: AvfxCurveKey::INTERPOLATION_LINEAR,
-                x: value,
-                y: value,
-                z: value,
-            }],
-            ..Default::default()
-        };
-        let effector = AvfxEffector {
-            data: Some(AvfxEffectorData::PointLight {
-                color: AvfxColorCurve {
-                    rgb: Some(curve(0.5)),
-                    alpha: Some(curve(1.0)),
-                    brightness: Some(curve(2.0)),
-                    ..Default::default()
-                },
-                distance_scale: Some(curve(12.0)),
-                rotation: None,
-                position: Some(AvfxCurve3Axis {
-                    y: Some(curve(1.0)),
-                    ..Default::default()
-                }),
-                attenuation: Some(2),
-                enable_shadow: false,
-                enable_character_shadow: false,
-                enable_map_shadow: false,
-                enable_move_shadow: false,
-                shadow_create_distance_near: None,
-                shadow_create_distance_far: None,
-            }),
-            ..Default::default()
-        };
-        let (position, color) = evaluate_point_light(&effector, 0.0, [1.0, 2.0, 3.0]).unwrap();
-        assert_eq!(position, [1.0, 3.0, 3.0, 3.0]);
-        assert_eq!(color[3], 12.0);
-        assert!(color[0] > 0.0 && color[0].is_finite());
-    }
 
     // ICEXIV_AVFX_FIXTURES points to src/formats/avfx/sim/fixtures in the
     // locked icexiv-data checkout. Run these corpus tests with --ignored.
@@ -1983,6 +1975,7 @@ mod tests {
     #[test]
     fn aura_slots_respect_apri_and_retain_previous_binding() {
         let candidate = |target_model_path, priority, resource_index, instance_id| AuraCandidate {
+            slot_bit: 2,
             target_model_path,
             priority,
             attachment_index: 0,
@@ -2041,6 +2034,7 @@ mod tests {
     #[test]
     fn aura_first_sample_compares_shared_creation_order_and_preserves_unknown_ties() {
         let candidate = |priority, attachment_index, resource_index, instance_id| AuraCandidate {
+            slot_bit: 2,
             target_model_path: "main.mdl",
             priority,
             attachment_index,
@@ -2109,6 +2103,7 @@ mod tests {
         let instance = VfxModelSkinInstance {
             aura_creation_order: None,
             aura_registered_target_slots: None,
+            aura_target_selector: None,
             particle_index: 0,
             instance_id: 1,
             color: [0.2, 0.3, 0.4, 0.375],
@@ -3134,6 +3129,7 @@ mod tests {
                 assert_eq!(value.quads.len(), 1, "{case}");
                 let points: Vec<[u32; 3]> = value.quads[0]
                     .polyline
+                    .as_deref()
                     .unwrap()
                     .points()
                     .iter()
@@ -3270,7 +3266,7 @@ mod tests {
                 value.sample(time, 32, |_| Some([0.0; 3]));
                 assert!(value.fallback_reasons().is_empty(), "{case}");
                 assert_eq!(value.quads.len(), 1);
-                let polyline = value.quads[0].polyline.unwrap();
+                let polyline = value.quads[0].polyline.as_deref().unwrap();
                 let row = &case["instances"][0]["steps"][i];
                 let raw = row["geometryValues"].as_array().unwrap();
                 let read = |i: usize| f32::from_bits(raw[i].as_u64().unwrap() as u32);
@@ -3623,13 +3619,37 @@ mod tests {
         }
     }
 
+    fn set_particle_oracle_emitter(emitter: &mut crate::assets::avfx::AvfxEmitter) {
+        use crate::assets::avfx::{
+            AvfxEmitterData, ConeModelEmitterData, EmitterDataRotation, EmitterType,
+        };
+
+        // The original particle capture starts after shape evaluation. This
+        // ordered vertex supplies its fixed velocity without consuming draws.
+        let mut disabled = constant(0.0);
+        disabled.random_type = 6;
+        emitter.emitter_type = Some(EmitterType::ConeModel);
+        emitter.data = Some(AvfxEmitterData::ConeModel(ConeModelEmitterData {
+            rotation: EmitterDataRotation {
+                angles_random: std::array::from_fn(|_| disabled.clone()),
+                ..Default::default()
+            },
+            generate_method: 1,
+            divide_x: 1,
+            divide_y: 1,
+            injection_speed: constant(0.125),
+            injection_angle: constant(0.0),
+            radius_random: disabled.clone(),
+            injection_speed_random: disabled.clone(),
+            injection_angle_random: disabled,
+            ..Default::default()
+        }));
+    }
+
     #[test]
     #[ignore = "requires ICEXIV_AVFX_FIXTURES"]
     fn default_particle_vr_birth_and_prewarm_reach_geometry_and_replay() {
-        use crate::assets::avfx::{
-            AvfxEmitterData, AvfxParticleData, AvfxParticleDataLaser, ConeEmitterData, EmitterType,
-            ParticleType,
-        };
+        use crate::assets::avfx::{AvfxParticleData, AvfxParticleDataLaser, ParticleType};
         let cases: serde_json::Value =
             serde_json::from_slice(&upstream_fixture("particle-vr-default-draw.json")).unwrap();
         for case in cases
@@ -3643,14 +3663,7 @@ mod tests {
             let emitter = &mut file.emitters[0];
             emitter.position = Default::default();
             emitter.create_interval = constant(1000.0);
-            emitter.emitter_type = Some(EmitterType::Cone);
-            emitter.data = Some(AvfxEmitterData::Cone(ConeEmitterData {
-                inner_size: constant(0.0),
-                outer_size: constant(0.0),
-                injection_speed: constant(0.125),
-                injection_angle: constant(0.0),
-                ..Default::default()
-            }));
+            set_particle_oracle_emitter(emitter);
             let item = &mut emitter.particle_items[0];
             item.local_direction = case["localDirection"].as_i64().unwrap() as i32;
             item.start_frame = if case["prewarm"] == true { 4 } else { 0 };
@@ -3712,19 +3725,11 @@ mod tests {
 
     #[test]
     fn default_particle_ars_first_reaches_geometry_and_replays() {
-        use crate::assets::avfx::{AvfxEmitterData, ConeEmitterData, EmitterType};
         let mut mounts = point_mount();
         let file = &mut mounts.attachments[0].data.file;
         file.emitters[0].position = Default::default();
         file.emitters[0].create_interval = constant(1000.0);
-        file.emitters[0].emitter_type = Some(EmitterType::Cone);
-        file.emitters[0].data = Some(AvfxEmitterData::Cone(ConeEmitterData {
-            inner_size: constant(0.0),
-            outer_size: constant(0.0),
-            injection_speed: constant(0.125),
-            injection_angle: constant(0.0),
-            ..Default::default()
-        }));
+        set_particle_oracle_emitter(&mut file.emitters[0]);
         file.particles[0].air_resistance = constant(0.5);
         file.particles[0].air_resistance_random = constant(0.25);
         file.particles[0].air_resistance_random.random_type = 0;
@@ -4451,37 +4456,34 @@ mod tests {
     }
 
     #[test]
-    fn complete_camera_view_missing_game_sources_remain_diagnostic_during_updates() {
+    fn resident_camera_distinguishes_failed_fit_ground_and_unresolved_named_queries() {
         let mut mounts = complete_camera_mounts();
-        for mount in &mut mounts.attachments {
+        for (i, mount) in mounts.attachments.iter_mut().enumerate() {
             mount.data.file.global.ags_enabled = true;
-            // FitGround is still an unknown game-only point producer, even
-            // when the model's object and ElementId providers are available.
-            mount.data.file.binders[0]
-                .properties_start
-                .as_mut()
-                .unwrap()
-                .bind_target_point_type = 1;
+            let point = mount.data.file.binders[0].properties_start.as_mut().unwrap();
+            if i == 0 {
+                // The Character listener returns false. Camera still constructs
+                // its child and retains the query's partial scalar cache writes.
+                point.bind_target_point_type = 1;
+            } else {
+                point.bind_target_point_type = 3;
+                point.binder_name = "unresolved_name".into();
+            }
         }
-        let view = complete_preview_view(1280);
-        let mut samples =
-            WeaponVfxPlayback::new_with_inputs(&mounts, &[], None, Some(view), |_| None);
-        assert!(
-            samples
-                .attachments
-                .iter()
-                .all(|a| a.playback.fallback_reason().is_some())
+        let mut samples = WeaponVfxPlayback::new_with_inputs(
+            &mounts, &[], None, Some(complete_preview_view(1280)), |_| None,
         );
-        samples
-            .set_camera_view(complete_preview_view(5120), |_| None)
-            .unwrap();
+        assert_eq!(samples.attachments[0].playback.fallback_reason(), None);
+        assert!(samples.attachments[1].playback.fallback_reason().is_some());
+        samples.set_camera_view(complete_preview_view(5120), |_| None).unwrap();
         samples.sample(0.125, 8, |_| Some([0.0; 3]));
-        assert!(
-            samples
-                .attachments
-                .iter()
-                .all(|a| a.playback.fallback_reason().is_some() && a.target_error.is_none())
-        );
+        assert_eq!(samples.attachments[0].playback.fallback_reason(), None);
+        assert!(samples.attachments[1].playback.fallback_reason().is_some());
+        assert!(samples.attachments.iter().all(|attachment| attachment.target_error.is_none()));
+        let mut quads = Vec::new();
+        let mut meshes = Vec::new();
+        samples.attachments[0].playback.sample(&mut quads, &mut meshes);
+        assert!(!quads.is_empty());
     }
 
     #[test]
@@ -5195,6 +5197,8 @@ mod tests {
             colors: Default::default(),
             decal_texture: Some(0),
         });
+        assert_eq!(prepare(&model).0.len(), 1);
+        model.materials[0].colorset_diffuse_texture = Some(0);
         assert!(prepare(&model).0.is_empty());
         model.materials[0].character_colors = None;
         model.meshes[0].indices.clear();
@@ -5384,6 +5388,7 @@ mod tests {
         mounts.model_skin_targets = WeaponVfxModelTargets {
             weapon: Some("main.mdl".into()),
             off_hand: Some("sub.mdl".into()),
+            ..Default::default()
         };
         let attachment = &mut mounts.attachments[0];
         attachment.data.avfx_path = "combined-aura.avfx".into();
@@ -5780,6 +5785,7 @@ mod tests {
                     i.particle_index,
                     r,
                     i.target_model_path.as_str(),
+                    i.slot_bit,
                 )
             }),
             None,
@@ -5821,6 +5827,7 @@ mod tests {
             samples.aura_observed_instances.iter().map(|active| {
                 let input = &inputs[active.resource_index];
                 AuraCandidate {
+                    slot_bit: input.slot_bit,
                     target_model_path: &input.target_model_path,
                     priority: input.priority,
                     attachment_index: input.attachment_index,
@@ -5878,6 +5885,7 @@ mod tests {
                     i.particle_index,
                     r,
                     i.target_model_path.as_str(),
+                    i.slot_bit,
                 )
             }),
             None,
@@ -6130,6 +6138,7 @@ mod tests {
                     i.particle_index,
                     r,
                     i.target_model_path.as_str(),
+                    i.slot_bit,
                 )
             }),
             None,
@@ -6619,7 +6628,7 @@ mod tests {
                 VfxPlayback::new(mount.data.runtime().with_model_skin_target_snapshot(
                     VfxModelSkinTargetSnapshot {
                         selector: -1,
-                        input: preview_model_skin_input(&[Some("main.mdl".into()), None], |_| true),
+                        input: preview_model_skin_input(&[vec![], vec!["main.mdl".into()], vec![], vec![]], |_| true),
                     },
                 ))
             };
@@ -6918,7 +6927,7 @@ mod tests {
                 0.0
             );
 
-            for incompatible in ["other-model", "other-shader", "face-decal"] {
+            for incompatible in ["other-model", "other-shader", "face-decal-colortable"] {
                 model_data.meshes[0].path = if incompatible == "other-model" {
                     "other.mdl#mesh0".into()
                 } else {
@@ -6927,12 +6936,15 @@ mod tests {
                 model_data.materials[0].shader_package_name = Some(
                     if incompatible == "other-shader" {
                         "hair.shpk"
+                    } else if incompatible == "face-decal-colortable" {
+                        "skin.shpk"
                     } else {
                         "character.shpk"
                     }
                     .into(),
                 );
-                model_data.materials[0].character_colors = (incompatible == "face-decal")
+                model_data.materials[0].colorset_diffuse_texture = (incompatible == "face-decal-colortable").then_some(0);
+                model_data.materials[0].character_colors = (incompatible == "face-decal-colortable")
                     .then_some(crate::render::ModelMaterialCharacterColors {
                         colors: Default::default(),
                         decal_texture: Some(0),

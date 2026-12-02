@@ -1,35 +1,37 @@
 use crate::assets::{
-    AvfxFile, VfxClientBinderCurveDefaults, VfxClientColorCurveDefaults, VfxClientRandomState,
-    VfxClientTrigMode, VfxRuntime, VfxSharedRandomStream,
+    AvfxFile, VfxClientBinderCurveDefaults, VfxClientColorCurveDefaults,
+    VfxClientTrigMode, VfxRuntime,
 };
 
 /// Action documents on one preview thread consume one ordered RNG stream.
 /// Each occurrence still owns its local ages and its cached constructor draws.
-pub(crate) struct ParticleEnvironment(pub(crate) std::sync::Arc<VfxSharedRandomStream>, bool);
+pub(crate) struct ParticleEnvironment {
+    pub(crate) streams: std::sync::Arc<crate::render::model::document::ParticleStreams>,
+    owns_streams: bool,
+}
 
 impl Default for ParticleEnvironment {
     fn default() -> Self {
         // Same reproducible preview seed as scene's WeaponVfxPlayback. Live
         // client TLS state is not stored in the AVFX.
-        Self::seeded([123456789, 362436069, 521288629, 88675123])
+        Self { streams: Default::default(), owns_streams: true }
     }
 }
 
 impl ParticleEnvironment {
     pub(crate) fn seeded(words: [u32; 4]) -> Self {
-        Self(
-            std::sync::Arc::new(VfxSharedRandomStream::new(
-                VfxClientRandomState::from_words(words),
-            )),
-            true,
-        )
+        Self {
+            streams: std::sync::Arc::new(crate::render::model::document::ParticleStreams::seeded(words)),
+            owns_streams: true,
+        }
     }
     pub(crate) fn borrowed(&self) -> Self {
-        Self(self.0.clone(), false)
+        Self { streams: self.streams.clone(), owns_streams: false }
     }
     pub(crate) fn reset(&self) {
-        if self.1 {
-            self.0.reset();
+        if self.owns_streams {
+            self.streams.rng.reset();
+            self.streams.aura_order.reset();
         }
     }
 
@@ -38,13 +40,18 @@ impl ParticleEnvironment {
         // implement retained First draws and per-property Always draws. A bare
         // VfxRuntime instead takes the seeded preview path for those channels.
         let mut runtime = VfxRuntime::new(file)
-            .with_shared_client_random_stream(&self.0, VfxClientTrigMode::Sse2)
+            .with_shared_client_random_stream(&self.streams.rng, VfxClientTrigMode::Sse2)
+            .with_shared_model_skin_creation_order(&self.streams.aura_order)
             .with_client_color_curve_defaults(VfxClientColorCurveDefaults {
                 empty_random_type: 0,
                 empty_rgba: [1.; 4],
             })
             .with_client_particle_constructor();
-        if file.binders.iter().any(|binder| binder.binder_type == 2) {
+        if file
+            .binders
+            .iter()
+            .any(|binder| matches!(binder.binder_type, 0..=4))
+        {
             runtime = runtime.with_client_binder_curve_defaults(VfxClientBinderCurveDefaults {
                 empty_scalar_random_type: 0,
                 vector_random_fallback: [0.; 3],
@@ -80,6 +87,9 @@ impl PacketNamespace {
     ) {
         for q in &mut *quads {
             q.particle_index += self.particle;
+        }
+        for m in &mut *meshes {
+            m.particle_index += self.particle;
         }
         self.particle += definition_count;
         let mut next = self.order;
@@ -237,12 +247,13 @@ mod tests {
         let environment = ParticleEnvironment::default();
         let mut namespace = PacketNamespace::default();
         let mut ranges = vec![];
-        for _ in 0..2 {
+        for index in 0..2 {
             let doc = VfxPlayback::new(environment.runtime(&file));
             let (mut qs, mut ms) = (vec![], vec![]);
             doc.sample(&mut qs, &mut ms);
             assert_eq!((qs.len(), ms.len()), (1, 1));
             namespace.rebase(&mut qs, &mut ms, file.particles.len());
+            assert_eq!(ms[0].particle_index, index * 2 + 1);
             ranges.push((
                 qs[0].particle_index,
                 qs[0].draw_order.unwrap(),
@@ -258,7 +269,7 @@ mod tests {
     }
 
     #[test]
-    fn mesh_material_provenance_restores_different_raw_doty_on_one_geometry() {
+    fn mesh_definition_selects_material_independently_of_geometry_and_depth_offset() {
         let mut authored = document();
         authored.models.push(crate::assets::VfxModelGeometry {
             draw: Some(Default::default()),
@@ -278,26 +289,19 @@ mod tests {
             };
             authored.emitters[0].particle_items.push(item);
         }
-        let mut private = authored.clone();
-        let materials = crate::render::ParticleMaterials::prepare(&mut private);
-        let sample = |f| {
-            let mut playback = VfxPlayback::new(ParticleEnvironment::default().runtime(f));
-            playback.advance(0.).unwrap();
-            let mut m = vec![];
-            playback.sample(&mut vec![], &mut m);
-            m
-        };
-        let original = sample(&authored);
-        let mut actual = sample(&private);
-        assert_eq!(actual.len(), 2);
-        assert!(actual.iter().all(|m| m.model_index == 0));
+        let materials = crate::render::ParticleMaterials::prepare(&authored);
+        let mut playback = VfxPlayback::new(ParticleEnvironment::default().runtime(&authored));
+        playback.advance(0.).unwrap();
+        let mut meshes = vec![];
+        playback.sample(&mut vec![], &mut meshes);
+        assert_eq!(meshes.len(), 2);
         let mut flags = vec![];
-        for m in &mut actual {
-            let (flag, _) = materials.mesh(m);
+        for m in meshes {
+            assert_eq!(m.model_index, 0);
+            let (flag, _) = materials.sample(m.particle_index, m.position, [0.; 3], None);
             flags.push((m.depth_offset_type, flag));
         }
         flags.sort_unstable();
         assert_eq!(flags, [(-13, false), (i32::MAX, true)]);
-        assert_eq!(actual, original, "restore all public packet values exactly");
     }
 }

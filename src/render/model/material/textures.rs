@@ -673,13 +673,7 @@ pub(crate) fn create_tile_matrix_texture(
     texture
 }
 
-pub(crate) fn create_float_ramp_texture(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    label: &str,
-    source: Option<&ModelTexture>,
-    neutral: [f32; 4],
-) -> wgpu::Texture {
+pub(crate) fn float_ramp_bytes(source: Option<&ModelTexture>, neutral: [f32; 4]) -> (u32, u32, Vec<u8>) {
     let (width, height, pixels) = float_ramp_texture_pixels(source, neutral);
     let mut bytes = Vec::with_capacity(pixels.len() * 8);
     for pixel in pixels {
@@ -687,6 +681,17 @@ pub(crate) fn create_float_ramp_texture(
             bytes.extend_from_slice(&f16::from_f32(channel).to_bits().to_le_bytes());
         }
     }
+    (width, height, bytes)
+}
+
+pub(crate) fn create_float_ramp_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    source: Option<&ModelTexture>,
+    neutral: [f32; 4],
+) -> wgpu::Texture {
+    let (width, height, bytes) = float_ramp_bytes(source, neutral);
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {

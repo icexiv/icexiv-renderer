@@ -22,6 +22,7 @@ impl PropAssets {
         };
         let mut mounts =
             crate::assets::load_weapon_vfx_attachments_from_resource(source, &model)?.unwrap_or_default();
+        mounts.model_skin_targets = crate::assets::loaded_weapon_aura_targets(&model)?;
         super::item_vfx::refine_attachments(&mut mounts);
         for attachment in &mut mounts.attachments {
             super::particles::prepare_forward_depth(&mut attachment.data.file);
@@ -35,7 +36,15 @@ impl PropAssets {
     }
 }
 
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineProp {
+    pub summon_id: u8,
+    pub window: [f64; 2],
+}
+
 pub(super) struct Prop {
+    pub(super) timeline: Option<TimelineProp>,
     pub(super) id: String,
     pub(super) bone: String,
     pub(super) visible: bool,
@@ -74,6 +83,7 @@ impl Prop {
             id,
             bone,
             visible: true,
+            timeline: None,
             mesh,
             bind,
             rest,
@@ -129,9 +139,11 @@ impl EffectPlayer {
         data: PropAssets,
         bone: String,
         grip: [f32; 16],
+        timeline: Option<TimelineProp>,
     ) -> Result<()> {
         self.props.retain(|p| p.id != id);
         let mut prop = Prop::new(self.renderer.context(), id, data, bone, grip);
+        prop.timeline = timeline;
         if let Some(actor) = &self.actor
             && let Some(hand) = actor.bone_world(&prop.bone)
         {

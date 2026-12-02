@@ -74,6 +74,7 @@ fn compare(cases: &[Value]) -> Value {
                 child_age: Some(0.0),
             }],
             None,
+            std::sync::Arc::new([0].into()),
             Some(environment),
             None,
             None,

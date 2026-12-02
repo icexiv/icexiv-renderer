@@ -9,6 +9,7 @@ pub(super) fn sample(
     data: &CylinderModelEmitterData,
     frame: f32,
     create_index: u64,
+    birth_draws: Option<super::ShapeBirthDraws>,
     rng: &mut SplitMix64,
 ) -> Option<([f32; 3], [f32; 3], f32, ShapeBinding)> {
     let method = data.generate_method as u8;
@@ -23,11 +24,12 @@ pub(super) fn sample(
     let length = data.length.value_at(ages.local, ages.total, 0.0);
     let radius = data.radius.value_at(ages.local, ages.total, 0.0);
     let first = first_draws(animation);
-    let speed = cone::curve_value_at(
+    let speed = cone::curve_value_at_draw(
         &data.injection_speed,
         &data.injection_speed_random,
         ages,
         first[3],
+        birth_draws.and_then(|d| d.speed),
         rng,
     );
     let rotation = rotation(data, ages, &first, rng);
@@ -37,17 +39,24 @@ pub(super) fn sample(
     let index = if method & 1 != 0 {
         (create_index % count as u64) as i32
     } else {
-        count.wrapping_mul(i32::from(rng.next_u64() as u16)) / 65536
+        count.wrapping_mul(i32::from(
+            birth_draws.map_or_else(|| rng.next_u64() as u16, |d| d.coordinates[0]),
+        )) / 65536
     };
     let (point, normal) = vertex(index, x, y, length, radius);
-    if point.iter().any(|value| !value.is_finite()) {
+    let on_vertex = method & 2 != 0;
+    // OnVertex writes the radial normal and speed independently of position.
+    // At radius zero the native position may be NaN while the child still has
+    // a valid injection basis. ToVertex needs the position for its direction.
+    if !on_vertex && point.iter().any(|v| !v.is_finite()) {
         return None;
     }
-    let on_vertex = method & 2 != 0;
     let direction = if !on_vertex {
         point
     } else if animation.emitter.any_direction {
-        animation.model_injection_direction(frame, rng)
+        birth_draws
+            .and_then(|birth| birth.direction)
+            .unwrap_or_else(|| animation.model_injection_direction(frame, rng))
     } else {
         normal
     };
@@ -92,6 +101,11 @@ pub(super) fn position(
 }
 
 fn first_draws(animation: &EmitterAnimation) -> [u16; 4] {
+    if let Some(super::EmitterShapeFirst::CylinderModel([x, y, z, _, _, speed])) =
+        animation.shape_first
+    {
+        return [x, y, z, speed];
+    }
     let mut rng = SplitMix64::seeded(animation.random.clone().next_u64(), 0, 0, 0x4359_4C4D);
     std::array::from_fn(|_| rng.next_u64() as u16)
 }

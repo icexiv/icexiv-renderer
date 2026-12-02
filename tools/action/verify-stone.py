@@ -11,7 +11,7 @@ import tempfile
 if len(sys.argv) != 4:
     sys.exit(__doc__)
 root, manifest, player = sys.argv[1:]
-preview = Path(__file__).resolve().parent.parent / "examples/stone-preview.json"
+preview = Path(__file__).resolve().parents[2] / "examples/stone-preview.json"
 
 
 def trace(manifest, scene=preview):
@@ -36,7 +36,7 @@ assert "unsupported Item Binder" in warnings
 assert "missing or invalid texture" not in warnings
 resolved, warnings = trace(manifest, preview.with_name("stone-scene.json"))
 assert [f["active"] for f in resolved] == [f["active"] for f in frames]
-assert not any(w in warnings for w in ["staged playback:", "missing resolved Linear", "missing or invalid texture"])
+assert not any(w in warnings for w in ["staged playback:", "DamageCircle requires a posed", "missing or invalid texture"])
 with tempfile.TemporaryDirectory() as d:
     path = Path(d) / "event.json"
     for i, x in enumerate([-0.4, 0.4]):

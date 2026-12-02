@@ -9,11 +9,15 @@ pub use crate::assets::resource;
 pub mod actor;
 use crate::render::ModelRenderer;
 mod composite;
+mod diagnostics;
 pub mod eid;
 pub mod entities;
 pub mod item_vfx;
 pub mod offhand;
 mod particles;
+pub mod cutscene;
+mod territory;
+mod damage_circle;
 mod pose;
 pub mod prop;
 pub mod standalone;
@@ -26,6 +30,7 @@ pub struct EffectAssets {
     options: PreparedModelOptions,
     mounts: WeaponVfxAttachments,
     standalone_rig: Option<crate::assets::ModelSkeleton>,
+    weapon_bounds: Option<damage_circle::DamageCircleRig>,
     standalone_points: Vec<crate::assets::avfx::VfxBindPoint>,
 }
 
@@ -37,11 +42,14 @@ impl EffectAssets {
             bail!("no mounted VFX on this weapon variant")
         };
         item_vfx::refine_attachments(&mut mounts);
+        let weapon_bounds = pose::owner_skeleton(&mounts)
+            .map(|s| damage_circle::DamageCircleRig::load(source, &model.loaded_paths, s)).transpose()?;
         Ok(Self {
             model,
             options,
             mounts,
             standalone_rig: None,
+            weapon_bounds,
             standalone_points: Vec::new(),
         })
     }
@@ -60,6 +68,7 @@ impl EffectAssets {
         } else {
             Default::default()
         };
+        mounts.model_skin_targets = crate::assets::loaded_weapon_aura_targets(&model)?;
         item_vfx::refine_attachments(&mut mounts);
         let standalone_rig = if mounts.attachments.is_empty() {
             let path = crate::assets::weapon_skeleton_path(model.model_main.model_id);
@@ -84,11 +93,14 @@ impl EffectAssets {
         } else {
             Vec::new()
         };
+        let weapon_bounds = standalone_rig.as_ref().or_else(|| pose::owner_skeleton(&mounts))
+            .map(|s| damage_circle::DamageCircleRig::load(source, &model.loaded_paths, s)).transpose()?;
         Ok(Self {
             model,
             options,
             mounts,
             standalone_rig,
+            weapon_bounds,
             standalone_points,
         })
     }
@@ -166,7 +178,7 @@ impl EffectAssets {
 // The asset parser describes its upstream draw backend, not this scene fork.
 fn scene_note(note: &str) -> String {
     note.replace("bATM=1 tone-map application is parsed but the VFX forward target has no per-particle tone-map stage",
-        "bATM=1 requests scene exposure; forward RGB uses neutral exposure until setParticleTone (projected decals bypass it)")
+        "bATM=1 requests scene exposure for forward particles and projected decals; setParticleTone supplies the exposure inputs")
 }
 
 pub struct EffectPlayer {
@@ -176,6 +188,8 @@ pub struct EffectPlayer {
     actor: Option<actor::Actor>,
     props: Vec<prop::Prop>,
     standalone: Vec<crate::render::ModelInstance>,
+    standalone_collision: Option<crate::assets::furniture::collision::CollisionMesh>,
+    scene_ground: std::sync::Arc<timeline::ground::SceneGround>,
     standalone_motion: Option<standalone::StandaloneMotion>,
     standalone_anchors: std::collections::HashMap<String, Option<[f32; 16]>>,
     actor_anchor: Option<(String, glam::Mat4)>,
@@ -184,6 +198,8 @@ pub struct EffectPlayer {
     pose: Option<pose::OwnerPose>,
     standalone_points: Vec<crate::assets::avfx::VfxBindPoint>,
     standalone_elements: Vec<crate::assets::VfxBinderTargetSnapshot>,
+    owner_damage_circle: Option<damage_circle::DamageCircleRig>,
+    standalone_damage_circle: Option<damage_circle::PosedDamageCircle>,
     mounts: WeaponVfxAttachments,
     standalone_mounts: WeaponVfxAttachments,
     particles: Option<WeaponVfxParticles>,
@@ -263,6 +279,7 @@ impl EffectPlayer {
             pose::owner_skeleton(&assets.mounts).or(assets.standalone_rig.as_ref()),
         );
         let mut player = Self::from_renderer(renderer, assets.mounts);
+        player.owner_damage_circle = assets.weapon_bounds;
         if let Some(rig) = assets.standalone_rig {
             player.pose = Some(pose::OwnerPose::from_bind(rig));
             player.standalone_points = assets.standalone_points;
@@ -280,6 +297,8 @@ impl EffectPlayer {
             offhand: None,
             props: Vec::new(),
             standalone: Vec::new(),
+            standalone_collision: None,
+            scene_ground: Default::default(),
             standalone_motion: None,
             instances: Default::default(),
             standalone_anchors: Default::default(),
@@ -289,6 +308,8 @@ impl EffectPlayer {
             pose: pose::OwnerPose::new(&mounts),
             standalone_points: vec![],
             standalone_elements: vec![],
+            owner_damage_circle: None,
+            standalone_damage_circle: None,
             mounts: Self::forward_depth_mounts(mounts),
             standalone_mounts: Default::default(),
             particles: None,
@@ -323,10 +344,30 @@ impl EffectPlayer {
     pub fn standalone_mounts(&self) -> &WeaponVfxAttachments {
         &self.standalone_mounts
     }
+    fn aura_targets(&self) -> crate::assets::WeaponVfxModelTargets {
+        let mut targets = self.mounts.model_skin_targets.clone();
+        if !self.standalone_mounts.model_skin_targets.body.is_empty() {
+            targets.body.clone_from(&self.standalone_mounts.model_skin_targets.body);
+        }
+        if targets.weapon.is_none() {
+            targets.weapon.clone_from(&self.standalone_mounts.model_skin_targets.weapon);
+        }
+        if targets.off_hand.is_none() {
+            targets.off_hand.clone_from(&self.standalone_mounts.model_skin_targets.off_hand);
+        }
+        if let Some(offhand) = &self.offhand {
+            targets.off_hand = Some(offhand.owner_path().to_owned());
+        }
+        if let Some(actor) = &self.actor {
+            targets.body.clone_from(&actor.vfx_mounts.model_skin_targets.body);
+        }
+        targets
+    }
     /// All resident mount groups in one playback table. Weapon and standalone
     /// attachments use the same AVFX core; each keeps its own owner skeleton.
     fn all_mounts(&self) -> WeaponVfxAttachments {
         let mut all = self.mounts.clone();
+        all.model_skin_targets = self.aura_targets();
         all.attachments
             .extend(self.standalone_mounts.attachments.iter().cloned());
         all.diagnostics
@@ -380,7 +421,7 @@ impl EffectPlayer {
         self.reset();
     }
     pub fn random_state(&self) -> [u32; 4] {
-        self.random.0.snapshot().words()
+        self.random.streams.rng.snapshot().words()
     }
     /// Solo an action without rewinding resident births or the weapon's pose.
     pub fn set_resident_visible(&mut self, visible: bool) {
@@ -424,6 +465,7 @@ impl EffectPlayer {
         if let Some((action, _)) = &self.action {
             result.extend(action.diagnostics.iter().cloned());
         }
+        result.extend(self.instances.diagnostics());
         result
     }
     /// Set the scene's Apricot exposure inputs for subsequent frames. The
@@ -440,6 +482,27 @@ impl EffectPlayer {
         }
         self.particle_tone = [t_x, t_w, center_red];
         Ok(())
+    }
+
+    fn camera_view(
+        &mut self,
+        size: [u32; 2],
+        yaw: f32,
+        pitch: f32,
+        zoom: f32,
+        options: ModelRenderOptions,
+    ) -> crate::assets::VfxCameraViewSnapshot {
+        let (ctx, weapon) = self.renderer.scene_parts();
+        let mut models = scene_models(
+            weapon,
+            self.actor.as_ref(),
+            self.offhand.as_ref(),
+            &self.props,
+            &self.standalone,
+            self.owner_visible,
+        );
+        models.extend(self.instances.meshes());
+        ctx.scene_camera_snapshot(&models, size, yaw, pitch, zoom, self.pan, options)
     }
 
     pub fn frame(
@@ -496,20 +559,9 @@ impl EffectPlayer {
         self.place_attached_actor()?;
         self.entities_with_host(&mut host)?;
         let advance = |player: &mut Self| -> Result<()> {
-            let (ctx, weapon) = player.renderer.scene_parts();
-            let mut instances = scene_models(
-                weapon,
-                player.actor.as_ref(),
-                player.offhand.as_ref(),
-                &player.props,
-                &player.standalone,
-                player.owner_visible,
-            );
-            instances.extend(player.instances.meshes());
-            let cam =
-                ctx.scene_camera_snapshot(&instances, size, yaw, pitch, zoom, player.pan, opts);
+            let cam = player.camera_view(size, yaw, pitch, zoom, opts);
             player.instances.advance(
-                ctx,
+                player.renderer.context(),
                 cam,
                 (player.tick - player.resident_origin) as f32 / 60.,
                 player.host_tick,
@@ -517,7 +569,7 @@ impl EffectPlayer {
             )?;
             player.prepare_playback(cam)?;
             if let Some(o) = &mut player.offhand {
-                o.advance(player.renderer.context(), cam, player.tick, &player.random)?;
+                o.advance(player.renderer.context(), cam, player.tick, &player.random, player.actor.as_ref())?;
             }
             player.advance_documents()
         };
@@ -549,7 +601,7 @@ impl EffectPlayer {
                 (self.tick - self.resident_origin) as f32 / 60.,
             );
             if let Some(o) = &mut self.offhand {
-                o.upload(self.renderer.context(), self.tick);
+                o.upload(self.renderer.context(), self.tick, self.actor.as_ref());
             }
         }
         if self.depth.as_ref().map(|v| v.0) != Some(size) {
@@ -583,28 +635,27 @@ impl EffectPlayer {
             .filter(|o| o.visible)
             .and_then(|o| o.playback.as_ref())
             .filter(|_| enabled && self.resident_visible);
-        if let Some(particles) = p {
-            let (position, color) = particles.preview_point_lights();
-            opts.vfx_point_position = position;
-            opts.vfx_point_color = color;
-        }
+        let mut dissolves = Vec::new();
+        if let Some(particles) = p { dissolves.extend(particles.active_dissolves()); }
         let mut auras = p
             .map(|v| v.unambiguous_active_aura_resources())
             .unwrap_or_default();
         if let Some(o) = offhand_particles {
             auras.extend(o.unambiguous_active_aura_resources());
+            dissolves.extend(o.active_dissolves());
         }
         if enabled && self.resident_visible {
             for p in self.instances.playbacks() {
                 auras.extend(p.unambiguous_active_aura_resources());
+                dissolves.extend(p.active_dissolves());
             }
-            let free = (0..opts.vfx_point_color.len())
-                .filter(|&i| opts.vfx_point_color[i][3] <= 0.)
-                .collect::<Vec<_>>();
-            for (i, (pos, color)) in free.into_iter().zip(self.instances.lights()) {
-                opts.vfx_point_position[i] = pos;
-                opts.vfx_point_color[i] = color;
-            }
+
+        }
+        if enabled {
+            dissolves.extend(self.composite.active_dissolves());
+            dissolves.extend(self.instances.action_dissolves());
+            auras.extend(self.composite.active_auras());
+            auras.extend(self.instances.action_auras());
         }
         let (ctx, weapon) = self.renderer.scene_parts();
         let mut instances = scene_models(
@@ -638,6 +689,7 @@ impl EffectPlayer {
             opts,
             &batches,
             &auras,
+            &dissolves,
         );
         Ok(())
     }

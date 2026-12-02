@@ -5,6 +5,62 @@ use super::{
     AvfxParticle, AvfxParticleData, CurveAges, color_curve_seeded_at, curve_value_seeded_at,
 };
 
+/// Continuous scheduling retains only particles encountered in the last submitted draw.
+pub(super) struct SubmittedHistory {
+    pub(super) points: std::collections::HashMap<u64, DrawHistory>,
+    pub(super) pending: bool,
+    pub(super) random: super::VfxClientRandomState,
+}
+
+impl Default for SubmittedHistory {
+    fn default() -> Self {
+        Self {
+            points: Default::default(),
+            pending: true,
+            // Fixed preview seed when the host does not supply its shared stream.
+            random: super::VfxClientRandomState::from_words([
+                123456789, 362436069, 521288629, 88675123,
+            ]),
+        }
+    }
+}
+
+/// Submitted centers, or the three independent equipment histories. The middle
+/// lane is read only by the three-column writer.
+#[derive(Default)]
+pub(super) struct DrawHistory {
+    tracks: [Vec<[f32; 3]>; 3],
+    weapon: bool,
+}
+
+impl DrawHistory {
+    pub(super) fn is_empty(&self) -> bool {
+        self.tracks[0].is_empty()
+    }
+}
+
+/// Static lines with random interior offsets or softened positions also need
+/// exactly one update per submitted draw.
+pub(super) fn needs_submitted_points(
+    particle: &AvfxParticle,
+    data: &crate::parser::AvfxParticleDataPolyline,
+) -> bool {
+    data.create_line_type == 1
+        || (data.create_line_type == 0
+            && (data.connect_target
+                || data.bind_weapon
+                || (data.is_local && (data.is_spline || particle.rotation_direction_base == 3))
+                || [
+                    &data.cf,
+                    &data.cf_random,
+                    &data.softness,
+                    &data.softness_random,
+                    &data.point_distortion,
+                ]
+                .into_iter()
+                .any(|curve| !curve.keys.is_empty())))
+}
+
 pub(super) fn scalar_curves(
     data: &crate::parser::AvfxParticleDataPolyline,
 ) -> [(&crate::parser::AvfxCurve, &crate::parser::AvfxCurve); 7] {
@@ -39,7 +95,7 @@ pub(super) fn has_center(data: &crate::parser::AvfxParticleDataPolyline) -> bool
 
 /// Evaluated Polyline data. Camera-facing vertex expansion remains a
 /// render-time operation; history state must be produced incrementally.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct VfxPolyline {
     pub point_count: u8,
     pub point_count_center: i32,
@@ -47,12 +103,15 @@ pub struct VfxPolyline {
     pub use_edge: bool,
     /// Instance axis selected by NBBA when `bNtB` disables camera facing.
     pub not_billboard_axis: Option<[f32; 3]>,
-    /// Visit the evaluated point attributes from tail to head at render time.
-    pub reverse_points: bool,
+    /// Connected bCtr writes longitudinal and transverse UVs in reverse vertex order.
+    pub reverse_uv: bool,
     /// Longitudinal UV range covered by the active point sequence.
     pub uv_span: f32,
     /// Evaluated center-line points. Only `point_count` entries are active.
     pub positions: [[f32; 3]; 64],
+    /// Posed left and right vertices for the equipment writer. A two-column
+    /// trail spans these edges directly; its packet center is their midpoint.
+    pub weapon_edges: Option<[Vec<[f32; 3]>; 2]>,
     /// Per-point UNORM8 multiplier for TD distortion (`PnED`).
     pub end_distortion: [u8; 64],
     /// Evaluated WdB/WdC/WdE after multiplying Wd and RBDT scale.
@@ -76,9 +135,11 @@ impl serde::Serialize for VfxPolyline {
             uv_precision: i32,
             use_edge: bool,
             not_billboard_axis: Option<[f32; 3]>,
-            reverse_points: bool,
+            reverse_uv: bool,
             uv_span: f32,
             positions: &'a [[f32; 3]],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            weapon_edges: Option<&'a [Vec<[f32; 3]>; 2]>,
             end_distortion: &'a [u8],
             widths: [f32; 3],
             colors: [[f32; 4]; 3],
@@ -92,9 +153,10 @@ impl serde::Serialize for VfxPolyline {
                 uv_precision: self.uv_precision,
                 use_edge: self.use_edge,
                 not_billboard_axis: self.not_billboard_axis,
-                reverse_points: self.reverse_points,
+                reverse_uv: self.reverse_uv,
                 uv_span: self.uv_span,
                 positions: self.points(),
+                weapon_edges: self.weapon_edges.as_ref(),
                 end_distortion: self.point_end_distortion(),
                 widths: self.widths,
                 colors: self.colors,
@@ -165,6 +227,7 @@ pub(super) fn sample_at_times(
         particle_color,
         position,
         basis,
+        [0.0; 3],
         None,
     )
 }
@@ -177,24 +240,13 @@ pub(super) fn sample_at_times_with_client(
     particle_color: [f32; 4],
     position: [f32; 3],
     basis: [[f32; 3]; 3],
+    stored_direction: [f32; 3],
     client: Option<super::particle_curves::VfxClientPolylineDrawValues>,
 ) -> Option<VfxPolyline> {
     let AvfxParticleData::Polyline(data) = &particle.data else {
         return None;
     };
-    let point_count = u8::try_from(data.point_count)
-        .ok()
-        .filter(|count| (2..=64).contains(count))?;
-    if data.create_line_type != 0
-        || data.is_spline
-        || data.bind_weapon
-        || data.bind_weapon_type != 0
-        || data.connect_target
-        || data.tag_number != 0
-        || particle.simple_anim_enable
-        || !matches!(particle.rotation_direction_base, 0..=2)
-        || (data.not_billboard && !matches!(data.not_billboard_base_axis_type, 0..=2))
-    {
+    if data.create_line_type != 0 || !data.supports_history(particle) {
         return None;
     }
 
@@ -204,20 +256,26 @@ pub(super) fn sample_at_times_with_client(
         |v| v.values[1],
     );
     let softness = value(&data.softness, &data.softness_random, 0x504c_5346);
-    if !cf.is_finite()
-        || !softness.is_finite()
-        || softness != 0.0
-        || (particle.rotation_direction_base == 2 && cf != 0.0)
-    {
+    if cf != 0.0 || softness != 0.0 {
         return None;
     }
     let length = client.map_or_else(
         || value(&data.length, &data.length_random, 0x504c_4c45),
         |v| v.values[0],
     );
-    let direction = basis[particle.rotation_direction_base as usize];
+    if data.connect_target {
+        return None;
+    }
+    let direction = basis
+        .get(particle.rotation_direction_base as usize)
+        .copied()
+        .unwrap_or(stored_direction);
     let end = std::array::from_fn(|axis| position[axis] + direction[axis] * length);
-    let points = linear_polyline_points(position, end, usize::from(point_count));
+    let point_count = data.point_count as usize;
+    let mut points = linear_polyline_points(position, end, point_count);
+    if data.is_spline {
+        points = resample_position_history(&points, point_count, length)?;
+    }
     evaluated_from_points(
         particle,
         data,
@@ -233,6 +291,240 @@ pub(super) fn sample_at_times_with_client(
     )
 }
 
+/// The first submitted draw fills each participating history.
+pub(super) fn update_draw_history(
+    history: &mut DrawHistory,
+    weapon: Option<[[f32; 3]; 3]>,
+    ctx: &super::SpawnContext,
+    item: &crate::parser::AvfxEmitterItem,
+    particle: &AvfxParticle,
+    data: &crate::parser::AvfxParticleDataPolyline,
+    ages: CurveAges,
+    mut next_random: impl FnMut() -> u16,
+) {
+    let point_count = data.point_count as usize;
+    let client = ctx
+        .cached_textures
+        .and_then(|value| value.polyline_geometry);
+    let value = |index: usize, curve, random, salt| {
+        client.map_or_else(
+            || curve_value_seeded_at(curve, random, ages, 0.0, ctx.seed ^ salt),
+            |v| v.values[index],
+        )
+    };
+    let cf = value(1, &data.cf, &data.cf_random, 0x504c_4346);
+    let origin = ctx.emitter_now.world().position;
+    // The point writer reads the normalized item coordinate mode from the
+    // instance flags. RBDT independently selects the static line direction.
+    let radial = super::coordinate_mode(item.parent_influence_coord) == 2;
+    let distortion = client.map_or_else(
+        || data.point_distortion.value_at(ages.local, ages.total, 0.0),
+        |v| v.values[3],
+    );
+    history.weapon = weapon.is_some();
+    if let Some(points) = weapon {
+        if data.create_line_type == 0 && data.use_edge && distortion != 0.0 {
+            // The three-column static writer runs its ordinary position updater
+            // before replacing those positions with the two weapon endpoints.
+            for _ in 0..3 * (point_count - 2) {
+                next_random();
+            }
+        }
+        for (lane, (track, point)) in history.tracks.iter_mut().zip(points).enumerate() {
+            if lane == 1 && !data.use_edge {
+                continue;
+            }
+            if data.create_line_type != 0 && track.len() == point_count {
+                track.copy_within(..point_count - 1, 1);
+                track[0] = point;
+            } else {
+                track.clear();
+                track.resize(point_count, point);
+            }
+        }
+        return;
+    }
+    let entry = &mut history.tracks[0];
+    let first = entry.len() != point_count;
+    let transform = super::particle_draw_transform_at(ctx, item, particle, ctx.curve_ages());
+    // The nearest Binder's +0x28 getter defines the history coordinate
+    // system. A Document ancestor alone does not activate bLcl.
+    let inverse = (data.is_local && ctx.binder_base.binder_target.is_some())
+        .then(|| super::motion::inverse_basis(ctx.binder_base.linear));
+    let position = inverse.map_or(transform.position, |basis| {
+        super::basis_transform(basis, sub(transform.position, ctx.binder_base.position))
+    });
+    let mut perturbation =
+        || position_history_point_distortion(distortion, std::array::from_fn(|_| next_random()));
+    let points = if data.create_line_type == 0 {
+        let [start, end] = if data.connect_target {
+            // Failure of either Binder +0x128 query resets both endpoints.
+            ctx.binder_base.connected_points.unwrap_or([[0.0; 3]; 2])
+        } else {
+            let length = value(0, &data.length, &data.length_random, 0x504c_4c45);
+            let basis = super::basis_mul(
+                transform.parent_basis,
+                super::rotation_scale_basis(transform.orientation, transform.scale),
+            );
+            let direction = basis
+                .get(particle.rotation_direction_base as usize)
+                .map_or(ctx.motion.direction, |&axis| {
+                    inverse.map_or(axis, |basis| super::basis_transform(basis, axis))
+                });
+            [
+                position,
+                std::array::from_fn(|axis| position[axis] + direction[axis] * length),
+            ]
+        };
+        let mut points = linear_polyline_points(start, end, point_count);
+        if distortion != 0.0 {
+            for point in &mut points[1..point_count - 1] {
+                let offset = perturbation();
+                *point = std::array::from_fn(|axis| point[axis] + offset[axis]);
+            }
+        }
+        apply_polyline_radial_cf(&mut points, origin, cf, radial);
+        points
+    } else if first {
+        let mut points = vec![position; point_count];
+        apply_polyline_radial_cf(&mut points, origin, cf, radial);
+        points
+    } else {
+        let offset = if distortion == 0.0 {
+            [0.0; 3]
+        } else {
+            perturbation()
+        };
+        advance_position_history(entry, position, offset, origin, cf, radial)
+    };
+    if first {
+        *entry = points;
+    } else {
+        let softness = value(2, &data.softness, &data.softness_random, 0x504c_5346);
+        *entry = soften_polyline_points(&points, entry, softness).unwrap_or(points);
+    }
+}
+
+pub(super) fn draw_history(
+    history: &DrawHistory,
+    ctx: &super::SpawnContext,
+    item: &crate::parser::AvfxEmitterItem,
+    definition: &AvfxParticle,
+    data: &crate::parser::AvfxParticleDataPolyline,
+    draw_ages: CurveAges,
+    cache_ages: CurveAges,
+) -> Option<VfxPolyline> {
+    let ages = ctx.curve_ages();
+    let transform = super::particle_draw_transform_at(ctx, item, definition, ages);
+    let basis = super::basis_mul(
+        transform.parent_basis,
+        super::rotation_scale_basis(transform.orientation, transform.scale),
+    );
+    let resampled;
+    let mut edges = None;
+    let mut uv_span = 1.0;
+    let points = if history.weapon || data.is_spline || data.connect_target {
+        let length = ctx
+            .cached_textures
+            .and_then(|value| value.polyline_geometry)
+            .map_or_else(
+                || {
+                    curve_value_seeded_at(
+                        &data.length,
+                        &data.length_random,
+                        draw_ages,
+                        0.0,
+                        ctx.seed ^ 0x504c_4c45,
+                    )
+                },
+                |v| v.values[0],
+            );
+        if history.weapon && data.create_line_type == 0 {
+            let start = history.tracks[0][0];
+            let end = history.tracks[2][0];
+            let delta = sub(end, start);
+            let distance = dot(delta, delta).sqrt();
+            if distance < MIN_SEGMENT_LENGTH {
+                return None;
+            }
+            if data.connect_target {
+                uv_span = connected_uv_span(distance, length, data.connect_target_reverse);
+            }
+            resampled = linear_polyline_points(start, end, data.point_count as usize);
+        } else if history.weapon {
+            // Both weapon writers resample all participating lanes with the
+            // same distance. A shorter lane trims even a longer neighboring one.
+            let count = data.point_count as usize;
+            let left = cumulative_history(&history.tracks[0]);
+            let right = cumulative_history(&history.tracks[2]);
+            let middle = data
+                .use_edge
+                .then(|| cumulative_history(&history.tracks[1]));
+            let mut span = length
+                .min(left.last()?.distance)
+                .min(right.last()?.distance);
+            if let Some(middle) = &middle {
+                span = span.min(middle.last()?.distance);
+            }
+            let left = sample_history_span(&left, count, span)?;
+            let right = sample_history_span(&right, count, span)?;
+            resampled = match middle {
+                Some(track) => sample_history_span(&track, count, span)?,
+                None => left
+                    .iter()
+                    .zip(&right)
+                    .map(|(a, b)| std::array::from_fn(|i| (a[i] + b[i]) * 0.5))
+                    .collect(),
+            };
+            edges = Some([left, right]);
+        } else {
+            let (points, distance) = resample_history(
+                &history.tracks[0],
+                data.point_count as usize,
+                (!data.connect_target).then_some(length),
+            )?;
+            if data.connect_target {
+                uv_span = connected_uv_span(distance, length, data.connect_target_reverse);
+            }
+            resampled = points;
+        }
+        resampled.as_slice()
+    } else {
+        &history.tracks[0]
+    };
+    let world_points;
+    let points = if data.is_local && !history.weapon && ctx.binder_base.binder_target.is_some() {
+        world_points = points
+            .iter()
+            .map(|&p| ctx.binder_base.transform_point(p))
+            .collect::<Vec<_>>();
+        world_points.as_slice()
+    } else {
+        points
+    };
+    let mut result = sample_history_at_times_with_client(
+        definition,
+        draw_ages,
+        cache_ages,
+        ctx.seed,
+        ctx.color(definition),
+        points,
+        basis,
+        uv_span,
+        ctx.cached_textures
+            .and_then(|value| value.polyline_geometry),
+    )?;
+    if edges.is_some() {
+        result.reverse_uv = false;
+        result.not_billboard_axis = None;
+        // Unlike the single-center writers, these copy TD's packed +0x162
+        // unchanged. Its enabled evaluator sets the distortion multiplier to 255.
+        result.end_distortion.fill(u8::MAX);
+    }
+    result.weapon_edges = edges;
+    Some(result)
+}
+
 /// Evaluate the final attributes for an incrementally produced `LnCT=1`
 /// center line. The caller owns history advancement, PnDs, CF, Sft and any
 /// resampling; this function never reconstructs missing updates.
@@ -244,18 +536,8 @@ pub(super) fn sample_history_at(
     particle_color: [f32; 4],
     points: &[[f32; 3]],
     basis: [[f32; 3]; 3],
-    uv_span: f32,
 ) -> Option<VfxPolyline> {
-    sample_history_at_times(
-        particle,
-        ages,
-        ages,
-        seed,
-        particle_color,
-        points,
-        basis,
-        uv_span,
-    )
+    sample_history_at_times(particle, ages, ages, seed, particle_color, points, basis)
 }
 
 #[cfg(test)]
@@ -267,7 +549,6 @@ pub(super) fn sample_history_at_times(
     particle_color: [f32; 4],
     points: &[[f32; 3]],
     basis: [[f32; 3]; 3],
-    uv_span: f32,
 ) -> Option<VfxPolyline> {
     sample_history_at_times_with_client(
         particle,
@@ -277,7 +558,7 @@ pub(super) fn sample_history_at_times(
         particle_color,
         points,
         basis,
-        uv_span,
+        1.0,
         None,
     )
 }
@@ -296,23 +577,14 @@ pub(super) fn sample_history_at_times_with_client(
     let AvfxParticleData::Polyline(data) = &particle.data else {
         return None;
     };
-    let point_count = usize::try_from(data.point_count)
-        .ok()
-        .filter(|count| (2..=64).contains(count))?;
-    if data.create_line_type != 1
-        || points.len() != point_count
-        || data.bind_weapon
-        || data.bind_weapon_type != 0
-        || data.connect_target
-        || data.tag_number != 0
-        || particle.simple_anim_enable
-        || !matches!(particle.rotation_direction_base, 0..=2)
-        || (data.not_billboard && !matches!(data.not_billboard_base_axis_type, 0..=2))
+    if !needs_submitted_points(particle, data)
+        || !data.supports_history(particle)
+        || points.len() != data.point_count as usize
     {
         return None;
     }
-    let reverse_points = data.is_spline && data.is_local;
-    let uv_span = if reverse_points { -uv_span } else { uv_span };
+    // Both single-center writers apply arc-length UV scaling and reverse traversal
+    // only for connected targets (1403f1df2 and 1403f33f0).
     evaluated_from_points(
         particle,
         data,
@@ -322,7 +594,7 @@ pub(super) fn sample_history_at_times_with_client(
         particle_color,
         points,
         basis,
-        reverse_points,
+        data.connect_target && data.connect_target_reverse,
         uv_span,
         client,
     )
@@ -337,7 +609,7 @@ fn evaluated_from_points(
     particle_color: [f32; 4],
     points: &[[f32; 3]],
     basis: [[f32; 3]; 3],
-    reverse_points: bool,
+    reverse_uv: bool,
     uv_span: f32,
     client: Option<super::particle_curves::VfxClientPolylineDrawValues>,
 ) -> Option<VfxPolyline> {
@@ -402,9 +674,10 @@ fn evaluated_from_points(
         not_billboard_axis: data
             .not_billboard
             .then(|| basis[data.not_billboard_base_axis_type as usize]),
-        reverse_points,
+        reverse_uv,
         uv_span,
         positions,
+        weapon_edges: None,
         end_distortion,
         widths,
         colors,
@@ -593,7 +866,7 @@ pub(super) fn position_history_point_distortion(amplitude: f32, draws: [u16; 3])
 /// Advance the common `LnCT=1` PositionHistory current-point buffer.
 /// Client function `0x1403f51b0` shifts older points toward the tail, inserts
 /// the current particle position at index zero, and applies `PnDs` only to
-/// that new point. Its RBDT=2 branch then applies `CF` as an index-weighted
+/// that new point. When the normalized parent coordinate is 2, `CF` adds an index-weighted
 /// radial displacement from the current parent-emitter transform origin.
 pub(super) fn advance_position_history(
     previous: &[[f32; 3]],
@@ -692,27 +965,9 @@ pub(super) fn soften_polyline_points(
     )
 }
 
-/// Return the longitudinal UV step and point order used by the PositionHistory
-/// writers. `bLcl` only changes spline UV traversal: the client negates the
-/// arc-length-scaled step and visits points from the tail to the head.
-pub(super) fn position_history_uv_traversal(
-    point_count: usize,
-    base_step: f32,
-    arc_length: f32,
-    configured_length: f32,
-    is_spline: bool,
-    is_local: bool,
-) -> (f32, Vec<usize>) {
-    if !is_spline {
-        return (base_step, (0..point_count).collect());
-    }
-
-    let step = base_step * arc_length / configured_length;
-    if is_local {
-        (-step, (0..point_count).rev().collect())
-    } else {
-        (step, (0..point_count).collect())
-    }
+fn connected_uv_span(distance: f32, length: f32, reverse: bool) -> f32 {
+    let span = distance / length;
+    if reverse { -span } else { span }
 }
 
 /// Build the per-point byte written for `PnED` by both PositionHistory
@@ -826,17 +1081,38 @@ pub(super) fn resample_position_history(
     point_count: usize,
     configured_length: f32,
 ) -> Option<Vec<[f32; 3]>> {
-    if positions.len() < 2
-        || point_count < 2
-        || !configured_length.is_finite()
-        || configured_length <= 0.0
-    {
+    resample_history(positions, point_count, Some(configured_length)).map(|(points, _)| points)
+}
+
+fn resample_history(
+    positions: &[[f32; 3]],
+    point_count: usize,
+    limit: Option<f32>,
+) -> Option<(Vec<[f32; 3]>, f32)> {
+    if point_count < 2 || positions.len() < 2 {
         return None;
     }
-
     let history = cumulative_history(positions);
-    let arc_length = visible_position_history_arc_length(&history, configured_length)?;
+    let total = history.last()?.distance;
+    let arc_length = match limit {
+        Some(value) if value.is_finite() => value.min(total),
+        Some(_) => return None,
+        None => total,
+    };
+    Some((
+        sample_history_span(&history, point_count, arc_length)?,
+        arc_length,
+    ))
+}
 
+fn sample_history_span(
+    history: &[HistoryPoint],
+    point_count: usize,
+    arc_length: f32,
+) -> Option<Vec<[f32; 3]>> {
+    if !arc_length.is_finite() || arc_length < MIN_SEGMENT_LENGTH {
+        return None;
+    }
     let denominator = (point_count - 1) as f32;
     let mut segment = 0;
     (0..point_count)
@@ -845,31 +1121,9 @@ pub(super) fn resample_position_history(
             while segment + 2 < history.len() && target > history[segment + 1].distance {
                 segment += 1;
             }
-            sample_history_segment(&history, target, segment)
+            sample_history_segment(history, target, segment)
         })
         .collect()
-}
-
-/// Return the cumulative history span visible through the configured `Len`
-/// clamp. This is also the numerator used by the spline writer's UV step.
-pub(super) fn position_history_uv_span(
-    positions: &[[f32; 3]],
-    configured_length: f32,
-) -> Option<f32> {
-    let history = cumulative_history(positions);
-    let arc_length = visible_position_history_arc_length(&history, configured_length)?;
-    Some(arc_length / configured_length)
-}
-
-fn visible_position_history_arc_length(
-    history: &[HistoryPoint],
-    configured_length: f32,
-) -> Option<f32> {
-    if history.len() < 2 || !configured_length.is_finite() || configured_length <= 0.0 {
-        return None;
-    }
-    let arc_length = history.last()?.distance.min(configured_length);
-    (arc_length.is_finite() && arc_length >= MIN_SEGMENT_LENGTH).then_some(arc_length)
 }
 
 /// Build the per-point color sequence used by the PositionHistory writers.
@@ -911,7 +1165,7 @@ pub(super) fn position_history_colors(
                     mix(begin, end, t)
                 }
             };
-            quantize_color(color)
+            super::apricot_vertex_color(color)
         })
         .collect()
 }
@@ -1019,10 +1273,6 @@ fn pack_uv(value: f32, uv_precision: i32) -> i16 {
 
 fn mix(start: [f32; 4], end: [f32; 4], t: f32) -> [f32; 4] {
     std::array::from_fn(|axis| start[axis] + (end[axis] - start[axis]) * t)
-}
-
-fn quantize_color(color: [f32; 4]) -> [f32; 4] {
-    color.map(|value| (value * 1000.0).clamp(0.0, 10000.0).trunc() * 0.001)
 }
 
 fn sub(left: [f32; 3], right: [f32; 3]) -> [f32; 3] {
@@ -1353,7 +1603,7 @@ mod tests {
         )
         .expect("non-edge static Polyline should use the existing two-column writer");
         assert!(!sampled.use_edge);
-        assert!(!sampled.reverse_points);
+        assert!(!sampled.reverse_uv);
         assert_eq!(sampled.uv_span, 1.0);
         assert_eq!(
             sampled.points(),
@@ -1409,7 +1659,6 @@ mod tests {
             [0.5; 4],
             &points,
             [[2.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 6.0]],
-            1.0,
         )
         .unwrap();
 
@@ -1421,7 +1670,7 @@ mod tests {
     }
 
     #[test]
-    fn history_spline_and_binding_variants_stay_out_of_dedicated_geometry() {
+    fn static_writer_rejects_history_invalid_spline_length_and_unresolved_bindings() {
         let base = AvfxParticleDataPolyline {
             point_count: 6,
             use_edge: true,
@@ -1434,14 +1683,6 @@ mod tests {
             },
             AvfxParticleDataPolyline {
                 is_spline: true,
-                ..base.clone()
-            },
-            AvfxParticleDataPolyline {
-                bind_weapon: true,
-                ..base.clone()
-            },
-            AvfxParticleDataPolyline {
-                bind_weapon_type: 1,
                 ..base.clone()
             },
             AvfxParticleDataPolyline {
@@ -1704,22 +1945,14 @@ mod tests {
     }
 
     #[test]
-    fn local_spline_reverses_arc_length_uv_traversal() {
-        let (step, order) = position_history_uv_traversal(4, 0.25, 6.0, 3.0, true, true);
-        assert_eq!(step, -0.5);
-        assert_eq!(order, [3, 2, 1, 0]);
+    fn connected_target_uvs_scale_with_full_arc_and_reverse_on_bctr() {
+        assert_eq!(connected_uv_span(6.0, 3.0, false), 2.0);
+        assert_eq!(connected_uv_span(6.0, 3.0, true), -2.0);
     }
 
     #[test]
-    fn local_flag_does_not_change_non_spline_uv_traversal() {
-        let (step, order) = position_history_uv_traversal(3, 0.5, 99.0, 0.0, false, true);
-        assert_eq!(step, 0.5);
-        assert_eq!(order, [0, 1, 2]);
-    }
-
-    #[test]
-    fn history_entry_marks_only_local_splines_for_reverse_negative_uv_output() {
-        let evaluate = |is_spline, is_local, uv_span| {
+    fn local_splines_keep_full_uv_range_without_connected_targets() {
+        let evaluate = |is_spline, is_local| {
             let particle = AvfxParticle {
                 particle_type: Some(ParticleType::Polyline),
                 data: AvfxParticleData::Polyline(AvfxParticleDataPolyline {
@@ -1742,18 +1975,17 @@ mod tests {
                 [1.0; 4],
                 &[[0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
                 super::super::VFX_IDENTITY_BASIS,
-                uv_span,
             )
             .unwrap()
         };
 
-        let local_spline = evaluate(true, true, 0.4);
-        assert!(local_spline.reverse_points);
-        assert_eq!(local_spline.uv_span, -0.4);
+        let local_spline = evaluate(true, true);
+        assert!(!local_spline.reverse_uv);
+        assert_eq!(local_spline.uv_span, 1.0);
         assert_eq!(local_spline.points()[0], [0.0; 3]);
 
-        let local_unsmoothed = evaluate(false, true, 1.0);
-        assert!(!local_unsmoothed.reverse_points);
+        let local_unsmoothed = evaluate(false, true);
+        assert!(!local_unsmoothed.reverse_uv);
         assert_eq!(local_unsmoothed.uv_span, 1.0);
     }
 
@@ -1925,13 +2157,6 @@ mod tests {
                 [1.5, 0.0, 0.0],
             ]
         );
-    }
-
-    #[test]
-    fn spline_uv_span_uses_clamped_pre_resampling_history_length() {
-        let positions = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]];
-        assert_eq!(position_history_uv_span(&positions, 4.0), Some(0.5));
-        assert_eq!(position_history_uv_span(&positions, 1.5), Some(1.0));
     }
 
     #[test]

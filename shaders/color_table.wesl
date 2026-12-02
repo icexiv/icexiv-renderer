@@ -1,6 +1,6 @@
 // Model shader module, part of the `package` WESL package
 // (compiled to OUT_DIR/model.wgsl by the build script).
-import package::bindings::{base_color_sampler, base_color_texture, colorset_diffuse_texture, emissive_sampler, emissive_texture, material, material_properties_texture, sheen_properties_texture, specular_sampler, specular_texture, sphere_properties_texture, tile_matrix_texture, tile_properties_texture};
+import package::bindings::{colorset_diffuse_words, base_color_sampler, base_color_texture, colorset_diffuse_texture, emissive_sampler, emissive_texture, material, material_properties_texture, sheen_properties_texture, specular_sampler, specular_texture, sphere_properties_texture, tile_matrix_texture, tile_properties_texture};
 
 fn packed_ramp_texel(uv: vec2<f32>, dimensions: vec2<u32>, side: u32) -> vec2<i32> {
     let source_width = max(dimensions.x / 2u, 1u);
@@ -40,18 +40,25 @@ fn load_packed_emissive(uv: vec2<f32>, side: u32) -> vec4<f32> {
     return textureLoad(emissive_texture, packed_ramp_texel(uv, dimensions, side), 0);
 }
 
+fn load_colorset_diffuse(uv: vec2<f32>, side: u32) -> vec4<f32> {
+    if material.dissolve_slots.w != 0u {
+        let dimensions = vec2<u32>(colorset_diffuse_words[0], colorset_diffuse_words[1]);
+        let texel = vec2<u32>(packed_ramp_texel(uv, dimensions, side));
+        let index = 2u + 2u * (texel.y * dimensions.x + texel.x);
+        return vec4<f32>(unpack2x16float(colorset_diffuse_words[index]),
+                         unpack2x16float(colorset_diffuse_words[index + 1u]));
+    }
+    let dimensions = textureDimensions(colorset_diffuse_texture);
+    return textureLoad(colorset_diffuse_texture, packed_ramp_texel(uv, dimensions, side), 0);
+}
+
 fn sample_color_table_base(uv: vec2<f32>, mip_bias: f32, weight: f32) -> vec4<f32> {
     if material.colorset_params.x > 0.5 {
         // Compatibility `base × colorset`: the game multiplies per pixel, so the
         // diffuse keeps its own filtered full-resolution sample and only the
         // ColorTable row color comes from the unfiltered A/B ramp texels.
         let diffuse = textureSampleBias(base_color_texture, base_color_sampler, uv, mip_bias);
-        let dimensions = textureDimensions(colorset_diffuse_texture);
-        let row_color = mix(
-            textureLoad(colorset_diffuse_texture, packed_ramp_texel(uv, dimensions, 0u), 0),
-            textureLoad(colorset_diffuse_texture, packed_ramp_texel(uv, dimensions, 1u), 0),
-            weight,
-        );
+        let row_color = mix(load_colorset_diffuse(uv, 0u), load_colorset_diffuse(uv, 1u), weight);
         // The baked ramp alpha is opaque, so the composed alpha is the diffuse alpha.
         return diffuse * row_color;
     }

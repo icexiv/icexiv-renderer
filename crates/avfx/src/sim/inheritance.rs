@@ -29,6 +29,7 @@ impl Components {
 /// Scalar/Euler getters have their own parent chain, distinct from full matrix
 /// composition. Each link can stop scale and rotation independently.
 pub(super) struct EmitterComponents<'a> {
+    pub parameter_values: Option<super::parameter_link::Values>,
     pub emitter: &'a AvfxEmitter,
     pub emitter_index: usize,
     pub instance_seed: u64,
@@ -50,8 +51,12 @@ impl EmitterComponents<'_> {
             0x1A2B,
         );
         let _position_seed = rng.next_u64();
-        let rotation = eval3_seeded_at(&self.emitter.rotation, ages, 0.0, rng.next_u64());
-        let scale = eval3_seeded_at(&self.emitter.scale, ages, 1.0, rng.next_u64());
+        let mut rotation = eval3_seeded_at(&self.emitter.rotation, ages, 0.0, rng.next_u64());
+        let mut scale = eval3_seeded_at(&self.emitter.scale, ages, 1.0, rng.next_u64());
+        if let Some(values) = self.parameter_values {
+            scale = values.apply_xyz(0, scale);
+            rotation = values.apply_xyz(1, rotation);
+        }
         let parent = self.parent.at(frame);
         Components {
             scale: std::array::from_fn(|axis| scale[axis] * parent.scale[axis]),

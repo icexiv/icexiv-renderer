@@ -112,6 +112,18 @@ pub(crate) fn flatten_model_with_options_and_skeleton<M: ModelRenderData + ?Size
                 .to_string(),
             material_slot: prepared_mesh.material_slot,
             material_bind_group_index: draw_batches.len(),
+            aura_parts: mesh.submesh.as_ref().map_or(0, |submesh| {
+                submesh.attribute_names.iter().fold(0, |mask, name| mask | match name.as_str() {
+                    "atr_parts_a" => 0x20,
+                    "atr_parts_b" => 0x40,
+                    "atr_parts_c" => 0x80,
+                    "atr_parts_d" => 0x100,
+                    "atr_parts_rod" => 0x200,
+                    _ => 0,
+                })
+            }),
+            dissolve_surface_compatible: model.materials().get(prepared_mesh.material_slot).is_some_and(material_accepts_dissolve),
+            face_decal_overlay: model.materials().get(prepared_mesh.material_slot).is_some_and(material_uses_face_decal_overlay),
             aura_surface_compatible: model
                 .materials()
                 .get(prepared_mesh.material_slot)
@@ -145,16 +157,30 @@ pub(crate) fn flatten_model_with_options_and_skeleton<M: ModelRenderData + ?Size
     }
 }
 
+// These SM5 packages declare and sample g_DissolveParam. Some Bg-family
+// variants (bgcolorchange, bgcrestchange) omit Dissolve.
+pub(crate) fn material_accepts_dissolve(material: &ModelMaterial) -> bool {
+    let Some(name) = material.shader_package_name.as_deref() else { return false; };
+    let file = name.rsplit(['/', '\\']).next().unwrap_or(name).to_ascii_lowercase();
+    matches!(file.trim_start_matches("meddle ").trim(),
+        "character.shpk" | "characterlegacy.shpk" | "characterinc.shpk" | "characterglass.shpk"
+        | "characterocclusion.shpk" | "skin.shpk" | "hair.shpk" | "iris.shpk"
+        | "characterscroll.shpk" | "characterstockings.shpk" | "characterreflection.shpk"
+        | "charactertransparency.shpk" | "charactertattoo.shpk" | "bg.shpk" | "bgprop.shpk"
+        | "bguvscroll.shpk" | "crystal.shpk")
+}
+
+pub(crate) fn material_uses_face_decal_overlay(material: &ModelMaterial) -> bool {
+    material.colorset_diffuse_texture.is_some()
+        && material_character_color_channels(material).decal_uv[3] > 0.
+}
+
 pub(crate) fn material_accepts_aura(material: &ModelMaterial) -> bool {
     material.shader_package_name.as_deref().is_some_and(|name| {
         ["skin.shpk", "character.shpk", "characterlegacy.shpk"]
             .iter()
             .any(|family| name.eq_ignore_ascii_case(family))
-    }) && material
-        .character_colors
-        .as_ref()
-        .and_then(|colors| colors.decal_texture)
-        .is_none()
+    }) && !material_uses_face_decal_overlay(material)
 }
 
 /// mesh 的 bone_table 名按表序并入实例 joint 表（去重，首见顺序）。skeleton
@@ -529,30 +555,43 @@ pub(crate) fn transparent_sort_direction(yaw: f32, pitch: f32) -> glam::Vec3 {
 pub(crate) fn draw_model_batch_range<'a>(
     render_pass: &mut wgpu::RenderPass<'a>,
     palette: &wgpu::BindGroup,
-    material_bind_groups: &'a [wgpu::BindGroup],
+    material_bind_groups: &'a [MaterialBindings],
     surface_overlay_bind_groups: &'a [wgpu::BindGroup],
     auras: &'a [&'a WeaponVfxAuraResource],
+    dissolves: &'a [&'a VfxDissolveResource],
     batch: &DrawBatch,
     indices: std::ops::Range<u32>,
 ) -> bool {
     let material_bind_group = material_bind_groups
         .get(batch.material_bind_group_index)
         .or_else(|| material_bind_groups.first());
-    let mut matching_auras = auras
-        .iter()
-        .filter(|resource| resource.owner_palette == *palette && batch.accepts_aura_target(&resource.target_model_path));
-    let aura_bind_group = matching_auras
-        .next()
-        .filter(|_| matching_auras.next().is_none())
-        .map(|resource| &resource.overlay_bind_group);
-    let overlay_bind_group = aura_bind_group.or_else(|| {
+    let aura = auras.iter().copied()
+        .filter(|r| r.owner_palette == *palette && batch.accepts_aura_target(&r.target_model_path))
+        .min_by_key(|r| (std::cmp::Reverse(r.priority), r.creation_order.get().unwrap_or(u64::MAX)))
+        .filter(|r| batch.matches_aura_parts(r.body_filter))
+        .filter(|r| r.texture.separate.is_none() || material_bind_group.is_some_and(|m| m.separate_aura));
+    let dissolve = dissolves.iter().copied()
+        .filter(|r| r.owner_palette == *palette && batch.accepts_dissolve_target(&r.target_model_path))
+        .min_by_key(|r| (std::cmp::Reverse(r.priority.get()), r.creation_order.get()))
+        .filter(|r| batch.matches_aura_parts(r.body_filter));
+    let dissolve_overlay = dissolve
+        .filter(|_| !batch.face_decal_overlay)
+        .and_then(|r| r.sampled_overlay(material_bind_group?));
+    let overlay_bind_group = aura.map(|r| &r.overlay_bind_group).or(dissolve_overlay).or_else(|| {
         surface_overlay_bind_groups
             .get(batch.material_bind_group_index)
             .or_else(|| surface_overlay_bind_groups.first())
     });
     if let (Some(bind_group), Some(overlay_bind_group)) = (material_bind_group, overlay_bind_group)
     {
-        render_pass.set_bind_group(1, bind_group, &[]);
+        let palette = dissolve.map_or(palette, |r| &r.bind_group);
+        render_pass.set_bind_group(2, palette, &[]);
+        let index = batch.material_bind_group_index;
+        let separate = aura.and_then(|a| a.texture.separate.as_ref().map(|(_, view)| view));
+        let override_group = dissolve
+            .and_then(|r| r.material_group(index, bind_group, separate))
+            .or_else(|| aura.and_then(|a| a.material_group(index, bind_group)));
+        render_pass.set_bind_group(1, override_group.as_ref().unwrap_or(&bind_group.group), &[]);
         render_pass.set_bind_group(3, overlay_bind_group, &[]);
         render_pass.draw_indexed(indices, 0, 0..1);
         return true;
@@ -566,6 +605,9 @@ pub(crate) struct DrawBatch {
     pub(crate) material_slot: usize,
     pub(crate) material_bind_group_index: usize,
     pub(crate) aura_surface_compatible: bool,
+    pub(crate) face_decal_overlay: bool,
+    pub(crate) dissolve_surface_compatible: bool,
+    pub(crate) aura_parts: u32,
     pub(crate) draw_role: ModelMeshDrawRole,
     pub(crate) index_start: u32,
     pub(crate) index_count: u32,
@@ -574,6 +616,14 @@ pub(crate) struct DrawBatch {
 }
 
 impl DrawBatch {
+    pub(crate) fn matches_aura_parts(&self, body_filter: u32) -> bool {
+        body_filter == 0 || self.aura_parts & body_filter != 0
+    }
+
+    pub(crate) fn accepts_dissolve_target(&self, target_model_path: &str) -> bool {
+        self.index_count >= 3 && self.dissolve_surface_compatible && self.model_path == target_model_path
+    }
+
     pub(crate) fn accepts_aura_target(&self, target_model_path: &str) -> bool {
         self.index_count >= 3
             && self.aura_surface_compatible

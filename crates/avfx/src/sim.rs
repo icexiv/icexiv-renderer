@@ -31,8 +31,8 @@
 //!   和无界历史仍只采样当前轮；
 //! - 连续运动：形状初速度来自注入方向与速度，发射器 VR 不叠加到子粒子。
 //!   重力与 ARs/ARsR 位移倍率按历史积分，保留实例循环和随机幅度；子发射器
-//!   使用自己的 ARs。粒子 VR 方向与 ARs 联合积分，IPbV 将父级注入速度按
-//!   PICd/LoDr 基底转换后继承；非零发射器 VR 与客户端增量时钟仍待补全；
+//!   使用自己的 ARs。IPbV 在形状的 PICd 转换后加入发射器的世界平移差，
+//!   随后处理子实例 LoDr。连续采样采用名义一帧间隔，分阶段播放使用实际更新；
 //!   实例寿命含构造期 `Life.ValR` 与条目 `OvrR` 随机；
 //! - Powder 未启用 `bSCt` 时绘制单四边形，使用固定 ZXY 旋转、父级 Z 旋转
 //!   与逐轴缩放、千分之一颜色量化；GPU 使用相机基底和固定 UV。
@@ -44,13 +44,11 @@
 //!   位移的递推累计，子步间线性插值；绑定与移动触发仍不完整，未复现客户端
 //!   增量更新时钟。
 //! - Line 未启用 `bSCt` 时按 RBDT 轴输出单条两顶点 LineList；启用时，已覆盖
-//!   安装武器语料使用的无模型、无顶点绑定、无父位置绑定配置。每个 Smpl 槽
-//!   独立输出 LineList，按 0.1 帧速度差与 LLin/LLax 生成端点并乘槽位颜色；
-//!   任意绘制间隔的历史缓存、客户端随机压缩和其他注入/绑定配置仍未实现。
-//! - Polyline 的无 Binder 单中心严格子集已输出专用几何：edge 使用三列，
-//!   non-edge 使用两列；`LnCT=0` 生成静态中心线，`LnCT=1` 在受限逐步播放中
-//!   按每次正更新保存实例历史并应用 Sft，非 local edge spline 另做 Hermite
-//!   重采样。Point 与固定形状参数的 SphereModel 根可生产历史；SphereModel
+//!   模型顶点发射、法线方向、顶点跟随及父级绑定。每个 Smpl 槽按提交时的位置差
+//!   与 LLin/LLax 生成端点并乘槽位颜色；连续采样采用前一子步，随机输入尚为近似。
+//! - Polyline 的单中心带状几何支持两列及三列顶点。分步和连续播放均按实际绘制
+//!   保存 `LnCT=1` 的历史；普通读取和零步长不移位。无目标连接的 spline
+//!   按可见弧长 Hermite 重采样并保留全长 UV；SphereModel
 //!   的径向 CF 使用当前父发射器世界原点。默认预览已保存六组颜色、七条
 //!   标量的 First，按原回调顺序求几何、纹理及条件中心宽度；属性和预热
 //!   使用各自颜色缓存。完整原轨迹、LOD、绑定来源与 GPU 画面仍未验收。
@@ -66,10 +64,15 @@ pub use binder_curves::{VfxClientBinderCurveDefaults, VfxClientDualBinderCurveSt
 mod camera_binder;
 mod client_random;
 mod color_curves;
+mod emitter_shape;
+mod emitter_motion;
+use emitter_shape::{EmitterShapeFirst, ShapeBirthDraws};
 mod model_skin_curves;
 mod model_skin_numeric;
 mod model_skin_target;
+mod parameter_link;
 mod particle_curves;
+mod unstick;
 mod uv_curves;
 pub use color_curves::{VfxClientColorCurveDefaults, VfxClientColorCurveState};
 pub use model_skin_curves::VfxClientModelSkinCurveDefaults;
@@ -88,10 +91,16 @@ mod cone_model;
 mod cylinder_model;
 mod decal;
 mod depth_offset;
+mod effector;
+pub use effector::{VfxPointShadow, VfxSceneEffect, VfxSceneEffectKind, VfxScreenMask};
 mod disc;
 mod document;
 mod draw_order;
 pub use draw_order::{depth_sort_camera_row, depth_sort_key, document_sort_key, draw_layer_group};
+mod damage_circle;
+pub use damage_circle::{VfxDamageCircleBox, VfxDamageCircleGeometry, VfxDamageCircleModel, VfxDamageCircleSource};
+mod binder_listener;
+pub use binder_listener::{VfxBinderListener, VfxGroundHit, VfxGroundRaycast};
 mod inheritance;
 mod integration;
 mod laser;
@@ -104,6 +113,8 @@ mod polygon;
 #[allow(dead_code)]
 mod polyline;
 mod powder;
+mod simple_slot_capture;
+pub use simple_slot_capture::VfxSimpleSlotCaptures;
 mod scalar_random;
 pub use scalar_random::{VfxClientScalarCurveState, VfxClientScalarPairState};
 mod scheduler_input;
@@ -144,9 +155,12 @@ pub use disc::VfxDisc;
 pub use document::VfxDocumentTransform;
 pub use laser::VfxLaser;
 pub use line::VfxLine;
-pub use playback::{VfxModelSkinCameraFacing, VfxModelSkinInstance, VfxPlayback};
+pub use playback::{VfxDissolveInstance, VfxModelSkinCameraFacing, VfxModelSkinInstance, VfxPlayback};
 pub use polygon::VfxPolygon;
 pub use polyline::VfxPolyline;
+/// Main-hand and off-hand trail cross-sections in Document coordinates.
+/// Each available hand supplies the animated ElementId 3, 4 and 5 positions.
+pub type VfxWeaponTrailPoints = [Option<[[f32; 3]; 3]>; 2];
 
 pub use trace::{
     VfxCreationEvent, VfxCreationTrace, VfxTraceAction, VfxTracePhase, VfxTraceTarget,
@@ -173,7 +187,7 @@ pub const AVFX_FPS: f32 = 30.0;
 pub const VFX_IDENTITY_BASIS: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 /// 单个粒子四边形（渲染端实例数据，世界单位）。
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VfxQuad {
     /// 来源 Ptcl 类型；特殊几何的四边形回退保留原类型。
@@ -187,6 +201,8 @@ pub struct VfxQuad {
     /// `DOTy/DpOf`: Legacy (0) or FixedIntervalNDC (1) depth offset.
     pub depth_offset_type: i32,
     pub depth_offset: f32,
+    /// Quad Data.bMP writes this particle's local SRT to the half-resolution screen mask.
+    pub parallel_blur_mask: Option<VfxParallelMaskQuad>,
     /// Powder with bSCt disabled: client single-quad geometry, camera basis and UVs.
     pub powder_single: bool,
     /// Windmill quadrant UV arrangement: 0 Default, 1 Mirror.
@@ -199,8 +215,8 @@ pub struct VfxQuad {
     pub laser: Option<VfxLaser>,
     /// Evaluated Line; `Some` selects the two-vertex line-list path.
     pub line: Option<VfxLine>,
-    /// Evaluated edge Polyline geometry; history production remains staged-only.
-    pub polyline: Option<VfxPolyline>,
+    /// Evaluated two- or three-column Polyline geometry at the last submitted draw.
+    pub polyline: Option<Box<VfxPolyline>>,
     /// Evaluated Decal / DecalRing projection parameters.
     pub decal: Option<VfxDecal>,
     pub position: [f32; 3],
@@ -295,6 +311,15 @@ pub struct VfxQuad {
     pub palette_filter: i32,
 }
 
+/// Local screen-space geometry for Quad Data.bMP, before aspect correction.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VfxParallelMaskQuad {
+    pub center: [f32; 3],
+    pub half_x: [f32; 3],
+    pub half_y: [f32; 3],
+}
+
 /// Model's normal-dependent color multiplier; evaluated per fragment, not by age.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -307,11 +332,23 @@ pub struct VfxFresnel {
     pub color_end: [f32; 4],
 }
 
+/// Second draw geometry and its linear blend weight for a Model morph.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VfxModelMorph {
+    pub model_index: usize,
+    /// The authored Moph value minus its selected first pool slot. Values
+    /// outside 0..1 extrapolate the first or last segment.
+    pub weight: f32,
+}
+
 /// 网格粒子实例：Model/LightModel 粒子把粒子 Data 引用的内嵌绘制模型
 /// （`Modl` 的 `VDrw` 网格）按实例仿射变换绘制（火舌、光罩壳等轮廓本体）。
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VfxMeshInstance {
+    /// Source Ptcl definition, independent of the selected Modl geometry.
+    pub particle_index: usize,
     pub position: [f32; 3],
     /// 与 VfxQuad 相同，粒子局部旋转。
     pub orientation: [f32; 4],
@@ -399,6 +436,7 @@ pub struct VfxMeshInstance {
     pub cull_mode: i32,
     /// 内嵌绘制模型序号（文件 `Modl` 顺序）。
     pub model_index: usize,
+    pub morph: Option<VfxModelMorph>,
     /// `DsSp` and file-level `SPFR` used by the post-depth soft pass.
     pub soft_particle: bool,
     pub soft_particle_fade_range: f32,
@@ -419,6 +457,12 @@ pub struct VfxRuntime {
     binder_object: Option<VfxBinderObjectSnapshot>,
     /// Ordered host target objects, independent of the caster's providers.
     binder_target_objects: Option<Vec<VfxBinderTargetObjectSnapshot>>,
+    binder_listener: Option<VfxBinderListener>,
+    simple_slot_captures: Option<std::sync::Arc<VfxSimpleSlotCaptures>>,
+    damage_circle_caster: Option<VfxDamageCircleSource>,
+    damage_circle_targets: Vec<Option<VfxDamageCircleSource>>,
+    weapon_trail_current: VfxWeaponTrailPoints,
+    weapon_trail_targets: Vec<VfxWeaponTrailPoints>,
     /// Fixed listener VFX scale for this preview; independent of target bases.
     vfx_scale: f32,
     /// Fixed resolved Document +0x38 getter, including host-side revision.
@@ -447,6 +491,8 @@ pub struct VfxRuntime {
     /// Resolved Document depth override (+0x94), separate from scale.
     document_depth_offset: f32,
     /// 采样硬上限，超出丢弃。
+    continuous_parents: unstick::SampleMap,
+    has_detached_links: bool,
     max_quads: usize,
 }
 
@@ -462,6 +508,10 @@ struct EmitterBase {
     /// Nearest Point Binder or Document's separate +0x30 getter. It must not be folded
     /// into the main matrix: ordinary PICd 2/3/8 children skip this getter.
     auxiliary_matrix: VfxBinderMatrix,
+    /// Linear/Spline Binder's +0x128 positions for connected ribbons.
+    connected_points: Option<[[f32; 3]; 2]>,
+    /// Start-target ordinal passed by the Item Binder factory to its particle descendants.
+    binder_target: Option<i32>,
     /// Ancestor Point Binder's independent cached +0x138 output.
     depth_offset_multiplier: f32,
 }
@@ -475,6 +525,8 @@ impl EmitterBase {
             scale: [1.0; 3],
             linear: VFX_IDENTITY_BASIS,
             auxiliary_matrix: VfxBinderMatrix::IDENTITY,
+            connected_points: None,
+            binder_target: None,
             depth_offset_multiplier: 1.0,
         }
     }
@@ -514,7 +566,7 @@ fn static_point_binder_position(binder: &AvfxBinder) -> Option<[f32; 3]> {
     // The client stores bTSc as a byte and Point tests only zero vs nonzero.
     if binder.binder_type != 0
         || binder.life >= 0
-        || binder.rotation_type != 0
+        || matches!(binder.rotation_type as i8, 1..=3)
         || binder.transform_scale as u8 == 0
         || binder.start_to_global_direction
         || binder.vfx_scale_enabled
@@ -523,9 +575,6 @@ fn static_point_binder_position(binder: &AvfxBinder) -> Option<[f32; 3]> {
         || binder.transform_scale_depth_offset
         || binder.transform_scale_interpolation
         || binder.following_target_orientation
-        || binder.document_scale_enabled
-        || binder.adjust_to_screen_enabled
-        || binder.ify
         || binder.bet
         || binder.properties_1.is_some()
         || binder.properties_2.is_some()
@@ -582,56 +631,78 @@ fn static_point_binder_position(binder: &AvfxBinder) -> Option<[f32; 3]> {
 }
 
 /// Local Point inputs for the explicit matrix source. bStG belongs to Linear's
-/// endpoint direction and is inert in the verified Point functions. Random
+/// endpoint direction. Point ignores the three Camera-only scaling bits at
+/// definition +0x2a. Its rotation switch reads only modes 1, 2 and 3. Random
 /// curves, external identities and full child factories remain separate.
 fn local_point_binder_curves(
     binder: &AvfxBinder,
     age: f32,
     total_age: f32,
 ) -> Option<VfxPointBinderCurves> {
+    point_binder_curves(binder, age, total_age, false)
+}
+
+fn point_binder_curves(
+    binder: &AvfxBinder,
+    age: f32,
+    total_age: f32,
+    client: bool,
+) -> Option<VfxPointBinderCurves> {
     let properties = binder.properties_start.as_ref()?;
     let data = binder.data.as_ref()?;
     let spring = data.spring_strength.as_ref()?;
     let plain_curve = |curve: &AvfxCurve| {
-        curve.random_type == 0
+        (client || curve.random_type == 0)
+            && curve.pre_behavior <= 3
+            && curve.post_behavior <= 3
             && curve.keys.iter().all(|key| {
                 key.interpolation <= 2 && [key.x, key.y, key.z].into_iter().all(f32::is_finite)
             })
     };
     let position = &properties.position;
     if binder.binder_type != 0
-        || !matches!(binder.rotation_type as i8, 0..=3)
-        || binder.document_scale_enabled
-        || binder.adjust_to_screen_enabled
-        || binder.ify
         || binder.properties_1.is_some()
         || binder.properties_2.is_some()
         || binder.properties_goal.is_some()
         || !matches!(properties.bind_point_type as u8 & 3, 0 | 1)
-        || !matches!(properties.bind_target_point_type, 0 | 3)
+        || !matches!(properties.bind_target_point_type, 0..=3)
         || (properties.bind_target_point_type == 3
-            && (!matches!(properties.binder_name.as_str(), "" | "null")
-                || properties.bind_point_id < 0
-                || properties.bind_point_id != binder.bind_point_id
-                || properties.bct != 0))
+            && (properties.bind_point_id < 0 || properties.bind_point_id != binder.bind_point_id))
         || properties.ring_enabled
-        || position.axis_connect != 0
-        || position.axis_connect_random != 0
-        || position.random_x.is_some()
-        || position.random_y.is_some()
-        || position.random_z.is_some()
+        || position.axis_connect & 15 > 9
+        || position.axis_connect_random & 15 > 9
+        || (!client
+            && (position.axis_connect != 0
+                || position.axis_connect_random != 0
+                || position.random_x.is_some()
+                || position.random_y.is_some()
+                || position.random_z.is_some()))
         || !plain_curve(spring)
-        || [&position.x, &position.y, &position.z]
-            .into_iter()
-            .flatten()
-            .any(|curve| !plain_curve(curve))
-        || data.spring_strength_random.is_some()
+        || [
+            &position.x,
+            &position.y,
+            &position.z,
+            &position.random_x,
+            &position.random_y,
+            &position.random_z,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|curve| !plain_curve(curve))
+        || data
+            .spring_strength_random
+            .as_ref()
+            .is_some_and(|c| !client || !plain_curve(c))
         || data.carry_over_factor.is_some()
         || data.carry_over_factor_random.is_some()
         || data.distance.is_some()
         || data.distance_random.is_some()
         || !data.source.scalars.is_empty()
-        || !data.source.curves.keys().all(|name| name == "SpS")
+        || !data
+            .source
+            .curves
+            .keys()
+            .all(|name| name == "SpS" || client && name == "SpSR")
         || !data.source.curve3s.is_empty()
         || !data.source.color_curves.is_empty()
     {
@@ -645,7 +716,9 @@ fn local_point_binder_curves(
 
 /// Admission for the existing static staged path, independent of explicit sources.
 fn static_linear_binder_factor(binder: &AvfxBinder) -> Option<f32> {
-    if binder.life >= 0
+    if [&binder.properties_start, &binder.properties_goal].into_iter().flatten()
+        .any(|p| p.bind_target_point_type == 3 && p.bct as u8 & 3 != 0)
+        || binder.life >= 0
         || binder
             .properties_start
             .as_ref()
@@ -675,14 +748,6 @@ fn local_linear_binder_curves(
     matches!(binder.binder_type, 1 | 4)
         .then(|| local_dual_binder_curves(binder, age, total_age))
         .flatten()
-}
-
-fn local_spline_binder_curves(
-    binder: &AvfxBinder,
-    age: f32,
-    total_age: f32,
-) -> Option<VfxLinearBinderCurves> {
-    local_spline_binder_curves_mode(binder, age, total_age, false)
 }
 
 fn local_spline_binder_curves_mode(
@@ -739,11 +804,8 @@ fn local_dual_binder_curves_mode(
     };
     let supported_point = |point: &crate::parser::AvfxBinderProperties| {
         matches!(point.bind_point_type as u8 & 3, 0 | 1)
-            && matches!(point.bind_target_point_type, 0 | 3)
-            && (point.bind_target_point_type == 0
-                || (matches!(point.binder_name.as_str(), "" | "null")
-                    && point.bind_point_id >= 0
-                    && point.bct == 0))
+            && matches!(point.bind_target_point_type, 0..=3)
+            && (point.bind_target_point_type != 3 || point.bind_point_id >= 0)
             && !point.ring_enabled
             && (if client_random {
                 point.position.axis_connect & 15 <= 9
@@ -769,9 +831,8 @@ fn local_dual_binder_curves_mode(
     };
     if !matches!(binder.binder_type, 1 | 2 | 4)
         || !matches!(binder.rotation_type as i8, 0..=3)
-        || binder.document_scale_enabled
-        || binder.adjust_to_screen_enabled
-        || binder.ify
+        || (binder.binder_type == 2
+            && (binder.document_scale_enabled || binder.adjust_to_screen_enabled || binder.ify))
         || (binder.binder_type != 2
             && (binder.properties_1.is_some() || binder.properties_2.is_some()))
         || (start.bind_target_point_type == 3 && binder.bind_point_id != start.bind_point_id)
@@ -815,8 +876,11 @@ fn local_linear_binder_factor(binder: &AvfxBinder) -> Option<f32> {
         binder.properties_goal.as_ref()?,
     ]
     .iter()
-    .any(|point| point.bind_target_point_type != 3 || point.bind_point_type as u8 & 3 != 0)
-    {
+    .any(|point| {
+        point.bind_target_point_type != 3
+            || point.bind_point_type as u8 & 3 != 0
+            || !matches!(point.binder_name.as_str(), "" | "null")
+    }) {
         return None;
     }
     let factor = binder.data.as_ref()?.carry_over_factor.as_ref()?;
@@ -861,12 +925,16 @@ impl EmitterTransform {
             ),
             depth_offset_multiplier: self.base.depth_offset_multiplier,
             auxiliary_matrix: self.base.auxiliary_matrix,
+            connected_points: self.base.connected_points,
+            binder_target: self.base.binder_target,
         }
     }
 }
 
 #[derive(Clone)]
 struct EmitterAnimation<'a> {
+    parameter_values: Option<parameter_link::Values>,
+    shape_first: Option<EmitterShapeFirst>,
     emitter: &'a AvfxEmitter,
     clock: InstanceClock,
     base: EmitterBase,
@@ -885,6 +953,7 @@ struct EmitterAnimation<'a> {
 struct EmitterParent<'a> {
     animation: &'a EmitterAnimation<'a>,
     birth: f32,
+    detached: Option<unstick::ContinuousLink>,
     transform: EmitterBase,
     motion: motion::InjectionMotion,
     binding: ShapeBinding,
@@ -892,6 +961,7 @@ struct EmitterParent<'a> {
 
 #[derive(Clone, Copy)]
 struct EmitterParentFrame {
+    displacement: Option<[f32; 3]>,
     birth: EmitterBase,
     now: EmitterBase,
     motion: motion::InjectionMotion,
@@ -926,7 +996,15 @@ impl EmitterAnimation<'_> {
         let seed = self.random.clone().next_u64() ^ 0x5348_4150;
         let mut angles = [0.0; 3];
         for axis in (0..3).rev() {
-            angles[axis] = if matches!(data.rotation.angles_random[axis].random_type & 7, 3..=5) {
+            angles[axis] = if let Some(EmitterShapeFirst::Model(first)) = self.shape_first {
+                cone::curve_value_at(
+                    &data.rotation.angles[axis],
+                    &data.rotation.angles_random[axis],
+                    ages,
+                    first[axis],
+                    rng,
+                )
+            } else if matches!(data.rotation.angles_random[axis].random_type & 7, 3..=5) {
                 cone::curve_value_at(
                     &data.rotation.angles[axis],
                     &data.rotation.angles_random[axis],
@@ -947,6 +1025,25 @@ impl EmitterAnimation<'_> {
         quat_from_euler(i32::from(data.rotation.order as u8), angles)
     }
 
+    // The stateless sampler has a nominal one-frame input cadence. Staged playback
+    // keeps the actual previous transform, including fractional and repeated updates.
+    fn continuous_world_delta(
+        &self,
+        item: &AvfxEmitterItem,
+        age: f32,
+        position: [f32; 3],
+    ) -> [f32; 3] {
+        if !item.inherit_parent_velocity {
+            return [0.; 3];
+        }
+        let previous = if age <= 0.0 {
+            [0.; 3]
+        } else {
+            self.at((age - 1.0).max(0.0)).position
+        };
+        std::array::from_fn(|axis| position[axis] - previous[axis])
+    }
+
     fn at(&self, age: f32) -> EmitterTransform {
         self.at_with_gravity(age, None)
     }
@@ -965,9 +1062,14 @@ impl EmitterAnimation<'_> {
         let range = self.clock.motion_range(age);
         let mut rng = self.random.clone();
         let mut pos = eval3_seeded_at(&self.emitter.position, ages, 0.0, rng.next_u64());
-        let curve_rot = eval3_seeded_at(&self.emitter.rotation, ages, 0.0, rng.next_u64());
-        let mut rot = std::array::from_fn(|axis| curve_rot[axis] + self.creation_angle[axis]);
+        let mut curve_rot = eval3_seeded_at(&self.emitter.rotation, ages, 0.0, rng.next_u64());
         let mut scale = eval3_seeded_at(&self.emitter.scale, ages, 1.0, rng.next_u64());
+        if let Some(values) = self.parameter_values {
+            scale = values.apply_xyz(0, scale);
+            curve_rot = values.apply_xyz(1, curve_rot);
+            pos = values.apply_xyz(2, pos);
+        }
+        let mut rot = std::array::from_fn(|axis| curve_rot[axis] + self.creation_angle[axis]);
         // Construction prewarm freezes the external parent. A finished emitter
         // retains its last transform while its descendants retire.
         let parent_age = self
@@ -993,25 +1095,33 @@ impl EmitterAnimation<'_> {
             self.parent.map(|parent| {
                 let now_frame = parent.birth + parent_age;
                 let now = parent.animation.at(now_frame).world();
+                let inherited = parent.detached.map_or(now, |link| {
+                    link.sample(parent_age, self.clock, parent.transform, now, false)
+                        .value()
+                        .apply(now)
+                });
                 EmitterParentFrame {
+                    displacement: None,
                     birth: parent.transform,
-                    now,
+                    now: inherited,
                     motion: parent.motion,
                     bound: parent.binding.position(parent.animation, now_frame, now),
                 }
             })
         });
         let (base, mut position) = if let Some(parent) = parent_frame {
-            let displacement = parent.motion.emitter_displacement(
-                self.emitter,
-                if self.sampled_parent.is_some() {
-                    self.clock.frame_for_curve_total(ages.total)
-                } else {
-                    frame
-                },
-                self.clock,
-                self.random.clone().next_u64() ^ 0x454D_4F54,
-            );
+            let displacement = parent.displacement.unwrap_or_else(|| {
+                parent.motion.emitter_displacement(
+                    self.emitter,
+                    if self.sampled_parent.is_some() {
+                        self.clock.frame_for_curve_total(ages.total)
+                    } else {
+                        frame
+                    },
+                    self.clock,
+                    self.random.clone().next_u64() ^ 0x454D_4F54,
+                )
+            });
             for axis in 0..3 {
                 pos[axis] += displacement[axis];
             }
@@ -1214,12 +1324,15 @@ struct SpawnContext<'a> {
     clock: InstanceClock,
     /// Birth point, velocity and direction basis in the PICd motion space.
     motion: motion::InjectionMotion,
+    /// World position written by a concrete particle collision callback.
+    collision_position: Option<[f32; 3]>,
     /// Stored world-Y motion for staged playback; None uses continuous integration.
     gravity_offset: Option<f32>,
     shape_binding: ShapeBinding,
     /// 出生和当前时刻的发射器变换，供 Initial/Always 选择。
     emitter: EmitterTransform,
     emitter_now: EmitterTransform,
+    detached_parent: Option<unstick::ParentSrt>,
     /// Ancestor Binder linear transform used by PICd=1/ICbB.
     binder_base: EmitterBase,
     /// Re-evaluate emitter inheritance at a Powder child's birth with the same seed.
@@ -1230,6 +1343,7 @@ struct SpawnContext<'a> {
     /// Staged +d0..dc cache, including nonempty prewarm inheritance.
     /// Continuous sampling uses its independent curve evaluator.
     cached_color: Option<[f32; 4]>,
+    parameter_values: Option<parameter_link::Values>,
     /// Scale, Euler rotation and position latched by the last property callback.
     /// Drawing and current-input history updates read these without sampling.
     cached_xyz: Option<[[f32; 3]; 3]>,
@@ -1246,6 +1360,12 @@ struct SpawnContext<'a> {
 }
 
 impl SpawnContext<'_> {
+    fn parent_now(&self) -> EmitterBase {
+        let world = self.emitter_now.world();
+        self.detached_parent
+            .map_or(world, |cached| cached.apply(world))
+    }
+
     fn curve_ages(&self) -> CurveAges {
         CurveAges {
             local: self.clock.age(self.age),
@@ -1307,6 +1427,7 @@ impl SpawnContext<'_> {
             } else {
                 None
             },
+            collision_position: if age.to_bits() == self.age.to_bits() { self.collision_position } else { None },
             cached_textures: if age.to_bits() == self.age.to_bits() {
                 self.cached_textures
             } else {
@@ -1339,6 +1460,12 @@ impl VfxRuntime {
             binder_targets: None,
             binder_object: None,
             binder_target_objects: None,
+            binder_listener: None,
+            simple_slot_captures: None,
+            damage_circle_caster: None,
+            damage_circle_targets: Vec::new(),
+            weapon_trail_current: [None; 2],
+            weapon_trail_targets: Vec::new(),
             vfx_scale: 1.0,
             document_scale: None,
             document_transform: VfxDocumentTransform::new(
@@ -1361,6 +1488,12 @@ impl VfxRuntime {
             model_skin_creation_order: None,
             preview_camera_host_rotation: None,
             document_depth_offset: 0.0,
+            continuous_parents: Default::default(),
+            has_detached_links: file
+                .emitters
+                .iter()
+                .flat_map(|e| e.particle_items.iter().chain(&e.emitter_items))
+                .any(|i| i.enabled && unstick::enabled(i)),
             max_quads: 4096,
         }
     }
@@ -1427,6 +1560,17 @@ impl VfxRuntime {
         self
     }
 
+    /// Supply the bytes already present when the game's scratch allocator
+    /// handed a Smpl spawner its slots. Resetting playback replays the captures.
+    pub fn with_simple_slot_captures(
+        mut self,
+        captures: std::sync::Arc<VfxSimpleSlotCaptures>,
+    ) -> Result<Self, String> {
+        captures.validate(&self.file)?;
+        self.simple_slot_captures = Some(captures);
+        Ok(self)
+    }
+
     /// Enable ModelSkin-owned First and property/numeric curve caches. Requires
     /// the explicit Color environment and shared stream. Numeric replay assumes
     /// the admitted model receiver succeeds unless an explicit target snapshot
@@ -1461,6 +1605,17 @@ impl VfxRuntime {
     /// Omit this input to retain legacy static admission behavior.
     pub fn with_model_skin_target_snapshot(mut self, snapshot: VfxModelSkinTargetSnapshot) -> Self {
         self.model_skin_host = Some(model_skin_target::TargetEnvironment::new(snapshot));
+        self
+    }
+
+    /// Select the current character or a target-list ordinal from the emitter
+    /// that constructed each particle. Nested emitters inherit their root selector.
+    pub fn with_model_skin_character_list(
+        mut self,
+        current: VfxModelSkinTargetInput,
+        targets: Vec<VfxModelSkinTargetInput>,
+    ) -> Self {
+        self.model_skin_host = Some(model_skin_target::TargetEnvironment::from_list(current, targets));
         self
     }
 
@@ -1502,8 +1657,8 @@ impl VfxRuntime {
             .transpose()
     }
 
-    /// Enable owner-local First bytes and shared COF reader caching for Spline
-    /// replay. Requires an explicit client random snapshot and resolved compiled
+    /// Enable owner-local First bytes and the shared dual-target factor or Camera distance
+    /// reader cache. Requires an explicit client random snapshot and resolved compiled
     /// defaults; no live global empty descriptor/vector values are inferred.
     /// Starts with fresh lazy COF descriptors. Reset/seek restores that cache;
     /// Document REST preserves it. Current target snapshots never consume RNG.
@@ -1527,7 +1682,70 @@ impl VfxRuntime {
         local_spline_binder_curves_mode(binder, age, total, self.client_binder_curves.is_some())
     }
 
-    fn evaluate_spline_binder_curves(
+    fn staged_linear_binder_curves(
+        &self,
+        binder: &AvfxBinder,
+        age: f32,
+        total: f32,
+    ) -> Option<VfxLinearBinderCurves> {
+        if !matches!(binder.binder_type, 1 | 4) {
+            return None;
+        }
+        local_dual_binder_curves_mode(
+            binder,
+            age,
+            total,
+            self.client_binder_curves.is_some() && self.client_binder_random.is_some(),
+        )
+    }
+
+    fn staged_point_binder_curves(
+        &self,
+        binder: &AvfxBinder,
+        age: f32,
+        total: f32,
+    ) -> Option<VfxPointBinderCurves> {
+        point_binder_curves(
+            binder,
+            age,
+            total,
+            self.client_binder_curves.is_some() && self.client_binder_random.is_some(),
+        )
+    }
+
+    fn evaluate_point_curves(
+        &self,
+        index: usize,
+        state: binder_curves::VfxClientPointBinderCurveState,
+        ages: [f32; 2],
+    ) -> VfxPointBinderCurves {
+        self.client_binder_random
+            .as_ref()
+            .expect("validated Binder RNG")
+            .0
+            .with_mut(|random| {
+                self.client_binder_curves.as_ref().unwrap().point(
+                    index,
+                    state,
+                    &self.file.binders[index],
+                    ages,
+                    random,
+                )
+            })
+    }
+
+    fn dual_binder_first(&self, binder: &AvfxBinder) -> Option<VfxClientDualBinderCurveState> {
+        let environment = self.client_binder_curves.as_ref()?;
+        self.client_binder_random.as_ref()?.0.with_mut(|random| {
+            VfxClientDualBinderCurveState::construct_from_authored(
+                binder,
+                environment.defaults,
+                random,
+            )
+        })
+    }
+
+    fn evaluate_dual_binder_curves(
         &self,
         index: usize,
         state: Option<VfxClientDualBinderCurveState>,
@@ -1547,8 +1765,8 @@ impl VfxRuntime {
                         .expect("validated compiled Binder curve environment")
                         .evaluate(index, state, binder, [age, total], random)
                 }),
-            None => local_spline_binder_curves(binder, age, total)
-                .expect("validated deterministic Spline curves"),
+            None => local_dual_binder_curves(binder, age, total)
+                .expect("validated deterministic dual Binder curves"),
         }
     }
 
@@ -1649,6 +1867,13 @@ impl VfxRuntime {
         Ok(self)
     }
 
+    fn particle_collision_world(&self) -> Option<&dyn VfxGroundRaycast> {
+        match self.binder_listener.as_ref()? {
+            VfxBinderListener::Action { collision, .. } => Some(collision.as_ref()),
+            VfxBinderListener::Character => None,
+        }
+    }
+
     fn has_resolved_binder_sources(&self) -> bool {
         self.binder_targets.is_some()
             || self.binder_object.is_some()
@@ -1686,6 +1911,56 @@ impl VfxRuntime {
         Ok(())
     }
 
+    /// Supply the listener installed by the owning Document for FitGround and DamageCircle queries.
+    pub fn with_binder_listener(mut self, listener: VfxBinderListener) -> Result<Self, String> {
+        if let VfxBinderListener::Action { command_matrix, .. } = &listener
+            && !command_matrix.basis.into_iter().flatten().chain(command_matrix.position).all(f32::is_finite)
+        {
+            return Err("Binder listener matrix must be finite".into());
+        }
+        self.binder_listener = Some(listener);
+        Ok(self)
+    }
+
+    /// Supply independent BPTP=2 providers for the caster and the ordered targets.
+    pub fn with_damage_circle_sources(mut self, caster: Option<VfxDamageCircleSource>, targets: Vec<Option<VfxDamageCircleSource>>) -> Self {
+        self.damage_circle_caster = caster;
+        self.damage_circle_targets = targets;
+        self
+    }
+
+    fn supports_damage_circle(&self, target_list: bool, coordinate: i32) -> bool {
+        if matches!(self.binder_listener, Some(VfxBinderListener::Character)) {
+            return true;
+        }
+        let supplied = |ordinal, object, elements: &[VfxBinderTargetSnapshot], source: Option<&VfxDamageCircleSource>| {
+            self.binder_listener.as_ref().and_then(|l| l.point_override(ordinal, coordinate, object, elements)).is_some()
+                || match source {
+                    Some(VfxDamageCircleSource::Model(_)) => self.binder_listener.is_some(),
+                    Some(VfxDamageCircleSource::Resolved(_)) => true,
+                    None => false,
+                }
+        };
+        if target_list {
+            self.binder_target_objects.as_ref().is_some_and(|objects| objects.iter().enumerate().all(|(i, o)| {
+                supplied(i as i32, o.object, &o.targets, self.damage_circle_targets.get(i).and_then(Option::as_ref))
+            }))
+        } else {
+            supplied(-1, self.binder_object, self.binder_targets.as_deref().unwrap_or_default(), self.damage_circle_caster.as_ref())
+        }
+    }
+
+    fn supports_element_name(&self, point: &crate::parser::AvfxBinderProperties) -> bool {
+        // C012 uses the numeric selector for every Element query. The resident
+        // Character listener consults the bone name only when BPID's byte is zero.
+        matches!(point.binder_name.as_str(), "" | "null")
+            || match self.binder_listener {
+                Some(VfxBinderListener::Action { .. }) => true,
+                Some(VfxBinderListener::Character) => point.bind_point_id as u8 != 0,
+                None => false,
+            }
+    }
+
     fn supports_binder_target_sources(&self, binder: &AvfxBinder) -> bool {
         [
             binder.properties_start.as_ref(),
@@ -1703,46 +1978,15 @@ impl VfxRuntime {
                         || (point.bind_point_type as u8 & 3 == 1
                             && self.binder_target_objects.is_some())
                 }
-                3 => true, // Missing ElementIds are query failures, not admission failures.
+                1 => self.binder_listener.is_some(),
+                2 => self.supports_damage_circle(point.bind_point_type as u8 & 3 == 1, point.bct),
+                3 => {
+                    self.supports_element_name(point)
+                        && (self.binder_listener.is_some() || point.bct as u8 & 3 == 0)
+                }
                 _ => false,
             }
         })
-    }
-
-    fn resolved_binder_target(
-        &self,
-        point: &crate::parser::AvfxBinderProperties,
-        following: bool,
-    ) -> Option<VfxBinderTarget> {
-        let matrix = match point.bind_target_point_type {
-            0 => self.binder_object?.matrix(),
-            3 => {
-                let id = point.bind_point_id as u32;
-                if let Some(targets) = &self.binder_targets {
-                    targets.iter().find(|target| target.id == id)?.matrix
-                } else if !self.has_resolved_binder_sources() {
-                    return self
-                        .bind_points
-                        .iter()
-                        .find(|point| point.id == id)
-                        .map(|point| {
-                            VfxBinderTarget::from_matrix(point.local_matrix(), following)
-                        });
-                } else {
-                    return None;
-                }
-            }
-            _ => return None,
-        };
-        let [x, y, z] = matrix.basis;
-        let p = matrix.position;
-        Some(VfxBinderTarget::from_matrix(
-            [
-                x[0], x[1], x[2], 0.0, y[0], y[1], y[2], 0.0, z[0], z[1], z[2], 0.0, p[0], p[1],
-                p[2], 1.0,
-            ],
-            following,
-        ))
     }
 
     fn resolved_point_target(
@@ -1751,23 +1995,35 @@ impl VfxRuntime {
         following: bool,
         target_index: i32,
     ) -> Option<VfxBinderTarget> {
-        if target_index < 0 {
-            return self.resolved_binder_target(point, following);
+        if target_index < 0 && point.bind_target_point_type == 3 && !self.has_resolved_binder_sources() {
+            return self.bind_points.iter().find(|p| p.id == point.bind_point_id as u32)
+                .map(|p| VfxBinderTarget::from_matrix(p.local_matrix(), following));
         }
-        let source = self
-            .binder_target_objects
-            .as_ref()?
-            .get(target_index as usize)?;
-        let matrix = match point.bind_target_point_type {
-            0 => source.object?.matrix(),
-            3 => {
-                source
-                    .targets
-                    .iter()
-                    .find(|target| target.id == point.bind_point_id as u32)?
-                    .matrix
+        let (object, elements, damage) = if target_index < 0 {
+            (self.binder_object, self.binder_targets.as_deref().unwrap_or_default(), self.damage_circle_caster.as_ref())
+        } else {
+            let i = target_index as usize;
+            let target = self.binder_target_objects.as_ref()?.get(i)?;
+            (target.object, target.targets.as_slice(), self.damage_circle_targets.get(i).and_then(Option::as_ref))
+        };
+        let listener = self.binder_listener.as_ref();
+        let override_point = listener.and_then(|l| l.point_override(target_index, point.bct, object, elements));
+        let matrix = if let Some(matrix) = override_point {
+            matrix
+        } else {
+            match point.bind_target_point_type {
+                0 => if let Some(l) = listener { l.origin(object?) } else { object?.matrix() },
+                1 => listener?.fit_ground(object?)?,
+                2 => damage?.query(listener, self.binder_object, object)?,
+                3 => {
+                    let id = point.bind_point_id as u32;
+                    if let Some(l @ VfxBinderListener::Action { .. }) = listener {
+                        l.element(id, point.bct, object, elements)
+                            .or_else(|| object.map(|o| l.apply_command(o.matrix())))?
+                    } else { binder_listener::find_element(elements, id)? }
+                }
+                _ => return None,
             }
-            _ => return None,
         };
         let [x, y, z] = matrix.basis;
         let p = matrix.position;
@@ -1889,7 +2145,7 @@ impl VfxRuntime {
         match binder.rotation_type as i8 {
             0 => true,
             1..=3 => self.binder_camera.is_some(),
-            _ => false,
+            _ => binder.binder_type == 0,
         }
     }
 
@@ -2034,10 +2290,12 @@ impl VfxRuntime {
         // byte; it never chooses a target-list entry based on BPT.
         match point.bind_target_point_type as u8 & 7 {
             0 => self.binder_object.is_some(),
+            1 => self.binder_listener.is_some(),
+            2 => self.supports_damage_circle(false, point.bct),
             3 => {
                 self.binder_targets.is_some()
-                    && matches!(point.binder_name.as_str(), "" | "null")
-                    && point.bct as u8 & 3 == 0
+                    && self.supports_element_name(point)
+                    && (point.bct as u8 & 3 == 0 || self.binder_listener.is_some())
                     && !point.ring_enabled
             }
             _ => false,
@@ -2067,51 +2325,77 @@ impl VfxRuntime {
             scale,
             vfx,
             depth,
-            || self.resolved_binder_target(&point, binder.following_target_orientation),
+            || self.resolved_point_target(&point, binder.following_target_orientation, -1),
             |value| self.point_listener_scale(-1, value),
         )
     }
 
-    fn camera_binder_distance(&self, index: usize, age: f32, total: f32) -> Option<f32> {
-        self.camera_binder_distance_from(index, age, total, self.camera_binder.as_ref()?)
-    }
-
-    fn camera_binder_distance_from(
+    fn camera_binder_distance(
         &self,
         index: usize,
         age: f32,
         total: f32,
-        input: &VfxCameraBinderSnapshot,
+        first: Option<VfxClientScalarCurveState>,
     ) -> Option<f32> {
-        if let Some(value) = input
-            .samples
-            .iter()
-            .find(|sample| sample.binder_index == index)
+        if let Some(value) = self
+            .camera_binder_sample(index)
             .and_then(|sample| sample.distance)
         {
             return Some(value);
         }
         let data = self.file.binders.get(index)?.data.as_ref()?;
-        let curve = data.distance.as_ref()?;
-        if data.distance_random.as_ref().is_some_and(|random| {
-            random.random_type != 0
-                || random.pre_behavior > 3
-                || random.post_behavior > 3
-                || random.keys.iter().any(|key| {
-                    key.interpolation > 2 || !key.x.is_finite() || key.y != 0.0 || key.z != 0.0
+        let value = match first {
+            Some(first) => {
+                let environment = self.client_binder_curves.as_ref()?;
+                self.client_binder_random.as_ref()?.0.with_mut(|rng| {
+                    environment.camera_distance(index, first, data, [age, total], rng)
                 })
-        }) || curve.random_type != 0
-            || curve.keys.is_empty()
-            || curve.pre_behavior > 3
-            || curve.post_behavior > 3
-            || curve.keys.iter().any(|key| {
-                key.interpolation > 2 || ![key.x, key.y, key.z].into_iter().all(f32::is_finite)
-            })
-        {
-            return None;
-        }
-        let value = curve.value_at(age, total, 0.0);
+            }
+            None => data
+                .distance
+                .as_ref()
+                .map_or(0.0, |curve| curve.value_at(age, total, 0.0)),
+        };
         value.is_finite().then_some(value)
+    }
+
+    fn supports_camera_distance(&self, index: usize, input: &VfxCameraBinderSnapshot) -> bool {
+        let binder = &self.file.binders[index];
+        let has_rng = self.client_binder_curves.is_some() && self.client_binder_random.is_some();
+        if has_rng && !binder.supports_camera_position_connection() {
+            return false;
+        }
+        if input
+            .samples
+            .iter()
+            .any(|s| s.binder_index == index && s.distance.is_some())
+        {
+            return true;
+        }
+        binder.supports_camera_distance_curves(has_rng)
+    }
+
+    fn camera_binder_first(&self, index: usize) -> Option<VfxClientScalarCurveState> {
+        let environment = self.client_binder_curves.as_ref()?;
+        let binder = &self.file.binders[index];
+        let empty_mode = environment.defaults.empty_scalar_random_type;
+        Some(self.client_binder_random.as_ref()?.0.with_mut(|rng| {
+            // Common constructs the start/goal XYZ First bytes before Camera's distance byte.
+            for point in [&binder.properties_start, &binder.properties_goal]
+                .into_iter()
+                .flatten()
+            {
+                VfxClientVectorCurveState::construct(&point.position, empty_mode, rng)
+                    .expect("validated Camera position connection modes");
+            }
+            let mode = binder
+                .data
+                .as_ref()
+                .and_then(|d| d.distance_random.as_ref())
+                .filter(|c| !c.keys.is_empty())
+                .map_or(empty_mode, |c| c.random_type);
+            VfxClientScalarCurveState::construct(mode, rng)
+        }))
     }
 
     fn supports_camera_binder(&self, index: usize, timeline: bool) -> bool {
@@ -2131,9 +2415,7 @@ impl VfxRuntime {
             return false;
         };
         binder.binder_type == 3
-            && self
-                .camera_binder_distance_from(index, 0.0, 0.0, input)
-                .is_some()
+            && self.supports_camera_distance(index, input)
             && (!input.root_flag_f4 || !timeline || input.timeline.is_some())
             && (!input.root_flag_f4
                 || binder.properties_start.is_none()
@@ -2149,7 +2431,10 @@ impl VfxRuntime {
         index: usize,
         age: f32,
         timeline: bool,
-    ) -> Option<VfxCameraBinderConstruction> {
+    ) -> Option<(
+        VfxCameraBinderConstruction,
+        Option<VfxClientScalarCurveState>,
+    )> {
         if !self.supports_camera_binder(index, timeline) {
             return None;
         }
@@ -2181,15 +2466,20 @@ impl VfxRuntime {
                 document_rotation: input.document_rotation,
             }
         };
-        let birth = VfxCameraBinderState::construct(
+        let frame = self.camera_binder_frame(age)?;
+        let first = self.camera_binder_first(index);
+        let birth = VfxCameraBinderState::construct_with_distance(
             &self.file.binders[index],
-            self.camera_binder_frame(age)?,
-            self.camera_binder_distance(index, age, age)?,
+            frame,
+            |age, total| {
+                self.camera_binder_distance(index, age, total, first)
+                    .unwrap_or(f32::NAN)
+            },
             owner,
             input.root_position,
             |scale, vfx, depth| self.camera_binder_query(index, scale, vfx, depth),
         );
-        birth.state.is_finite().then_some(birth)
+        birth.state.is_finite().then_some((birth, first))
     }
 
     /// Supply the resolved Document depth override. Zero retains authored
@@ -2284,36 +2574,39 @@ impl VfxRuntime {
         &self,
         binder: &AvfxBinder,
     ) -> Option<VfxLinearBinderConstruction> {
-        self.local_linear_binder_construction_at_age(binder, 0.0)
-    }
-
-    fn local_linear_binder_construction_at_age(
-        &self,
-        binder: &AvfxBinder,
-        age: f32,
-    ) -> Option<VfxLinearBinderConstruction> {
-        self.local_linear_binder_construction_for_targets(
+        self.linear_binder_construction_for_targets(
             binder,
-            age,
+            None,
+            0.0,
             point_factory::LinearTargetBirth {
                 target_indices: [-1, -1],
                 delay: 0.0,
             },
         )
+        .map(|(birth, _)| birth)
     }
 
-    fn local_linear_binder_construction_for_targets(
+    fn linear_binder_construction_for_targets(
         &self,
         binder: &AvfxBinder,
+        staged_index: Option<usize>,
         age: f32,
         birth: point_factory::LinearTargetBirth,
-    ) -> Option<VfxLinearBinderConstruction> {
+    ) -> Option<(
+        VfxLinearBinderConstruction,
+        Option<VfxClientDualBinderCurveState>,
+    )> {
         if !self.has_resolved_binder_sources()
             && (binder.life >= 0 || binder.properties_start.as_ref()?.generate_delay != 0)
         {
             return None;
         }
-        let curves = local_linear_binder_curves(binder, age, age).filter(|_| {
+        let deterministic = if staged_index.is_some() {
+            self.staged_linear_binder_curves(binder, age, age)
+        } else {
+            local_linear_binder_curves(binder, age, age)
+        }
+        .filter(|_| {
             (self.has_resolved_binder_sources() || local_linear_binder_factor(binder).is_some())
                 && (!binder.transform_scale_depth_offset || self.camera_position.is_some())
                 && self.supports_binder_camera(binder)
@@ -2323,6 +2616,7 @@ impl VfxRuntime {
             binder.properties_start.as_ref()?,
             binder.properties_goal.as_ref()?,
         ];
+        let curves = staged_index.and_then(|_| self.dual_binder_first(binder));
         let document_scale = self.document_scale();
         let birth = VfxLinearBinderState::construct(
             binder,
@@ -2346,7 +2640,12 @@ impl VfxRuntime {
                 )
             },
             |endpoint, value| self.point_listener_scale(birth.target_indices[endpoint], value),
-            || curves,
+            || match (staged_index, curves) {
+                (Some(index), Some(first)) => {
+                    self.evaluate_dual_binder_curves(index, Some(first), age, age)
+                }
+                _ => deterministic,
+            },
             if self.file.global.ags_enabled {
                 VfxBinderMatrix::root_revision(
                     self.file.global.revised_rotation,
@@ -2357,7 +2656,7 @@ impl VfxRuntime {
                 VfxBinderMatrix::IDENTITY
             },
         );
-        Some(birth)
+        Some((birth, curves))
     }
 
     fn local_spline_binder_construction_for_targets(
@@ -2382,18 +2681,7 @@ impl VfxRuntime {
             binder.properties_goal.as_ref()?,
         ];
         let document_scale = self.document_scale();
-        let curves = match &self.client_binder_curves {
-            Some(environment) => {
-                Some(self.client_binder_random.as_ref()?.0.with_mut(|random| {
-                    VfxClientDualBinderCurveState::construct_from_authored(
-                        binder,
-                        environment.defaults,
-                        random,
-                    )
-                })?)
-            }
-            None => None,
-        };
+        let curves = self.dual_binder_first(binder);
         let birth = VfxSplineBinderState::construct_with_client_trig(
             binder,
             VfxLinearBinderFrame {
@@ -2418,7 +2706,7 @@ impl VfxRuntime {
             |endpoint, value| self.point_listener_scale(birth.target_indices[endpoint], value),
             || self.next_client_binder_random_word(),
             mode,
-            || self.evaluate_spline_binder_curves(index, curves, age, age),
+            || self.evaluate_dual_binder_curves(index, curves, age, age),
             if self.file.global.ags_enabled {
                 VfxBinderMatrix::root_revision(
                     self.file.global.revised_rotation,
@@ -2460,18 +2748,47 @@ impl VfxRuntime {
         age: f32,
         birth: point_factory::PointTargetBirth,
     ) -> Option<VfxPointBinderConstruction> {
+        self.point_binder_construction_for_target(binder, age, birth, None)
+            .map(|(value, _)| value)
+    }
+
+    fn point_binder_construction_for_target(
+        &self,
+        binder: &AvfxBinder,
+        age: f32,
+        birth: point_factory::PointTargetBirth,
+        staged_index: Option<usize>,
+    ) -> Option<(
+        VfxPointBinderConstruction,
+        Option<binder_curves::VfxClientPointBinderCurveState>,
+    )> {
         if !self.has_resolved_binder_sources()
             && (binder.life >= 0 || binder.properties_start.as_ref()?.generate_delay != 0)
         {
             return None;
         }
-        let curves = local_point_binder_curves(binder, age, age).filter(|_| {
+        let curves = (if staged_index.is_some() {
+            self.staged_point_binder_curves(binder, age, age)
+        } else {
+            local_point_binder_curves(binder, age, age)
+        })
+        .filter(|_| {
             (!binder.transform_scale_depth_offset || self.camera_position.is_some())
                 && self.supports_binder_camera(binder)
                 && self.supports_binder_target_sources(binder)
         })?;
         let document_scale = self.document_scale();
-        Some(VfxPointBinderState::construct(
+        let first = staged_index.and_then(|_| {
+            let env = self.client_binder_curves.as_ref()?;
+            self.client_binder_random.as_ref()?.0.with_mut(|random| {
+                binder_curves::VfxClientPointBinderCurveState::construct(
+                    binder,
+                    env.defaults,
+                    random,
+                )
+            })
+        });
+        let owner = VfxPointBinderState::construct(
             binder,
             VfxPointBinderFrame {
                 age,
@@ -2497,8 +2814,12 @@ impl VfxRuntime {
                 )
             },
             |scale| self.point_listener_scale(birth.target_index, scale),
-            || curves,
-        ))
+            || match (staged_index, first) {
+                (Some(index), Some(state)) => self.evaluate_point_curves(index, state, [age, age]),
+                _ => curves,
+            },
+        );
+        Some((owner, first))
     }
 
     /// A fixed Linear query failure bypasses the root child factory. Missing
@@ -2535,6 +2856,8 @@ impl VfxRuntime {
                 scale: self.document_scale(),
                 linear: document.main_matrix.basis,
                 auxiliary_matrix: document.auxiliary_matrix,
+                connected_points: None,
+                binder_target: None,
                 depth_offset_multiplier: 1.0,
             };
         }
@@ -2545,6 +2868,7 @@ impl VfxRuntime {
         else {
             return base;
         };
+        base.binder_target = Some(-1);
         if let Some((state, _)) = self.fixed_linear_binder_initialization(binder) {
             return EmitterBase {
                 position: state.matrix.position,
@@ -2553,6 +2877,8 @@ impl VfxRuntime {
                 scale: state.scale,
                 linear: state.matrix.basis,
                 auxiliary_matrix: state.auxiliary_matrix,
+                connected_points: Some([state.start_property_world, state.matrix.position]),
+                binder_target: Some(-1),
                 depth_offset_multiplier: state.depth_offset_multiplier(binder),
             };
         }
@@ -2567,6 +2893,8 @@ impl VfxRuntime {
                 scale: state.scale,
                 linear: state.matrix.basis,
                 auxiliary_matrix: state.auxiliary_matrix,
+                connected_points: None,
+                binder_target: Some(-1),
                 depth_offset_multiplier: state.depth_offset_multiplier(binder),
             };
         }
@@ -2664,6 +2992,40 @@ impl VfxRuntime {
 
     /// 采样 `time_seconds` 时刻的全部存活粒子四边形（out 先清空）。
     pub fn sample(&self, time_seconds: f32, out: &mut Vec<VfxQuad>) {
+        let mut history = polyline::SubmittedHistory::default();
+        if let Some(random) = self.client_binder_random_state() {
+            history.random = random;
+        }
+        self.sample_with_polylines(time_seconds, out, &mut history, None);
+    }
+
+    fn weapon_cross_section(
+        &self,
+        selector: i32,
+        data: &crate::parser::AvfxParticleDataPolyline,
+    ) -> Option<[[f32; 3]; 3]> {
+        if !data.bind_weapon {
+            return None;
+        }
+        let hands = match selector {
+            -1 => &self.weapon_trail_current,
+            i if i >= 0 => self.weapon_trail_targets.get(i as usize)?,
+            _ => return None,
+        };
+        hands
+            .get(usize::try_from(data.bind_weapon_type).ok()?)
+            .copied()
+            .flatten()
+    }
+
+    fn sample_with_polylines(
+        &self,
+        time_seconds: f32,
+        out: &mut Vec<VfxQuad>,
+        histories: &mut polyline::SubmittedHistory,
+        shared_random: Option<&client_random::VfxClientRandomCell>,
+    ) {
+        let mut previous = std::mem::take(&mut histories.points);
         out.clear();
         let frame = time_seconds * AVFX_FPS;
         let mut draw_order = 0_u64;
@@ -2689,11 +3051,50 @@ impl VfxRuntime {
                 return; // 网格粒子走 sample_mesh
             }
             let start = out.len();
-            self.push_quad(&ctx, item, particle, out);
+            if let AvfxParticleData::Polyline(data) = &particle.data
+                && polyline::needs_submitted_points(particle, data)
+            {
+                if start >= self.max_quads || !data.supports_history(particle) {
+                    return;
+                }
+                let ages = ctx.curve_ages();
+                let points = histories
+                    .points
+                    .entry(ctx.seed)
+                    .or_insert_with(|| previous.remove(&ctx.seed).unwrap_or_default());
+                if histories.pending || points.is_empty() {
+                    polyline::update_draw_history(
+                        points,
+                        self.weapon_cross_section(
+                            ctx.binder_base.binder_target.unwrap_or(-1),
+                            data,
+                        ),
+                        ctx,
+                        item,
+                        particle,
+                        data,
+                        ages,
+                        || {
+                            shared_random.map_or_else(
+                                || histories.random.next_u16(),
+                                |state| state.next_u16(),
+                            )
+                        },
+                    );
+                }
+                if let Some(line) =
+                    polyline::draw_history(points, ctx, item, particle, data, ages, ages)
+                {
+                    self.push_quad_at_with_polyline(ctx, item, particle, ages, ages, line, out);
+                }
+            } else {
+                self.push_quad(ctx, item, particle, out);
+            }
             for quad in &mut out[start..] {
                 quad.draw_order = Some(order);
             }
         });
+        histories.pending = false;
         if self.file.global.draw_order == 1 {
             for quad in out.iter_mut() {
                 if quad.decal.is_none() {
@@ -2748,6 +3149,28 @@ impl VfxRuntime {
         }
     }
 
+    fn update_continuous_parents(&mut self, frame: f32) {
+        if !self.has_detached_links {
+            return;
+        }
+        let mut next = Default::default();
+        let mut history = unstick::InputHistory {
+            previous: &self.continuous_parents,
+            next: Some(&mut next),
+        };
+        self.visit_timelines(frame, |timeline, age, seed| {
+            self.sample_timeline(
+                timeline,
+                age,
+                seed,
+                &mut history,
+                &mut |_, _, _, _| {},
+                &mut |_, _, _| {},
+            );
+        });
+        self.continuous_parents = next;
+    }
+
     /// 遍历常驻（scheduler items 指向的）timeline 上 `frame` 时刻存活的所有
     /// 粒子出生事件。每个 scheduler item 都创建独立的 timeline 实例。
     /// 无 scheduler 时回退遍历全部 timeline。
@@ -2756,6 +3179,44 @@ impl VfxRuntime {
         frame: f32,
         sink: &mut dyn FnMut(&SpawnContext, &AvfxEmitterItem, &AvfxParticle),
     ) {
+        self.visit_timelines(frame, |timeline, age, seed| {
+            self.sample_timeline(
+                timeline,
+                age,
+                seed,
+                &mut unstick::InputHistory {
+                    previous: &self.continuous_parents,
+                    next: None,
+                },
+                &mut |_, _, _, _| {},
+                sink,
+            );
+        });
+    }
+
+    fn visit_ambient(
+        &self,
+        frame: f32,
+        effect: &mut dyn FnMut(i32, f32, EmitterBase, u64),
+        sink: &mut dyn FnMut(&SpawnContext, &AvfxEmitterItem, &AvfxParticle),
+    ) {
+        self.visit_timelines(frame, |timeline, age, seed| {
+            self.sample_direct_effectors(timeline, age, seed, effect);
+            self.sample_timeline(
+                timeline,
+                age,
+                seed,
+                &mut unstick::InputHistory {
+                    previous: &self.continuous_parents,
+                    next: None,
+                },
+                effect,
+                sink,
+            );
+        });
+    }
+
+    fn visit_timelines(&self, frame: f32, mut visit: impl FnMut(&AvfxTimeline, f32, u64)) {
         if !frame.is_finite() || frame < 0.0 {
             return;
         }
@@ -2777,13 +3238,71 @@ impl VfxRuntime {
                     0x5C4D,
                 )
                 .next_u64();
-                self.sample_timeline(timeline, frame - item.start_time as f32, seed, sink);
+                visit(timeline, frame - item.start_time as f32, seed);
             }
         }
         if self.file.schedulers.is_empty() {
             for (index, timeline) in self.file.timelines.iter().enumerate() {
                 let seed = SplitMix64::seeded(index as u64, 0, 0, 0x714E).next_u64();
-                self.sample_timeline(timeline, frame, seed, sink);
+                visit(timeline, frame, seed);
+            }
+        }
+    }
+
+    fn sample_direct_effectors(
+        &self,
+        timeline: &AvfxTimeline,
+        frame: f32,
+        seed: u64,
+        effect: &mut dyn FnMut(i32, f32, EmitterBase, u64),
+    ) {
+        if !self.fixed_linear_child_ready(timeline.binder_index) {
+            return;
+        }
+        let looping = timeline.loop_start >= 0 && timeline.loop_end > timeline.loop_start;
+        for (i, item) in timeline.items.iter().enumerate() {
+            let AvfxTimelineItemTarget::Effector(index) = item.target() else {
+                continue;
+            };
+            if !item.enabled
+                || !self.fixed_linear_child_ready(item.binder_index)
+                || frame < item.start_time as f32
+                || (looping && item.start_time >= timeline.loop_end)
+            {
+                continue;
+            }
+            let elapsed = frame - item.start_time as f32;
+            let life = if item.end_time < 0 {
+                f32::INFINITY
+            } else {
+                item.end_time as f32 - item.start_time as f32
+            };
+            let period = if looping && item.start_time >= timeline.loop_start {
+                (timeline.loop_end - timeline.loop_start) as f32
+            } else {
+                f32::INFINITY
+            };
+            let newest = (elapsed / period).floor() as u64;
+            let oldest = if life.is_infinite() {
+                0
+            } else {
+                ((elapsed - life) / period).ceil().max(0.) as u64
+            };
+            let base = self.bind_base(timeline_root_binder_index(timeline, item.binder_index));
+            for cycle in oldest.max(newest.saturating_sub(255))..=newest {
+                let age = if cycle == 0 {
+                    elapsed
+                } else {
+                    elapsed - cycle as f32 * period
+                };
+                if age >= 0. && age <= life {
+                    effect(
+                        index,
+                        age,
+                        base,
+                        SplitMix64::seeded(seed, i as u64, cycle, 0xEF).next_u64(),
+                    );
+                }
             }
         }
     }
@@ -2793,6 +3312,8 @@ impl VfxRuntime {
         timeline: &AvfxTimeline,
         frame: f32,
         instance_seed: u64,
+        history: &mut unstick::InputHistory<'_>,
+        effect: &mut dyn FnMut(i32, f32, EmitterBase, u64),
         sink: &mut dyn FnMut(&SpawnContext, &AvfxEmitterItem, &AvfxParticle),
     ) {
         if !self.fixed_linear_child_ready(timeline.binder_index) {
@@ -2816,9 +3337,6 @@ impl VfxRuntime {
                 if !item.enabled {
                     continue;
                 }
-                if !self.fixed_linear_child_ready(item.binder_index) {
-                    continue;
-                }
                 if timeline.loop_end > timeline.loop_start && item.start_time >= timeline.loop_end {
                     continue;
                 }
@@ -2828,6 +3346,10 @@ impl VfxRuntime {
                 let Some(emitter) = self.file.emitters.get(emitter_index as usize) else {
                     continue;
                 };
+                let seed = SplitMix64::seeded(instance_seed, item_index as u64, cycle, 0xE417).next_u64();
+                let age = local - item.start_time as f32;
+                self.visit_continuous_item_bases(timeline, item.binder_index, age, |ordinal, age, base, direction| {
+                    let seed = if ordinal == 0 { seed } else { SplitMix64::seeded(seed, ordinal as u64, 0, 0x424e).next_u64() };
                 self.sample_emitter(
                     emitter_index as usize,
                     emitter,
@@ -2839,18 +3361,21 @@ impl VfxRuntime {
                             (item.end_time - item.start_time) as f32
                         },
                     ),
-                    local - item.start_time as f32,
-                    self.bind_base(timeline_root_binder_index(timeline, item.binder_index)),
-                    self.bind_base(timeline_root_binder_index(timeline, item.binder_index)),
-                    self.root_direction(item.binder_index),
+                    age,
+                    base,
+                    base,
+                    direction,
                     None,
                     ParentColor::None,
                     ParentComponents::None,
                     [0.0; 3],
-                    SplitMix64::seeded(instance_seed, item_index as u64, cycle, 0xE417).next_u64(),
+                    seed,
                     0,
+                    history,
+                    effect,
                     sink,
                 );
+                });
             }
         };
         if let Some(tail) = self.finite_timeline_tail_bound(timeline) {
@@ -3011,6 +3536,8 @@ impl VfxRuntime {
         creation_angle: [f32; 3],
         instance_seed: u64,
         depth: u32,
+        history: &mut unstick::InputHistory<'_>,
+        effect: &mut dyn FnMut(i32, f32, EmitterBase, u64),
         sink: &mut dyn FnMut(&SpawnContext, &AvfxEmitterItem, &AvfxParticle),
     ) {
         if emitter_frame < 0.0 || depth > 4 || !clock.rate.is_finite() || clock.rate <= 0.0 {
@@ -3024,6 +3551,7 @@ impl VfxRuntime {
             parent: parent_color,
         };
         let component_animation = EmitterComponents {
+            parameter_values: None,
             emitter,
             emitter_index,
             instance_seed,
@@ -3040,6 +3568,8 @@ impl VfxRuntime {
         };
         let mut emitted = 0usize;
         let emitter_animation = EmitterAnimation {
+            parameter_values: None,
+            shape_first: None,
             emitter,
             clock,
             base,
@@ -3052,6 +3582,16 @@ impl VfxRuntime {
             random: SplitMix64::seeded(emitter_index as u64 ^ 0xE417, 0, instance_seed, 0x1A2B),
         };
         let transform_now = emitter_animation.at(emitter_frame);
+        if emitter.effector_index >= 0
+            && clock.finish_frame().is_none_or(|end| emitter_frame <= end)
+        {
+            effect(
+                emitter.effector_index,
+                clock.ages(emitter_frame).total,
+                transform_now.world(),
+                instance_seed,
+            );
+        }
         let mut particle_counters = vec![InjectionCounter::default(); emitter.particle_items.len()];
         let mut emitter_counters = vec![InjectionCounter::default(); emitter.emitter_items.len()];
         // Ordered GeMT modes use one counter owned by the emitter instance,
@@ -3126,8 +3666,21 @@ impl VfxRuntime {
                         // Invalid geometry still consumes the bounded creation budget.
                         emitted += 1;
                         let seed = rng.next_u64();
+                        let detached_parent = history.link(particle_item, true, seed).map(|link| {
+                            let sample = link.sample(
+                                age,
+                                particle_clock,
+                                world,
+                                transform_now.world(),
+                                true,
+                            );
+                            history.retain(true, seed, sample);
+                            sample.value()
+                        });
+                        if history.next.is_some() {
+                            continue;
+                        }
                         let Some(injection) = self.sample_injection(
-                            particle_item,
                             &emitter_animation,
                             spawn_loop_age,
                             create_index,
@@ -3138,7 +3691,9 @@ impl VfxRuntime {
                         };
                         let ctx = SpawnContext {
                             cached_color: None,
+                            parameter_values: None,
                             cached_xyz: None,
+                            collision_position: None,
                             cached_textures: None,
                             client_injection: None,
                             age,
@@ -3152,9 +3707,11 @@ impl VfxRuntime {
                                 injection.position,
                                 injection.direction,
                                 injection.velocity,
+                                emitter_animation.continuous_world_delta(particle_item, spawn_loop_age, world.position),
                             ),
                             emitter: transform,
                             emitter_now: transform_now,
+                            detached_parent,
                             binder_base: emitter_animation.binder_base,
                             emitter_animation: &emitter_animation,
                             root_transform_history: None,
@@ -3233,7 +3790,6 @@ impl VfxRuntime {
                         let create_index = shape_ordinal;
                         shape_ordinal = shape_ordinal.wrapping_add(1);
                         let Some(injection) = self.sample_injection(
-                            emitter_item,
                             &emitter_animation,
                             spawn_loop_age,
                             create_index,
@@ -3248,7 +3804,23 @@ impl VfxRuntime {
                             injection.position,
                             injection.direction,
                             injection.velocity,
+                            emitter_animation.continuous_world_delta(emitter_item, spawn_loop_age, world.position),
                         );
+                        let mut detached = history.link(emitter_item, false, child_seed);
+                        if let Some(link) = detached.as_mut() {
+                            let frame = emitter_frame - child_birth;
+                            let age = child_clock
+                                .finish_frame()
+                                .map_or(frame, |life| frame.min(life))
+                                .max(0.0);
+                            let now = emitter_animation.at(child_birth + age).world();
+                            let sample = link.sample(age, child_clock, world, now, false);
+                            history.retain(false, child_seed, sample);
+                            // Cache the value for this input. Sampling descendants may also ask
+                            // for the owner's transform at an earlier particle's birth.
+                            link.prior = Some(sample);
+                            link.advance = false;
+                        }
                         self.sample_emitter(
                             emitter_item.target_index as usize,
                             child,
@@ -3260,6 +3832,7 @@ impl VfxRuntime {
                             Some(EmitterParent {
                                 animation: &emitter_animation,
                                 birth: child_birth,
+                                detached,
                                 transform: world,
                                 motion,
                                 binding: injection.binding,
@@ -3273,6 +3846,8 @@ impl VfxRuntime {
                             creation_angle,
                             child_seed,
                             depth + 1,
+                            history,
+                            effect,
                             sink,
                         );
                     }
@@ -3283,7 +3858,6 @@ impl VfxRuntime {
 
     fn sample_injection(
         &self,
-        item: &AvfxEmitterItem,
         animation: &EmitterAnimation,
         frame: f32,
         create_index: u64,
@@ -3292,41 +3866,33 @@ impl VfxRuntime {
     ) -> Option<SpawnInjection> {
         Self::sample_injection_from_file(
             &self.file,
-            item,
             animation,
             frame,
             create_index,
             world,
+            None,
             rng,
         )
     }
 
     fn sample_injection_from_file(
         file: &AvfxFile,
-        item: &AvfxEmitterItem,
         animation: &EmitterAnimation,
         frame: f32,
         create_index: u64,
         world: EmitterBase,
+        birth_draws: Option<ShapeBirthDraws>,
         rng: &mut SplitMix64,
     ) -> Option<SpawnInjection> {
         let (offset, direction, speed, binding) =
-            Self::sample_spawn_shape_from_file(file, animation, frame, create_index, rng)?;
+            Self::sample_spawn_shape_from_file(file, animation, frame, create_index, birth_draws, rng)?;
         let emitter = animation.emitter;
         let position = world.transform_point(offset);
-        let inherited_velocity = if item.inherit_parent_velocity {
-            animation
-                .parent
-                .map(|parent| parent.motion.world_velocity(parent.transform.linear))
-                .unwrap_or([0.0; 3])
-        } else {
-            [0.0; 3]
-        };
         if matches!(emitter.data, None | Some(AvfxEmitterData::None)) {
             return Some(SpawnInjection {
                 position,
                 direction: motion::InjectionDirection::Inherited(animation.direction),
-                velocity: inherited_velocity,
+                velocity: [0.; 3],
                 binding,
             });
         }
@@ -3361,9 +3927,7 @@ impl VfxRuntime {
         Some(SpawnInjection {
             position,
             direction: motion::InjectionDirection::World(direction),
-            velocity: std::array::from_fn(|axis| {
-                direction[axis] * speed + inherited_velocity[axis]
-            }),
+            velocity: direction.map(|component| component * speed),
             binding,
         })
     }
@@ -3377,7 +3941,7 @@ impl VfxRuntime {
         create_index: u64,
         rng: &mut SplitMix64,
     ) -> Option<([f32; 3], [f32; 3], f32, ShapeBinding)> {
-        Self::sample_spawn_shape_from_file(&self.file, animation, loop_age, create_index, rng)
+        Self::sample_spawn_shape_from_file(&self.file, animation, loop_age, create_index, None, rng)
     }
 
     fn sample_spawn_shape_from_file(
@@ -3385,6 +3949,7 @@ impl VfxRuntime {
         animation: &EmitterAnimation,
         loop_age: f32,
         create_index: u64,
+        birth_draws: Option<ShapeBirthDraws>,
         rng: &mut SplitMix64,
     ) -> Option<([f32; 3], [f32; 3], f32, ShapeBinding)> {
         let binding;
@@ -3392,25 +3957,26 @@ impl VfxRuntime {
         let sample = match &animation.emitter.data {
             Some(AvfxEmitterData::Cone(cone)) => {
                 binding = ShapeBinding::Center;
-                cone::sample(animation, cone, emitter_frame, rng)
+                cone::sample(animation, cone, emitter_frame, birth_draws, rng)
             }
             Some(AvfxEmitterData::ConeModel(cone)) => {
-                return cone_model::sample(animation, cone, emitter_frame, create_index, rng);
+                return cone_model::sample(animation, cone, emitter_frame, create_index, birth_draws, rng);
             }
             Some(AvfxEmitterData::CylinderModel(cyl)) => {
-                return cylinder_model::sample(animation, cyl, emitter_frame, create_index, rng);
+                return cylinder_model::sample(animation, cyl, emitter_frame, create_index, birth_draws, rng);
             }
             Some(AvfxEmitterData::SphereModel(sphere)) => {
-                return sphere_model::sample(animation, sphere, emitter_frame, create_index, rng);
+                return sphere_model::sample(animation, sphere, emitter_frame, create_index, birth_draws, rng);
             }
             Some(AvfxEmitterData::Model(model)) => {
                 let method = model.generate_method as u8;
                 if method > 7 {
                     return None;
                 }
-                let geometry = file
-                    .models
-                    .get(usize::try_from(model.model_index as i8).ok()?)?;
+                let Some(slot) = emitter_shape::model_slot(model, file.models.len()) else {
+                    return Some(([0.0; 3], [0.0; 3], 0.0, ShapeBinding::Center));
+                };
+                let geometry = &file.models[slot];
                 let numbers = &geometry.emit_vertex_numbers;
                 let count = u16::try_from(numbers.len()).ok()?;
                 if count == 0 {
@@ -3419,11 +3985,12 @@ impl VfxRuntime {
                 // Unlike shape angles, Model's speed First byte stays zero
                 // in 0x1403d9a70. Only Always adds a random speed offset.
                 let speed = if matches!(model.injection_speed_random.random_type & 7, 3..=5) {
-                    cone::curve_value_at(
+                    cone::curve_value_at_draw(
                         &model.injection_speed,
                         &model.injection_speed_random,
                         animation.clock.ages(emitter_frame),
                         0,
+                        birth_draws.and_then(|d| d.speed),
                         rng,
                     )
                 } else {
@@ -3436,7 +4003,7 @@ impl VfxRuntime {
                 let ordinal = if method & 1 != 0 {
                     (create_index % u64::from(count)) as usize
                 } else {
-                    let product = i32::from(count).wrapping_mul(i32::from(rng.next_u64() as u16));
+                    let product = i32::from(count).wrapping_mul(i32::from(birth_draws.map_or_else(|| rng.next_u64() as u16, |draws| draws.coordinates[0])));
                     // Overflowing client indices are not safe vertex selections.
                     usize::try_from(product / 65536).ok()?
                 };
@@ -3450,7 +4017,11 @@ impl VfxRuntime {
                     // Keep the selected vertex before shape rotation so ICbP can
                     // evaluate it with the current shape angles and emitter matrix.
                     let direction = if animation.emitter.any_direction {
-                        animation.model_injection_direction(emitter_frame, rng)
+                        birth_draws
+                            .and_then(|birth| birth.direction)
+                            .unwrap_or_else(|| {
+                                animation.model_injection_direction(emitter_frame, rng)
+                            })
                     } else {
                         vertex.normal
                     };
@@ -3600,13 +4171,29 @@ impl VfxRuntime {
         );
         let mut color = ctx.color(particle);
         let (parent, pos_drift) = influence_transform(item, ctx);
+        let parallel_blur_mask = matches!(
+            particle.data,
+            AvfxParticleData::Quad { is_movement_particle: true, .. }
+        ).then(|| {
+            // 0x1403fe7e0 uses only cached local scale, Euler angles and translation
+            // (vtable +0x98, +0xa8 and +0xc0). World position still drives distance fade.
+            let scale = particle_xyz_at(ctx, particle, ages, 0);
+            let rotation = quat_from_euler(particle.rotation_order, particle_euler_at(ctx, particle, ages));
+            let order = particle.coord_compute_order;
+            let basis = coordinate_basis(order, rotation, scale);
+            VfxParallelMaskQuad {
+                center: coordinate_translation(order, particle_xyz_at(ctx, particle, ages, 2), rotation, scale),
+                half_x: basis[0].map(|v| v * 0.5),
+                half_y: basis[1].map(|v| v * 0.5),
+            }
+        });
         let (scale, parent_basis, orientation, position) = if powder_single || windmill {
             // Powder/Windmill share 0x1403b08a0, 0x1403b0af0 and apricot_powder VS1.
             let local = particle_xyz_at(ctx, particle, ages, 0);
             let mut euler = particle_euler_at(ctx, particle, ages);
             let inherited = ctx.parent_components.at(ctx.age);
             euler[2] += inherited.rotation[2];
-            color = quantize_powder_color(color);
+            color = apricot_vertex_color(color);
             let scale = std::array::from_fn(|axis| local[axis] * inherited.scale[axis]);
             let orientation = quat_from_euler(2, euler);
             let position = particle_position_at(ctx, particle, ages, parent.linear, pos_drift);
@@ -3620,6 +4207,13 @@ impl VfxRuntime {
                 transform.position,
             )
         };
+        // Retail emission can produce a NaN world center. All vertices translated
+        // by that center are unrenderable. Polyline submits its own world points.
+        if particle.particle_type != Some(ParticleType::Polyline)
+            && !position.into_iter().all(f32::is_finite)
+        {
+            return;
+        }
         let disc = if particle.particle_type == Some(ParticleType::Disc) {
             let Some(disc) = disc::sample_at_times_with_client(
                 particle,
@@ -3699,13 +4293,14 @@ impl VfxRuntime {
                     color,
                     position,
                     basis,
+                    ctx.motion.direction,
                     ctx.cached_textures
                         .and_then(|value| value.polyline_geometry),
                 )
             }) else {
                 return;
             };
-            Some(polyline)
+            Some(Box::new(polyline))
         } else {
             None
         };
@@ -3729,6 +4324,7 @@ impl VfxRuntime {
             soft_particle_fade_range: self.file.global.effective_soft_particle_fade_range(),
             depth_offset_type: particle.depth_offset_type,
             depth_offset: self.particle_depth_offset(ctx, particle, position),
+            parallel_blur_mask,
             powder_single,
             windmill_uv_type,
             disc,
@@ -3829,18 +4425,53 @@ impl VfxRuntime {
         if out.len() >= self.max_quads {
             return;
         }
-        let model_index = selected_model_index.unwrap_or_else(|| match &particle.data {
-            AvfxParticleData::LightModel { model_index } => *model_index,
-            AvfxParticleData::Model { .. } => model_particle_index(particle, draw_ages, ctx.seed),
-            _ => -1,
-        });
-        if model_index < 0 {
-            return;
-        }
-        let Some(geometry) = self.file.models.get(model_index as usize) else {
-            return;
+        let (model_index, morph) = match &particle.data {
+            AvfxParticleData::Model {
+                is_morph: true,
+                model_indexes,
+                morph,
+                ..
+            } => {
+                let value = morph.as_ref().map_or(0.0, |curve| {
+                    curve.value_at(draw_ages.local, draw_ages.total, 0.0)
+                });
+                let Some((first, target)) = model_morph_pair(model_indexes, value, self.file.models.len()) else {
+                    return;
+                };
+                if self
+                    .file
+                    .models
+                    .get(target.model_index)
+                    .and_then(|model| model.draw.as_ref())
+                    .is_none()
+                {
+                    return;
+                }
+                (first, Some(target))
+            }
+            AvfxParticleData::Model { .. } => {
+                let index = selected_model_index
+                    .unwrap_or_else(|| model_particle_index(particle, draw_ages, ctx.seed));
+                let Some(index) = document_model_index(index, self.file.models.len()) else {
+                    return;
+                };
+                (index, None)
+            }
+            AvfxParticleData::LightModel { model_index } => {
+                let Some(index) = document_model_index(*model_index, self.file.models.len()) else {
+                    return;
+                };
+                (index, None)
+            }
+            _ => return,
         };
-        if geometry.draw.is_none() {
+        if self
+            .file
+            .models
+            .get(model_index)
+            .and_then(|model| model.draw.as_ref())
+            .is_none()
+        {
             return;
         }
         let ages = ctx.curve_ages();
@@ -3856,7 +4487,11 @@ impl VfxRuntime {
         let (parent, pos_drift) = influence_transform(item, ctx);
         let (scale, parent_basis) = particle_scale_and_parent_at(ctx, particle, ages, parent);
         let position = particle_position_at(ctx, particle, ages, parent.linear, pos_drift);
+        if !position.into_iter().all(f32::is_finite) {
+            return;
+        }
         out.push(VfxMeshInstance {
+            particle_index: item.target_index as usize,
             position,
             orientation: particle_orientation_at(ctx, particle, ages),
             parent_basis,
@@ -3918,7 +4553,8 @@ impl VfxRuntime {
             palette_border: tex.palette_border,
             palette_filter: tex.palette_filter,
             cull_mode: particle.culling_type,
-            model_index: model_index as usize,
+            model_index,
+            morph,
             soft_particle: particle.is_soft_particle,
             soft_particle_fade_range: self.file.global.effective_soft_particle_fade_range(),
             depth_offset_type: particle.depth_offset_type,
@@ -3926,9 +4562,8 @@ impl VfxRuntime {
         });
     }
 
-    /// Smpl Line reconstruction for the unbound Point configuration used by
-    /// all installed weapon Line definitions. The client retains draw-to-draw
-    /// history; the stateless sampler uses the preceding 0.1-frame substep.
+    /// Draw retained slot positions in staged playback. The stateless path
+    /// reconstructs the previous substep when no submitted-frame history exists.
     fn push_simple_line(
         &self,
         ctx: &SpawnContext,
@@ -3939,7 +4574,7 @@ impl VfxRuntime {
         mut endpoint_delta: Option<&mut dyn FnMut(u64, [f32; 3], [f32; 3]) -> [f32; 3]>,
         out: &mut Vec<VfxQuad>,
     ) {
-        if !line::supports_simple(particle) {
+        if !particle.supports_simple_line() {
             return;
         }
         let simple = particle.simple.as_ref().unwrap();
@@ -3955,23 +4590,12 @@ impl VfxRuntime {
             return;
         };
         let tex = ResolvedTexture::of(particle, spawner_age, ctx.seed);
+        let current = simple_spawner_matrix(ctx, item, particle);
         let length_scale = if simple.scale_by_parent {
-            let (parent, _) = influence_transform(item, ctx);
-            let particle_age = ctx.clock.age(ctx.age);
-            let (scale, parent_basis) =
-                particle_scale_and_parent(ctx, particle, particle_age, parent);
-            let basis = basis_mul(
-                parent_basis,
-                rotation_scale_basis(particle_orientation(ctx, particle, particle_age), scale),
-            );
-            basis
+            current
+                .basis
+                .map(|axis| axis.into_iter().map(|x| x * x).sum::<f32>().sqrt())
                 .into_iter()
-                .map(|axis| {
-                    axis.into_iter()
-                        .map(|value| value * value)
-                        .sum::<f32>()
-                        .sqrt()
-                })
                 .sum::<f32>()
                 / 3.0
         } else {
@@ -3981,67 +4605,112 @@ impl VfxRuntime {
             return;
         }
         let depth_offset = self.spawner_depth_offset(ctx, item, particle);
-        for slot_index in 0..simple.create_count as i16 as u64 {
+        for slot_index in 0..(simple.create_count as i16).max(0) as u64 {
             if out.len() >= self.max_quads {
                 return;
             }
-            let slot = powder::SimpleSlot::new_line(simple, ctx.seed, ctx.create_index, slot_index);
             let active = state.and_then(|state| state.slots.get(slot_index as usize));
             if active.is_some_and(|slot| slot.phase != powder::SlotPhase::Active) {
                 continue;
             }
+            let source = self.simple_model_vertex(
+                simple.injection_model_index,
+                powder::birth_model_ordinal(simple, slot_index),
+            );
+            let stateless_slot;
+            let slot = if let Some(active) = active {
+                &active.definition
+            } else {
+                stateless_slot = powder::SimpleSlot::new_line(
+                    simple,
+                    ctx.seed,
+                    ctx.create_index,
+                    slot_index,
+                    source.map(|v| v.normal),
+                );
+                &stateless_slot
+            };
             let Some((birth, sub_age)) = active
-                .map(|slot| (0.0, slot.age))
+                .map(|s| (0.0, s.age))
                 .or_else(|| slot.sample(spawner_age, simple.create_new_after_delete))
             else {
                 continue;
             };
-            let at_birth = ctx.at_age(birth / ctx.clock.rate - ctx.clock.warmup);
-            let age = ctx.clock.age(at_birth.age);
-            let (parent, drift) = influence_transform(item, &at_birth);
-            let origin = particle_position(&at_birth, particle, age, parent.linear, drift);
-            // Line birth 0x1403ec14a transforms both packed position and
-            // velocity before the world-axis decay in 0x1403ebd43.
-            let (scale, parent_basis) = particle_scale_and_parent(&at_birth, particle, age, parent);
-            let basis = basis_mul(
-                parent_basis,
-                rotation_scale_basis(particle_orientation(&at_birth, particle, age), scale),
-            );
-            let birth_offset =
-                basis_transform(basis, powder::packed_position(slot.birth_offset, false));
-            let velocity = basis_transform(basis, slot.velocity);
-            let previous_age = (sub_age - 0.1).max(0.0);
-            let travel: [f32; 3] = std::array::from_fn(|axis| {
-                powder::velocity_displacement(velocity[axis], simple.coord_accuracy[axis], sub_age)
-            });
-            let previous_travel: [f32; 3] = std::array::from_fn(|axis| {
-                powder::velocity_displacement(
-                    velocity[axis],
-                    simple.coord_accuracy[axis],
-                    previous_age,
+            let bound_vertex = (simple.injection_vertex_bind_model_index as i8) != -1;
+            let binding = self
+                .simple_model_vertex(
+                    simple.injection_vertex_bind_model_index,
+                    powder::block_first_slot(simple, slot_index),
                 )
-            });
-            let stateless_delta = std::array::from_fn(|axis| travel[axis] - previous_travel[axis]);
+                .map(|v| {
+                    powder::packed_position(
+                        std::array::from_fn(|a| v.position[a] + slot.binding_offset[a]),
+                        true,
+                    )
+                })
+                .or(slot.captured_binding);
+            let draw = |pos, age| line::slot_draw_position(simple, current, pos, age, binding);
+            let (position, previous) = if let Some(active) = active {
+                (draw(active.position, sub_age), active.birth_position)
+            } else {
+                let birth_matrix = simple_spawner_matrix(
+                    &ctx.at_age(birth / ctx.clock.rate - ctx.clock.warmup),
+                    item,
+                    particle,
+                );
+                let pos = if simple.injection_position_type as i8 == 1 {
+                    source.map_or([0.; 3], |v| {
+                        std::array::from_fn(|a| v.position[a] + slot.birth_offset[a])
+                    })
+                } else {
+                    slot.birth_offset
+                };
+                let pos = powder::packed_position(pos, bound_vertex);
+                let (origin, velocity) = if simple.bind_parent {
+                    (pos, slot.velocity)
+                } else {
+                    (
+                        birth_matrix.transform_point(pos),
+                        basis_transform(birth_matrix.basis, slot.velocity),
+                    )
+                };
+                let sample = |age| {
+                    let raw = std::array::from_fn(|a| {
+                        origin[a]
+                            + if bound_vertex {
+                                powder::bound_velocity_displacement(
+                                    velocity[a],
+                                    simple.coord_accuracy[a],
+                                    age,
+                                    simple.velocity_flattery_rate,
+                                    simple.velocity_flattery_speed,
+                                )
+                            } else {
+                                powder::velocity_displacement(
+                                    velocity[a],
+                                    simple.coord_accuracy[a],
+                                    age,
+                                )
+                            }
+                    });
+                    draw(raw, age)
+                };
+                (sample(sub_age), sample((sub_age - 0.1).max(0.0)))
+            };
+            let birth_delta = std::array::from_fn(|axis| position[axis] - previous[axis]);
             let slot_color =
                 sample_flipbook_offset(&simple.colors, &simple.frames, sub_age, slot.life_offset);
-            let color_begin = quantize_powder_color(std::array::from_fn(|axis| {
+            let color_begin = apricot_vertex_color(std::array::from_fn(|axis| {
                 base_line.color_begin[axis] * slot_color[axis]
             }));
-            let color_end = quantize_powder_color(std::array::from_fn(|axis| {
+            let color_end = apricot_vertex_color(std::array::from_fn(|axis| {
                 base_line.color_end[axis] * slot_color[axis]
             }));
-            let position = active.map_or_else(
-                || std::array::from_fn(|axis| origin[axis] + birth_offset[axis] + travel[axis]),
-                |slot| slot.position,
-            );
-            let stateless_delta = active.map_or(stateless_delta, |slot| {
-                std::array::from_fn(|axis| slot.position[axis] - slot.birth_position[axis])
-            });
             if !position.into_iter().all(f32::is_finite) {
                 continue;
             }
-            let delta = endpoint_delta.as_mut().map_or(stateless_delta, |resolve| {
-                resolve(slot_index, position, stateless_delta)
+            let delta = endpoint_delta.as_mut().map_or(birth_delta, |resolve| {
+                resolve(slot_index, position, birth_delta)
             });
             let Some(endpoint_offset) = VfxLine::simple_endpoint_offset(
                 delta,
@@ -4057,6 +4726,7 @@ impl VfxRuntime {
                 soft_particle_fade_range: self.file.global.effective_soft_particle_fade_range(),
                 depth_offset_type: particle.depth_offset_type,
                 depth_offset,
+                parallel_blur_mask: None,
                 powder_single: false,
                 windmill_uv_type: 0,
                 disc: None,
@@ -4120,51 +4790,83 @@ impl VfxRuntime {
         }
     }
 
+    fn simple_model(&self, raw: i32) -> Option<&crate::parser::VfxModelGeometry> {
+        let index = document_model_index(raw, self.file.models.len())?;
+        self.file.models.get(index)
+    }
+
+    fn simple_model_vertex(
+        &self,
+        model_index: i32,
+        ordinal: u64,
+    ) -> Option<&crate::parser::VfxEmitVertex> {
+        let model = self.simple_model(model_index)?;
+        powder_emit_vertex(model, ordinal)
+    }
+
     fn new_powder_state(
         &self,
         ctx: &SpawnContext,
         particle: &AvfxParticle,
+        allocation: Option<&[u8]>,
+        random: Option<powder::client::Constructor>,
     ) -> powder::SpawnerState {
-        let simple = particle.simple.as_ref().expect("Smpl Powder definition");
-        if particle.particle_type == Some(ParticleType::Line) {
-            return powder::SpawnerState::new_line(
-                (0..(simple.create_count as i16).max(0) as u64).map(|index| {
-                    powder::SimpleSlot::new_line(simple, ctx.seed, ctx.create_index, index)
-                }),
-                ctx.seed,
-            );
-        }
-
-        let model = (simple.injection_model_index as i8 >= 0)
-            .then(|| {
-                self.file
-                    .models
-                    .get(simple.injection_model_index as i8 as usize)
+        let simple = particle.simple.as_ref().expect("Smpl definition");
+        let is_line = particle.particle_type == Some(ParticleType::Line);
+        let model_normal = |head: usize| {
+            self.simple_model_vertex(
+                simple.injection_model_index,
+                powder::birth_model_ordinal(simple, head as u64),
+            )
+            .map(|vertex| vertex.normal)
+            .or_else(|| {
+                allocation.map(|bytes| simple_slot_capture::CapturedSlot::at(bytes, head).normal())
             })
-            .flatten();
-        powder::SpawnerState::new(
-            (0..(simple.create_count as i16).max(0) as u64).map(|index| {
-                let normal = (simple.injection_direction_type as i8 == 5)
-                    .then(|| {
-                        model
-                            .and_then(|model| {
-                                powder_emit_vertex(
-                                    model,
-                                    powder::birth_model_ordinal(simple, index),
-                                )
-                            })
-                            .map(|vertex| vertex.normal)
-                    })
-                    .flatten();
+        };
+        let mut client_slots = random.map(|stream| stream.build(simple, model_normal).into_iter());
+        let slots = (0..(simple.create_count as i16).max(0) as u64).map(|index| {
+            let source = self.simple_model_vertex(
+                simple.injection_model_index,
+                powder::birth_model_ordinal(simple, index),
+            );
+            let raw = allocation
+                .map(|bytes| simple_slot_capture::CapturedSlot::at(bytes, index as usize));
+            let normal = || model_normal(powder::block_first_slot(simple, index) as usize);
+            let mut slot = if let Some(slots) = client_slots.as_mut() {
+                slots.next().expect("one client definition per slot")
+            } else if is_line {
+                powder::SimpleSlot::new_line(simple, ctx.seed, ctx.create_index, index, normal())
+            } else {
                 powder::SimpleSlot::new_with_direction(
                     simple,
                     ctx.seed,
                     ctx.create_index,
                     index,
-                    normal,
+                    normal(),
                 )
-            }),
-        )
+            };
+            if let Some(raw) = raw {
+                if source.is_none() && simple.injection_position_type as i8 == 1 {
+                    slot.captured_position = Some(raw.position(simple));
+                }
+                if simple.injection_vertex_bind_model_index as i8 != -1
+                    && self
+                        .simple_model_vertex(
+                            simple.injection_vertex_bind_model_index,
+                            powder::block_first_slot(simple, index),
+                        )
+                        .is_none()
+                {
+                    slot.captured_binding = Some(raw.binding());
+                }
+            }
+            slot
+        });
+        if is_line {
+            powder::SpawnerState::new_line(slots, ctx.seed)
+        } else {
+            powder::SpawnerState::new(slots)
+        }
     }
 
     fn advance_powder_state(
@@ -4174,23 +4876,25 @@ impl VfxRuntime {
         particle: &AvfxParticle,
         frames: f32,
         state: &mut powder::SpawnerState,
-    ) {
+        line_random: Option<&mut VfxClientRandomState>,
+    ) -> Result<(), &'static str> {
         let simple = particle.simple.as_ref().expect("Smpl Powder definition");
-        let age = ctx.clock.age(ctx.age);
-        let (parent, drift) = influence_transform(item, ctx);
-        let origin = particle_position(ctx, particle, age, parent.linear, drift);
-        let (scale, parent_basis) = particle_scale_and_parent(ctx, particle, age, parent);
-        let basis = basis_mul(
-            parent_basis,
-            rotation_scale_basis(particle_orientation(ctx, particle, age), scale),
-        );
-        let model = (simple.injection_position_type as i8 == 1
-            && simple.injection_model_index as i8 >= 0)
-            .then(|| {
-                self.file
-                    .models
-                    .get(simple.injection_model_index as i8 as usize)
-            })
+        let matrix = simple_spawner_matrix(ctx, item, particle);
+        if let AvfxParticleData::Powder {
+            use_character_movement: true,
+            use_character_location,
+            ..
+        } = &particle.data
+        {
+            state.set_movement(
+                simple,
+                matrix.position,
+                ctx.emitter_now.world().position,
+                *use_character_location,
+            );
+        }
+        let model = (simple.injection_position_type as i8 == 1)
+            .then(|| self.simple_model(simple.injection_model_index))
             .flatten();
         // The public client update refreshes the birth matrix once before its
         // substep loop. Successful births latch it; later reads cannot change it.
@@ -4198,28 +4902,34 @@ impl VfxRuntime {
             simple,
             frames,
             simple.injection_position_type as i8 != 2,
-            |index, slot| {
+            line_random,
+            |index, slot, birth_origin| {
                 let vertex = model.and_then(|model| {
                     powder_emit_vertex(model, powder::birth_model_ordinal(simple, index as u64))
                 });
                 let local = std::array::from_fn(|axis| {
                     slot.birth_offset[axis] + vertex.map_or(0.0, |v| v.position[axis])
                 });
-                let position = powder::packed_position(
-                    local,
-                    simple.injection_vertex_bind_model_index as i8 >= 0,
-                );
+                let position = slot.captured_position.unwrap_or_else(|| {
+                    powder::packed_position(
+                        local,
+                        simple.injection_vertex_bind_model_index as i8 != -1,
+                    )
+                });
                 if simple.bind_parent {
                     (position, slot.velocity)
                 } else {
-                    let offset = basis_transform(basis, position);
                     (
-                        std::array::from_fn(|axis| origin[axis] + offset[axis]),
-                        basis_transform(basis, slot.velocity),
+                        VfxBinderMatrix {
+                            position: birth_origin.unwrap_or(matrix.position),
+                            ..matrix
+                        }
+                        .transform_point(position),
+                        basis_transform(matrix.basis, slot.velocity),
                     )
                 }
             },
-        );
+        )
     }
 
     /// Powder with bSCt enabled: Smpl emits children instead of the single quad.
@@ -4263,22 +4973,10 @@ impl VfxRuntime {
         }
         // The client reads IJMN/VBMN as signed bytes. SIPT=0 may prefill a
         // normal for SIDT=5, but only SIPT=1 pre-fills a model position.
-        let emit_model = ((position_type == 1 || (position_type != 2 && direction_type == 5))
-            && (simple.injection_model_index as i8) >= 0)
-            .then(|| {
-                self.file
-                    .models
-                    .get(simple.injection_model_index as i8 as usize)
-            })
+        let emit_model = (position_type == 1 || direction_type == 5)
+            .then(|| self.simple_model(simple.injection_model_index))
             .flatten();
-        let bind_model = (position_type != 2
-            && (simple.injection_vertex_bind_model_index as i8) >= 0)
-            .then(|| {
-                self.file
-                    .models
-                    .get(simple.injection_vertex_bind_model_index as i8 as usize)
-            })
-            .flatten();
+        let bind_model = self.simple_model(simple.injection_vertex_bind_model_index);
         let spawner_color = ctx.color(particle);
         let tex = ResolvedTexture::of(particle, spawner_age, ctx.seed);
         // Client 0x1403f9969 measures the current spawner matrix's X/Y columns.
@@ -4328,14 +5026,17 @@ impl VfxRuntime {
                 ],
                 crate::parser::rotation_direction_base::NONE,
             ),
-            2 | 4 => (direction_basis, crate::parser::rotation_direction_base::NONE),
+            2 | 4 => (
+                direction_basis,
+                crate::parser::rotation_direction_base::NONE,
+            ),
             _ => (
                 VFX_IDENTITY_BASIS,
                 crate::parser::rotation_direction_base::CAMERA_BILLBOARD,
             ),
         };
         let depth_offset = self.spawner_depth_offset(ctx, item, particle);
-        for slot_index in 0..simple.create_count as i16 as u64 {
+        for slot_index in 0..(simple.create_count as i16).max(0) as u64 {
             if out.len() >= self.max_quads {
                 return;
             }
@@ -4384,13 +5085,13 @@ impl VfxRuntime {
                 rotation_scale_basis(particle_orientation(transform_ctx, particle, age), scale),
             );
             // Camera-facing source geometry still lacks the GPU facing basis.
-            let local_birth = std::array::from_fn(|axis| {
-                (if position_type == 1 {
-                    model_vertex.map_or(0.0, |vertex| vertex.position[axis])
-                } else {
-                    0.0
-                }) + slot.birth_offset[axis]
-            });
+            let local_birth = if position_type == 1 {
+                model_vertex.map_or([0.; 3], |v| {
+                    std::array::from_fn(|a| v.position[a] + slot.birth_offset[a])
+                })
+            } else {
+                slot.birth_offset
+            };
             let offset = basis_transform(
                 basis,
                 powder::packed_position(local_birth, bind_model.is_some()),
@@ -4440,10 +5141,21 @@ impl VfxRuntime {
             } else {
                 travel
             };
+            let binding = bind_model
+                .and_then(|model| {
+                    powder_emit_vertex(model, powder::block_first_slot(simple, slot_index))
+                })
+                .map(|vertex| {
+                    let local = std::array::from_fn(|axis| {
+                        vertex.position[axis] + slot.binding_offset[axis]
+                    });
+                    powder::packed_position(local, true)
+                })
+                .or(slot.captured_binding);
             // 0x1403f9c80 computes CG * age² / 2, but the VBMN branch
             // at 0x1403f9dfe replaces it with interpolation from the raw
             // slot position. SIPT=2 bypasses that branch entirely.
-            let gravity = if bind_model.is_some() {
+            let gravity = if binding.is_some() {
                 [0.0; 3]
             } else {
                 let gravity = [
@@ -4470,11 +5182,7 @@ impl VfxRuntime {
             } else {
                 std::array::from_fn(|axis| base[axis] + travel[axis] + gravity[axis])
             };
-            let position = if let Some(vertex) = bind_model.and_then(|model| {
-                // VBMN advances its cursor for every slot (0x1403e495c),
-                // but siblings copy the head's point (0x1403e4762).
-                powder_emit_vertex(model, powder::block_first_slot(simple, slot_index))
-            }) {
+            let position = if let Some(point) = binding {
                 // VBMN follows the current spawner matrix even when the
                 // child's unbound birth position remains latched.
                 let (bind_origin, bind_basis) = if simple.bind_parent {
@@ -4491,9 +5199,7 @@ impl VfxRuntime {
                     );
                     (origin, basis)
                 };
-                let local_bind =
-                    std::array::from_fn(|axis| vertex.position[axis] + slot.binding_offset[axis]);
-                let bind = basis_transform(bind_basis, powder::packed_position(local_bind, true));
+                let bind = basis_transform(bind_basis, point);
                 let progress = (simple.velocity_flattery_rate
                     + sub_age * simple.velocity_flattery_speed)
                     .clamp(0.0, 1.0);
@@ -4504,6 +5210,9 @@ impl VfxRuntime {
             } else {
                 moving
             };
+            if !position.into_iter().all(f32::is_finite) {
+                continue;
+            }
             let nominal_life = simple.create_interval_life as i16;
             let curve_t = if nominal_life > 0 {
                 (sub_age / nominal_life as f32).powf(simple.scale_curve)
@@ -4528,7 +5237,7 @@ impl VfxRuntime {
                 sample_flipbook_offset(&simple.colors, &simple.frames, sub_age, slot.life_offset);
             // Client 0x1403fa0df multiplies by evaluated Col, then packs
             // through 0x1403af230. Quantizing either input first loses HDR.
-            let color = quantize_powder_color(std::array::from_fn(|axis| {
+            let color = apricot_vertex_color(std::array::from_fn(|axis| {
                 color[axis] * spawner_color[axis]
             }));
             let (uv_origin, uv_scale) = slot.uv(simple, sub_age);
@@ -4539,6 +5248,7 @@ impl VfxRuntime {
                 soft_particle_fade_range: self.file.global.effective_soft_particle_fade_range(),
                 depth_offset_type: particle.depth_offset_type,
                 depth_offset,
+                parallel_blur_mask: None,
                 powder_single: false,
                 windmill_uv_type: 0,
                 disc: None,
@@ -4607,6 +5317,24 @@ impl VfxRuntime {
     }
 }
 
+fn simple_spawner_matrix(
+    ctx: &SpawnContext,
+    item: &AvfxEmitterItem,
+    particle: &AvfxParticle,
+) -> VfxBinderMatrix {
+    let age = ctx.clock.age(ctx.age);
+    let (parent, drift) = influence_transform(item, ctx);
+    let position = particle_position(ctx, particle, age, parent.linear, drift);
+    let (scale, parent_basis) = particle_scale_and_parent(ctx, particle, age, parent);
+    VfxBinderMatrix {
+        position,
+        basis: basis_mul(
+            parent_basis,
+            rotation_scale_basis(particle_orientation(ctx, particle, age), scale),
+        ),
+    }
+}
+
 fn powder_emit_vertex(
     model: &crate::parser::VfxModelGeometry,
     ordinal: u64,
@@ -4648,6 +5376,30 @@ fn cvttss2si(value: f32) -> i32 {
     } else {
         i32::MIN
     }
+}
+
+// LightModel MNO and both Smpl prefill passes compare signed bytes for
+// the compiled index and the Document model count.
+fn document_model_index(raw: i32, model_count: usize) -> Option<usize> {
+    let index = raw as i8;
+    (index >= 0 && index < model_count as i8).then_some(index as usize)
+}
+
+/// Installed Model Draw 1403efd10 uses a clamped pool *slot* and preserves
+/// the unclamped curve value in the interpolation weight.
+fn model_morph_pair(pool: &[i32], value: f32, model_count: usize) -> Option<(usize, VfxModelMorph)> {
+    if pool.is_empty() || !value.is_finite() {
+        return None;
+    }
+    let slot = (cvttss2si(value).max(0) as usize).min(pool.len().saturating_sub(2));
+    let next = (slot + 1).min(pool.len() - 1);
+    Some((
+        document_model_index(pool[slot], model_count)?,
+        VfxModelMorph {
+            model_index: document_model_index(pool[next], model_count)?,
+            weight: value - slot as f32,
+        },
+    ))
 }
 
 fn model_particle_value(particle: &AvfxParticle, ages: CurveAges, seed: u64) -> i32 {
@@ -5085,8 +5837,10 @@ fn tc1_texture_index(
     i32::from(selected as u8 as i8)
 }
 
-fn quantize_powder_color(color: [f32; 4]) -> [f32; 4] {
-    color.map(|value| (value * 1000.0).clamp(0.0, 10000.0).trunc() * 0.001)
+/// RGBA received by Apricot vertex shaders after the client packs four signed shorts.
+/// The upper-bound comparison picks 10000 on unordered inputs, including NaN.
+pub fn apricot_vertex_color(color: [f32; 4]) -> [f32; 4] {
+    color.map(|value| (value * 1000.0).min(10000.0).max(0.0).trunc() * 0.001)
 }
 
 fn quantize_quad_distortion(power: f32) -> f32 {
@@ -5621,7 +6375,11 @@ fn color_curve_seeded(cc: &crate::parser::AvfxColorCurve, age: f32, seed: u64) -
     )
 }
 
-fn color_curve_seeded_at(cc: &crate::parser::AvfxColorCurve, ages: CurveAges, seed: u64) -> [f32; 4] {
+fn color_curve_seeded_at(
+    cc: &crate::parser::AvfxColorCurve,
+    ages: CurveAges,
+    seed: u64,
+) -> [f32; 4] {
     cc.compose_at(ages.local, ages.total, true, [1.0; 4], |channel, curve| {
         (curve.random_type & 7 < 6)
             .then(|| curve_random_value_at(curve, ages, seed ^ (0xC010 + channel as u64)))
@@ -5756,7 +6514,7 @@ fn particle_xyz_at(
     ages: CurveAges,
     channel: usize,
 ) -> [f32; 3] {
-    ctx.cached_xyz.map_or_else(
+    let value = ctx.cached_xyz.map_or_else(
         || {
             let curves = [&particle.scale, &particle.rotation, &particle.position];
             eval3_seeded_at(
@@ -5767,7 +6525,9 @@ fn particle_xyz_at(
             )
         },
         |cache| cache[channel],
-    )
+    );
+    ctx.parameter_values
+        .map_or(value, |link| link.apply_xyz(channel, value))
 }
 
 fn particle_coordinate_scale_at(
@@ -5895,6 +6655,9 @@ fn particle_position_at(
     parent_basis: [[f32; 3]; 3],
     pos_drift: [f32; 3],
 ) -> [f32; 3] {
+    if let Some(position) = ctx.collision_position {
+        return position;
+    }
     let local = particle_xyz_at(ctx, particle, ages, 2);
     let gravity = ctx.gravity_offset.unwrap_or_else(|| {
         integration::looped_curve_range(
@@ -5922,7 +6685,7 @@ fn particle_position_at(
 /// `InjectionMotion` 单独按 PICd 选择当前或出生矩阵）。
 fn influence_transform(item: &AvfxEmitterItem, ctx: &SpawnContext) -> (EmitterBase, [f32; 3]) {
     let mut parent = match coordinate_mode(item.parent_influence_coord) {
-        2 | 8 => ctx.emitter_now.world(),
+        2 | 8 => ctx.parent_now(),
         3 => ctx.emitter.world(),
         // PICd=1 inherits scalar scale/Euler through ParentComponents, not a
         // composed emitter matrix. PICd=0 does not inherit drawing components.
@@ -6427,9 +7190,9 @@ mod tests {
         VfxRuntime::new(&file).sample(0.0, &mut quads);
         assert!(!quads.is_empty());
         for quad in &quads {
-            let polyline = quad.polyline.expect("Polyline must use dedicated geometry");
+            let polyline = quad.polyline.as_deref().expect("Polyline must use dedicated geometry");
             assert!(!polyline.use_edge);
-            assert!(!polyline.reverse_points);
+            assert!(!polyline.reverse_uv);
             assert_eq!(polyline.point_count, 6);
             assert_eq!(polyline.point_end_distortion(), [0, 255, 255, 255, 255, 0]);
         }
@@ -6438,14 +7201,22 @@ mod tests {
             data.is_spline = true;
         }
         VfxRuntime::new(&file).sample(0.0, &mut quads);
-        assert!(quads.is_empty());
+        assert!(quads.iter().all(|q| {
+            q.polyline.as_deref()
+                .is_some_and(|p| !p.reverse_uv && p.uv_span == 1.0)
+        }));
+        assert!(!quads.is_empty());
 
         if let AvfxParticleData::Polyline(data) = &mut file.particles[0].data {
             data.is_spline = false;
             data.create_line_type = 1;
         }
         VfxRuntime::new(&file).sample(0.0, &mut quads);
-        assert!(quads.is_empty());
+        assert!(!quads.is_empty());
+        assert!(quads.iter().all(|q| {
+            q.polyline.as_deref()
+                .is_some_and(|p| p.points().iter().all(|position| *position == q.position))
+        }));
     }
 
     #[test]
@@ -6510,7 +7281,15 @@ mod tests {
         let baseline = quads.clone();
         file.particles[0].simple.as_mut().unwrap().coord_gravity = [100.0, -200.0, 300.0];
         VfxRuntime::new(&file).sample(2.0 / AVFX_FPS, &mut quads);
-        assert_eq!(quads, baseline, "Smpl Line does not consume CGX/Y/Z");
+        assert_eq!(quads.len(), baseline.len());
+        for (i, (accelerated, normal)) in quads.iter().zip(&baseline).enumerate() {
+            let age = if i % 2 == 0 { 2.0 } else { 1.0 };
+            for a in 0..3 {
+                let offset = [100., -200., 300.][a] * age * age * 0.5;
+                assert!((accelerated.position[a] - normal.position[a] - offset).abs() < 0.0001);
+            }
+        }
+        let accelerated = quads.clone();
 
         file.particles[0]
             .simple
@@ -6518,7 +7297,10 @@ mod tests {
             .unwrap()
             .injection_model_index = 0;
         VfxRuntime::new(&file).sample(2.0 / AVFX_FPS, &mut quads);
-        assert!(quads.is_empty());
+        assert_eq!(
+            quads, accelerated,
+            "unused IJMN must leave the point source unchanged"
+        );
 
         file.particles[0].simple_anim_enable = false;
         file.particles[0].rotation_direction_base = 6;
@@ -6857,7 +7639,7 @@ mod tests {
             VfxRuntime::new(&file).sample_ambient(24.0, &mut |ctx, item, particle| {
                 let mut quads = Vec::new();
                 VfxRuntime::new(&file).push_quad(ctx, item, particle, &mut quads);
-                births.push((ctx.age, quads[0]));
+                births.push((ctx.age, quads.into_iter().next().unwrap()));
             });
             assert!(births.len() > 10);
             for (ordinal, (_, quad)) in births.iter().enumerate() {
@@ -7792,7 +8574,7 @@ mod tests {
                 let actual: Vec<_> = combined
                     .iter()
                     .filter(|q| q.particle_index == target)
-                    .copied()
+                    .cloned()
                     .collect();
                 assert_eq!(actual, sample(&isolated), "target={target}, frame={frame}");
             }
@@ -8815,6 +9597,8 @@ mod tests {
                 ..Default::default()
             };
             let animation = EmitterAnimation {
+                parameter_values: None,
+                shape_first: None,
                 emitter: &emitter,
                 clock: InstanceClock::root(&emitter, -1.0),
                 base,
@@ -8860,6 +9644,8 @@ mod tests {
         particle.gravity = linear_curve(2.0);
         let runtime = VfxRuntime::new(&file);
         let animation = EmitterAnimation {
+            parameter_values: None,
+            shape_first: None,
             emitter: &file.emitters[0],
             clock: InstanceClock::root(&file.emitters[0], -1.0),
             base: EmitterBase::root([0.0; 3]),
@@ -8888,7 +9674,9 @@ mod tests {
             };
             let ctx = SpawnContext {
                 cached_color: None,
+                parameter_values: None,
                 cached_xyz: None,
+                collision_position: None,
                 cached_textures: None,
                 age: 2.0,
                 total_age: 2.0,
@@ -8902,9 +9690,11 @@ mod tests {
                     [7.0, 8.0, 9.0],
                     motion::InjectionDirection::World([0.0, 1.0, 0.0]),
                     [0.0, 1.0, 0.0],
+                    [0.; 3],
                 ),
                 emitter: animation.at(0.0),
                 emitter_now: animation.at(2.0),
+                detached_parent: None,
                 binder_base: animation.binder_base,
                 emitter_animation: &animation,
                 root_transform_history: None,
@@ -8923,7 +9713,7 @@ mod tests {
                 particle.particle_type = Some(ParticleType::Quad);
                 let mut quads = Vec::new();
                 runtime.push_quad(&ctx, &item, &particle, &mut quads);
-                let q = quads[0];
+                let q = &quads[0];
                 let [x, y, z] = translations[order as usize];
                 assert_coordinate(q.position, [7.0 + x, 12.0 + y, 9.0 + z]);
                 let expected_x = if matches!(order, 2 | 3 | 5) {
@@ -9055,7 +9845,7 @@ mod tests {
             let mut quads = Vec::new();
             runtime.sample(2.0 / AVFX_FPS, &mut quads);
             assert_eq!(quads.len(), 1);
-            let q = quads[0];
+            let q = quads[0].clone();
             assert_coordinate(q.position, position);
             assert_coordinate(
                 basis_transform(
@@ -9814,7 +10604,7 @@ mod tests {
                 let quads = sample(&variant, frames);
                 assert_eq!(quads.len(), baseline.len());
                 for (index, (quad, original)) in quads.iter().zip(&baseline).enumerate() {
-                    let mut geometry = *quad;
+                    let mut geometry = quad.clone();
                     geometry.position = original.position;
                     assert_eq!(geometry, *original, "only motion may change");
                     let age = (frames / AVFX_FPS * AVFX_FPS - index as f32 * 10.0) % 100.0;
@@ -10303,7 +11093,7 @@ mod tests {
             // (0.5 - offset) / 10, followed by the client color packing.
             let possible: Vec<_> = (-3..=3)
                 .filter(|offset| {
-                    let expected = quantize_powder_color([(0.5 - *offset as f32) / 10.0; 4])[0];
+                    let expected = apricot_vertex_color([(0.5 - *offset as f32) / 10.0; 4])[0];
                     (a.color[0] - expected).abs() < 1.0e-6
                 })
                 .collect();
@@ -10318,7 +11108,7 @@ mod tests {
                     let life = 10 + offset;
                     let age = 14.5 % life as f32;
                     let expected =
-                        quantize_powder_color([((age - offset as f32) / 10.0).min(1.0); 4])[0];
+                        apricot_vertex_color([((age - offset as f32) / 10.0).min(1.0); 4])[0];
                     let matches = (b.color[0] - expected).abs() < 1.0e-6
                         && (b.size[0] - (1.0 + age / 5.0)).abs() < 1.0e-6;
                     if matches {
@@ -10430,10 +11220,11 @@ mod tests {
         let mut file = powder_emission_fixture();
         file.particles[0].particle_type = Some(ParticleType::Polygon);
         file.particles[0].scale = axis3(Some(2.0), Some(3.0), Some(4.0));
-        file.particles[0].data = AvfxParticleData::Polygon(crate::parser::AvfxParticleDataPolygon {
-            count: linear_curve(5.9),
-            ..Default::default()
-        });
+        file.particles[0].data =
+            AvfxParticleData::Polygon(crate::parser::AvfxParticleDataPolygon {
+                count: linear_curve(5.9),
+                ..Default::default()
+            });
         let mut quads = Vec::new();
         VfxRuntime::new(&file).sample(0.5, &mut quads);
         assert_eq!(quads.len(), 1);
@@ -11007,7 +11798,7 @@ mod tests {
     }
 
     #[test]
-    fn signed_model_list_entries_do_not_select_models_128_through_255() {
+    fn signed_model_list_entries_and_document_count_bound_the_draw() {
         let mut file = fixture_file();
         file.models = vec![
             crate::parser::VfxModelGeometry {
@@ -11039,7 +11830,15 @@ mod tests {
         VfxRuntime::new(&file).sample_mesh(0.0, &mut meshes);
         assert!(meshes.is_empty());
 
-        for (index, drawn) in [(254, false), (127, true), (128, false)] {
+        for (count, index, drawn) in [
+            (256, 127, false),
+            (128, 0, false),
+            (127, 126, true),
+            (127, 127, false),
+            (127, 128, false),
+            (127, 254, false),
+        ] {
+            file.models.truncate(count);
             let AvfxParticleData::Model { model_indexes, .. } = &mut file.particles[0].data else {
                 unreachable!();
             };
@@ -11052,12 +11851,11 @@ mod tests {
             }
         }
 
-        // Scalar selectors do not use the IntList sentinel convention.
+        // LightModel compiles the low byte of its scalar MNO.
         file.particles[0].particle_type = Some(ParticleType::LightModel);
         file.particles[0].data = AvfxParticleData::LightModel { model_index: 255 };
         VfxRuntime::new(&file).sample_mesh(0.0, &mut meshes);
-        assert!(!meshes.is_empty());
-        assert!(meshes.iter().all(|mesh| mesh.model_index == 255));
+        assert!(meshes.is_empty());
     }
 
     #[test]
@@ -13535,11 +14333,11 @@ mod tests {
     }
 
     #[test]
-    fn child_particle_ipbv_inherits_parent_motion_in_world_space() {
-        fn sample(inherit: bool) -> [f32; 3] {
+    fn child_particle_ipbv_uses_world_position_change_at_birth() {
+        fn sample(inherit: bool, initial_y: f32) -> [f32; 3] {
             let mut file = creation_count_fixture(true, 1, 1, 0.0);
             let parent = &mut file.emitters[0];
-            parent.position = Default::default();
+            parent.position = axis3(None, Some(initial_y), None);
             parent.data = Some(AvfxEmitterData::Cone(ConeEmitterData {
                 injection_speed: linear_curve(2.0),
                 ..upward_cone()
@@ -13555,11 +14353,15 @@ mod tests {
             out[0].position
         }
 
-        let without = sample(false);
-        let with = sample(true);
-        assert!(with[1] > without[1]);
-        assert!((with[0] - without[0]).abs() < 1.0e-5);
-        assert!((with[2] - without[2]).abs() < 1.0e-5);
+        // The child emitter is born at frame zero. Its injection is nonzero in
+        // both cases, but the last transform began at the world origin.
+        assert_eq!(sample(true, 0.), sample(false, 0.));
+        let without = sample(false, 3.);
+        let with = sample(true, 3.);
+        assert_coordinate(
+            std::array::from_fn(|axis| with[axis] - without[axis]),
+            [0., 12., 0.],
+        );
     }
 
     #[test]
@@ -14126,7 +14928,8 @@ mod tests {
                 draw: Some(crate::parser::VfxDrawModel::default()),
                 ..Default::default()
             });
-            file.particles[0].rotation_direction_base = crate::parser::rotation_direction_base::NONE;
+            file.particles[0].rotation_direction_base =
+                crate::parser::rotation_direction_base::NONE;
             file.particles[0].position = axis3(Some(0.5), Some(-0.25), Some(0.75));
             let mut quads = Vec::new();
             VfxRuntime::new(&file).sample(0.0, &mut quads);
@@ -14616,7 +15419,10 @@ mod tests {
     #[test]
     fn constant_tail_seek_preserves_terminal_events_and_repeat_behavior() {
         let mut emitter = fixture_file().emitters.remove(0);
-        for post_behavior in [crate::parser::BEHAVIOR_CONST, crate::parser::BEHAVIOR_REPEAT] {
+        for post_behavior in [
+            crate::parser::BEHAVIOR_CONST,
+            crate::parser::BEHAVIOR_REPEAT,
+        ] {
             for last_value in [0.0, -1.0, f32::NAN, f32::INFINITY, 7.3] {
                 emitter.create_interval = AvfxCurve {
                     post_behavior,

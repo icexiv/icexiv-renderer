@@ -2,22 +2,33 @@ use super::{
     AvfxParticle, AvfxParticleData, CurveAges, color_curve_seeded_at, curve_value_seeded_at,
 };
 
-pub(super) fn supports_simple(particle: &AvfxParticle) -> bool {
-    let Some(simple) = particle
-        .simple
-        .as_ref()
-        .filter(|_| particle.simple_anim_enable)
-    else {
-        return false;
-    };
-    particle.particle_type == Some(crate::parser::ParticleType::Line)
-        && simple.create_count as i16 > 0
-        && simple.injection_position_type == 0
-        // SimpleSlot already evaluates SIDT 1..5 (polar band, axis and model
-        // normal). The old preview gate only admitted SIDT=0.
-        && (0..=5).contains(&simple.injection_direction_type)
-        && simple.injection_model_index == -1
-        && simple.injection_vertex_bind_model_index == -1
+/// The draw kernel applies gravity before interpolating toward VBMN, then
+/// transforms the complete position for a parent-bound slot.
+pub(super) fn slot_draw_position(
+    simple: &crate::parser::AvfxParticleSimple,
+    spawner: super::VfxBinderMatrix,
+    position: [f32; 3],
+    age: f32,
+    binding: Option<[f32; 3]>,
+) -> [f32; 3] {
+    let mut position =
+        std::array::from_fn(|a| position[a] + age * age * simple.coord_gravity[a] * 0.5);
+    if let Some(point) = binding {
+        let target = if simple.bind_parent {
+            point
+        } else {
+            spawner.transform_point(point)
+        };
+        let progress =
+            (simple.velocity_flattery_rate + age * simple.velocity_flattery_speed).clamp(0.0, 1.0);
+        let weight = 0.5 - 0.5 * (std::f32::consts::PI * progress).cos();
+        position = std::array::from_fn(|a| position[a] + (target[a] - position[a]) * weight);
+    }
+    if simple.bind_parent {
+        spawner.transform_point(position)
+    } else {
+        position
+    }
 }
 
 /// Evaluated Line endpoints. Non-Smpl Line uses `length` along RBDT; the
@@ -120,10 +131,7 @@ pub(super) fn sample_at_times_with_client(
         color_begin: std::array::from_fn(|axis| particle_color[axis] * color_begin[axis]),
         color_end: std::array::from_fn(|axis| particle_color[axis] * color_end[axis]),
     };
-    (result.length.is_finite()
-        && result.color_begin.iter().all(|value| value.is_finite())
-        && result.color_end.iter().all(|value| value.is_finite()))
-    .then_some(result)
+    result.length.is_finite().then_some(result)
 }
 
 #[cfg(test)]
@@ -133,6 +141,40 @@ mod tests {
         AvfxColorCurve, AvfxCurve, AvfxCurveKey, AvfxParticleDataLine, BEHAVIOR_ADD,
         BEHAVIOR_REPEAT, ParticleType,
     };
+
+    #[test]
+    fn vertex_binding_and_gravity_follow_native_line_draw() {
+        let spawner = super::super::VfxBinderMatrix {
+            basis: [[0., 2., 0.], [-3., 0., 0.], [0., 0., 4.]],
+            position: [5., 6., 7.],
+        };
+        // Retail Line draw 0x1403ed646..0x1403ed857. The bound point is
+        // unpacked from bytes [60, -80, 0] with length 10.
+        for (parent, bound, expected) in [
+            (false, false, [4.9375, 2.8125, 10.6875]),
+            (true, false, [-3.4375, 15.875, 49.75]),
+            (false, true, [11.506677, 6.9587593, 9.680795]),
+            (true, true, [5.4180913, 16.455135, 38.07905]),
+        ] {
+            let simple = crate::parser::AvfxParticleSimple {
+                coord_gravity: [0.3, -0.7, 1.5],
+                velocity_flattery_rate: 0.15,
+                velocity_flattery_speed: 0.08,
+                bind_parent: parent,
+                ..Default::default()
+            };
+            let actual = slot_draw_position(
+                &simple,
+                spawner,
+                [4., 5., 6.],
+                2.5,
+                bound.then_some([6., -8., 0.]),
+            );
+            for (a, b) in actual.into_iter().zip(expected) {
+                assert!((a - b).abs() <= 0.000005, "{actual:?} != {expected:?}");
+            }
+        }
+    }
 
     fn ramp(post_behavior: u32) -> AvfxCurve {
         AvfxCurve {
@@ -228,7 +270,8 @@ mod tests {
         if let AvfxParticleData::Line(data) = &mut particle.data {
             data.length.keys[0].z = 0.0;
         }
-        assert!(sample_at(&particle, ages, 1, [1.0, f32::NAN, 1.0, 1.0]).is_none());
+        let sampled = sample_at(&particle, ages, 1, [1.0, f32::NAN, 1.0, 1.0]).unwrap();
+        assert_eq!(super::super::apricot_vertex_color(sampled.color_begin), [0.0, 10.0, 0.0, 0.0]);
     }
 
     #[test]
@@ -305,8 +348,8 @@ mod tests {
 
 #[cfg(test)]
 mod simple_gate_tests {
-    use crate::parser::AvfxParticleSimple;
     use super::*;
+    use crate::parser::AvfxParticleSimple;
 
     fn line_particle(direction: i32, bind_parent: bool) -> AvfxParticle {
         AvfxParticle {
@@ -329,14 +372,16 @@ mod simple_gate_tests {
     fn simple_line_gate_accepts_authored_direction_modes() {
         for direction in 0..=5 {
             assert!(
-                supports_simple(&line_particle(direction, false)),
+                line_particle(direction, false).supports_simple_line(),
                 "SIDT={direction}"
             );
         }
-        assert!(supports_simple(&line_particle(1, true)));
-        assert!(!supports_simple(&line_particle(6, false)));
+        assert!(line_particle(1, true).supports_simple_line());
+        assert!(!line_particle(6, false).supports_simple_line());
         let mut injected = line_particle(1, false);
         injected.simple.as_mut().unwrap().injection_model_index = 0;
-        assert!(!supports_simple(&injected));
+        assert!(injected.supports_simple_line());
+        injected.simple.as_mut().unwrap().injection_position_type = 7;
+        assert!(!injected.supports_simple_line());
     }
 }

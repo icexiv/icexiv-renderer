@@ -1,4 +1,4 @@
-import package::bindings::{VertexOutput, camera, surface_overlay, surface_overlay_sampler, surface_overlay_texture};
+import package::bindings::{VertexOutput, aura_separate_slot, colorset_diffuse_texture, camera, surface_overlay, surface_overlay_sampler, surface_overlay_texture};
 
 struct AuraSurfaceColor {
     main: vec3<f32>,
@@ -10,6 +10,13 @@ fn aura_projection(position: vec2<f32>, rows: array<vec4<f32>, 2>, offset: vec2<
     return vec2<f32>(dot(rows[0].xyz, point), dot(rows[1].xyz, point)) + offset;
 }
 
+fn aura_sample(uv: vec2<f32>, layer: i32) -> vec4<f32> {
+    if aura_separate_slot.x == u32(layer) + 1u {
+        return textureSample(colorset_diffuse_texture, surface_overlay_sampler, uv);
+    }
+    return textureSample(surface_overlay_texture, surface_overlay_sampler, uv, layer);
+}
+
 fn aura_triplanar(
     position: vec3<f32>,
     weights: vec3<f32>,
@@ -17,12 +24,9 @@ fn aura_triplanar(
     offset: vec2<f32>,
     layer: i32,
 ) -> vec4<f32> {
-    let yz = textureSample(surface_overlay_texture, surface_overlay_sampler,
-        aura_projection(position.zy, rows, offset), layer);
-    let xz = textureSample(surface_overlay_texture, surface_overlay_sampler,
-        aura_projection(position.xz, rows, offset), layer);
-    let xy = textureSample(surface_overlay_texture, surface_overlay_sampler,
-        aura_projection(position.xy, rows, offset), layer);
+    let yz = aura_sample(aura_projection(position.zy, rows, offset), layer);
+    let xz = aura_sample(aura_projection(position.xz, rows, offset), layer);
+    let xy = aura_sample(aura_projection(position.xy, rows, offset), layer);
     return yz * weights.x + xz * weights.y + xy * weights.z;
 }
 

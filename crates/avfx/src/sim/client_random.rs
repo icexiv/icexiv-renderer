@@ -1,4 +1,4 @@
-/// Explicit snapshot of the client's four-word TLS xorshift state. Callers
+/// Explicit snapshot of the VFX manager's four-word xorshift state. Callers
 /// share one mutable state across constructors in their actual creation order;
 /// copying it for each Binder would repeat draws and change later objects.
 /// This does not capture a live client stream or account for other consumers.
@@ -16,7 +16,7 @@ impl VfxClientRandomState {
         self.words
     }
 
-    /// One original inline TLS transition; Spline consumes the low 16 bits.
+    /// One original xorshift transition. Spline consumes the low 16 bits.
     /// Preserve an all-zero snapshot instead of silently inventing a seed.
     pub fn next_u16(&mut self) -> u16 {
         let t = self.words[0] ^ (self.words[0] << 11);
@@ -28,7 +28,7 @@ impl VfxClientRandomState {
 }
 
 /// Explicit shared stream for an ordered group of preview documents. This
-/// owns a replay seed, not a captured live client TLS state. Each attached
+/// owns a replay seed. Each attached
 /// runtime continues the same stream at construction and input boundaries.
 /// The host must reset once and reconstruct every playback before any input
 /// when seeking the group backwards. Individual Document REST keeps it.

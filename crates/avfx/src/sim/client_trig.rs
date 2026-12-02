@@ -1,8 +1,8 @@
-//! Current client's two CRT paths in the finite [-floatPI, floatPI] domain.
+//! Client cosf and sinf using the common finite argument-reduction path.
 //! This is not a general sin/cos implementation: large argument reduction,
 //! nonfinite handling/errno and runtime CRT dispatch discovery remain separate.
 
-/// The client's runtime CRT dispatch word at 142c1b230 selects these two
+/// The client's runtime CRT dispatch word at 0x142c2e220 selects these two
 /// different rounding paths. Choose from a resolved client/host snapshot;
 /// do not infer the client's mode from the machine running this simulator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -103,15 +103,14 @@ fn reduced(x: f64, mode: VfxClientTrigMode) -> (f64, i32, u64) {
     (remainder, n, exponent)
 }
 
-/// 141ddf500/141de1260 for every finite angle produced by the Spline's
-/// unsigned-WORD random draw. Returns [cosf, sinf] in original call order.
-/// Spline passes draw*floatTAU/65535-floatPI. ModelSkin checks this same
-/// domain before calling; its larger angles still use the host fallback.
-pub(super) fn spline_transverse(angle: f32, mode: VfxClientTrigMode) -> [f32; 2] {
-    assert!(
-        angle.is_finite() && angle.abs() <= std::f32::consts::PI,
-        "client angle must stay in the verified finite domain"
-    );
+/// The Win32 SSE2 reducer dispatches to its large-argument helper at 500,000.
+pub(super) fn supports(angle: f32) -> bool {
+    angle.abs() < 500_000.0
+}
+
+/// Win32 2026.11.03, 0x141de2070/0x141de3dd0 in original call order.
+pub(super) fn cos_sin(angle: f32, mode: VfxClientTrigMode) -> [f32; 2] {
+    assert!(supports(angle), "angle exceeds client CRT reduction domain");
     let x = f64::from(angle);
     let absolute = x.abs();
     let cosine = if absolute <= QUARTER_PI {
@@ -204,14 +203,33 @@ mod tests {
     #[test]
     fn client_spline_trig_retains_signed_zero_and_quadrant_signs() {
         for mode in [VfxClientTrigMode::Sse2, VfxClientTrigMode::AvxFma] {
-            let positive = spline_transverse(0.0, mode);
-            let negative = spline_transverse(-0.0, mode);
+            let positive = cos_sin(0.0, mode);
+            let negative = cos_sin(-0.0, mode);
             assert_eq!(positive, [1.0, 0.0]);
             assert_eq!(negative[0], 1.0);
             assert_eq!(negative[1].to_bits(), (-0.0f32).to_bits());
-            assert!(spline_transverse(std::f32::consts::PI, mode)[0] < 0.0);
-            assert!(spline_transverse(std::f32::consts::PI, mode)[1] < 0.0);
-            assert!(spline_transverse(-std::f32::consts::PI, mode)[1] > 0.0);
+            assert!(cos_sin(std::f32::consts::PI, mode)[0] < 0.0);
+            assert!(cos_sin(std::f32::consts::PI, mode)[1] < 0.0);
+            assert!(cos_sin(-std::f32::consts::PI, mode)[1] > 0.0);
+        }
+    }
+
+    #[test]
+    fn client_crt_reduces_multiple_turns_and_stops_at_the_large_argument_branch() {
+        for mode in [VfxClientTrigMode::Sse2, VfxClientTrigMode::AvxFma] {
+            for (angle, cos, sin) in [
+                (3.5, 0xbf6fbba0, 0xbeb399dc),
+                (-4.0, 0xbf275530, 0x3f41bdcf),
+                (std::f32::consts::TAU, 0x3f800000, 0x343bbd2e),
+                (-360.0, 0xbe913ff5, 0xbf757b80),
+                (65_535.0, 0x3e44f5d5, 0x3f7b3848),
+                (500_000.0_f32.next_down(), 0xbf7a5fcc, 0x3e557ebd),
+            ] {
+                assert_eq!(cos_sin(angle, mode).map(f32::to_bits), [cos, sin]);
+            }
+        }
+        for value in [500_000.0, -500_000.0, f32::INFINITY, f32::NAN] {
+            assert!(!supports(value));
         }
     }
 
@@ -232,7 +250,7 @@ mod tests {
             let index = case[0].as_u64().unwrap() as usize;
             let mode = [VfxClientTrigMode::Sse2, VfxClientTrigMode::AvxFma][index];
             let angle = f32::from_bits(case[2].as_u64().unwrap() as u32);
-            let actual = spline_transverse(angle, mode);
+            let actual = cos_sin(angle, mode);
             samples[index] += 1;
             let draw = case[1].as_i64().unwrap();
             if draw >= 0 {

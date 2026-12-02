@@ -1,7 +1,10 @@
+import package::camera::effector_irradiance;
+import package::point_shadow::model_point_visibility;
 // Model shader module, part of the `package` WESL package
 // (compiled to OUT_DIR/model.wgsl by the build script).
+import package::dissolve::dissolve_color;
 import package::aura::resolve_aura_surface_color;
-import package::bindings::{FragmentOutput, VertexOutput, camera, mask_sampler, mask_texture, material, surface_overlay_sampler, surface_overlay_texture};
+import package::bindings::{FragmentOutput, VertexOutput, camera, colorset_diffuse_texture, face_decal_sampler, mask_sampler, mask_texture, material, surface_overlay_sampler, surface_overlay_texture};
 import package::lighting::{PREVIEW_AMBIENT_SCALE, PREVIEW_DIRECT_DIFFUSE_SCALE, PREVIEW_DIRECT_SPECULAR_SCALE, PREVIEW_KEY_COLOR, PREVIEW_RIM_SCALE, fresnel_schlick, ggx_anisotropic_distribution, ggx_geometry_schlick, hemisphere_irradiance, legacy_camera_reflection_lobe, resolve_anisotropy_frame, studio_environment};
 import package::surface::{SurfaceSamples, SurfaceState, resolve_specular_mask_factor, resolve_texture_mip_bias, resolve_uv};
 
@@ -31,7 +34,12 @@ fn resolve_character_family_base(
                 input.uv0.x * material.character_decal_uv.x + material.character_decal_uv.y,
                 input.uv0.y,
             );
-            let decal_sample = textureSample(surface_overlay_texture, surface_overlay_sampler, decal_uv, 0);
+            var decal_sample: vec4<f32>;
+            if material.character_decal_uv.w > 1.5 {
+                decal_sample = textureSample(colorset_diffuse_texture, face_decal_sampler, decal_uv);
+            } else {
+                decal_sample = textureSample(surface_overlay_texture, surface_overlay_sampler, decal_uv, 0);
+            }
             color = mix(
                 color,
                 decal_sample.rgb * material.character_decal.rgb,
@@ -109,6 +117,7 @@ fn resolve_character_family_base(
 fn resolve_surface_output(
     surface: SurfaceState,
     input: VertexOutput,
+    dissolve_state: vec2<f32>,
 ) -> FragmentOutput {
     let normal = normalize(surface.normal);
     let light = normalize(camera.light_dir.xyz);
@@ -136,23 +145,25 @@ fn resolve_surface_output(
     let legacy_specular_mode = material.properties.w;
     let uses_colortable_specular_mask = material.properties.x > 0.5
         && legacy_specular_mode < 0.5;
-    let specular_weight = specular_strength * select(
+    let colortable_specular_mask = select(
         1.0,
         clamp(surface.mask.r, 0.0, 1.0),
         uses_colortable_specular_mask,
     );
+    let specular_weight = specular_strength * colortable_specular_mask;
     // Installed Legacy Final shaders do not use raw SpecularStrength as a
-    // GGX/F0 scalar. They fold it into a wetness-shaped composite that
-    // multiplies an environment/material/scene-light RGB branch before a
-    // separate MAD. Until those runtime-owned inputs exist, keep the raw lane
-    // for debug/diagnostics but do not feed the contradicted preview mapping.
+    // GGX/F0 scalar. Legacy MultiMaterial ColorTable rows encode Specular-Gloss
+    // reflectance directly in `material_specular` (modulated by `mask.r`, with
+    // `metalness == 0`), whereas Legacy Compatibility rows tint a dielectric
+    // `0.08` base (`spec = [1,1,1]`).
+    let uses_legacy_multimaterial = uses_legacy_colortable && uses_colortable_specular_mask;
     let preview_f0_specular_weight = select(
-        specular_weight,
-        1.0,
-        uses_legacy_colortable,
+        0.08 * select(specular_weight, 1.0, uses_legacy_colortable),
+        colortable_specular_mask,
+        uses_legacy_multimaterial,
     );
     let dielectric_f0 = clamp(
-        surface.material_specular * (0.08 * preview_f0_specular_weight),
+        surface.material_specular * preview_f0_specular_weight,
         vec3<f32>(0.0),
         vec3<f32>(1.0),
     );
@@ -221,30 +232,14 @@ fn resolve_surface_output(
         * specular_mask;
     let rim = pow(1.0 - normal_view, 2.0) * PREVIEW_RIM_SCALE;
     let rim_tint = mix(vec3<f32>(0.48, 0.58, 0.72), surface.base, metalness * 0.70);
-    var point_lights = vec3<f32>(0.0);
-    for (var light_index = 0u; light_index < 2u; light_index++) {
-        let light_color = camera.point_color[light_index];
-        if light_color.w > 0.0 {
-            let offset = camera.point_position[light_index].xyz - input.world_position;
-            let distance = max(length(offset), 1.0e-3);
-            let direction = offset / distance;
-            let ndotl = max(dot(normal, direction), 0.0);
-            let decay = max(camera.point_position[light_index].w, 0.5);
-            let attenuation = min(1.0, light_color.w / pow(distance, decay));
-            point_lights += diffuse_weight
-                * surface.base
-                * light_color.rgb
-                * ndotl
-                * attenuation
-                / 3.14159265;
-        }
-    }
+    let effector_lights = diffuse_weight * surface.base
+        * effector_irradiance(camera, normal, input.world_position, model_point_visibility(camera, input.world_position, normal)) / 3.14159265;
     let opaque_lit = direct_diffuse
         + direct_specular
         + ambient_diffuse
         + environment_specular
         + rim_tint * rim
-        + point_lights;
+        + effector_lights;
     let lighting_enabled = material.alpha_policy_params.y > 0.5;
     let lit = select(surface.base, opaque_lit, lighting_enabled);
     // Installed Character/Legacy ColorTable Final shaders scale only the
@@ -273,7 +268,8 @@ fn resolve_surface_output(
         color,
         source_emissive * color_table_emissive_scale,
     );
-    out.color = vec4<f32>(aura.main + aura.emissive, surface.alpha);
+    let color_layers = dissolve_color(dissolve_state, aura.main, aura.emissive);
+    out.color = vec4<f32>(color_layers.main + color_layers.emissive, surface.alpha);
     return out;
 }
 

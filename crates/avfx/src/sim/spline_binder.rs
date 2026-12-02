@@ -353,7 +353,7 @@ impl VfxSplineBinderState {
             target,
             listener_scale,
             random,
-            |angle| client_trig::spline_transverse(angle, mode),
+            |angle| client_trig::cos_sin(angle, mode),
             curves,
             root_revision,
         )
@@ -380,7 +380,7 @@ impl VfxSplineBinderState {
             target,
             listener_scale,
             random,
-            |angle| client_trig::spline_transverse(angle, mode),
+            |angle| client_trig::cos_sin(angle, mode),
             curves,
             root_revision,
         )

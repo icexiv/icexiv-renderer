@@ -89,7 +89,7 @@ export function entityScene(input) {
     entities.push({id:child,asset:{kind:"prop",model:p.model,main:p.main}});
     attachments.push({parent:"actor",child,anchor:p.bone,offset:p.grip});
   }
-  return {entities,attachments,actions:input.actions,initial:input.initial};
+  return {entities,attachments,actions:input.actions,initial:input.initial,...(input.territory==null?{}:{territory:input.territory})};
 }
 
 /** Resolve an exported drawn-state table for this actor, without a hand convention. */

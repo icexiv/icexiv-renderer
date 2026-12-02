@@ -15,4 +15,26 @@ struct Camera {
     // AVFX Efct point lights: xyz position, w decay; color.rgb intensity, w reach.
     point_position: array<vec4<f32>, 2>,
     point_color: array<vec4<f32>, 2>,
+    directional_vector: array<vec4<f32>, 2>,
+    directional_color: array<vec4<f32>, 2>,
+    directional_ambient: array<vec4<f32>, 2>,
+    point_shadow_projection: array<mat4x4<f32>, 8>,
+    point_shadow_size: vec4<u32>,
 };
+
+
+fn effector_irradiance(camera: Camera, normal: vec3<f32>, world_position: vec3<f32>, visibility: vec2<f32>) -> vec3<f32> {
+    var result = vec3<f32>(0.);
+    for (var i = 0u; i < 2u; i++) {
+        let color = camera.point_color[i];
+        if color.w > 0. {
+            let offset = camera.point_position[i].xyz - world_position;
+            let distance = max(length(offset), 1e-3);
+            let attenuation = min(1., color.w / pow(distance, camera.point_position[i].w));
+            result += color.rgb * clamp(dot(normal, offset / distance), 0., 1.) * attenuation * visibility[i];
+        }
+        result += camera.directional_ambient[i].rgb + camera.directional_color[i].rgb
+            * clamp(dot(normal, camera.directional_vector[i].xyz), 0., 1.);
+    }
+    return result;
+}

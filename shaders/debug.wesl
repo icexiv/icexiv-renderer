@@ -52,7 +52,11 @@ fn debug_fragment_output(
         color = vec3<f32>(index_sample.r, index_sample.g, 0.5);
     } else if mode < 15.5 {
         let multi_map_uv = resolve_uv(input, material.uv_sources1.x, material.uv_scroll_masks1.x);
-        color = textureSample(multi_map_texture, multi_map_sampler, multi_map_uv).rgb;
+        // An absent multi-map had a black 1×1 fallback. Its binding may now hold Dissolve.
+        color = vec3<f32>(0.);
+        if material.dissolve_slots.z != 0u {
+            color = textureSample(multi_map_texture, multi_map_sampler, multi_map_uv).rgb;
+        }
     } else if mode < 16.5 {
         color = mix(extra.tile_a, extra.tile_b, extra.tile_blend).rgb;
     } else if mode < 17.5 {

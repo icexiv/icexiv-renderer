@@ -109,20 +109,27 @@ pub struct VfxModelSkinTargetSnapshot {
     pub input: VfxModelSkinTargetInput,
 }
 
-#[derive(Debug)]
-pub(super) struct TargetEnvironment {
-    pub selector: i32,
-    input: std::sync::Arc<std::sync::Mutex<VfxModelSkinTargetInput>>,
+#[derive(Clone, Debug)]
+struct ModelSkinHosts {
+    current: VfxModelSkinTargetInput,
+    indexed: Option<Vec<VfxModelSkinTargetInput>>,
 }
 
-// Independent runtimes own independent inputs; their retained tree shares the
-// runtime's cell explicitly, just like the client random environment.
+#[derive(Debug)]
+pub(super) struct TargetEnvironment {
+    selector: i32,
+    hosts: std::sync::Arc<std::sync::Mutex<ModelSkinHosts>>,
+}
+
+// An independent runtime copies the inputs. Its retained tree shares them.
 impl Clone for TargetEnvironment {
     fn clone(&self) -> Self {
-        Self::new(VfxModelSkinTargetSnapshot {
+        Self {
             selector: self.selector,
-            input: self.input(),
-        })
+            hosts: std::sync::Arc::new(std::sync::Mutex::new(
+                self.hosts.lock().expect("ModelSkin host inputs").clone(),
+            )),
+        }
     }
 }
 
@@ -130,25 +137,60 @@ impl TargetEnvironment {
     pub fn new(snapshot: VfxModelSkinTargetSnapshot) -> Self {
         Self {
             selector: snapshot.selector,
-            input: std::sync::Arc::new(std::sync::Mutex::new(snapshot.input)),
+            hosts: std::sync::Arc::new(std::sync::Mutex::new(ModelSkinHosts {
+                current: snapshot.input,
+                indexed: None,
+            })),
+        }
+    }
+
+    pub fn from_list(current: VfxModelSkinTargetInput, targets: Vec<VfxModelSkinTargetInput>) -> Self {
+        Self {
+            selector: -1,
+            hosts: std::sync::Arc::new(std::sync::Mutex::new(ModelSkinHosts {
+                current,
+                indexed: Some(targets),
+            })),
+        }
+    }
+
+    pub fn birth_selector(&self, emitter_target: i32) -> i32 {
+        if self.hosts.lock().expect("ModelSkin host inputs").indexed.is_some() {
+            emitter_target
+        } else {
+            self.selector
+        }
+    }
+
+    pub fn input_for(&self, selector: i32) -> VfxModelSkinTargetInput {
+        let hosts = self.hosts.lock().expect("ModelSkin host inputs");
+        match (&hosts.indexed, usize::try_from(selector)) {
+            (Some(list), Ok(index)) => list.get(index).copied().unwrap_or_default(),
+            _ => hosts.current,
         }
     }
 
     pub fn share(&self) -> Self {
-        Self {
-            selector: self.selector,
-            input: self.input.clone(),
-        }
+        Self { selector: self.selector, hosts: self.hosts.clone() }
     }
 
-    pub fn input(&self) -> VfxModelSkinTargetInput {
-        *self.input.lock().expect("ModelSkin host input")
+    pub fn set_list(&self, current: VfxModelSkinTargetInput, targets: &[VfxModelSkinTargetInput]) -> Result<bool, String> {
+        let mut hosts = self.hosts.lock().expect("ModelSkin host inputs");
+        let indexed = hosts.indexed.as_mut().ok_or("ModelSkin target list requires indexed hosts")?;
+        let changed = indexed.as_slice() != targets;
+        if changed {
+            indexed.clear();
+            indexed.extend_from_slice(targets);
+        }
+        let current_changed = hosts.current != current;
+        hosts.current = current;
+        Ok(changed || current_changed)
     }
 
     pub fn set_input(&self, input: VfxModelSkinTargetInput) -> bool {
-        let mut current = self.input.lock().expect("ModelSkin host input");
-        let changed = *current != input;
-        *current = input;
+        let mut hosts = self.hosts.lock().expect("ModelSkin host inputs");
+        let changed = hosts.current != input;
+        hosts.current = input;
         changed
     }
 }

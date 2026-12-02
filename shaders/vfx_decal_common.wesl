@@ -1,4 +1,4 @@
-import package::vfx::{apply_depth_offset, soft_fade_from_clip, VfxVertexOutput, camera, particle_base_color, move_uv};
+import package::vfx::{apply_depth_offset, soft_fade_from_clip, VfxVertexOutput, camera, compose_color, move_uv};
 
 struct DecalInstance {
     world: mat4x4<f32>,
@@ -10,7 +10,7 @@ struct DecalInstance {
     uv4: vec4<f32>,
     uvd: vec4<f32>,
     distortion: vec4<u32>,
-    // x: raw SS, y: distance-corrected WID + WIDR, z: RF, w: ring flag.
+    // x: TD UV rotation, y: distance-corrected WID + WIDR, z: RF, w: ring flag.
     projection: vec4<f32>,
     // x: DDTT, yz: authored DpOf pair bit-cast from floats.
     metadata: vec4<i32>,
@@ -32,7 +32,19 @@ struct DecalVertexOutput {
 @vertex
 fn vs_decal(vertex: DecalVertexInput, @builtin(instance_index) instance_index: u32) -> DecalVertexOutput {
     let instance = decal_instances[instance_index];
-    let clip = camera.view_proj * instance.world * vertex.position;
+    // If the near plane cuts the projection cube, its entry faces may
+    // disappear. Draw exit faces for that volume. Mirrored projections flip
+    // winding independently. Reflecting a cube axis changes only its winding.
+    let near_plane = transpose(camera.view_proj)[2];
+    let extent = 0.5 * (abs(dot(near_plane, instance.world[0]))
+        + abs(dot(near_plane, instance.world[1])) + abs(dot(near_plane, instance.world[2])));
+    let use_exit = dot(near_plane, instance.world[3]) <= extent;
+    let mirrored = dot(cross(instance.world[0].xyz, instance.world[1].xyz), instance.world[2].xyz) < 0.0;
+    var corner = vertex.position;
+    if use_exit != mirrored {
+        corner.x = -corner.x;
+    }
+    let clip = camera.view_proj * instance.world * corner;
     var output: DecalVertexOutput;
     output.clip_position = apply_depth_offset(
         clip,
@@ -49,7 +61,7 @@ fn unpack_rotation(packed: u32, high: bool) -> f32 {
     return f32(value) / 65535.0 * (2.0 * 3.14159265);
 }
 
-fn decal_compose(input: DecalVertexOutput, depth: f32) -> vec4<f32> {
+fn decal_local(input: DecalVertexOutput, depth: f32) -> vec3<f32> {
     let instance = decal_instances[input.instance_index];
     let ndc = input.projected.xy / input.projected.z;
     let world_h = camera.inverse_view_proj * vec4<f32>(ndc, depth, 1.0);
@@ -60,7 +72,12 @@ fn decal_compose(input: DecalVertexOutput, depth: f32) -> vec4<f32> {
     if abs(local_h.w) < 1.0e-8 {
         discard;
     }
-    let local = local_h.xyz / local_h.w;
+    return local_h.xyz / local_h.w;
+}
+
+fn decal_compose(input: DecalVertexOutput, depth: f32) -> vec4<f32> {
+    let instance = decal_instances[input.instance_index];
+    let local = decal_local(input, depth);
     let edge = min(5.0 * (0.5 - abs(local.y)), 1.0);
     if edge < 0.0 {
         discard;
@@ -85,12 +102,13 @@ fn decal_compose(input: DecalVertexOutput, depth: f32) -> vec4<f32> {
     // transform, equivalent to this normalized projection coordinate.
     let base_uv = vec2<f32>(0.5 - local.x, 0.5 - local.z);
     var particle: VfxVertexOutput;
-    particle.clip_position = input.clip_position;
+    // Light and fog the receiving surface reconstructed from scene depth.
+    particle.clip_position = vec4<f32>(input.clip_position.xy, depth, input.clip_position.w);
     particle.uv1 = move_uv(instance.uv1, base_uv, unpack_rotation(instance.distortion.z, false));
     particle.uv2 = move_uv(instance.uv2, base_uv, unpack_rotation(instance.distortion.z, true));
     particle.uv3 = move_uv(instance.uv3, base_uv, unpack_rotation(instance.distortion.w, false));
     particle.uv4 = move_uv(instance.uv4, base_uv, unpack_rotation(instance.distortion.w, true));
-    particle.uvd = move_uv(instance.uvd, base_uv, 0.0);
+    particle.uvd = move_uv(instance.uvd, base_uv, instance.projection.x);
     particle.distortion_power = bitcast<f32>(instance.distortion.x);
     particle.color = vec4<f32>(instance.color.rgb, instance.color.a * edge);
     particle.distortion_targets = instance.distortion.y;
@@ -99,7 +117,7 @@ fn decal_compose(input: DecalVertexOutput, depth: f32) -> vec4<f32> {
     particle.fresnel_color_begin = vec4<f32>(1.0);
     particle.fresnel_color_end = vec4<f32>(1.0);
     particle.fresnel_enabled = 0u;
-    var color = particle_base_color(particle);
+    var color = compose_color(particle);
     // DsSp: projected decals reuse the standard scene-depth soft fade. A zero
     // SPFR means the authored particle did not request a soft variant.
     let spfr = bitcast<f32>(instance.metadata.w);

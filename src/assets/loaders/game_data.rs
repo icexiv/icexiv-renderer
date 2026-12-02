@@ -1327,11 +1327,19 @@ pub fn load_equipment_model_from_resource<R: crate::assets::resource::Resource>(
     let staining =
         load_weapon_staining_templates_from_resource(resource, stain_ids, &mut loaded_paths);
 
+    let mut imc_cache = HashMap::new();
+    let main_version = optional_imc_material_version_from_resource(
+        resource,
+        &mut imc_cache,
+        model_main,
+        slot,
+        &mut loaded_paths,
+    );
     let main_context = ModelPathContext::Equipment(EquipmentModelPathContext {
         model: model_main,
         slot,
         race_id: request.race_id,
-        material_version: None,
+        material_version: main_version,
     });
     load_model_meshes_from_resource(
         resource,
@@ -1347,11 +1355,18 @@ pub fn load_equipment_model_from_resource<R: crate::assets::resource::Resource>(
 
     if let Some(model_sub) = model_sub {
         if model_sub.raw != model_main.raw {
+            let sub_version = optional_imc_material_version_from_resource(
+                resource,
+                &mut imc_cache,
+                model_sub,
+                slot,
+                &mut loaded_paths,
+            );
             let sub_context = ModelPathContext::Equipment(EquipmentModelPathContext {
                 model: model_sub,
                 slot,
                 race_id: request.race_id,
-                material_version: None,
+                material_version: sub_version,
             });
             if let Err(failure) = load_model_meshes_from_resource(
                 resource,
@@ -2917,6 +2932,7 @@ fn load_model_material_from_resource<R: crate::assets::resource::Resource>(
             shader_flags,
             &texture_set,
             alpha_test,
+            material_alpha_threshold,
         );
         let alpha_threshold =
             material_alpha_threshold.unwrap_or_else(|| default_alpha_threshold(alpha_mode));
@@ -3298,11 +3314,20 @@ pub async fn load_equipment_model_from_async_resource<R: AsyncGameResource>(
         load_weapon_staining_templates_from_async_resource(resource, stain_ids, &mut loaded_paths)
             .await;
 
+    let mut imc_cache = HashMap::new();
+    let main_version = optional_imc_material_version_from_async_resource(
+        resource,
+        &mut imc_cache,
+        model_main,
+        slot,
+        &mut loaded_paths,
+    )
+    .await;
     let main_context = ModelPathContext::Equipment(EquipmentModelPathContext {
         model: model_main,
         slot,
         race_id: request.race_id,
-        material_version: None,
+        material_version: main_version,
     });
     load_model_meshes_from_async_resource(
         resource,
@@ -3319,11 +3344,19 @@ pub async fn load_equipment_model_from_async_resource<R: AsyncGameResource>(
 
     if let Some(model_sub) = model_sub {
         if model_sub.raw != model_main.raw {
+            let sub_version = optional_imc_material_version_from_async_resource(
+                resource,
+                &mut imc_cache,
+                model_sub,
+                slot,
+                &mut loaded_paths,
+            )
+            .await;
             let sub_context = ModelPathContext::Equipment(EquipmentModelPathContext {
                 model: model_sub,
                 slot,
                 race_id: request.race_id,
-                material_version: None,
+                material_version: sub_version,
             });
             if let Err(failure) = load_model_meshes_from_async_resource(
                 resource,
@@ -4755,6 +4788,63 @@ fn load_imc_entry_from_resource<R: crate::assets::resource::Resource>(
         cache.insert(key, parsed);
     }
     imc_entry_from_cache(&cache, key, model, slot)
+}
+
+fn optional_imc_material_version_from_resource<R: crate::assets::resource::Resource>(
+    resource: &mut R,
+    cache: &mut HashMap<(bool, u16), Option<Rc<ImcFile>>>,
+    model: PackedEquipmentModelId,
+    slot: EquipmentSlotInfo,
+    loaded_paths: &mut Vec<String>,
+) -> Option<u16> {
+    if model.set_id == 0 {
+        return None;
+    }
+    let key = (slot.is_accessory, model.set_id);
+    if !cache.contains_key(&key) {
+        let path = equipment_imc_path(model.set_id, slot.is_accessory);
+        let parsed = resource
+            .read(&path)
+            .ok()
+            .and_then(|bytes| ImcFile::parse(&bytes).ok())
+            .map(|file| {
+                push_loaded_path(loaded_paths, path);
+                Rc::new(file)
+            });
+        cache.insert(key, parsed);
+    }
+    imc_entry_from_cache(cache, key, model, slot)
+        .map(|entry| u16::from(entry.material_set))
+        .filter(|version| *version > 0)
+}
+
+async fn optional_imc_material_version_from_async_resource<R: AsyncGameResource>(
+    resource: &mut R,
+    cache: &mut HashMap<(bool, u16), Option<Rc<ImcFile>>>,
+    model: PackedEquipmentModelId,
+    slot: EquipmentSlotInfo,
+    loaded_paths: &mut Vec<String>,
+) -> Option<u16> {
+    if model.set_id == 0 {
+        return None;
+    }
+    let key = (slot.is_accessory, model.set_id);
+    if !cache.contains_key(&key) {
+        let path = equipment_imc_path(model.set_id, slot.is_accessory);
+        let parsed = resource
+            .read(&path)
+            .await
+            .ok()
+            .and_then(|bytes| ImcFile::parse(&bytes).ok())
+            .map(|file| {
+                push_loaded_path(loaded_paths, path);
+                Rc::new(file)
+            });
+        cache.insert(key, parsed);
+    }
+    imc_entry_from_cache(cache, key, model, slot)
+        .map(|entry| u16::from(entry.material_set))
+        .filter(|version| *version > 0)
 }
 
 fn imc_entry_from_cache(
@@ -7377,6 +7467,7 @@ async fn load_model_material_from_async_resource<R: AsyncGameResource>(
             shader_flags,
             &texture_set,
             alpha_test,
+            material_alpha_threshold,
         );
         let alpha_threshold =
             material_alpha_threshold.unwrap_or_else(|| default_alpha_threshold(alpha_mode));
@@ -8299,6 +8390,7 @@ fn weapon_material_alpha_mode(
     shader_flags: u32,
     texture_set: &WeaponTextureSet,
     alpha_test: bool,
+    material_alpha_threshold: Option<f32>,
 ) -> WeaponMaterialAlphaMode {
     const ENABLE_TRANSLUCENCY: u32 = 0x10;
     let shader = shader_package_name.to_ascii_lowercase();
@@ -8310,11 +8402,33 @@ fn weapon_material_alpha_mode(
         WeaponMaterialAlphaMode::Blend
     } else if alpha_test && apply_alpha_test_material_key_applies(&shader) {
         WeaponMaterialAlphaMode::Mask
+    } else if character_alpha_threshold_cutout_applies(
+        shader_package_name,
+        material_alpha_threshold,
+    ) {
+        WeaponMaterialAlphaMode::Mask
     } else if texture_set.has_alpha && !bg_color_change_alpha_is_dye_mask(&shader) {
         WeaponMaterialAlphaMode::Blend
     } else {
         WeaponMaterialAlphaMode::Opaque
     }
+}
+
+/// Installed `character*` shader packages default `g_AlphaThreshold` (`cb0[0].w`)
+/// to `0.0` with no `ApplyAlphaTest` key, and discard when
+/// `remappedVertexAlpha * normalAlphaChannel < g_AlphaThreshold`.
+fn character_alpha_threshold_cutout_applies(
+    shader_package_name: &str,
+    material_alpha_threshold: Option<f32>,
+) -> bool {
+    matches!(
+        crate::assets::model::material_shader_family(Some(shader_package_name)),
+        crate::assets::model::MaterialShaderFamily::Character
+            | crate::assets::model::MaterialShaderFamily::CharacterReflection
+            | crate::assets::model::MaterialShaderFamily::CharacterScroll
+            | crate::assets::model::MaterialShaderFamily::CharacterTattoo
+            | crate::assets::model::MaterialShaderFamily::CharacterOcclusion
+    ) && material_alpha_threshold.is_some_and(|threshold| threshold > 0.0)
 }
 
 /// bg 变色（家具染色）材质的漫反射 alpha 是染色遮罩而非透明度：
@@ -13279,7 +13393,7 @@ mod weapon_material_tests {
         };
 
         assert_eq!(
-            weapon_material_alpha_mode("character.shpk", 0, &texture_set, false),
+            weapon_material_alpha_mode("character.shpk", 0, &texture_set, false, None),
             WeaponMaterialAlphaMode::Blend
         );
     }
@@ -13288,11 +13402,11 @@ mod weapon_material_tests {
     fn character_transparency_and_glass_packages_force_transparent_passes() {
         let texture_set = WeaponTextureSet::default();
         assert_eq!(
-            weapon_material_alpha_mode("charactertransparency.shpk", 0, &texture_set, false),
+            weapon_material_alpha_mode("charactertransparency.shpk", 0, &texture_set, false, None),
             WeaponMaterialAlphaMode::Blend
         );
         assert_eq!(
-            weapon_material_alpha_mode("characterglass.shpk", 0, &texture_set, false),
+            weapon_material_alpha_mode("characterglass.shpk", 0, &texture_set, false, None),
             WeaponMaterialAlphaMode::Glass
         );
         assert_eq!(
@@ -13309,15 +13423,15 @@ mod weapon_material_tests {
         };
 
         assert_eq!(
-            weapon_material_alpha_mode("bg.shpk", 0, &texture_set, true),
+            weapon_material_alpha_mode("bg.shpk", 0, &texture_set, true, None),
             WeaponMaterialAlphaMode::Mask
         );
         assert_eq!(
-            weapon_material_alpha_mode("lightshaft.shpk", 0, &texture_set, true),
+            weapon_material_alpha_mode("lightshaft.shpk", 0, &texture_set, true, None),
             WeaponMaterialAlphaMode::Mask
         );
         assert_eq!(
-            weapon_material_alpha_mode("character.shpk", 0, &texture_set, true),
+            weapon_material_alpha_mode("character.shpk", 0, &texture_set, true, None),
             WeaponMaterialAlphaMode::Blend
         );
         assert_eq!(
@@ -13325,9 +13439,39 @@ mod weapon_material_tests {
                 "chara/weapon/material/character.shpk",
                 0,
                 &texture_set,
-                true
+                true,
+                None,
             ),
             WeaponMaterialAlphaMode::Blend
+        );
+    }
+
+    #[test]
+    fn character_nonzero_alpha_threshold_enables_cutout_without_translucency_flag() {
+        let texture_set = WeaponTextureSet::default();
+        for package in ["character.shpk", "characterlegacy.shpk", "characterinc.shpk"] {
+            assert_eq!(
+                weapon_material_alpha_mode(package, 0x0d, &texture_set, false, Some(0.0)),
+                WeaponMaterialAlphaMode::Opaque
+            );
+            assert_eq!(
+                weapon_material_alpha_mode(package, 0x0d, &texture_set, false, Some(0.5)),
+                WeaponMaterialAlphaMode::Mask
+            );
+            // ENABLE_TRANSLUCENCY (0x10) still takes precedence over cutout.
+            assert_eq!(
+                weapon_material_alpha_mode(package, 0x1d, &texture_set, false, Some(0.5)),
+                WeaponMaterialAlphaMode::Blend
+            );
+        }
+        // Skin and stockings remain opaque even if g_AlphaThreshold is present.
+        assert_eq!(
+            weapon_material_alpha_mode("skin.shpk", 0, &texture_set, false, Some(0.5)),
+            WeaponMaterialAlphaMode::Opaque
+        );
+        assert_eq!(
+            weapon_material_alpha_mode("characterstockings.shpk", 0, &texture_set, false, Some(0.5)),
+            WeaponMaterialAlphaMode::Opaque
         );
     }
 
@@ -13339,11 +13483,11 @@ mod weapon_material_tests {
         };
 
         assert_eq!(
-            weapon_material_alpha_mode("bgcolorchange.shpk", 0, &texture_set, false),
+            weapon_material_alpha_mode("bgcolorchange.shpk", 0, &texture_set, false, None),
             WeaponMaterialAlphaMode::Opaque
         );
         assert_eq!(
-            weapon_material_alpha_mode("bgcrestchange.shpk", 0, &texture_set, false),
+            weapon_material_alpha_mode("bgcrestchange.shpk", 0, &texture_set, false, None),
             WeaponMaterialAlphaMode::Opaque
         );
         assert_eq!(
@@ -13351,17 +13495,18 @@ mod weapon_material_tests {
                 "bgcommon/hou/material/bgcolorchange.shpk",
                 0,
                 &texture_set,
-                false
+                false,
+                None,
             ),
             WeaponMaterialAlphaMode::Opaque
         );
         // 显式 alpha test 仍按 MTRL 数据走 cutout；其它 bg 包的 alpha 行为不变。
         assert_eq!(
-            weapon_material_alpha_mode("bgcolorchange.shpk", 0, &texture_set, true),
+            weapon_material_alpha_mode("bgcolorchange.shpk", 0, &texture_set, true, None),
             WeaponMaterialAlphaMode::Mask
         );
         assert_eq!(
-            weapon_material_alpha_mode("bg.shpk", 0, &texture_set, false),
+            weapon_material_alpha_mode("bg.shpk", 0, &texture_set, false, None),
             WeaponMaterialAlphaMode::Blend
         );
     }
@@ -14740,12 +14885,17 @@ pub async fn load_weapon_vfx_attachments_from_async_resource<R: AsyncGameResourc
     finish_weapon_vfx_attachments(loaded)
 }
 
+pub(crate) fn loaded_weapon_aura_targets(model: &WeaponModelData) -> anyhow::Result<crate::assets::WeaponVfxModelTargets> {
+    Ok(weapon_vfx_model_targets(&loaded_weapon_vfx_models(model)?))
+}
+
 fn weapon_vfx_model_targets(
     models: &[(PackedModelId, &str)],
 ) -> crate::assets::WeaponVfxModelTargets {
     crate::assets::WeaponVfxModelTargets {
         weapon: models.first().map(|(_, path)| (*path).to_string()),
         off_hand: models.get(1).map(|(_, path)| (*path).to_string()),
+        ..Default::default()
     }
 }
 
@@ -15084,15 +15234,15 @@ mod vfx_loader_tests {
             let primary = &vfx.attachments[0];
             let secondary = &vfx.attachments[1];
             assert_eq!(
-                vfx.model_skin_target_path(2),
+                vfx.model_skin_targets.model_skin_target_path(2),
                 Some(primary.model_path.as_str())
             );
             assert_eq!(
-                vfx.model_skin_target_path(4),
+                vfx.model_skin_targets.model_skin_target_path(4),
                 Some(secondary.model_path.as_str())
             );
-            assert_eq!(vfx.model_skin_target_path(1), None);
-            assert_eq!(vfx.model_skin_target_path(6), None);
+            assert_eq!(vfx.model_skin_targets.model_skin_target_path(1), None);
+            assert_eq!(vfx.model_skin_targets.model_skin_target_path(6), None);
             assert_eq!(primary.model_path, mdl_path(1));
             assert_eq!(primary.data.avfx_path, avfx_path(1, 0));
             assert_eq!(primary.data.bind_points[0].translate, [1.0, 2.0, 3.0]);
@@ -15149,8 +15299,8 @@ mod vfx_loader_tests {
                     .unwrap();
                 assert_eq!(vfx.attachments.len(), 2);
                 assert_eq!(vfx.attachments[1].model_path, path(off_id));
-                assert_eq!(vfx.model_skin_target_path(2), Some(path(main_id).as_str()));
-                assert_eq!(vfx.model_skin_target_path(4), Some(path(off_id).as_str()));
+                assert_eq!(vfx.model_skin_targets.model_skin_target_path(2), Some(path(main_id).as_str()));
+                assert_eq!(vfx.model_skin_targets.model_skin_target_path(4), Some(path(off_id).as_str()));
                 assert_eq!(vfx.attachments[1].data.avfx_path, off_avfx);
                 assert_eq!(
                     vfx.attachments[1].data.bind_points[0].translate,
@@ -15175,7 +15325,7 @@ mod vfx_loader_tests {
                     .unwrap()
                     .unwrap();
                 assert_eq!(vfx.attachments.len(), 1);
-                assert_eq!(vfx.model_skin_target_path(4), Some(path(off_id).as_str()));
+                assert_eq!(vfx.model_skin_targets.model_skin_target_path(4), Some(path(off_id).as_str()));
                 assert!(vfx.diagnostics[0].contains(&off_avfx));
             }
         }
@@ -15229,8 +15379,8 @@ mod vfx_loader_tests {
                     .unwrap()
                     .unwrap();
                 assert_eq!(vfx.attachments.len(), 1);
-                assert_eq!(vfx.model_skin_target_path(2), Some(mdl_path(1).as_str()));
-                assert_eq!(vfx.model_skin_target_path(4), Some(secondary_mdl.as_str()));
+                assert_eq!(vfx.model_skin_targets.model_skin_target_path(2), Some(mdl_path(1).as_str()));
+                assert_eq!(vfx.model_skin_targets.model_skin_target_path(4), Some(secondary_mdl.as_str()));
                 assert_eq!(
                     vfx.attachments[0].model_path,
                     if broken_primary {
@@ -15257,8 +15407,8 @@ mod vfx_loader_tests {
                 .unwrap();
             assert_eq!(vfx.attachments.len(), 1);
             assert_eq!(vfx.attachments[0].model_path, secondary_mdl);
-            assert_eq!(vfx.model_skin_target_path(2), Some(mdl_path(1).as_str()));
-            assert_eq!(vfx.model_skin_target_path(4), Some(secondary_mdl.as_str()));
+            assert_eq!(vfx.model_skin_targets.model_skin_target_path(2), Some(mdl_path(1).as_str()));
+            assert_eq!(vfx.model_skin_targets.model_skin_target_path(4), Some(secondary_mdl.as_str()));
             resource.files.insert(secondary_imc.clone(), vec![0]);
             let error = load_attachments(&mut resource, &model, asynchronous).unwrap_err();
             assert!(format!("{error:#}").contains(&secondary_imc));
@@ -15287,7 +15437,7 @@ mod vfx_loader_tests {
                     .unwrap()
                     .unwrap();
                 assert_eq!(vfx.attachments.len(), 1);
-                assert_eq!(vfx.model_skin_target_path(4), None);
+                assert_eq!(vfx.model_skin_targets.model_skin_target_path(4), None);
                 assert!(resource.reads.iter().all(|path| !path.contains("w0065")));
             }
         }

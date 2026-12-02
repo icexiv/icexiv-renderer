@@ -242,3 +242,26 @@ fn modelskin_target_fallback_requires_negative_selector_and_retains_zero_generat
         VfxModelSkinTargetStatus::Missing
     );
 }
+
+#[test]
+fn retaining_a_tree_shares_current_and_indexed_hosts_while_cloning_a_runtime_snapshots_both() {
+    let absent = VfxModelSkinTargetInput::default();
+    let host = |id| VfxModelSkinTargetInput {
+        listener_present: true,
+        character: Some(VfxModelSkinCharacterTargets {
+            generation: 1,
+            surfaces: [None, None, None, Some(surface(id, 3))],
+        }),
+        ..Default::default()
+    };
+    let env = TargetEnvironment::from_list(host(17), vec![absent]);
+    let retained = env.share();
+    let copy = env.clone();
+    assert!(env.set_list(absent, &[host(29)]).unwrap());
+    assert!(!env.set_list(absent, &[host(29)]).unwrap());
+    assert_eq!([retained.input_for(-1), retained.input_for(0)], [absent, host(29)]);
+    assert_eq!([copy.input_for(-1), copy.input_for(0)], [host(17), absent]);
+    let resolved = TargetEnvironment::new(VfxModelSkinTargetSnapshot { selector: 1, input: host(41) });
+    assert!(resolved.set_list(absent, &[]).is_err());
+    assert_eq!(resolved.input_for(1), host(41));
+}

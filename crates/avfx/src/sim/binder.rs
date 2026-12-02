@@ -62,6 +62,10 @@ pub struct VfxBinderTargetObjectSnapshot {
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VfxBinderObjectSnapshot {
+    /// Game-object position when the action draw object's flag 0x100000 is set.
+    /// The draw transform remains in position, quaternion and scale.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub logical_position: Option<[f32; 3]>,
     pub position: [f32; 3],
     pub quaternion: [f32; 4],
     pub scale: [f32; 3],
@@ -69,6 +73,7 @@ pub struct VfxBinderObjectSnapshot {
 
 impl VfxBinderObjectSnapshot {
     pub const IDENTITY: Self = Self {
+        logical_position: None,
         position: [0.0; 3],
         quaternion: [0.0, 0.0, 0.0, 1.0],
         scale: [1.0; 3],
@@ -116,6 +121,7 @@ impl VfxBinderObjectSnapshot {
         if !self
             .position
             .into_iter()
+            .chain(self.logical_position.into_iter().flatten())
             .chain(self.quaternion)
             .chain(self.scale)
             .chain(matrix.basis.into_iter().flatten())

@@ -7,7 +7,7 @@ pub mod test_support;
 pub use model::{
     GpuVfxQuad, ModelDebugMode, ModelGlassBlendMode, ModelInstance, ModelRenderContext,
     ModelRenderOptions, ModelRenderer, ParticleMaterials, VfxAuraGpuTexture,
-    VfxAuraTextureUploadError, VfxParticles, VfxTextureCubeMipInput, VfxTextureInput,
+    VfxAuraTextureUploadError, VfxDissolveResource, VfxParticles, VfxTextureCubeMipInput, VfxTextureInput,
     VfxTextureMipInput, VfxTextureMipRgba16fInput, WeaponRenderOptions, WeaponRenderer,
     WeaponVfxAuraBindings, WeaponVfxAuraInput, WeaponVfxAuraInstance, WeaponVfxAuraResource,
     WeaponVfxParticles, WeaponVfxPlayback, prepare_weapon_vfx_aura_inputs,

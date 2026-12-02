@@ -133,7 +133,12 @@ pub(crate) fn camera_uniform_and_vfx_view(
             0.,
         ],
         point_position: options.vfx_point_position,
+        point_shadow_projection: [[[0.; 4]; 4]; 8],
+        point_shadow_size: [0; 4],
         point_color: options.vfx_point_color,
+        directional_vector: [[0.;4];2],
+        directional_color: [[0.;4];2],
+        directional_ambient: [[0.;4];2],
         viewport: [
             viewport[0].max(1) as f32,
             viewport[1].max(1) as f32,
@@ -161,6 +166,11 @@ pub(crate) struct CameraUniform {
     pub(crate) particle_tone: [f32; 4],
     pub(crate) point_position: [[f32; 4]; 2],
     pub(crate) point_color: [[f32; 4]; 2],
+    pub(crate) directional_vector: [[f32;4];2],
+    pub(crate) directional_color: [[f32;4];2],
+    pub(crate) directional_ambient: [[f32;4];2],
+    pub(crate) point_shadow_projection: [[[f32; 4]; 4]; 8],
+    pub(crate) point_shadow_size: [u32; 4],
 }
 
 impl CameraUniform {
@@ -173,6 +183,8 @@ impl CameraUniform {
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct PostUniform {
     pub(crate) params: [f32; 4],
+    pub(crate) mask: [f32; 4],
+    pub(crate) filter: [f32; 4],
 }
 
 /// joint storage buffer 头：实际 joint 数（0 = 实例无骨架，shader 走非蒙皮

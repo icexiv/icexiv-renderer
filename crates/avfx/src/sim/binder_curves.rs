@@ -14,7 +14,7 @@ pub struct VfxClientBinderCurveDefaults {
     pub vector_random_fallback: [f32; 3],
 }
 
-/// Compiled COF reader dispatch is shared by owners of the same Binder.
+/// Compiled scalar dispatch (SpS, COF or Dst) is shared by owners of the same Binder.
 /// Runtime clones copy the current cache; reset starts a fresh compiled cache.
 #[derive(Debug)]
 pub(super) struct VfxClientBinderCurveEnvironment {
@@ -63,9 +63,82 @@ impl VfxClientBinderCurveEnvironment {
         state.evaluate(binder, ages, self.defaults, &mut pairs[index], random)
     }
 
+    pub(super) fn point(
+        &self,
+        index: usize,
+        state: VfxClientPointBinderCurveState,
+        binder: &AvfxBinder,
+        ages: [f32; 2],
+        random: &mut VfxClientRandomState,
+    ) -> super::VfxPointBinderCurves {
+        let data = binder.data.as_ref().expect("validated Point data");
+        let mut pairs = self.pairs.lock().expect("Binder curve cache poisoned");
+        let spring = state.spring.evaluate(
+            &mut pairs[index],
+            value(data.spring_strength.as_ref(), ages),
+            value(data.spring_strength_random.as_ref(), ages),
+            random,
+        );
+        let position = state.position.evaluate(
+            &binder.properties_start.as_ref().unwrap().position,
+            ages,
+            0.0,
+            self.defaults.vector_random_fallback,
+            random,
+        );
+        super::VfxPointBinderCurves { spring, position }
+    }
+
+    pub(super) fn camera_distance(
+        &self,
+        index: usize,
+        state: VfxClientScalarCurveState,
+        data: &crate::parser::AvfxBinderData,
+        ages: [f32; 2],
+        random: &mut VfxClientRandomState,
+    ) -> f32 {
+        let mut pairs = self.pairs.lock().expect("Binder curve cache poisoned");
+        state.evaluate(
+            &mut pairs[index],
+            value(data.distance.as_ref(), ages),
+            value(data.distance_random.as_ref(), ages),
+            random,
+        )
+    }
+
     #[cfg(test)]
     pub(super) fn dispatch_code(&self, index: usize) -> u8 {
         self.pairs.lock().expect("Binder curve cache poisoned")[index].dispatch_code()
+    }
+}
+
+/// Point's common constructor initializes the endpoint XYZ before the derived
+/// constructor reads SpS. The compiled SpS reader is shared by definition.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct VfxClientPointBinderCurveState {
+    position: VfxClientVectorCurveState,
+    spring: VfxClientScalarCurveState,
+}
+
+impl VfxClientPointBinderCurveState {
+    pub(super) fn construct(
+        binder: &AvfxBinder,
+        defaults: VfxClientBinderCurveDefaults,
+        random: &mut VfxClientRandomState,
+    ) -> Option<Self> {
+        let position = VfxClientVectorCurveState::construct(
+            &binder.properties_start.as_ref()?.position,
+            defaults.empty_scalar_random_type,
+            random,
+        )?;
+        let amplitude = binder.data.as_ref()?.spring_strength_random.as_ref();
+        let spring = VfxClientScalarCurveState::construct(
+            amplitude
+                .filter(|c| !c.keys.is_empty())
+                .map_or(defaults.empty_scalar_random_type, |c| c.random_type),
+            random,
+        );
+        Some(Self { position, spring })
     }
 }
 
@@ -302,6 +375,73 @@ pub(in crate::sim) mod tests {
                 ..Default::default()
             }),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn point_spring_and_xyz_match_the_native_owner_stream() {
+        let binder = AvfxBinder {
+            properties_start: Some(AvfxBinderProperties {
+                position: AvfxCurve3Axis {
+                    x: Some(scalar(0, true, 0.25)),
+                    y: Some(scalar(0, true, -2.0)),
+                    z: Some(scalar(0, true, 0.125)),
+                    random_x: Some(scalar(4, true, 1.5)),
+                    random_y: Some(scalar(1, true, 0.75)),
+                    random_z: Some(scalar(5, true, 1.0)),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+            data: Some(AvfxBinderData {
+                spring_strength: Some(scalar(0, true, 0.5)),
+                spring_strength_random: Some(scalar(4, true, 0.375)),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let defaults = VfxClientBinderCurveDefaults {
+            empty_scalar_random_type: 0,
+            vector_random_fallback: [0.0; 3],
+        };
+        let environment = VfxClientBinderCurveEnvironment::new(defaults, 1);
+        let mut random =
+            VfxClientRandomState::from_words([123456789, 362436069, 521288629, 88675123]);
+        // 0x1403c2860, sampled after scalar dispatch at 28c5 and XYZ at 29f5.
+        // Two Point owners share one compiled SpS and the TLS RNG. Repeated
+        // Numeric input at the same age keeps the First Y and resamples Always.
+        let native = [
+            (
+                [0, 27, 0],
+                [
+                    [0x3f089649, 0x3f2e7f6e, 0xbfe6147b, 0xbf5f4fff],
+                    [0x3f30e371, 0x3f21e962, 0xbfe6147b, 0xbf4bbcec],
+                    [0x3f05b086, 0x3fa20282, 0xbfe6147b, 0xbef52d34],
+                ],
+                [2599949379, 717229868, 137866584, 395339113],
+            ),
+            (
+                [0, 19, 0],
+                [
+                    [0x3f594e3a, 0x3fbe349e, 0xbfedc28f, 0xbf0116a1],
+                    [0x3f518bd2, 0x3f7b403b, 0xbfedc28f, 0xbf13cbb4],
+                    [0x3f264866, 0x3fb0f991, 0xbfedc28f, 0x3d386ec0],
+                ],
+                [2129415220, 448488982, 643481932, 934407046],
+            ),
+        ];
+        for (first, samples, words) in native {
+            let state =
+                VfxClientPointBinderCurveState::construct(&binder, defaults, &mut random).unwrap();
+            assert_eq!(state.position.first_percentages(), first);
+            assert_eq!(state.spring.first_percentage(), 0);
+            for (age, bits) in [1.0, 2.0, 2.0].into_iter().zip(samples) {
+                let value = environment.point(0, state, &binder, [age; 2], &mut random);
+                let [x, y, z] = value.position;
+                assert_eq!([value.spring, x, y, z].map(f32::to_bits), bits);
+            }
+            assert_eq!(random.words(), words);
+            assert_eq!(environment.dispatch_code(0), 3);
         }
     }
 

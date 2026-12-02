@@ -5,10 +5,11 @@ mod condition;
 pub use condition::ConditionInputs;
 mod controller;
 mod directional_goal;
+pub(super) mod ground;
 use anyhow::{Context, Result, ensure};
 use crate::assets::{
-    AvfxFile, VfxBinderMatrix, VfxBinderObjectSnapshot, VfxBinderTargetObjectSnapshot,
-    VfxBinderTargetSnapshot, VfxDrawModel, VfxMeshInstance, VfxPlayback, VfxQuad,
+    AvfxFile, VfxDamageCircleModel, VfxDamageCircleSource, VfxBinderMatrix, VfxBinderObjectSnapshot, VfxBinderTargetObjectSnapshot,
+    VfxBinderTargetSnapshot, VfxDrawModel, VfxMeshInstance, VfxPlayback, VfxQuad, VfxWeaponTrailPoints,
 };
 pub use controller::{ControllerInput, ControllerPhase, ControllerStatus};
 pub use directional_goal::{DirectionalGoalFrame, DirectionalQuery};
@@ -184,6 +185,7 @@ impl Event {
             * glam::Quat::from_rotation_y(y)
             * glam::Quat::from_rotation_x(x);
         VfxBinderObjectSnapshot {
+            logical_position: None,
             position: self.position,
             quaternion: q.to_array(),
             scale: self.scale,
@@ -194,6 +196,9 @@ impl Event {
 #[derive(Deserialize)]
 pub struct Binding {
     pub target: BindTarget,
+    /// Game-object position in the action listener's logical-position mode.
+    #[serde(default)]
+    pub logical_position: Option<[f32; 3]>,
     /// Caller-resolved world position of this exact caster/target part and ID.
     pub position: [f32; 3],
     #[serde(default = "identity_quaternion")]
@@ -212,6 +217,8 @@ pub struct Element {
     pub position: [f32; 3],
 }
 struct Host {
+    damage_circle: Option<Arc<VfxDamageCircleModel>>,
+    weapon_trails: VfxWeaponTrailPoints,
     selector: BindTarget,
     object: VfxBinderObjectSnapshot,
     elements: Arc<[VfxBinderTargetSnapshot]>,
@@ -220,6 +227,7 @@ struct Host {
 impl Binding {
     fn snapshot(self) -> Result<VfxBinderTargetObjectSnapshot> {
         let object = VfxBinderObjectSnapshot {
+            logical_position: self.logical_position,
             position: self.position,
             quaternion: self.quaternion,
             scale: self.scale,
@@ -285,6 +293,12 @@ pub struct Preview {
     pub command_frames: Vec<CommandFrame>,
     #[serde(default)]
     pub directional_goals: Vec<DirectionalGoalFrame>,
+    /// Double-sided world collision surfaces used by FitGround binders.
+    #[serde(default)]
+    pub ground_triangles: Vec<[[f32; 3]; 3]>,
+    /// Scratch slot images for individual C012 occurrences.
+    #[serde(default)]
+    pub simple_slot_captures: HashMap<usize, crate::assets::VfxSimpleSlotCaptures>,
 }
 #[derive(Deserialize)]
 pub struct CommandFrame {
@@ -294,8 +308,13 @@ pub struct CommandFrame {
     pub scale: [f32; 3],
 }
 struct Cue {
+    target_count: usize,
+    simple_slot_captures: Option<Arc<crate::assets::VfxSimpleSlotCaptures>>,
+    aura_particles: Vec<usize>,
+    aura_slots: [u8; 2],
+    summons: [Vec<SummonWindow>; 2],
     document_color: [f32; 4],
-    directional_goal: Option<Arc<VfxBinderTargetObjectSnapshot>>,
+    directional_goal: Option<(usize, Option<VfxBinderMatrix>)>,
     start: f64,
     end: f64,
     asset: usize,
@@ -304,26 +323,78 @@ struct Cue {
     document: VfxBinderMatrix,
     document_scale: Option<[f32; 3]>,
 }
+struct SummonWindow {
+    interval: [f64; 2],
+    compatible: bool,
+}
+
+fn model_skin_target_input(slots: u8, summon: Option<usize>) -> crate::assets::VfxModelSkinTargetInput {
+    use crate::assets::{VfxModelSkinTargetInput, VfxModelSkinCharacterTargets, VfxModelSkinSurface};
+    VfxModelSkinTargetInput {
+        listener_present: true,
+        character: (slots != 0).then(|| VfxModelSkinCharacterTargets {
+            generation: 1,
+            surfaces: std::array::from_fn(|i| (slots & (1 << i) != 0)
+                .then_some(VfxModelSkinSurface { identity: if i == 3 { 8 + summon.unwrap_or_default() as u64 } else { 1 << i }, type_code: 3 })),
+        }),
+        ..Default::default()
+    }
+}
+
+impl Cue {
+    fn targets<'a, T>(&self, target: &'a T) -> &'a [T] {
+        &std::slice::from_ref(target)[..self.target_count]
+    }
+
+
+    fn active_summon(&self, endpoint: usize, time: f64) -> Option<usize> {
+        self.summons[endpoint].iter().rposition(|s| s.interval[0] <= time && time < s.interval[1])
+    }
+
+    fn surface_input(&self, endpoint: usize, time: f64) -> crate::assets::VfxModelSkinTargetInput {
+        let active = self.active_summon(endpoint, time)
+            .filter(|&i| self.summons[endpoint][i].compatible);
+        let slots = self.aura_slots[endpoint] & !8 | if active.is_some() { 8 } else { 0 };
+        model_skin_target_input(slots, active)
+    }
+
+
+    fn damage_circle_sources(&self, first: &Host, second: &Host) -> (Option<VfxDamageCircleSource>, Option<VfxDamageCircleSource>) {
+        let caster = first.damage_circle.clone().map(VfxDamageCircleSource::Model);
+        let target = match self.directional_goal {
+            Some((_, frame)) => Some(VfxDamageCircleSource::Resolved(frame)),
+            None => second.damage_circle.clone().map(VfxDamageCircleSource::Model),
+        };
+        (caster, target)
+    }
+}
+
 struct Asset {
+    uses_weapon_trails: bool,
+    aura_textures: Option<Vec<Option<crate::assets::VfxTextureRgba>>>,
     revised_rgb: [f32; 3],
-    directional_file: Option<AvfxFile>,
+    uses_damage_circle: bool,
     file: AvfxFile,
     materials: crate::render::ParticleMaterials,
     texture_base: i32,
     model_base: usize,
 }
 struct Live {
+    document: crate::render::model::document::ActiveDocument,
     detached_at: Option<f64>,
     cue: usize,
     playback: VfxPlayback,
     caster: Arc<[VfxBinderTargetSnapshot]>,
+    caster_object: VfxBinderObjectSnapshot,
     target: Arc<VfxBinderTargetObjectSnapshot>,
     age: f32,
 }
 pub struct ActionPlayer {
+    summon_transitions: Vec<f64>,
     controllers: controller::Controllers,
     pub(crate) environment: crate::scene::particles::ParticleEnvironment,
     hosts: Vec<Host>,
+    ground: Arc<ground::Ground>,
     view: Option<crate::assets::VfxCameraViewSnapshot>,
     pub events: Vec<Event>,
     cues: Vec<Cue>,
@@ -340,6 +411,15 @@ pub struct DrawAssets {
     pub models: Vec<VfxDrawModel>,
 }
 impl ActionPlayer {
+    /// C049 groups its caster and optional extra target independently.
+    pub(super) fn omit_secondary_target(&mut self) {
+        for cue in &mut self.cues { cue.target_count = 0; }
+    }
+
+    pub(super) fn attach_scene_ground(&mut self, scene: Arc<ground::SceneGround>) {
+        Arc::make_mut(&mut self.ground).scene = Some(scene);
+    }
+
     pub(crate) fn has_binding(&self, target: BindTarget) -> bool {
         self.hosts.iter().any(|h| h.selector == target)
     }
@@ -355,6 +435,12 @@ impl ActionPlayer {
             "preview clock must be 1..=1000 units/s"
         );
         ensure!(events.len() <= 1024, "timeline event budget");
+        let mut captures = config.simple_slot_captures;
+        ensure!(
+            captures.keys().all(|&i| i < events.len()),
+            "unknown C012 occurrence in Smpl captures"
+        );
+        let ground = Arc::new(ground::Ground::new(config.ground_triangles)?);
         let mut controllers = controller::Controllers::new(&events, config.controllers)?;
         let mut frames = HashMap::new();
         for f in config.command_frames {
@@ -394,6 +480,8 @@ impl ActionPlayer {
                 "duplicate C012 binding"
             );
             hosts.push(Host {
+                damage_circle: None,
+                weapon_trails: [None; 2],
                 selector,
                 object: second.object.unwrap(),
                 elements: second.targets.clone().into(),
@@ -409,7 +497,7 @@ impl ActionPlayer {
             ensure!(
                 goal.occurrence < events.len()
                     && directional
-                        .insert(goal.occurrence, goal.resolved()?)
+                        .insert(goal.occurrence, (goal.binder, goal.resolved()?))
                         .is_none(),
                 "invalid or duplicate directional goal occurrence"
             );
@@ -473,6 +561,7 @@ impl ActionPlayer {
                 i
             } else {
                 let mut file = AvfxFile::parse(&read(&e.avfx)?).with_context(|| e.avfx.clone())?;
+                super::diagnostics::retain_scene_gaps(&mut file);
                 diagnostics.extend(
                     file.warnings
                         .iter()
@@ -489,20 +578,20 @@ impl ActionPlayer {
                         ("goal", &binder.properties_goal),
                     ] {
                         if let Some(p) = p
-                            && !matches!(p.bind_target_point_type, 0 | 3)
-                            && !directional_goal::eligible(&file)
+                            && !matches!(p.bind_target_point_type, 0..=3)
                         {
-                            diagnostics.push(format!("{}: Linear binder {i} {end} BPTP={} is not supported by staged target queries (object=0, ElementId=3)",e.avfx,p.bind_target_point_type));
+                            diagnostics.push(format!("{}: Linear binder {i} {end} BPTP={} is not supported by staged target queries (Origin=0, FitGround=1, DamageCircle=2, ElementId=3)",e.avfx,p.bind_target_point_type));
                         }
                     }
                 }
                 crate::scene::particles::prepare_forward_depth(&mut file);
-                let materials = crate::render::ParticleMaterials::prepare(&mut file);
+                let materials = crate::render::ParticleMaterials::prepare(&file);
                 // Both staged and fallback samplers multiply this into particle
                 // colors. Action draws supply it in the Document PS constant.
                 let revised_rgb = std::mem::replace(&mut file.global.revised_color, [1.; 3]);
                 let texture_base = draw.textures.len() as i32;
                 let model_base = draw.models.len();
+                let mut aura_textures = file.particles.iter().any(|p| matches!(p.data, crate::assets::AvfxParticleData::ModelSkin(_) | crate::assets::AvfxParticleData::Dissolve(_))).then(Vec::new);
                 for path in &file.texture_paths {
                     let texture = read(path)
                         .ok()
@@ -511,6 +600,7 @@ impl ActionPlayer {
                         diagnostics.push(format!("missing or invalid texture: {path}"));
                     }
                     draw.textures.push(texture.as_ref().map(Into::into));
+                    if let Some(textures) = &mut aura_textures { textures.push(texture); }
                 }
                 draw.models.extend(
                     file.models
@@ -518,9 +608,13 @@ impl ActionPlayer {
                         .map(|m| m.draw.clone().unwrap_or_default()),
                 );
                 let i = assets.len();
+                let uses_weapon_trails = file.particles.iter().any(|particle|
+                    matches!(&particle.data, crate::assets::AvfxParticleData::Polyline(data) if data.bind_weapon));
                 assets.push(Asset {
+                    uses_weapon_trails,
+                    aura_textures,
                     revised_rgb,
-                    directional_file: None,
+                    uses_damage_circle: file.binders.iter().any(|b| [&b.properties_start,&b.properties_goal].into_iter().flatten().any(|p| p.bind_target_point_type == 2)),
                     file,
                     materials,
                     texture_base,
@@ -530,27 +624,14 @@ impl ActionPlayer {
                 i
             };
             let goal = directional.remove(&event);
-            let asset_ref = &mut assets[asset];
-            if goal.is_some() {
-                ensure!(
-                    directional_goal::eligible(&asset_ref.file)
-                        && e.targets[1]
-                            == (BindTarget {
-                                origin: 2,
-                                kind: 0,
-                                id: -1
-                            }),
-                    "directional goal does not match the unoverridden target-list Linear query"
-                );
-                asset_ref.directional_file.get_or_insert_with(|| {
-                    let mut copy = asset_ref.file.clone();
-                    let point = copy.binders[0].properties_goal.as_mut().unwrap();
-                    point.bind_target_point_type = 3;
-                    point.bind_point_id = directional_goal::QUERY_SLOT;
-                    copy
-                });
-            } else if directional_goal::eligible(&asset_ref.file) {
-                diagnostics.push(format!("occurrence {event}: missing resolved Linear binder 0 goal BPTP=2 frame for target-list ordinal 0; original AVFX retained"));
+            let asset_ref = &assets[asset];
+            let simple_slot_captures = captures.remove(&event).map(Arc::new);
+            if let Some(input) = &simple_slot_captures {
+                input.validate(&asset_ref.file).map_err(anyhow::Error::msg)?;
+            }
+            if let Some((index, _)) = goal {
+                ensure!(directional_goal::targets_directional_point(&asset_ref.file, index) && e.targets[1].id == -1,
+                    "directional goal does not match the unoverridden target query");
             }
             let [r, g, blue, alpha] = e.color;
             let [rr, rg, rb] = asset_ref.revised_rgb;
@@ -560,6 +641,11 @@ impl ActionPlayer {
                 "occurrence {event}: nonfinite Document color"
             );
             cues.push(Cue {
+                target_count: 1,
+                simple_slot_captures,
+                aura_particles: vec![],
+                aura_slots: [0; 2],
+                summons: Default::default(),
                 document_color,
                 directional_goal: goal,
                 asset,
@@ -575,9 +661,11 @@ impl ActionPlayer {
         controllers.plan(&cues);
         Ok((
             Self {
+                summon_transitions: Vec::new(),
                 controllers,
                 environment: Default::default(),
                 hosts,
+                ground,
                 view: None,
                 events,
                 cues,
@@ -600,6 +688,46 @@ impl ActionPlayer {
         self.time = 0.;
         self.diagnostics.truncate(self.initial_diagnostics);
     }
+    pub(crate) fn uses_damage_circle(&self) -> bool {
+        self.assets.iter().any(|asset| asset.uses_damage_circle)
+    }
+
+    /// Supply a posed draw object for native C012 damage-point queries. None
+    /// removes a previously supplied model before the next positive update.
+    pub fn set_damage_circle_model(&mut self, target: BindTarget, model: Option<VfxDamageCircleModel>) -> Result<()> {
+        let host = self.hosts.iter_mut().find(|host| host.selector == target).context("unknown C012 damage-circle endpoint")?;
+        if let Some(model) = &model { model.validate().map_err(anyhow::Error::msg)?; }
+        host.damage_circle = model.map(Arc::new);
+        Ok(())
+    }
+
+    pub(crate) fn uses_weapon_trails(&self) -> bool {
+        self.assets.iter().any(|asset| asset.uses_weapon_trails)
+    }
+
+    pub(crate) fn host_selectors(&self) -> impl Iterator<Item = BindTarget> + '_ {
+        self.hosts.iter().map(|host| host.selector)
+    }
+
+    pub(super) fn update_equipped_caster_trails(&mut self, hands: VfxWeaponTrailPoints) {
+        for host in &mut self.hosts {
+            if host.selector.origin == 1 {
+                host.weapon_trails = hands;
+            }
+        }
+    }
+
+    /// Publish the main- and off-hand ElementId cross-sections of this C012
+    /// endpoint's character. Positions use the same world space as its binders.
+    pub fn set_weapon_trail_points(&mut self, target: BindTarget, points: VfxWeaponTrailPoints) -> Result<()> {
+        let host = self.hosts.iter_mut().find(|host| host.selector == target)
+            .context("unknown C012 weapon trail endpoint")?;
+        ensure!(points.iter().flatten().flatten().flatten().all(|value| value.is_finite()),
+            "nonfinite C012 weapon trail endpoint");
+        host.weapon_trails = points;
+        Ok(())
+    }
+
     /// World-space camera shared by action Documents. Install before birth so
     /// a Camera binder never has to reconstruct its constructor cache.
     pub fn set_camera_view(&mut self, view: crate::assets::VfxCameraViewSnapshot) -> Result<()> {
@@ -649,6 +777,7 @@ impl ActionPlayer {
     ) -> Result<()> {
         let (scale, rotation, position) = m.to_scale_rotation_translation();
         let object = VfxBinderObjectSnapshot {
+            logical_position: None,
             scale: scale.into(),
             quaternion: rotation.to_array(),
             position: position.into(),
@@ -660,9 +789,13 @@ impl ActionPlayer {
             .iter_mut()
             .find(|h| h.selector == target)
             .unwrap();
-        host.object = object;
+        // Scene animation owns the draw pose. The host may have supplied a
+        // distinct logical position independently for either endpoint.
+        host.object = VfxBinderObjectSnapshot {logical_position: host.object.logical_position, ..object};
         let next = VfxBinderTargetObjectSnapshot {
-            object: Some(object),
+            object: Some(VfxBinderObjectSnapshot {
+                logical_position: host.second.object.and_then(|o| o.logical_position), ..object
+            }),
             targets: host.elements.to_vec(),
             vfx_scale: 1.,
         };
@@ -732,9 +865,8 @@ impl ActionPlayer {
             .directional_goal
             .as_mut()
             .context("directional goal must be provided before playback")?;
-        if **current != *goal {
-            *current = goal;
-        }
+        ensure!(current.0 == frame.binder, "directional goal binder changed");
+        current.1 = goal;
         Ok(())
     }
     fn document_mut(&mut self, occurrence: usize) -> Option<&mut VfxPlayback> {
@@ -795,6 +927,8 @@ impl ActionPlayer {
                 self.events[c.event].visibility & 1 != 0 && c.end > self.time && c.end < seconds
             })
             .map(|c| c.end)
+            .chain(self.summon_transitions.get(self.summon_transitions.partition_point(|&t| t <= self.time))
+                .copied().filter(|&t| t < seconds))
             .min_by(f64::total_cmp)
         {
             self.advance_slice(t)?;
@@ -822,18 +956,9 @@ impl ActionPlayer {
             }
             let [first, second] = c.hosts.map(|i| &self.hosts[i]);
             let asset = &self.assets[c.asset];
-            let (file, target) = if let Some(goal) = &c.directional_goal {
-                (
-                    asset
-                        .directional_file
-                        .as_ref()
-                        .expect("validated directional goal"),
-                    goal,
-                )
-            } else {
-                (&asset.file, &second.second)
-            };
-            let runtime = self
+            let file = &asset.file;
+            let target = &second.second;
+            let mut runtime = self
                 .environment
                 .runtime(file)
                 .with_document_matrix(c.document)
@@ -846,8 +971,26 @@ impl ActionPlayer {
                 })
                 .and_then(|r| r.with_binder_object_snapshot(first.object))
                 .and_then(|r| r.with_binder_target_snapshot(&first.elements))
-                .and_then(|r| r.with_binder_target_objects(std::slice::from_ref(&**target)))
+                .and_then(|r| r.with_binder_target_objects(c.targets(&**target)))
                 .map_err(anyhow::Error::msg)?;
+            if let Some(input) = &c.simple_slot_captures {
+                runtime = runtime
+                    .with_simple_slot_captures(input.clone())
+                    .map_err(anyhow::Error::msg)?;
+            }
+            let event = &self.events[c.event];
+            let runtime = runtime.with_binder_listener(crate::assets::VfxBinderListener::Action {
+                command_matrix: event.command_matrix(),
+                caster_point: event.targets[0].id,
+                target_points: c.targets(&event.targets[1].id).to_vec(),
+                collision: self.ground.clone(),
+            }).map_err(anyhow::Error::msg)?;
+            let runtime = if asset.uses_damage_circle {
+                let (caster, target) = c.damage_circle_sources(first, second);
+                runtime.with_damage_circle_sources(caster, c.targets(&target).to_vec())
+            } else {
+                runtime
+            };
             let runtime = if let Some(view) = self.view {
                 // Do not synthesize client Euler fields from a rotated quaternion.
                 let runtime = if first.object.quaternion == identity_quaternion() {
@@ -863,13 +1006,27 @@ impl ActionPlayer {
             } else {
                 runtime
             };
-            let mut playback = VfxPlayback::new(runtime);
+            let mut playback = if c.aura_particles.is_empty() {
+                VfxPlayback::new(runtime)
+            } else {
+                let runtime = runtime
+                    .with_client_model_skin_curve_defaults(crate::assets::VfxClientModelSkinCurveDefaults { vector_random_fallback: [0.0; 3] })
+                    .with_model_skin_character_list(
+                        c.surface_input(0, c.start), c.targets(&c.surface_input(1, c.start)).to_vec(),
+                    );
+                VfxPlayback::new_with_model_surfaces(runtime, &c.aura_particles)
+            };
+            if asset.uses_weapon_trails {
+                playback.set_weapon_trail_points(first.weapon_trails, c.targets(&second.weapon_trails));
+            }
             playback.advance(0.).map_err(anyhow::Error::msg)?;
             self.live.push(Live {
+                document: self.environment.streams.register(),
                 detached_at: None,
                 cue: index,
                 playback,
                 caster: Arc::clone(&first.elements),
+                caster_object: first.object,
                 target: Arc::clone(target),
                 age: 0.,
             });
@@ -878,57 +1035,45 @@ impl ActionPlayer {
             let cue = &self.cues[l.cue];
             let age = (seconds - cue.start) as f32;
             let [first, second] = cue.hosts.map(|i| &self.hosts[i]);
+            if !cue.aura_particles.is_empty() && cue.summons.iter().any(|s| !s.is_empty()) {
+                l.playback.set_model_skin_character_list(cue.surface_input(0, seconds), cue.targets(&cue.surface_input(1, seconds)))
+                    .map_err(anyhow::Error::msg)?;
+            }
+            if self.assets[cue.asset].uses_weapon_trails {
+                l.playback.set_weapon_trail_points(first.weapon_trails, cue.targets(&second.weapon_trails));
+            }
+            let object = (l.caster_object != first.object).then_some(first.object);
             let changed = (!Arc::ptr_eq(&l.caster, &first.elements) && l.caster != first.elements)
                 .then_some(&*first.elements);
-            let target = cue.directional_goal.as_ref().unwrap_or(&second.second);
-            let new_target = !Arc::ptr_eq(&l.target, target) && l.target != *target;
+            let target = &second.second;
+            if self.assets[cue.asset].uses_damage_circle && age > l.age {
+                let (caster, target) = cue.damage_circle_sources(first, second);
+                l.playback.set_damage_circle_sources(caster, cue.targets(&target));
+            }
+            let new_target = cue.target_count != 0 && !Arc::ptr_eq(&l.target, target) && l.target != *target;
             if new_target && age > l.age {
-                // The target-list adapter cannot install a camera/caster. Give
-                // changed pose inputs one old-age Prepare, then let only the
-                // target-list adapter consume the positive delta.
                 if let Some(view) = self.view {
-                    l.playback
-                        .update_preview_camera_view_to(l.age, changed, view)
+                    l.playback.update_scene_camera_view_to(l.age, changed, object, view)
                         .map_err(anyhow::Error::msg)?;
-                    l.caster = Arc::clone(&first.elements);
-                } else if let Some(elements) = changed {
-                    if l.playback.fallback_reason().is_none() {
-                        l.playback
-                            .advance_with_binder_target_snapshot(0., elements)
-                            .map_err(anyhow::Error::msg)?;
-                        l.caster = Arc::clone(&first.elements);
-                    } else {
-                        // No equal-age caster-only setter in continuous mode.
-                        // Keep the caster update pending for the next input.
-                        let msg = format!(
-                            "occurrence {}: concurrent caster update deferred in camera-less fallback",
-                            cue.event
-                        );
-                        if !self.diagnostics.contains(&msg) {
-                            self.diagnostics.push(msg);
-                        }
-                    }
+                } else if changed.is_some() || object.is_some() {
+                    l.playback.update_preview_binder_sources_to(l.age, changed, object, None)
+                        .map_err(anyhow::Error::msg)?;
                 }
-                l.playback
-                    .update_to_with_binder_target_objects(age, std::slice::from_ref(&**target))
+                l.playback.update_to_with_binder_target_objects(age, cue.targets(&**target))
                     .map_err(anyhow::Error::msg)?;
                 l.target = Arc::clone(target);
             } else if let Some(view) = self.view {
-                l.playback
-                    .update_preview_camera_view_to(age, changed, view)
+                l.playback.update_scene_camera_view_to(age, changed, object, view)
                     .map_err(anyhow::Error::msg)?;
-                l.caster = Arc::clone(&first.elements);
-            } else if let Some(targets) = changed {
-                if age == l.age {
-                    continue;
-                }
-                l.playback
-                    .update_to_with_binder_target_snapshot(age, targets)
+            } else if changed.is_some() || object.is_some() {
+                if age == l.age { continue; }
+                l.playback.update_to_with_binder_sources(age, changed, object)
                     .map_err(anyhow::Error::msg)?;
-                l.caster = Arc::clone(&first.elements);
             } else {
                 l.playback.update_to(age);
             }
+            l.caster = Arc::clone(&first.elements);
+            l.caster_object = first.object;
             l.age = age;
             if let Some(reason) = l.playback.fallback_reason() {
                 let msg = format!("occurrence {}: {reason}", self.cues[l.cue].event);
@@ -948,17 +1093,133 @@ impl ActionPlayer {
         );
         Ok(())
     }
+    pub(crate) fn sample_scene_effects(&self, batch: &mut crate::render::VfxParticles, serial_base: usize) {
+        for live in &self.live {
+            if !self.disabled_occurrences.contains(&self.cues[live.cue].event) {
+                batch.append_scene_effects((serial_base + live.cue + 1) as u32, &live.document, &live.playback, [0.;3]);
+            }
+        }
+    }
+
     /// Geometry and particle colors before fragment-stage Document modulation.
     pub fn sample(&self) -> (Vec<VfxQuad>, Vec<VfxMeshInstance>) {
         let (mut quads, mut meshes) = (vec![], vec![]);
         let mut namespace = crate::scene::particles::PacketNamespace::default();
         self.visit_packets(|_, _, _, definitions, qs, ms, _, _, _| {
             namespace.rebase(qs, ms, definitions);
-            quads.extend_from_slice(&qs[..qs.len().min(4096 - quads.len())]);
+            quads.extend(qs.drain(..qs.len().min(4096 - quads.len())));
             meshes.extend_from_slice(&ms[..ms.len().min(4096 - meshes.len())]);
         });
         (quads, meshes)
     }
+    pub(super) fn prepare_surfaces<'a>(
+        &mut self,
+        ctx: &crate::render::ModelRenderContext,
+        mut host: impl FnMut(BindTarget) -> super::composite::ActionAuraHost<'a>,
+    ) -> (Vec<Vec<crate::render::WeaponVfxAuraResource>>, Vec<Vec<crate::render::model::PreparedDissolve>>) {
+        // Scene binding replaces the parser’s generic missing-host warning with
+        // concrete per-occurrence target, sampler and upload diagnostics.
+        self.diagnostics.retain(|note| !note.contains("ModelSkin targets client model-surface"));
+        let mut uploaded = Default::default();
+        let resources = self.cues.iter_mut().map(|c| {
+            let asset = &self.assets[c.asset];
+            let Some(textures) = &asset.aura_textures else { return (Vec::new(),Vec::new()) };
+            let mut dissolves = Vec::new();
+            let mut resources = Vec::new();
+            c.aura_slots = [0; 2];
+            c.summons = Default::default();
+            c.aura_particles.clear();
+            for (endpoint, host_index) in c.hosts.into_iter().take(1 + c.target_count).enumerate() {
+                if endpoint == 1 && !asset.file.binders.iter().any(|b|
+                    matches!(b.binder_type, 0 | 1 | 2 | 4) &&
+                    b.properties_start.as_ref().is_some_and(|p| p.bind_point_type & 3 == 1)
+                ) { continue; }
+                let mut owner = host(self.hosts[host_index].selector);
+                let uses_summon = asset.file.particles.iter().any(|p| match &p.data {
+                    crate::assets::AvfxParticleData::ModelSkin(p) => p.aura_target & 8 != 0,
+                    crate::assets::AvfxParticleData::Dissolve(p) => p.dissolve_target & 8 != 0,
+                    _ => false,
+                });
+                if !uses_summon { owner.summons.clear(); }
+                let mut summons = std::mem::take(&mut owner.summons);
+                summons.sort_by(|a, b| a.window[0].total_cmp(&b.window[0]));
+                let count = summons.len();
+                let mut summons = summons.into_iter();
+                for index in 0..count.max(1) {
+                    let summon_index = summons.next().map(|summon| {
+                        owner.targets.summon = Some(summon.path.to_owned());
+                        owner.models[3] = summon.meshes;
+                        c.summons[endpoint].push(SummonWindow { interval: summon.window, compatible: false });
+                        index
+                    });
+                    let mut notes = Vec::new();
+                    let path = &self.events[c.event].avfx;
+                    let prepared_dissolves = ctx.prepare_dissolves(c.asset, path, &asset.file, textures, &owner.surfaces(), &mut notes);
+                    let (prepared_auras, aura_notes) = ctx.prepare_action_aura(&mut uploaded, c.asset, path, &asset.file, textures, owner.surfaces());
+                    for note in notes.into_iter().chain(aura_notes) {
+                        let note = format!("occurrence {} endpoint {endpoint}: {note}", c.event);
+                        if !self.diagnostics.contains(&note) { self.diagnostics.push(note); }
+                    }
+                    let mut register = |bit: u8, particle| {
+                        c.aura_slots[endpoint] |= bit;
+                        if !c.aura_particles.contains(&particle) { c.aura_particles.push(particle); }
+                        if bit == 8 && let Some(index) = summon_index {
+                            c.summons[endpoint][index].compatible = true;
+                            return Some(index);
+                        }
+                        None
+                    };
+                    for mut r in prepared_dissolves.into_iter().filter(|r| index == 0 || r.slot_bit == 8) {
+                        r.target_list_index = endpoint.checked_sub(1);
+                        r.summon_index = register(r.slot_bit, r.particle_index);
+                        dissolves.push(r);
+                    }
+                    for mut r in prepared_auras.into_iter().filter(|r| index == 0 || r.slot_bit == 8) {
+                        r.target_list_index = endpoint.checked_sub(1);
+                        r.summon_index = register(r.slot_bit, r.particle_index);
+                        resources.push(r);
+                    }
+                }
+            }
+            (resources,dissolves)
+        }).unzip();
+        self.summon_transitions = self.cues.iter().flat_map(|cue| {
+            cue.summons.iter().flatten().flat_map(|s| s.interval)
+                .filter(move |&t| t > cue.start)
+        }).collect();
+        self.summon_transitions.sort_by(f64::total_cmp);
+        self.summon_transitions.dedup();
+        self.initial_diagnostics = self.diagnostics.len();
+        resources
+    }
+
+    pub(super) fn summon_matches(&self, cue: usize, target_list_index: Option<usize>, summon: Option<usize>) -> bool {
+        summon.is_none() || self.cues[cue].active_summon(target_list_index.map_or(0, |i| i + 1), self.time) == summon
+    }
+
+    pub(crate) fn visit_dissolves(&self, mut f: impl FnMut(usize, &icexiv_avfx::sim::VfxDissolveInstance)) {
+        for live in &self.live {
+            let cue = &self.cues[live.cue];
+            if !self.disabled_occurrences.contains(&cue.event) {
+                for packet in live.playback.observed_dissolve_instances() { f(live.cue, packet); }
+            }
+        }
+    }
+
+    pub(crate) fn visit_auras(&self, mut f: impl FnMut(usize, crate::assets::VfxModelSkinInstance)) {
+        for live in &self.live {
+            let cue = &self.cues[live.cue];
+            if cue.aura_particles.is_empty() || self.disabled_occurrences.contains(&cue.event) { continue; }
+            for mut instance in live.playback.observed_model_skin_instances() {
+                for i in 0..4 {
+                    instance.aura_color_begin[i] *= cue.document_color[i];
+                    instance.aura_color_end[i] *= cue.document_color[i];
+                }
+                f(live.cue, instance);
+            }
+        }
+    }
+
     pub(crate) fn visit_packets(
         &self,
         mut f: impl FnMut(
@@ -966,10 +1227,10 @@ impl ActionPlayer {
             f32,
             usize,
             usize,
-            &mut [VfxQuad],
-            &mut [VfxMeshInstance],
-            &[bool],
-            &[bool],
+            &mut Vec<VfxQuad>,
+            &mut Vec<VfxMeshInstance>,
+            &crate::render::ParticleMaterials,
+            Option<[f32; 3]>,
             [f32; 4],
         ),
     ) {
@@ -981,9 +1242,10 @@ impl ActionPlayer {
             }
             let a = &self.assets[c.asset];
             l.playback.sample(&mut qs, &mut ms);
-            ms.retain(|m| m.model_index < a.file.models.len());
-            let q_materials: Vec<bool> = qs.iter().map(|q| a.materials.quad(q).0).collect();
-            let m_materials: Vec<bool> = ms.iter_mut().map(|m| a.materials.mesh(m).0).collect();
+            ms.retain(|mesh| {
+                let count = a.file.models.len();
+                mesh.model_index < count && mesh.morph.is_none_or(|target| target.model_index < count)
+            });
             let tex = |i: i32| {
                 if i < 0 {
                     i
@@ -1000,6 +1262,9 @@ impl ActionPlayer {
             }
             for m in &mut ms {
                 m.model_index += a.model_base;
+                if let Some(target) = &mut m.morph {
+                    target.model_index += a.model_base;
+                }
                 m.texture_indexes = m.texture_indexes.map(tex);
                 m.texture_distortion_index = tex(m.texture_distortion_index);
                 m.texture_normal_index = tex(m.texture_normal_index);
@@ -1013,8 +1278,8 @@ impl ActionPlayer {
                 a.file.particles.len(),
                 &mut qs,
                 &mut ms,
-                &q_materials,
-                &m_materials,
+                &a.materials,
+                self.view.map(|view| view.camera.position),
                 c.document_color,
             );
         }

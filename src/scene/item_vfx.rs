@@ -12,9 +12,7 @@
 //! * a weapon continues to use its MDL ElementId table and weapon SKLB.
 
 use anyhow::{Context, Result};
-use crate::assets::avfx::{
-    AvfxEffectorData, AvfxFile, AvfxParticleData, ParticleType, VfxBindPoint, VfxTextureRgba,
-    };
+use crate::assets::avfx::{AvfxFile, VfxBindPoint, VfxTextureRgba};
 use crate::assets::{WeaponVfxAttachment, WeaponVfxAttachments, WeaponVfxData};
 use crate::assets::{ImcFile, ModelSkeleton, imc_slot_offset, load_skeleton_from_sklb_bytes};
 use crate::assets::resource::Resource;
@@ -85,6 +83,30 @@ pub fn load_chara_attachments_from_resource<R: Resource>(
     load_owners(source, owners, preloaded_skeleton, None)
 }
 
+/// Scene actions can bind to a monster or demihuman even when its IMC variant
+/// has no resident effect. EID records take precedence over MDL ElementIds.
+pub(super) fn chara_action_bind_points<R: Resource>(
+    source: &mut R,
+    mounts: &mut WeaponVfxAttachments,
+    variant: u16,
+) -> Vec<VfxBindPoint> {
+    let mut points = Vec::new();
+    let mut ids = std::collections::HashSet::new();
+    for path in &mounts.model_skin_targets.body {
+        let loaded;
+        let owner_points = if let Some(mount) = mounts.attachments.iter().find(|m| &m.model_path == path) {
+            &mount.data.bind_points
+        } else if let Some(owner) = chara_owner(path, variant) {
+            loaded = load_bind_points(source, &owner, None, &mut mounts.diagnostics);
+            &loaded
+        } else {
+            continue;
+        };
+        points.extend(owner_points.iter().filter(|p| ids.insert(p.id)).cloned());
+    }
+    points
+}
+
 /// Load the resident effect on one weapon MDL. Kept as a thin wrapper so callers
 /// can share the item export path.
 pub fn load_weapon_attachments_from_resource<R: Resource>(
@@ -124,6 +146,17 @@ fn read_vfx_id<R: Resource>(source: &mut R, owner: &OwnerModel) -> Result<Option
     Ok((id != 0).then_some(id))
 }
 
+pub(super) fn equipment_attribute_mask<R: Resource>(
+    source: &mut R,
+    model_path: &str,
+    variant: u16,
+) -> Result<Option<u32>> {
+    let Some(owner) = equipment_owner(model_path, variant) else {
+        return Ok(None);
+    };
+    Ok(read_imc_entry(source, &owner)?.map(|entry| u32::from(entry.attribute_mask())))
+}
+
 pub(super) fn chara_attribute_mask<R: Resource>(
     source: &mut R,
     model_path: &str,
@@ -159,6 +192,9 @@ fn load_owners<R: Resource>(
     }
     let mut loaded = WeaponVfxAttachments::default();
     for owner in owners {
+        if !loaded.model_skin_targets.body.contains(&owner.model_path) {
+            loaded.model_skin_targets.body.push(owner.model_path.clone());
+        }
         let result = load_owner(source, &owner, preloaded_skeleton, eid_override);
         match result {
             Ok(Some(data)) => loaded.attachments.push(WeaponVfxAttachment {
@@ -219,7 +255,7 @@ fn load_owner<R: Resource>(
         };
         match AvfxFile::parse(&bytes) {
             Ok(mut file) => {
-                retain_renderer_supported_diagnostics(&mut file);
+                super::diagnostics::retain_scene_gaps(&mut file);
                 loaded_file = Some((path, file));
                 break;
             }
@@ -256,205 +292,8 @@ fn load_owner<R: Resource>(
 /// Apply the renderer capability filter to an already loaded mount group.
 pub fn refine_attachments(mounts: &mut WeaponVfxAttachments) {
     for attachment in &mut mounts.attachments {
-        retain_renderer_supported_diagnostics(&mut attachment.data.file);
+        super::diagnostics::retain_scene_gaps(&mut attachment.data.file);
     }
-}
-
-/// The pinned data parser emits conservative diagnostics for capabilities that
-/// this renderer owns or has since connected. Keep the remaining warnings so
-/// manifests describe actual preview gaps rather than stale parser defaults.
-fn retain_renderer_supported_diagnostics(file: &mut AvfxFile) {
-    let warnings = std::mem::take(&mut file.warnings);
-    file.warnings = warnings
-        .into_iter()
-        .filter(|warning| {
-            !warning.contains("bATM=1 tone-map application is parsed but the VFX forward target")
-                && !warning.contains("EnvT/DirT=")
-                && !warning.contains("bAFg=1 requests particle fog")
-                && !warning.contains("binder transform options have incomplete runtime support")
-                && !warning.contains("binder position animation is parsed but unsupported")
-                && !warning.contains("AvfxMain.DLST/PL1S/PL2S=")
-                && !warning.contains("AvfxMain.bLTS=1")
-                && !warning.contains("global fog")
-                && !(warning.contains("AvfxMain.NCB/NCE=") && file.global.is_clip_own_setting)
-                && !(warning.contains("AvfxMain.FCB/FCE=") && file.global.is_clip_own_setting)
-                && !clip_is_applied(file, warning)
-                && !depth_offset_is_rendered(file, warning)
-                && !soft_particle_is_rendered(file, warning)
-                && !point_effector_is_sampled(file, warning)
-                && !model_skin_is_rendered(file, warning)
-                && !binder_motion_is_sampled(file, warning)
-        })
-        .collect();
-}
-
-/// Every connected geometry path carries the authored depth-offset lanes.
-/// Decal/DecalRing apply them while reconstructing the projected volume;
-/// ModelSkin particles are skipped as a whole, so a local offset cannot be a
-/// separate gap. The pinned parser's supported-type list predates these paths,
-/// so drop only that specific false diagnostic.
-fn depth_offset_is_rendered(file: &AvfxFile, warning: &str) -> bool {
-    if !warning.contains(".DOTy/DpOf=") {
-        return false;
-    }
-    let Some(rest) = warning.strip_prefix("Ptcl[") else {
-        return false;
-    };
-    let Some(index) = rest
-        .split_once(']')
-        .and_then(|(index, _)| index.parse::<usize>().ok())
-    else {
-        return false;
-    };
-    file.particles.get(index).is_some_and(|particle| {
-        matches!(
-            particle.particle_type,
-            Some(
-                ParticleType::Disc
-                    | ParticleType::Polygon
-                    | ParticleType::Line
-                    | ParticleType::Laser
-                    | ParticleType::Polyline
-                    | ParticleType::Windmill
-                    | ParticleType::Decal
-                    | ParticleType::DecalRing
-                    | ParticleType::ModelSkin
-            )
-        )
-    })
-}
-
-/// Clip fade is applied to every geometry path that reaches a GPU instance.
-/// Types the parser skips entirely keep their clip warning so the two gaps
-/// are not collapsed into one claim.
-fn clip_is_applied(file: &AvfxFile, warning: &str) -> bool {
-    if !warning.contains(".bNea=1 near clip") && !warning.contains(".bFar=1 far clip") {
-        return false;
-    }
-    let Some(rest) = warning.strip_prefix("Ptcl[") else {
-        return false;
-    };
-    let Some(index) = rest
-        .split_once(']')
-        .and_then(|(index, _)| index.parse::<usize>().ok())
-    else {
-        return false;
-    };
-    file.particles.get(index).is_some_and(|particle| {
-        !matches!(
-            particle.particle_type,
-            None | Some(
-                ParticleType::Parameter
-                    | ParticleType::Reserve0
-                    | ParticleType::ModelSkin
-                    | ParticleType::Dissolve
-                    | ParticleType::Unknown(_)
-            )
-        )
-    })
-}
-
-/// Decal/DecalRing run the scene-depth soft fade through the projected path.
-/// Other geometry already has its own soft pipeline.
-fn soft_particle_is_rendered(file: &AvfxFile, warning: &str) -> bool {
-    if !warning.contains(".DsSp=1") {
-        return false;
-    }
-    let Some(rest) = warning.strip_prefix("Ptcl[") else {
-        return false;
-    };
-    let Some(index) = rest
-        .split_once(']')
-        .and_then(|(index, _)| index.parse::<usize>().ok())
-    else {
-        return false;
-    };
-    file.particles.get(index).is_some_and(|particle| {
-        matches!(
-            particle.particle_type,
-            Some(ParticleType::Decal | ParticleType::DecalRing)
-        )
-    })
-}
-
-/// Point/directional light effectors are evaluated into the preview's two-slot
-/// VFX light uniforms. Other effector payloads (blur, quake, chromatic
-/// aberration) still need a postprocess stage.
-fn point_effector_is_sampled(file: &AvfxFile, warning: &str) -> bool {
-    if !warning.contains(".Data: effector data is retained") {
-        return false;
-    }
-    let Some(rest) = warning.strip_prefix("Efct[") else {
-        return false;
-    };
-    let Some(index) = rest
-        .split_once(']')
-        .and_then(|(index, _)| index.parse::<usize>().ok())
-    else {
-        return false;
-    };
-    file.effectors
-        .get(index)
-        .is_some_and(|effector| matches!(effector.data, Some(AvfxEffectorData::PointLight { .. })))
-}
-
-/// The weapon preview resolves main-hand and off-hand model surfaces and binds
-/// their Aura overlays. ModelSkin particles whose target mask only selects
-/// those slots are rendered; body/armor masks still need a character surface.
-fn model_skin_is_rendered(file: &AvfxFile, warning: &str) -> bool {
-    if !warning.contains("ModelSkin targets client model-surface") {
-        return false;
-    }
-    let Some(rest) = warning.strip_prefix("Ptcl[") else {
-        return false;
-    };
-    let Some(index) = rest
-        .split_once(']')
-        .and_then(|(index, _)| index.parse::<usize>().ok())
-    else {
-        return false;
-    };
-    file.particles.get(index).is_some_and(|particle| {
-        matches!(
-            &particle.data,
-            AvfxParticleData::ModelSkin(data) if data.aura_target & !0b110 == 0
-        )
-    })
-}
-
-/// The data simulator consumes the explicit spring/carry/distance curves. A
-/// Data block with only those known leaves has no additional motion left for
-/// this preview to sample; unknown leaves keep the warning.
-fn binder_motion_is_sampled(file: &AvfxFile, warning: &str) -> bool {
-    let Some(rest) = warning.strip_prefix("Bind[") else {
-        return false;
-    };
-    let Some(index) = rest
-        .split_once(']')
-        .and_then(|(index, rest)| {
-            rest.starts_with(".Data: full binder motion")
-                .then_some(index)
-        })
-        .and_then(|index| index.parse::<usize>().ok())
-    else {
-        return false;
-    };
-    let Some(data) = file
-        .binders
-        .get(index)
-        .and_then(|binder| binder.data.as_ref())
-    else {
-        return false;
-    };
-    let known = ["SpS", "SpSR", "COF", "COFR", "Dst", "DstR"];
-    data.source.scalars.is_empty()
-        && data
-            .source
-            .curves
-            .keys()
-            .all(|name| known.contains(&name.as_str()))
-        && data.source.curve3s.is_empty()
-        && data.source.color_curves.is_empty()
 }
 
 fn load_textures<R: Resource>(

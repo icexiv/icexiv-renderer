@@ -5,6 +5,75 @@ use super::{
 };
 use crate::parser::{AvfxCurve, AvfxEmitter, AvfxEmitterItem, AvfxParticle};
 
+pub(super) fn injection_add(displacement: &mut [f32; 3], change: [f32; 3], ars: Option<f32>) {
+    for axis in 0..3 {
+        displacement[axis] = match ars {
+            Some(value) => change[axis] * value + displacement[axis],
+            None if axis == 0 => displacement[axis] + change[axis],
+            None => change[axis] + displacement[axis],
+        };
+    }
+}
+
+/// Explicit original +18c/+104/+198 inputs. The joint VR kernel currently has
+/// controlled CPU proof for finite angles within [-floatPI,floatPI]; production
+/// must supply birth data before Numeric decides whether VR consumes random.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct InjectionInput {
+    pub velocity: [f32; 3],
+    pub basis: [[f32; 3]; 3],
+    pub local_direction: bool,
+}
+
+pub(super) fn rotated_injection(
+    mut change: [f32; 3],
+    length: f32,
+    angles: [f32; 3],
+    input: InjectionInput,
+    mode: super::VfxClientTrigMode,
+) -> [f32; 3] {
+    if angles == [0.0; 3] {
+        return change;
+    }
+    let local = rotate_positive_z(length, angles, mode);
+    change = std::array::from_fn(|axis| {
+        (input.basis[0][axis] * local[0] + input.basis[1][axis] * local[1])
+            + input.basis[2][axis] * local[2]
+    });
+    if input.local_direction {
+        // The transpose branch sums Y before X, unlike the forward multiply.
+        change = std::array::from_fn(|axis| {
+            (input.basis[axis][1] * change[1] + input.basis[axis][0] * change[0])
+                + input.basis[axis][2] * change[2]
+        });
+    }
+    change
+}
+
+/// Fixed XYZ matrix applied to (0, 0, length), retaining the native scalar operation order.
+pub(super) fn rotate_positive_z(
+    length: f32,
+    angles: [f32; 3],
+    mode: super::VfxClientTrigMode,
+) -> [f32; 3] {
+    let [cx, sx] = super::client_trig::cos_sin(angles[0], mode);
+    let [cy, sy] = super::client_trig::cos_sin(angles[1], mode);
+    let [cz, sz] = super::client_trig::cos_sin(angles[2], mode);
+    // The original rotates (0,0,L) sequentially, retaining zero products and
+    // each scalar operation; the simplified trigonometric formula rounds apart.
+    let a = length * 0.0 + 0.0;
+    let b = (cx * 0.0 + 0.0) - sx * length;
+    let c = cx * length + (sx * 0.0 + 0.0);
+    let x = (cy * a + b * 0.0) + c * sy;
+    let y = (a * 0.0 + b) + c * 0.0;
+    let z = (b * 0.0 - a * sy) + cy * c;
+    [
+        (cz * x - y * sz) + z * 0.0,
+        (x * sz + cz * y) + z * 0.0,
+        (x * 0.0 + y * 0.0) + z,
+    ]
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum InjectionDirection {
     World([f32; 3]),
@@ -31,6 +100,7 @@ impl InjectionMotion {
         origin: [f32; 3],
         direction: InjectionDirection,
         velocity: [f32; 3],
+        emitter_delta: [f32; 3],
     ) -> Self {
         let parent_coord = coordinate_mode(item.parent_influence_coord);
         let (origin, direction, velocity, up, fallback_up) = if matches!(parent_coord, 2 | 3 | 8) {
@@ -60,6 +130,13 @@ impl InjectionMotion {
                 parent.linear[1],
                 parent.linear[2],
             )
+        };
+        // Shape generation applies PICd first. Both original factories then add the
+        // emitter's raw world translation delta before the child's LoDr transpose.
+        let velocity = if item.inherit_parent_velocity {
+            std::array::from_fn(|axis| velocity[axis] + emitter_delta[axis])
+        } else {
+            velocity
         };
         let direction_basis = if matches!(parent_coord, 0 | 1 | 2 | 3 | 8) {
             injection_basis(direction, up, fallback_up)
@@ -144,16 +221,16 @@ impl InjectionMotion {
         }
     }
 
-    /// Convert the stored parent velocity back to world space for `IPbV`.
-    /// The stored value is in the same PICd/LoDr space used by the instance
-    /// constructor; using the drawing basis mirrors the client's final basis
-    /// conversion without applying translation or scale a second time.
-    pub(super) fn world_velocity(self, parent: [[f32; 3]; 3]) -> [f32; 3] {
-        basis_transform(self.drawing_parent(parent), self.velocity)
+    pub(super) fn birth_position(self, parent: EmitterBase) -> [f32; 3] {
+        if matches!(self.parent_coord, 2 | 3 | 8) {
+            parent.transform_point(self.origin)
+        } else {
+            self.origin
+        }
     }
 
-    pub(super) fn client_input(self) -> super::particle_curves::VfxClientParticleInjectionInput {
-        super::particle_curves::VfxClientParticleInjectionInput {
+    pub(super) fn client_input(self) -> InjectionInput {
+        InjectionInput {
             velocity: self.velocity,
             basis: self.direction_basis,
             local_direction: self.local_direction,
@@ -191,7 +268,7 @@ impl InjectionMotion {
         let mut position = self.translate(
             displacement,
             ctx.emitter.world(),
-            ctx.emitter_now.world(),
+            ctx.parent_now(),
             ctx.bound_position(),
             ctx.binder_base,
         );
@@ -228,7 +305,6 @@ impl InjectionMotion {
         };
         let point = std::array::from_fn(|axis| origin[axis] + displacement[axis]);
         match self.parent_coord {
-            // PICd=8 still approximates the client's unstickiness with full follow.
             2 | 8 => now.transform_point(point),
             3 => birth.transform_point(point),
             _ => point,
@@ -445,7 +521,7 @@ fn neutral(curve: &AvfxCurve, value: f32) -> bool {
     }
 }
 
-fn direction_angles([x, y, z]: [f32; 3]) -> [f32; 3] {
+pub(super) fn direction_angles([x, y, z]: [f32; 3]) -> [f32; 3] {
     let (sx, cx) = x.sin_cos();
     let (sy, cy) = y.sin_cos();
     let (sz, cz) = z.sin_cos();
@@ -486,7 +562,7 @@ fn transpose_transform(basis: [[f32; 3]; 3], vector: [f32; 3]) -> [f32; 3] {
     basis.map(|column| column.iter().zip(vector).map(|(a, b)| a * b).sum())
 }
 
-fn inverse_basis([x, y, z]: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
+pub(super) fn inverse_basis([x, y, z]: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
     let rows = [cross(y, z), cross(z, x), cross(x, y)];
     let determinant: f32 = x.iter().zip(rows[0]).map(|(a, b)| a * b).sum();
     // Client 0x14037b2b0 uses identity linear and negative translation when
@@ -535,7 +611,35 @@ mod tests {
             [0.0; 3],
             InjectionDirection::World(direction),
             velocity,
+            [0.; 3],
         )
+    }
+
+    #[test]
+    fn ipbv_combines_after_shape_inverse_and_before_nonidentity_lodr() {
+        // Win32 2026.11.03, original Cone PICd conversion at 1403d30b1,
+        // particle factory 1403cf5f6 and constructor transpose 1403cbe65.
+        let parent = EmitterBase {
+            linear: [[0., 2., 0.], [-3., 0., 0.], [0., 0., 4.]],
+            ..EmitterBase::root([0.; 3])
+        };
+        for (local, expected) in [(0, [2.5, -1., 5.]), (1, [-5., -1., 2.5])] {
+            let item = AvfxEmitterItem {
+                parent_influence_coord: 2,
+                inherit_parent_velocity: true,
+                local_direction: local,
+                ..Default::default()
+            };
+            let motion = InjectionMotion::new(
+                &item,
+                parent,
+                [0.; 3],
+                InjectionDirection::World([0., 1., 0.]),
+                [0., 4., 8.],
+                [0.5, -1., 3.],
+            );
+            assert_eq!(motion.client_input().velocity, expected);
+        }
     }
 
     #[test]
@@ -558,6 +662,7 @@ mod tests {
                     [0.0; 3],
                     InjectionDirection::World([0.0, 0.0, 1.0]),
                     [0.0, 0.0, 2.0],
+                    [0.; 3],
                 );
                 let base = if mode < 2 {
                     VFX_IDENTITY_BASIS
@@ -609,6 +714,7 @@ mod tests {
                     [4.0, 6.0, 11.0],
                     InjectionDirection::Inherited([2.0, 3.0, 4.0]),
                     [3.0, 4.0, 8.0],
+                    [0.; 3],
                 );
                 assert_eq!(inherited.direction, [2.0, 3.0, 4.0]);
                 let inherited_world = if mode < 2 {
@@ -623,6 +729,7 @@ mod tests {
                     [4.0, 6.0, 11.0],
                     InjectionDirection::World([2.0, 3.0, 4.0]),
                     [3.0, 4.0, 8.0],
+                    [0.; 3],
                 );
                 let expected = if mode < 2 {
                     [2.0, 3.0, 4.0]

@@ -19,6 +19,7 @@ impl SurfacePipeline {
         batch: &DrawBatch,
         sorted: Option<Range<u32>>,
         auras: &'a [&'a WeaponVfxAuraResource],
+        dissolves: &'a [&'a VfxDissolveResource],
         capture: &mut Option<Vec<SurfaceDraw>>,
     ) {
         let is_sorted = sorted.is_some();
@@ -31,6 +32,7 @@ impl SurfacePipeline {
             &instance.material_bind_groups,
             &instance.surface_overlay_bind_groups,
             auras,
+            dissolves,
             batch,
             indices.clone(),
         ) && let Some(draws) = capture

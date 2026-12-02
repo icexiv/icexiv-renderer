@@ -369,27 +369,22 @@ fn sample_chara(
     if let Some(animation) = animation {
         value["animation"] = animation;
     }
-    if chara_kind == "mount"
-        && let Some(sk) = &skeleton
-    {
-        let rig = r.files.keys().find(|p| p.ends_with(".sklb")).cloned();
-        if let Some(rig) = rig {
-            let eid = rig.replace("/skl_", "/eid_").replace(".sklb", ".eid");
-            if let Ok(bytes) = r.game.read(&eid) {
-                let mut seats = BTreeMap::new();
-                for p in icexiv_renderer::eid::points(&bytes)? {
-                    if [79, 89, 90, 91, 99, 100, 101, 102].contains(&p.id)
-                        && p.parent_bone
-                            .as_deref()
-                            .and_then(|n| sk.bone_index(n))
-                            .is_some()
-                    {
-                        seats.insert(p.id,json!({"anchor":p.parent_bone,"offset":p.local_matrix(),"element":p.id}));
-                    }
+    if let Some(sk) = &skeleton {
+        // A scene action can query the EID even when the IMC has no resident AVFX.
+        let eid = icexiv_renderer::assets::skeleton_path_for_chara_model(req.model)
+            .replace("/skl_", "/eid_")
+            .replace(".sklb", ".eid");
+        if let Ok(bytes) = r.read(&eid) && chara_kind == "mount" {
+            let mut seats = BTreeMap::new();
+            for p in icexiv_renderer::eid::points(&bytes)? {
+                if [79, 89, 90, 91, 99, 100, 101, 102].contains(&p.id)
+                    && p.parent_bone.as_deref().and_then(|n| sk.bone_index(n)).is_some()
+                {
+                    seats.insert(p.id,json!({"anchor":p.parent_bone,"offset":p.local_matrix(),"element":p.id}));
                 }
-                value["seatPoints"] = json!(seats);
-                value["seatResource"] = json!(eid);
             }
+            value["seatPoints"] = json!(seats);
+            value["seatResource"] = json!(eid);
         }
     }
     Ok(Some(record(r, root, value)?))

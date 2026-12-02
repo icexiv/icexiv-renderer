@@ -9,6 +9,7 @@ pub(super) fn sample(
     data: &SphereModelEmitterData,
     frame: f32,
     create_index: u64,
+    birth_draws: Option<super::ShapeBirthDraws>,
     rng: &mut SplitMix64,
 ) -> Option<([f32; 3], [f32; 3], f32, ShapeBinding)> {
     let method = data.generate_method as u8;
@@ -27,23 +28,26 @@ pub(super) fn sample(
         0.0
     };
     let first = first_draws(animation);
-    let speed = cone::curve_value_at(
+    let speed = cone::curve_value_at_draw(
         &data.injection_speed,
         &data.injection_speed_random,
         ages,
         first[3],
+        birth_draws.and_then(|d| d.speed),
         rng,
     );
     let rotation = rotation(data, ages, &first, rng);
     let draw = if method & 1 == 0 {
-        rng.next_u64() as u16
+        birth_draws.map_or_else(|| rng.next_u64() as u16, |d| d.coordinates[0])
     } else {
         0
     };
     let index = vertex_index(method, x, y, create_index, draw);
     let normal = normal(index, x, y);
     let direction = if on_vertex && animation.emitter.any_direction {
-        animation.model_injection_direction(frame, rng)
+        birth_draws
+            .and_then(|birth| birth.direction)
+            .unwrap_or_else(|| animation.model_injection_direction(frame, rng))
     } else {
         normal
     };
@@ -83,6 +87,10 @@ pub(super) fn position(
 }
 
 fn first_draws(animation: &EmitterAnimation) -> [u16; 4] {
+    if let Some(super::EmitterShapeFirst::SphereModel([x, y, z, _, speed])) = animation.shape_first
+    {
+        return [x, y, z, speed];
+    }
     let mut rng = SplitMix64::seeded(animation.random.clone().next_u64(), 0, 0, 0x5350_484D);
     std::array::from_fn(|_| rng.next_u64() as u16)
 }

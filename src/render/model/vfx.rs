@@ -525,7 +525,7 @@ pub struct GpuVfxDecalInstance {
     pub uv: [[f32; 4]; 4],
     pub uvd: [f32; 4],
     pub distortion: [u32; 4],
-    /// Raw SS, distance-corrected WID + WIDR, RF, and 1 for DecalRing (0 for Decal).
+    /// TD UV rotation, distance-corrected WID + WIDR, RF, and ring flag.
     pub projection: [f32; 4],
     /// DDTT, then the authored `DpOf` pair bit-cast from its float lanes.
     pub metadata: [i32; 4],
@@ -591,7 +591,7 @@ impl GpuVfxDecalInstance {
         fade: f32,
     ) -> Option<Self> {
         let decal = quad.decal?;
-        if !decal.uses_forward_target() {
+        if !decal.participates_in_draw_pass(1 | 2 | 4) {
             return None;
         }
         let mut linear = Mat3::from_cols_array_2d(&quad.parent_basis)
@@ -655,7 +655,7 @@ impl GpuVfxDecalInstance {
                 pack_uv_rot(quad.uv_rotations[2], quad.uv_rotations[3]),
             ],
             projection: [
-                decal.scaling_scale,
+                quad.uvd_rotation,
                 ring_width,
                 decal.ring_fan,
                 u8::from(decal.ring) as f32,
@@ -827,6 +827,18 @@ impl GpuVfxQuad {
                 quad.uv_scales[i][1],
             ];
         }
+        // These writers stream a single packed RGBA for the entire primitive.
+        // Disc interpolates its colors at each vertex and Line uses two endpoints.
+        let color = match quad.particle_type {
+            Some(crate::assets::avfx::ParticleType::Quad
+                | crate::assets::avfx::ParticleType::Polygon
+                | crate::assets::avfx::ParticleType::Laser
+                | crate::assets::avfx::ParticleType::Powder
+                | crate::assets::avfx::ParticleType::Windmill) => {
+                    crate::assets::avfx::apricot_vertex_color(quad.color)
+                }
+            _ => quad.color,
+        };
         let mut result = Self {
             position_facing: [
                 quad.position[0],
@@ -837,7 +849,7 @@ impl GpuVfxQuad {
             axis_x: (linear.x_axis * quad.size[0])
                 .extend(quad.uvd_rotation)
                 .to_array(),
-            color: scale_color(quad.color, fade),
+            color: scale_color(color, fade),
             uv,
             uvd: [
                 quad.uvd_origin[0],
@@ -894,8 +906,8 @@ impl GpuVfxQuad {
             result.axis_y = axes[1].extend(0.0).to_array();
             result.disc_axis_z = axes[2].extend(0.0).to_array();
             result.disc_dimensions = [length, 0.0, 0.0, 0.0];
-            result.disc_color_inner = scale_color(line.color_begin, fade);
-            result.disc_color_outer = scale_color(line.color_end, fade);
+            result.disc_color_inner = scale_color(crate::assets::avfx::apricot_vertex_color(line.color_begin), fade);
+            result.disc_color_outer = scale_color(crate::assets::avfx::apricot_vertex_color(line.color_end), fade);
         } else if let Some(disc) = quad.disc {
             let axis_x = linear.x_axis * (quad.size[0] * 2.0);
             let axis_y = linear.y_axis * (quad.size[1] * 2.0);
@@ -982,6 +994,11 @@ impl GpuVfxQuad {
                 depth_offset[1],
             ];
         }
+        if let Some(mask) = &quad.parallel_blur_mask {
+            result.position_facing[..3].copy_from_slice(&mask.center);
+            result.axis_x[..3].copy_from_slice(&mask.half_x);
+            result.axis_y[..3].copy_from_slice(&mask.half_y);
+        }
         result
     }
 }
@@ -1010,7 +1027,7 @@ pub(crate) fn pack_uv_rot(a: f32, b: f32) -> u32 {
     q(a) | (q(b) << 16)
 }
 
-/// 一次待上传的 VFX 贴图（RGBA8）；`None` 时使用内置径向光点回退贴图。
+/// 一次待上传的 VFX 贴图；`None` 时使用内置径向光点回退贴图。
 #[derive(Clone, Debug)]
 pub struct VfxTextureInput {
     pub rgba: Vec<u8>,
@@ -1019,16 +1036,20 @@ pub struct VfxTextureInput {
     /// `Some` 表示源 TEX 的精确 mip 链（包含 base level）；`None` 用于
     /// 程序化/合成输入，由渲染器生成完整线性 mip 链。
     pub authored_mips: Option<Vec<VfxTextureMipInput>>,
-    /// BC6H_SF16 / R16G16B16A16F 的 source-authored RGBA16F 二维链，优先于 RGBA8 兼容视图。
+    /// 源浮点 TEX（包括 BC6H）的二维 mip 链，按 RGBA16F 上传。
     pub rgba16f_mips: Option<Vec<VfxTextureMipRgba16fInput>>,
     /// Source-authored cube levels, kept separately from the 2D face-zero view.
     pub cube_mips: Option<Vec<VfxTextureCubeMipInput>>,
-    /// Byte layout of every cube face; BC6H uses RGBA16F rather than RGBA8.
+    /// Byte layout of every cube face, including RGBA16F for floating-point TEX.
     pub cube_format: crate::assets::VfxTextureCubeFormat,
 }
 
 /// GPU upload of one ModelSkin TC2/TC3/TD array, with its original slot mapping.
+#[derive(Clone)]
 pub struct VfxAuraGpuTexture {
+    /// Independently sampled source slot (TC2, TC3 or TD) and its authored texture.
+    pub separate: Option<(usize, wgpu::TextureView)>,
+    pub(crate) routing: wgpu::Buffer,
     pub texture: wgpu::Texture,
     pub view: wgpu::TextureView,
     pub slot_layers: [Option<u32>; 3],
@@ -1121,6 +1142,18 @@ pub struct GpuVfxMeshVertex {
 }
 
 impl GpuVfxMeshVertex {
+    /// Secondary VDrw stream. Apricot's morph VS keeps all four UVs from the first stream.
+    pub const MORPH_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &[
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: std::mem::offset_of!(Self, position) as u64, shader_location: 6 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: std::mem::offset_of!(Self, color) as u64, shader_location: 7 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: std::mem::offset_of!(Self, normal) as u64, shader_location: 8 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: std::mem::offset_of!(Self, tangent) as u64, shader_location: 9 },
+        ],
+    };
+
     pub const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
         step_mode: wgpu::VertexStepMode::Vertex,
@@ -1228,7 +1261,7 @@ impl GpuVfxMeshInstance {
                 .y_axis
                 .extend(instance.fresnel.map_or(0.0, |f| f.kind as f32))
                 .to_array(),
-            axis_z: linear.z_axis.extend(0.0).to_array(),
+            axis_z: linear.z_axis.extend(instance.morph.map_or(0.0, |m| m.weight)).to_array(),
             color: scale_color(instance.color, fade),
             uv,
             uvd: [
@@ -1296,6 +1329,42 @@ pub(crate) struct GpuVfxMesh {
     pub vertex_buffer: wgpu::Buffer,
     pub index_buffer: wgpu::Buffer,
     pub index_count: u32,
+    /// First-stream vertices addressed by the index buffer, including any holes.
+    pub indexed_vertex_count: usize,
+}
+
+impl GpuVfxMesh {
+    /// The native IA reads zero attributes when the primary model indexes past
+    /// the secondary VDrw. Pad once, preserving the authored primary topology.
+    fn ensure_morph_vertices(&mut self, context: &ModelRenderContext, count: usize) {
+        let stride = std::mem::size_of::<GpuVfxMeshVertex>() as u64;
+        let bytes = count as u64 * stride;
+        let old = self.vertex_buffer.size();
+        if old >= bytes {
+            return;
+        }
+
+        let padded = context.device().create_buffer(&wgpu::BufferDescriptor {
+            label: Some("VFX morph vertex stream"),
+            size: bytes,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        if old > 0 {
+            let mut encoder = context.device().create_command_encoder(&Default::default());
+            encoder.copy_buffer_to_buffer(&self.vertex_buffer, 0, &padded, 0, old);
+            context.queue().submit([encoder.finish()]);
+        }
+        // Normal and tangent are expanded from UNORM bytes by subtracting 0.5
+        // during upload. A zero native attribute therefore expands to -0.5.
+        let empty = GpuVfxMeshVertex {
+            position: [0.; 4], color: [0.; 4], uvs: [[0.; 2]; 4],
+            normal: [-0.5; 4], tangent: [-0.5; 4],
+        };
+        let padding = vec![empty; ((bytes - old) / stride) as usize];
+        context.queue().write_buffer(&padded, old, bytemuck::cast_slice(&padding));
+        self.vertex_buffer = padded;
+    }
 }
 
 /// Per-particle scene inputs that split GPU material groups but do not change
@@ -1335,18 +1404,18 @@ impl Default for VfxParticleStyle {
 /// FViewer/AVFX `Clip Near`/`Clip Far` ramps: the near ramp removes alpha as
 /// the fragment approaches the base point, the far ramp removes it past the
 /// authored distance. The effect-own `bOSt` pair uses linear ramps without the
-/// per-particle 1.5 exponent. Positions are in the attachment's local AVFX
-/// space, so the effect root is the origin.
+/// per-particle 1.5 exponent. Particle, camera and effect root share a coordinate space.
 pub(crate) fn vfx_clip_fade(
     style: &VfxParticleStyle,
     position: [f32; 3],
+    root: [f32; 3],
     camera: Option<[f32; 3]>,
 ) -> f32 {
     if style.clip_near.is_none() && style.clip_far.is_none() && style.own_clip.is_none() {
         return 1.0;
     }
     let origin = if style.clip_from_caster {
-        [0.0, 0.0, 0.0]
+        root
     } else {
         let Some(camera) = camera else {
             return 1.0;
@@ -1678,6 +1747,7 @@ pub(crate) struct VfxMeshDrawRange {
     pub draw_order: Option<u64>,
     pub last_draw_order: Option<u64>,
     pub mesh: usize,
+    pub morph_mesh: Option<usize>,
     pub blend_mode: VfxBlendMode,
     pub depth_mode: usize,
     pub cull_mode: i32,
@@ -1704,8 +1774,8 @@ pub(crate) struct VfxPolylineDrawRange {
     pub count: u32,
 }
 
-/// Prepared Decal instances are deliberately not submitted by the ordinary
-/// scene pass. They require a later pass with a sampleable scene depth view.
+/// A range in the independent Decal list. Each selected receiver supplies depth
+/// during its own material or forward projection pass.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct VfxDecalDrawRange {
     pub draw_layer: i32,
@@ -1719,6 +1789,12 @@ pub(crate) struct VfxDecalDrawRange {
     pub group: usize,
     pub start: u32,
     pub count: u32,
+}
+
+impl VfxDecalDrawRange {
+    pub(crate) fn draws_into_main_gbuffer(&self) -> bool {
+        matches!(self.depth_type, 3 | 5)
+    }
 }
 
 /// Preview registration of one mounted AVFX Document. `order_end` is exclusive;
@@ -1824,13 +1900,23 @@ fn vfx_quad_vertex_count(quad: &crate::assets::VfxQuad) -> u32 {
 
 fn gpu_polyline_vertices(
     quad: &crate::assets::VfxQuad,
-    polyline: crate::assets::VfxPolyline,
+    polyline: &crate::assets::VfxPolyline,
 ) -> Vec<GpuVfxPolylineVertex> {
     // Client helper 0x1403f47a0 connects two edge/regular/edge cross-sections.
     const EDGE_INDICES: [usize; 12] = [0, 1, 4, 4, 3, 0, 1, 2, 4, 2, 5, 4];
     const NON_EDGE_INDICES: [usize; 6] = [0, 1, 3, 3, 2, 0];
     let points = polyline.points();
-    let widths = polyline.point_widths();
+    if polyline
+        .weapon_edges
+        .as_ref()
+        .is_some_and(|edges| edges.iter().any(|edge| edge.len() != points.len()))
+    {
+        return Vec::new();
+    }
+    let widths = polyline
+        .weapon_edges
+        .is_none()
+        .then(|| polyline.point_widths());
     let colors = polyline.point_colors();
     let end_distortion = polyline.point_end_distortion();
     let columns = if polyline.use_edge { 3 } else { 2 };
@@ -1844,44 +1930,47 @@ fn gpu_polyline_vertices(
         let mut control = [GpuVfxPolylineVertex::zeroed(); 6];
         for endpoint in 0..2 {
             let output_index = segment + endpoint;
-            let source_index = if polyline.reverse_points {
+            let previous = points[output_index.saturating_sub(1)];
+            let next = points[(output_index + 1).min(points.len() - 1)];
+            let uv_index = if polyline.reverse_uv {
                 points.len() - 1 - output_index
             } else {
                 output_index
             };
-            let source_at = |output_index: usize| {
-                let source_index = if polyline.reverse_points {
-                    points.len() - 1 - output_index
-                } else {
-                    output_index
-                };
-                points[source_index]
-            };
-            let previous = source_at(output_index.saturating_sub(1));
-            let next = source_at((output_index + 1).min(points.len() - 1));
-            let along = output_index as f32 / (points.len() - 1) as f32 * polyline.uv_span;
+            let along = uv_index as f32 / (points.len() - 1) as f32 * polyline.uv_span;
             for side in 0..columns {
+                let uv_side = if polyline.reverse_uv {
+                    columns - 1 - side
+                } else {
+                    side
+                };
                 let side_factor = if polyline.use_edge {
                     side as f32 - 1.0
                 } else {
                     side as f32 * 2.0 - 1.0
                 };
                 let color = if polyline.use_edge {
-                    colors[source_index][side]
+                    colors[output_index][side]
                 } else {
-                    colors[source_index][1]
+                    colors[output_index][1]
                 };
                 control[endpoint * columns + side] = GpuVfxPolylineVertex::new(
                     quad,
-                    points[source_index],
+                    match &polyline.weapon_edges {
+                        Some([left, _]) if side == 0 => left[output_index],
+                        Some([_, right]) if side == columns - 1 => right[output_index],
+                        _ => points[output_index],
+                    },
                     previous,
                     next,
                     polyline.not_billboard_axis,
-                    widths[source_index] * side_factor,
+                    widths
+                        .as_ref()
+                        .map_or(0.0, |w| w[output_index] * side_factor),
                     color,
-                    [side as f32 / (columns - 1) as f32, along],
+                    [uv_side as f32 / (columns - 1) as f32, along],
                     polyline.uv_precision,
-                    end_distortion[source_index],
+                    end_distortion[output_index],
                 );
             }
         }
@@ -1905,6 +1994,7 @@ pub struct VfxParticles {
     pub(crate) group_cache: HashMap<VfxGroupKey, usize>,
     pub(crate) bind_groups: Vec<wgpu::BindGroup>,
     pub(crate) draw_ranges: Vec<VfxDrawRange>,
+    pub(crate) parallel_mask_ranges: Vec<VfxDrawRange>,
     pub(crate) capacity: usize,
     pub(crate) count: usize,
     /// 网格粒子：每模型的静态网格资源 + 每帧实例缓冲与绘制段。
@@ -1919,9 +2009,22 @@ pub struct VfxParticles {
     pub(crate) decal_instance_count: usize,
     pub(crate) decal_draw_ranges: Vec<VfxDecalDrawRange>,
     pub(crate) document_sort_ranges: Vec<VfxDocumentSortRange>,
+    pub(crate) scene_effects: Vec<(u32, super::document::DocumentIndex, crate::assets::VfxSceneEffect)>,
 }
 
 impl VfxParticles {
+    pub(crate) fn append_scene_effects(&mut self, serial: u32, document: &super::document::ActiveDocument, playback: &crate::assets::VfxPlayback, offset: [f32;3]) {
+        playback.visit_scene_effects(|mut effect| {
+            for axis in 0..3 {
+                effect.origin[axis] += offset[axis];
+                if let Some(reference) = &mut effect.distance_reference {
+                    reference[axis] += offset[axis];
+                }
+            }
+            self.scene_effects.push((serial, document.index.clone(), effect));
+        });
+    }
+
     pub fn count(&self) -> usize {
         self.count
     }
@@ -1941,7 +2044,7 @@ impl VfxParticles {
     }
 
     pub(crate) fn uses_screen_copy(&self) -> bool {
-        self.draw_ranges.iter().any(|range| range.screen_copy)
+        self.draw_ranges.iter().chain(&self.parallel_mask_ranges).any(|range| range.screen_copy)
             || self
                 .polyline_draw_ranges
                 .iter()
@@ -2191,6 +2294,7 @@ impl VfxParticles {
         };
         self.count = quads.len().min(self.capacity);
         self.draw_ranges.clear();
+        self.parallel_mask_ranges.clear();
         self.polyline_draw_ranges.clear();
         self.polyline_vertex_count = 0;
         self.decal_draw_ranges.clear();
@@ -2205,7 +2309,7 @@ impl VfxParticles {
             .map(|(i, quad)| {
                 (
                     VfxBlendMode::from_draw_mode(quad.draw_mode),
-                    (quad.draw_priority, quad.draw_layer),
+                    (quad.draw_priority, quad.draw_layer, quad.parallel_blur_mask.is_some()),
                     quad.draw_order,
                     vfx_depth_mode(quad.depth_test, quad.depth_write),
                     // Powder/Windmill/Disc submit one draw and pass 3
@@ -2237,7 +2341,7 @@ impl VfxParticles {
                 )
             })
             .collect();
-        ordered.sort_by_key(|(_, (priority, _), _, _, _, _, _, _, _, _, _)| *priority);
+        ordered.sort_by_key(|(_, (priority, _, _), _, _, _, _, _, _, _, _, _)| *priority);
         context.queue().write_buffer(
             &self.instance_buffer,
             0,
@@ -2251,7 +2355,7 @@ impl VfxParticles {
         let mut start = 0_u32;
         for (
             blend_mode,
-            (priority, draw_layer),
+            (priority, draw_layer, parallel_mask),
             draw_order,
             depth_mode,
             cull_mode,
@@ -2264,9 +2368,10 @@ impl VfxParticles {
         ) in &ordered
         {
             let group = self.group_for(context, *key);
-            match self.draw_ranges.last_mut() {
+            let ranges = if *parallel_mask { &mut self.parallel_mask_ranges } else { &mut self.draw_ranges };
+            match ranges.last_mut() {
                 Some(range)
-                    if range.priority == *priority
+                    if !parallel_mask && range.priority == *priority
                         && range.draw_layer == *draw_layer
                         && draw_orders_share_run(range.last_draw_order, *draw_order)
                         && range.blend_mode == *blend_mode
@@ -2285,7 +2390,7 @@ impl VfxParticles {
                     range.count += 1;
                     range.last_draw_order = *draw_order;
                 }
-                _ => self.draw_ranges.push(VfxDrawRange {
+                _ => ranges.push(VfxDrawRange {
                     draw_layer: *draw_layer,
                     priority: *priority,
                     draw_order: *draw_order,
@@ -2310,7 +2415,7 @@ impl VfxParticles {
             .iter()
             .enumerate()
             .filter_map(|(i, quad)| {
-                quad.polyline.map(|polyline| {
+                quad.polyline.as_deref().map(|polyline| {
                     (
                         VfxBlendMode::from_draw_mode(quad.draw_mode),
                         (quad.draw_priority, quad.draw_layer),
@@ -2398,11 +2503,11 @@ impl VfxParticles {
                     VfxBlendMode::from_draw_mode(quad.draw_mode),
                     decal.depth_type,
                     decal.ring,
-                    VfxGroupKey { apply_tone: false, ..key(i, quad) },
+                    key(i, quad),
                     GpuVfxDecalInstance::from_quad_with_clip(
-                    quad,
-                    styles.get(i).map_or(1.0, |style| style.clip_fade),
-                )?,
+                        quad,
+                        styles.get(i).map_or(1.0, |style| style.clip_fade),
+                    )?,
                 ))
             })
             .collect();
@@ -2483,9 +2588,7 @@ impl VfxParticles {
         self.update_mesh_documents_with_styles(context, instances, enabled, colors, &[]);
     }
 
-    /// `styles` align with the input mesh list. The private playback copy puts
-    /// each source Ptcl index in the `DOTy` lane for mesh definitions, so the
-    /// caller supplies this sidecar in the same input order as `instances`.
+    /// Style and document arrays use the same order as the input mesh instances.
     pub fn update_mesh_documents_with_styles(
         &mut self,
         context: &ModelRenderContext,
@@ -2509,7 +2612,7 @@ impl VfxParticles {
             usize,
             i32,
             bool,
-            usize,
+            (usize, Option<usize>),
             VfxGroupKey,
             GpuVfxMeshInstance,
         )> = instances[..self.mesh_instance_count]
@@ -2523,7 +2626,7 @@ impl VfxParticles {
                     vfx_depth_mode(instance.depth_test, instance.depth_write),
                     instance.cull_mode,
                     instance.soft_particle,
-                    instance.model_index,
+                    (instance.model_index, instance.morph.map(|m| m.model_index)),
                     {
                         let style = styles.get(i).copied().unwrap_or_default();
                         VfxGroupKey {
@@ -2561,7 +2664,7 @@ impl VfxParticles {
             depth_mode,
             cull_mode,
             soft_particle,
-            mesh,
+            (mesh, morph_mesh),
             key,
             _,
         ) in &ordered
@@ -2573,6 +2676,7 @@ impl VfxParticles {
                         && range.draw_layer == *draw_layer
                         && draw_orders_share_run(range.last_draw_order, *draw_order)
                         && range.mesh == *mesh
+                        && range.morph_mesh == *morph_mesh
                         && range.blend_mode == *blend_mode
                         && range.depth_mode == *depth_mode
                         && range.cull_mode == *cull_mode
@@ -2590,6 +2694,7 @@ impl VfxParticles {
                     draw_order: *draw_order,
                     last_draw_order: *draw_order,
                     mesh: *mesh,
+                    morph_mesh: *morph_mesh,
                     blend_mode: *blend_mode,
                     depth_mode: *depth_mode,
                     cull_mode: *cull_mode,
@@ -2602,10 +2707,17 @@ impl VfxParticles {
             }
             start += 1;
         }
+        for range in &self.mesh_draw_ranges {
+            if let Some(required) = self.meshes.get(range.mesh).map(|mesh| mesh.indexed_vertex_count)
+                && let Some(target) = range.morph_mesh.and_then(|i| self.meshes.get_mut(i))
+            {
+                target.ensure_morph_vertices(context, required);
+            }
+        }
     }
 }
 
-/// Uploads the validated CPU array as one filterable RGBA8 2D-array resource.
+/// Uploads the RGBA8 array and any independently sized Aura map.
 impl ModelRenderContext {
     pub fn upload_vfx_aura_texture_array(
         &self,
@@ -2674,7 +2786,33 @@ fn create_vfx_aura_texture_array(
         dimension: Some(wgpu::TextureViewDimension::D2Array),
         ..Default::default()
     });
+    let separate = array.separate.as_ref().map(|(slot, levels)| {
+        let base = &levels[0];
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ModelSkin Aura independent texture"),
+            size: wgpu::Extent3d { width: base.width, height: base.height, depth_or_array_layers: 1 },
+            mip_level_count: levels.len() as u32, sample_count: 1,
+            dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        for (mip, level) in levels.iter().enumerate() {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo { mip_level: mip as u32, ..texture.as_image_copy() },
+                &level.rgba,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(level.width * 4), rows_per_image: Some(level.height) },
+                wgpu::Extent3d { width: level.width, height: level.height, depth_or_array_layers: 1 },
+            );
+        }
+        (*slot, texture.create_view(&Default::default()))
+    });
+    let slot = array.separate.as_ref().map_or(0, |(slot, _)| *slot as u32 + 1);
+    let routing = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("ModelSkin Aura independent texture slot"),
+        contents: bytemuck::cast_slice(&[slot, 0, 0, 0]), usage: wgpu::BufferUsages::UNIFORM,
+    });
     Ok(VfxAuraGpuTexture {
+        separate, routing,
         texture,
         view,
         slot_layers: std::array::from_fn(|slot| array.slot_layers[slot].map(|_| slot as u32)),
@@ -2685,6 +2823,22 @@ fn validate_vfx_aura_texture_array(
     array: &crate::assets::VfxAuraTextureArrayRgba,
     limits: &wgpu::Limits,
 ) -> Result<u32, VfxAuraTextureUploadError> {
+    if let Some((slot, levels)) = &array.separate {
+        let Some(first) = levels.first() else { return Err(VfxAuraTextureUploadError::InvalidLayout); };
+        if *slot >= 3 || array.slot_layers[*slot].is_some() || first.width == 0 || first.height == 0
+            || levels.len() > (u32::BITS - first.width.max(first.height).leading_zeros()) as usize {
+            return Err(VfxAuraTextureUploadError::InvalidLayout);
+        }
+        if first.width.max(first.height) > limits.max_texture_dimension_2d {
+            return Err(VfxAuraTextureUploadError::DeviceLimitExceeded);
+        }
+        for (mip, level) in levels.iter().enumerate() {
+            if level.width != (first.width >> mip).max(1) || level.height != (first.height >> mip).max(1)
+                || u64::from(level.width) * u64::from(level.height) * 4 != level.rgba.len() as u64 {
+                return Err(VfxAuraTextureUploadError::InvalidLayout);
+            }
+        }
+    }
     let mut layers = 0_u32;
     for layer in array.slot_layers.into_iter().flatten() {
         if layer != layers {
@@ -2695,7 +2849,7 @@ fn validate_vfx_aura_texture_array(
     let max_mips = u32::BITS - array.width.max(array.height).leading_zeros();
     if array.width == 0
         || array.height == 0
-        || layers == 0
+        || (layers == 0 && (array.width, array.height) != (1, 1))
         || array.mips.is_empty()
         || array.mips.len() > max_mips as usize
     {
@@ -2722,7 +2876,7 @@ fn validate_vfx_aura_texture_array(
     Ok(layers)
 }
 
-/// 上传 VFX 贴图并返回视图。BC6H 使用 RGBA16F，其他文件输入使用 RGBA8 authored mip；
+/// 上传 VFX 贴图并返回视图。浮点 TEX 使用 RGBA16F，其他文件输入使用 RGBA8 authored mip；
 /// 程序化与合成输入才生成完整线性链。
 pub(crate) fn create_vfx_texture_view(
     device: &wgpu::Device,
@@ -2980,6 +3134,7 @@ mod laser_tests {
             soft_particle_fade_range: 1.0,
             depth_offset_type: 0,
             depth_offset: 0.0,
+            parallel_blur_mask: None,
             powder_single: false,
             windmill_uv_type: 0,
             disc: None,
@@ -3269,6 +3424,7 @@ mod laser_tests {
         quad.parent_basis = [[2.0, 0.0, 0.0], [1.0, 3.0, 0.0], [0.0, 0.0, 4.0]];
         quad.depth_offset_type = 1;
         quad.depth_offset = -0.25;
+        quad.uvd_rotation = 1.2;
 
         let gpu = GpuVfxDecalInstance::from_quad(&quad).unwrap();
         assert_eq!(gpu.world[0], [8.0, 0.0, 0.0, 0.0]);
@@ -3276,7 +3432,7 @@ mod laser_tests {
         assert_eq!(gpu.world[2], [0.0, 0.0, -20.0, 0.0]);
         assert_eq!(gpu.world[3], [7.0, 8.0, 9.0, 1.0]);
         let correction = 0.75 + 0.25 / 14.0;
-        assert_eq!(gpu.projection, [0.75, 0.125 * correction, 0.5, 1.0]);
+        assert_eq!(gpu.projection, [1.2, 0.125 * correction, 0.5, 1.0]);
         assert_eq!(gpu.metadata[0], 2);
         assert_eq!(gpu.metadata[1], (-0.25f32).to_bits() as i32);
         assert_eq!(gpu.metadata[2], 1.0f32.to_bits() as i32);
@@ -3306,7 +3462,7 @@ mod laser_tests {
         assert!((gpu.world[0][0] - 4.0 / 3.0).abs() < 1.0e-6);
         assert_eq!(gpu.world[1], [0.0, 3.0, 0.0, 0.0]);
         assert!((gpu.world[2][2] - 8.0 / 3.0).abs() < 1.0e-6);
-        assert_eq!(gpu.projection, [0.5, 0.0, 0.0, 0.0]);
+        assert_eq!(gpu.projection, [quad.uvd_rotation, 0.0, 0.0, 0.0]);
         let identity = glam::Mat4::from_cols_array_2d(&gpu.world)
             * glam::Mat4::from_cols_array_2d(&gpu.inverse_world);
         assert!(identity.abs_diff_eq(glam::Mat4::IDENTITY, 1.0e-6));
@@ -3328,10 +3484,10 @@ mod laser_tests {
     }
 
     #[test]
-    fn decal_gpu_instance_rejects_deferred_and_unknown_ddtt_targets() {
+    fn decal_gpu_instance_selects_the_three_main_view_pass_masks() {
         let mut quad = laser_quad(0);
         quad.laser = None;
-        for depth_type in [3, 4, 5, -1, 6] {
+        for depth_type in [-1, 0, 1, 2, 3, 4, 5, 6] {
             quad.decal = Some(VfxDecal {
                 ring: false,
                 scaling_scale: 1.0,
@@ -3340,8 +3496,9 @@ mod laser_tests {
                 ring_fan: 0.0,
                 scale_z: 1.0,
             });
-            assert!(
-                GpuVfxDecalInstance::from_quad(&quad).is_none(),
+            assert_eq!(
+                GpuVfxDecalInstance::from_quad(&quad).is_some(),
+                matches!(depth_type, 0 | 1 | 2 | 3 | 5),
                 "DDTT={depth_type}"
             );
         }
@@ -3415,12 +3572,13 @@ mod laser_tests {
         quad.particle_type = Some(crate::assets::avfx::ParticleType::Polyline);
         quad.laser = None;
         let polyline = VfxPolyline {
+            weapon_edges: None,
             point_count: 3,
             point_count_center: 1,
             uv_precision: 2,
             use_edge: true,
             not_billboard_axis: None,
-            reverse_points: false,
+            reverse_uv: false,
             uv_span: 1.0,
             positions: {
                 let mut points = [[0.0; 3]; 64];
@@ -3436,8 +3594,8 @@ mod laser_tests {
             colors: [[1.0, 0.0, 0.0, 1.0]; 3],
             edge_colors: [[0.0, 0.0, 1.0, 0.5]; 3],
         };
-        quad.polyline = Some(polyline);
-        let vertices = gpu_polyline_vertices(&quad, polyline);
+        quad.polyline = Some(Box::new(polyline.clone()));
+        let vertices = gpu_polyline_vertices(&quad, &polyline);
         assert_eq!(vertices.len(), 24);
         assert_eq!(
             vertices[..12]
@@ -3470,17 +3628,61 @@ mod laser_tests {
     }
 
     #[test]
-    fn local_spline_stream_reverses_all_point_attributes_and_negates_uv_span() {
+    fn weapon_ribbon_gpu_records_use_the_posed_columns_without_view_expansion() {
+        let quad = laser_quad(1);
+        let rows = [
+            [[1., 2., 3.], [10., 6., 5.], [-6., 7., 8.]],
+            [[4., 5., 6.], [10., 8., 5.], [-10., 8., 9.]],
+        ];
+        for use_edge in [false, true] {
+            let mut positions = [[0.; 3]; 64];
+            positions[..2].copy_from_slice(&rows.map(|r| r[1]));
+            let line = VfxPolyline {
+                point_count: 2,
+                point_count_center: 0,
+                uv_precision: 1,
+                use_edge,
+                not_billboard_axis: None,
+                reverse_uv: false,
+                uv_span: 1.,
+                positions,
+                weapon_edges: Some([rows.map(|r| r[0]).to_vec(), rows.map(|r| r[2]).to_vec()]),
+                end_distortion: [u8::MAX; 64],
+                widths: [18.; 3],
+                colors: [[1., 0., 0., 1.]; 3],
+                edge_colors: [[0., 0., 1., 1.]; 3],
+            };
+            let stream = gpu_polyline_vertices(&quad, &line);
+            assert_eq!(stream.len(), if use_edge { 12 } else { 6 });
+            for v in stream {
+                let side = (v.base_uv[0] * 2.) as usize;
+                assert_eq!(v.center_width[..3], rows[v.base_uv[1] as usize][side]);
+                assert_eq!(v.center_width[3], 0.);
+                assert_eq!(
+                    v.color,
+                    if use_edge && side != 1 {
+                        line.edge_colors[0]
+                    } else {
+                        line.colors[0]
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn connected_reverse_writes_uvs_backwards_across_and_along_the_ribbon() {
         let mut quad = laser_quad(1);
         quad.particle_type = Some(crate::assets::avfx::ParticleType::Polyline);
         quad.laser = None;
         let polyline = VfxPolyline {
+            weapon_edges: None,
             point_count: 3,
             point_count_center: 1,
             uv_precision: 0,
             use_edge: false,
             not_billboard_axis: None,
-            reverse_points: true,
+            reverse_uv: true,
             uv_span: -0.5,
             positions: {
                 let mut points = [[0.0; 3]; 64];
@@ -3501,17 +3703,17 @@ mod laser_tests {
             edge_colors: [[0.0; 4]; 3],
         };
 
-        let vertices = gpu_polyline_vertices(&quad, polyline);
-        assert_eq!(vertices[0].center_width, [3.0, 4.0, 0.0, -3.0]);
-        assert_eq!(vertices[0].previous[..3], [3.0, 4.0, 0.0]);
+        let vertices = gpu_polyline_vertices(&quad, &polyline);
+        assert_eq!(vertices[0].center_width, [0.0, 0.0, 0.0, -1.0]);
+        assert_eq!(vertices[0].previous[..3], [0.0, 0.0, 0.0]);
         assert_eq!(vertices[0].next[..3], [1.0, 2.0, 0.0]);
-        assert_eq!(vertices[0].previous[3], 239.0 / 255.0);
-        assert_eq!(vertices[0].color, [0.0, 0.0, 1.0, 1.0]);
-        assert_eq!(vertices[0].base_uv[..2], [0.0, -0.0]);
+        assert_eq!(vertices[0].previous[3], 17.0 / 255.0);
+        assert_eq!(vertices[0].color, [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(vertices[0].base_uv[..2], [1.0, -0.5]);
         assert_eq!(vertices[2].center_width, [1.0, 2.0, 0.0, 2.0]);
         assert_eq!(vertices[2].previous[3], 127.0 / 255.0);
         assert_eq!(vertices[2].color, [0.0, 1.0, 0.0, 1.0]);
-        assert_eq!(vertices[2].base_uv[..2], [1.0, -0.25]);
+        assert_eq!(vertices[2].base_uv[..2], [0.0, -0.25]);
     }
 
     #[test]
@@ -3527,12 +3729,13 @@ mod laser_tests {
         quad.soft_particle = true;
         quad.soft_particle_fade_range = 2.75;
         let polyline = VfxPolyline {
+            weapon_edges: None,
             point_count: 2,
             point_count_center: 1,
             uv_precision: 0,
             use_edge: false,
             not_billboard_axis: Some([0.0, 3.0, 4.0]),
-            reverse_points: false,
+            reverse_uv: false,
             uv_span: 1.0,
             positions: {
                 let mut points = [[0.0; 3]; 64];
@@ -3544,7 +3747,7 @@ mod laser_tests {
             colors: [[1.0, 0.0, 0.0, 1.0]; 3],
             edge_colors: [[0.0, 0.0, 1.0, 1.0]; 3],
         };
-        let vertices = gpu_polyline_vertices(&quad, polyline);
+        let vertices = gpu_polyline_vertices(&quad, &polyline);
         assert_eq!(vertices.len(), 6);
         assert!(
             vertices
@@ -3909,8 +4112,14 @@ mod laser_tests {
         assert_eq!(gpu.axis_y[..3], [0.0, 1.5, 0.0]);
         assert_eq!(gpu.disc_axis_z[..3], [0.0, 0.0, -12.0]);
         assert_eq!(gpu.disc_dimensions, [-3.0, 0.0, 0.0, 0.0]);
-        assert_eq!(gpu.disc_color_inner, [1.0, 2.0, 3.0, 4.0]);
-        assert_eq!(gpu.disc_color_outer, [5.0, 6.0, 7.0, 8.0]);
+        assert_eq!(
+            gpu.disc_color_inner,
+            crate::assets::avfx::apricot_vertex_color([1.0, 2.0, 3.0, 4.0]),
+        );
+        assert_eq!(
+            gpu.disc_color_outer,
+            crate::assets::avfx::apricot_vertex_color([5.0, 6.0, 7.0, 8.0]),
+        );
         assert_eq!(gpu.pivot_offset[3], 7.0);
         assert_eq!(vfx_quad_vertex_count(&quad), 2);
         assert_eq!(vfx_quad_double_group(&quad), None);
@@ -3987,27 +4196,49 @@ mod laser_tests {
             clip_near: Some([1.0, 10.0]),
             ..Default::default()
         };
-        assert_eq!(vfx_clip_fade(&style, [1.0, 0.0, 0.0], camera), 0.0);
-        assert!((vfx_clip_fade(&style, [5.5, 0.0, 0.0], camera) - (1.0 - 0.5_f32.powf(1.5))).abs() < 1.0e-6);
-        assert_eq!(vfx_clip_fade(&style, [10.0, 0.0, 0.0], camera), 1.0);
+        assert_eq!(vfx_clip_fade(&style, [1.0, 0.0, 0.0], [0.; 3], camera), 0.0);
+        assert!((vfx_clip_fade(&style, [5.5, 0.0, 0.0], [0.; 3], camera) - (1.0 - 0.5_f32.powf(1.5))).abs() < 1.0e-6);
+        assert_eq!(vfx_clip_fade(&style, [10.0, 0.0, 0.0], [0.; 3], camera), 1.0);
 
         style.clip_near = None;
         style.clip_far = Some([3.0, 6.0]);
-        assert_eq!(vfx_clip_fade(&style, [3.0, 0.0, 0.0], camera), 1.0);
-        assert!((vfx_clip_fade(&style, [4.5, 0.0, 0.0], camera) - 0.5_f32.powf(1.5)).abs() < 1.0e-6);
-        assert_eq!(vfx_clip_fade(&style, [6.0, 0.0, 0.0], camera), 0.0);
+        assert_eq!(vfx_clip_fade(&style, [3.0, 0.0, 0.0], [0.; 3], camera), 1.0);
+        assert!((vfx_clip_fade(&style, [4.5, 0.0, 0.0], [0.; 3], camera) - 0.5_f32.powf(1.5)).abs() < 1.0e-6);
+        assert_eq!(vfx_clip_fade(&style, [6.0, 0.0, 0.0], [0.; 3], camera), 0.0);
 
         style.clip_far = None;
         style.clip_from_caster = true;
         style.clip_far = Some([3.0, 6.0]);
-        assert_eq!(vfx_clip_fade(&style, [4.5, 0.0, 0.0], None), 0.5_f32.powf(1.5));
+        assert_eq!(vfx_clip_fade(&style, [4.5, 0.0, 0.0], [0.; 3], None), 0.5_f32.powf(1.5));
 
         let own = VfxParticleStyle {
             own_clip: Some([0.0, 1.0, 50.0, 60.0]),
             ..Default::default()
         };
-        assert!((vfx_clip_fade(&own, [0.5, 0.0, 0.0], camera) - 0.5).abs() < 1.0e-6);
-        assert_eq!(vfx_clip_fade(&own, [0.0, 0.0, 0.0], camera), 0.0);
+        assert!((vfx_clip_fade(&own, [0.5, 0.0, 0.0], [0.; 3], camera) - 0.5).abs() < 1.0e-6);
+        assert_eq!(vfx_clip_fade(&own, [0.0, 0.0, 0.0], [0.; 3], camera), 0.0);
+    }
+
+    #[test]
+    fn ordinary_vertex_colors_match_the_native_short_writer_before_clip_fade() {
+        use crate::assets::avfx::ParticleType;
+
+        let mut quad = laser_quad(0);
+        quad.laser = None;
+        for kind in [ParticleType::Quad, ParticleType::Laser, ParticleType::Polygon,
+                     ParticleType::Windmill, ParticleType::Powder] {
+            quad.particle_type = Some(kind);
+            for (alpha, short) in [
+                (f32::from_bits(0xffc00000), 10000), (-0.084, 0), (-0.004, 0),
+                (0.000999, 0), (0.001, 1), (0.99975, 999), (11.0, 10000),
+            ] {
+                quad.color = [0.31862748, 0.7401961, 1.25, alpha];
+                let gpu = GpuVfxQuad::from_with_clip(&quad, 0.5);
+                let expected = [318, 740, 1250, short].map(|v| v as f32 * 0.001 * 0.5);
+                assert_eq!(gpu.color, expected);
+                assert_eq!(quad.color[3].to_bits(), alpha.to_bits());
+            }
+        }
     }
 
     #[test]

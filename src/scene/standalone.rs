@@ -32,6 +32,14 @@ pub struct StandalonePlayback<'a> {
     pub clips: Vec<StandaloneClip<'a>>,
 }
 
+pub(super) struct PreparedObject<T> {
+    pub(super) instances: Vec<T>,
+    pub(super) mounts: WeaponVfxAttachments,
+    pub(super) motion: Option<StandaloneMotion>,
+    pub(super) damage_circle: Option<super::damage_circle::PosedDamageCircle>,
+    pub(super) collision: Option<crate::assets::furniture::collision::CollisionMesh>,
+}
+
 pub(super) struct StandaloneMotion {
     skeleton: ModelSkeleton,
     animations: ModelAnimationSet,
@@ -161,6 +169,97 @@ fn loop_time(offset: f64, elapsed_ticks: u64, duration: f64) -> f64 {
     } else {
         (offset + elapsed_ticks as f64 / 60.).rem_euclid(duration)
     }
+}
+
+/// Filter standalone equipment submeshes by IMC variant bits while keeping
+/// default-visible cross-slot parts (`atr_ude`/`atr_hij`/`atr_nek`/`atr_tls`),
+/// and strip embedded bare-body skin filler (`b0001`) when garment meshes exist.
+fn apply_equipment_standalone_visibility<R: Resource>(
+    source: &mut R,
+    data: &mut crate::assets::EquipmentModelData,
+    primary: PackedEquipmentModelId,
+    secondary: Option<PackedEquipmentModelId>,
+    mounts: &mut WeaponVfxAttachments,
+) {
+    let mut masks = HashMap::new();
+    data.meshes.retain(|mesh| {
+        let required = mesh
+            .submesh
+            .as_ref()
+            .map_or(0, |submesh| submesh.attribute_index_mask);
+        if required == 0 {
+            return true;
+        }
+        let mdl = mesh
+            .path
+            .split_once('#')
+            .map_or(mesh.path.as_str(), |(path, _)| path);
+        let variant = secondary
+            .filter(|sec| {
+                sec.set_id != primary.set_id
+                    && (mdl.contains(&format!("/e{:04}/", sec.set_id))
+                        || mdl.contains(&format!("/a{:04}/", sec.set_id)))
+            })
+            .map_or(primary.variant_id, |sec| sec.variant_id);
+        let enabled = *masks.entry(mdl.to_owned()).or_insert_with(|| {
+            match super::item_vfx::equipment_attribute_mask(source, mdl, variant) {
+                Ok(Some(mask)) => mask,
+                Ok(None) => u32::MAX,
+                Err(error) => {
+                    mounts.diagnostics.push(format!("{mdl}: {error:#}"));
+                    u32::MAX
+                }
+            }
+        });
+        required & !enabled == 0
+    });
+
+    let is_embedded_body_skin =
+        |mesh: &crate::assets::WeaponModelMesh| mesh.material_name.contains("b0001");
+    if data.meshes.iter().any(|mesh| !is_embedded_body_skin(mesh)) {
+        data.meshes.retain(|mesh| !is_embedded_body_skin(mesh));
+    }
+    data.bounds = crate::assets::calculate_model_bounds(&data.meshes);
+}
+
+fn weapon_attribute_options<R: Resource>(
+    source: &mut R,
+    data: &crate::assets::WeaponModelData,
+    opts: PreparedModelOptions,
+) -> Result<PreparedModelOptions> {
+    if !data.meshes.iter().any(|m| {
+        m.submesh
+            .as_ref()
+            .is_some_and(|s| s.attribute_index_mask != 0)
+    }) {
+        return Ok(opts);
+    }
+    let body = data
+        .loaded_paths
+        .iter()
+        .filter(|p| p.ends_with(".mdl"))
+        .find_map(|p| {
+            p.split_once("/obj/body/b")?
+                .1
+                .split('/')
+                .next()?
+                .parse::<u16>()
+                .ok()
+        });
+    if let Some(body) = body {
+        let path = crate::assets::weapon_vfx_imc_path(data.model_main.model_id, body);
+        match source.read(&path) {
+            Ok(bytes) => {
+                let imc = crate::assets::ImcFile::parse(&bytes)?;
+                if let Some(entry) = imc.subset_for_variant(data.model_main.variant_id).first() {
+                    return Ok(opts.with_enabled_attribute_mask(u32::from(entry.attribute_mask())));
+                }
+            }
+            Err(crate::assets::resource::Error::FileNotFound { .. }) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(opts)
 }
 
 /// Attribute bits are local to each MDL's IMC slot, not the combined instance.
@@ -334,7 +433,7 @@ impl EffectPlayer {
     ) -> Result<()> {
         let ctx = self.renderer.context();
         let mut anchors = HashMap::new();
-        let (instances, mounts, motion) =
+        let PreparedObject { instances, mounts, motion, collision, damage_circle } =
             Self::prepare_object(source, spec, animation, self.host_tick, |data, opts, sk| {
                 if let Some(sk) = sk {
                     let pose = SkeletonPose::rest_pose(sk);
@@ -356,6 +455,9 @@ impl EffectPlayer {
         self.actor_anchor = None;
         self.standalone_anchors = anchors;
         self.standalone = instances;
+        self.standalone_damage_circle = damage_circle;
+        self.standalone_collision = collision;
+        self.refresh_scene_ground();
         self.standalone_motion = motion;
         self.set_standalone_mounts(mounts);
         self.sample_standalone_motion(true)
@@ -371,7 +473,7 @@ impl EffectPlayer {
             PreparedModelOptions,
             Option<&ModelSkeleton>,
         ) -> T,
-    ) -> Result<(Vec<T>, WeaponVfxAttachments, Option<StandaloneMotion>)> {
+    ) -> Result<PreparedObject<T>> {
         anyhow::ensure!(
             animation.is_none()
                 || matches!(
@@ -386,6 +488,8 @@ impl EffectPlayer {
         let mut instances = Vec::new();
         let mut mounts = WeaponVfxAttachments::default();
         let mut motion = None;
+        let mut collision = None;
+        let mut damage_circle = None;
         match spec {
             StandaloneSpec::Mesh {
                 model,
@@ -432,8 +536,9 @@ impl EffectPlayer {
                     race_id: *race_id,
                     stain_ids: *stain_ids,
                 };
-                let data = crate::assets::load_equipment_model_from_resource(source, &req)?;
+                let mut data = crate::assets::load_equipment_model_from_resource(source, &req)?;
                 let variant = PackedEquipmentModelId::from_raw(req.model_main).variant_id;
+                mounts.model_skin_targets.body.extend(data.loaded_paths.iter().filter(|path| path.ends_with(".mdl")).cloned());
                 merge_mounts(
                     &mut mounts,
                     super::item_vfx::load_equipment_attachments_from_resource(
@@ -443,7 +548,18 @@ impl EffectPlayer {
                         None,
                     ),
                 );
-                instances.push(prepare(&data, opts, None));
+                apply_equipment_standalone_visibility(
+                    source,
+                    &mut data,
+                    req.primary_model(),
+                    req.secondary_model(),
+                    &mut mounts,
+                );
+                instances.push(prepare(
+                    &data,
+                    opts.with_enabled_attribute_mask(u32::MAX),
+                    None,
+                ));
             }
             StandaloneSpec::Weapon {
                 model_main,
@@ -477,11 +593,22 @@ impl EffectPlayer {
                         host_tick,
                     )?);
                 }
+                mounts.model_skin_targets = crate::assets::loaded_weapon_aura_targets(&data)?;
                 merge_mounts(
                     &mut mounts,
                     super::item_vfx::load_weapon_attachments_from_resource(source, &data),
                 );
-                instances.push(prepare(&data, opts, sk.as_ref()));
+                if let Some(skeleton) = &sk {
+                    let mut points = Vec::new();
+                    for path in data.loaded_paths.iter().filter(|p| p.ends_with(".mdl")) {
+                        points.extend(super::pose::mdl_points(&source.read(path)?)?);
+                    }
+                    damage_circle = Some(super::damage_circle::PosedDamageCircle::load(
+                        source, &data.loaded_paths, skeleton, points,
+                    )?);
+                }
+                let weapon_opts = weapon_attribute_options(source, &data, opts)?;
+                instances.push(prepare(&data, weapon_opts, sk.as_ref()));
             }
             StandaloneSpec::Chara {
                 chara_kind,
@@ -527,6 +654,7 @@ impl EffectPlayer {
                         host_tick,
                     )?);
                 }
+                mounts.model_skin_targets.body.extend(data.loaded_paths.iter().filter(|path| path.ends_with(".mdl")).cloned());
                 merge_mounts(
                     &mut mounts,
                     super::item_vfx::load_chara_attachments_from_resource(
@@ -536,6 +664,12 @@ impl EffectPlayer {
                         skeleton.as_ref(),
                     ),
                 );
+                if let Some(skeleton) = &skeleton {
+                    let points = super::item_vfx::chara_action_bind_points(source, &mut mounts, req.model.variant_id);
+                    damage_circle = Some(super::damage_circle::PosedDamageCircle::load(
+                        source, &data.loaded_paths, skeleton, points,
+                    )?);
+                }
                 apply_chara_attributes(source, &mut data, req.model.variant_id, &mut mounts);
                 instances.push(prepare(
                     &data,
@@ -559,6 +693,11 @@ impl EffectPlayer {
                     model_key: *model_key,
                 };
                 let data = crate::assets::load_furniture_model_from_resource(source, &req)?;
+                collision = crate::assets::furniture::collision::load_collision(
+                    source,
+                    &req.sgb_path(),
+                    &mut mounts.diagnostics,
+                );
                 instances.push(prepare(&data, opts, None));
             }
             StandaloneSpec::Chocobo {
@@ -595,6 +734,7 @@ impl EffectPlayer {
                     match crate::assets::load_chara_model_with_skeleton_from_resource(&mut filtered, &req)
                     {
                         Ok((mut data, skeleton)) => {
+                            mounts.model_skin_targets.body.extend(data.loaded_paths.iter().filter(|path| path.ends_with(".mdl")).cloned());
                             merge_mounts(
                                 &mut mounts,
                                 super::item_vfx::load_chara_attachments_from_resource(
@@ -623,7 +763,7 @@ impl EffectPlayer {
                 );
             }
         }
-        Ok((instances, mounts, motion))
+        Ok(PreparedObject { instances, mounts, motion, collision, damage_circle })
     }
 
     pub fn standalone_playback(&self) -> Option<StandalonePlayback<'_>> {
@@ -705,6 +845,7 @@ impl EffectPlayer {
                 }
             }
         }
+        if let Some(circle) = &mut self.standalone_damage_circle { circle.pose.clone_from(&motion.pose); }
         motion.last_tick = Some(self.host_tick);
         Ok(())
     }
@@ -713,6 +854,9 @@ impl EffectPlayer {
         self.actor_anchor = None;
         self.standalone_anchors.clear();
         self.standalone.clear();
+        self.standalone_damage_circle = None;
+        self.standalone_collision = None;
+        self.refresh_scene_ground();
         self.standalone_motion = None;
         self.set_standalone_mounts(Default::default());
     }
@@ -767,5 +911,107 @@ mod tests {
         assert_eq!(loop_time(2., 0, 2.), 2.);
         assert!((loop_time(2., 1, 2.) - 1. / 60.).abs() < 1e-10);
         assert_eq!(loop_time(0.5, 120, 2.), 0.5);
+    }
+
+    #[test]
+    fn standalone_equipment_visibility_applies_imc_and_strips_embedded_skin() {
+        let mesh = |path: &str, mat: &str, mask: u32, x: f32| crate::assets::WeaponModelMesh {
+            path: path.into(),
+            part_index: 0,
+            mesh_category: Some("normal".into()),
+            submesh: Some(crate::assets::ModelSubmeshInfo {
+                index: 0,
+                table_index: 0,
+                attribute_index_mask: mask,
+                attribute_index_mask_hex: format!("0x{mask:08X}"),
+                attribute_names: Vec::new(),
+                bone_start_index: 0,
+                bone_count: 0,
+            }),
+            shape_influences: Vec::new(),
+            shape_targets: Vec::new(),
+            material_index: 0,
+            material_slot: 0,
+            material_name: mat.into(),
+            color: [1.0; 3],
+            bone_table: None,
+            vertices: vec![crate::assets::WeaponModelVertex {
+                position: [x, 1.0, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                bitangent: [1.0, 0.0, 0.0, 1.0],
+                color: [1.0; 4],
+                uv0: [0.0; 2],
+                uv1: [0.0; 2],
+                uv2: [0.0; 2],
+                uv3: [0.0; 2],
+                flow0: None,
+                flow1: None,
+                normal1: None,
+                bitangent1: None,
+                color1: None,
+                blend_weights: None,
+                blend_indices: None,
+            }],
+            indices: vec![0, 0, 0],
+        };
+
+        // Build Set-kind IMC with 1 subset: top (slot 1) attribute_mask = 0b0011 (bits 0,1 on; bit 2 off).
+        let mut imc_bytes = vec![1, 0, 0x1F, 0x00];
+        for _subset in 0..=1 {
+            for slot in 0..5 {
+                let mask: u16 = if slot == 1 { 0x0003 } else { 0x03FF };
+                imc_bytes.push(1); // material_set
+                imc_bytes.push(0); // decal
+                imc_bytes.extend_from_slice(&mask.to_le_bytes());
+                imc_bytes.push(0); // vfx
+                imc_bytes.push(0); // animation
+            }
+        }
+        let mut files = HashMap::new();
+        files.insert("chara/equipment/e0160/e0160.imc".to_string(), imc_bytes);
+        let mut source = crate::assets::resource::MemoryResource::new(files);
+
+        let mut data = crate::scene::empty_model_data();
+        data.meshes = vec![
+            mesh("chara/equipment/e0160/model/c0101e0160_top.mdl#part-0-submesh-0", "/mt_c0101e0160_top_a.mtrl", 0, 0.2),
+            mesh("chara/equipment/e0160/model/c0101e0160_top.mdl#part-0-submesh-1", "/mt_c0101e0160_top_a.mtrl", 0b0010, 0.5),
+            mesh("chara/equipment/e0160/model/c0101e0160_top.mdl#part-0-submesh-2", "/mt_c0101e0160_top_a.mtrl", 0b0100, 0.9),
+            mesh("chara/equipment/e0160/model/c0101e0160_top.mdl#part-1-submesh-0", "/mt_c0101b0001_a.mtrl", 0, 0.02),
+        ];
+
+        let mut mounts = WeaponVfxAttachments::default();
+        apply_equipment_standalone_visibility(
+            &mut source,
+            &mut data,
+            PackedEquipmentModelId::from_raw((1 << 16) | 160),
+            None,
+            &mut mounts,
+        );
+        let remaining: Vec<&str> = data.meshes.iter().map(|m| m.path.as_str()).collect();
+        assert_eq!(
+            remaining,
+            vec![
+                "chara/equipment/e0160/model/c0101e0160_top.mdl#part-0-submesh-0",
+                "chara/equipment/e0160/model/c0101e0160_top.mdl#part-0-submesh-1",
+            ]
+        );
+        assert!((data.bounds.max[0] - 0.5).abs() < 1e-6);
+
+        // Pure bare-body items (only b0001 meshes) keep their geometry instead of emptying.
+        let mut bare_only = crate::scene::empty_model_data();
+        bare_only.meshes = vec![mesh(
+            "chara/equipment/e0000/model/c0101e0000_glv.mdl",
+            "/mt_c0101b0001_a.mtrl",
+            0,
+            0.3,
+        )];
+        apply_equipment_standalone_visibility(
+            &mut source,
+            &mut bare_only,
+            PackedEquipmentModelId::from_raw(0),
+            None,
+            &mut mounts,
+        );
+        assert_eq!(bare_only.meshes.len(), 1);
     }
 }

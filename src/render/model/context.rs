@@ -1,5 +1,22 @@
 use super::*;
 
+#[path = "dissolve.rs"]
+mod dissolve;
+pub use dissolve::VfxDissolveResource;
+use dissolve::DissolveBuffers;
+pub(super) use dissolve::supports_hardware_sampling;
+
+#[path = "deferred_decal.rs"]
+mod deferred_decal;
+use deferred_decal::{MaterialDecalPass, receives_material_decals};
+
+#[path = "point_shadow.rs"]
+mod point_shadow;
+
+#[path = "water_decal.rs"]
+mod water_decal;
+use water_decal::{WaterDecalReceiver, receives_water_decals};
+
 #[path = "inspection.rs"]
 mod inspection;
 pub use inspection::{BatchInspection, FrameAttachments, SurfaceDraw};
@@ -17,7 +34,7 @@ enum VfxSoftGeometry {
     Quad,
     Line,
     Polyline,
-    Mesh,
+    Mesh { morph: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -33,7 +50,7 @@ enum VfxDrawItem {
     Quad(VfxDrawRange),
     Polyline(VfxPolylineDrawRange),
     Mesh(VfxMeshDrawRange),
-    Decal(VfxDecalDrawRange),
+    Decal(VfxDecalDrawRange, DecalReceiver),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -67,11 +84,11 @@ fn ordinary_vfx_scene_stage(authored_layer: i32) -> Option<(u8, u32)> {
         .copied()
 }
 
-// The preview scene has no pass-10 water receiver marked with stencil 0x40.
-// Client DDTT 0/1/2 select forward pass masks 1/2/3 respectively, so only
-// DDTT 0 and 2 have a draw in this scene's ordinary forward pass.
-fn preview_decal_uses_forward_scene(depth_type: i32) -> bool {
-    matches!(depth_type, 0 | 2)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DecalReceiver {
+    Material,
+    Scene,
+    Water,
 }
 
 impl VfxDrawItem {
@@ -80,10 +97,13 @@ impl VfxDrawItem {
             Self::Quad(range) => range.draw_layer,
             Self::Polyline(range) => range.draw_layer,
             Self::Mesh(range) => range.draw_layer,
-            Self::Decal(range) if preview_decal_uses_forward_scene(range.depth_type) => {
-                return Some((6, 0x1fffff));
+            Self::Decal(_, receiver) => {
+                return Some(match receiver {
+                    DecalReceiver::Material => (2, 0xa00000),
+                    DecalReceiver::Scene => (6, 0x1fffff),
+                    DecalReceiver::Water => (10, 0x1fffff),
+                });
             }
-            Self::Decal(_) => return None,
         };
         ordinary_vfx_scene_stage(layer)
     }
@@ -93,7 +113,7 @@ impl VfxDrawItem {
             Self::Quad(range) => range.priority,
             Self::Polyline(range) => range.priority,
             Self::Mesh(range) => range.priority,
-            Self::Decal(range) => range.priority,
+            Self::Decal(range, _) => range.priority,
         }
     }
 
@@ -102,7 +122,7 @@ impl VfxDrawItem {
             Self::Quad(range) => range.draw_order,
             Self::Polyline(range) => range.draw_order,
             Self::Mesh(range) => range.draw_order,
-            Self::Decal(range) => range.draw_order,
+            Self::Decal(range, _) => range.draw_order,
         }
     }
 
@@ -129,7 +149,7 @@ impl VfxDrawItem {
                     VfxDrawSegment::Regular
                 }
             }
-            Self::Decal(_) => VfxDrawSegment::Decal,
+            Self::Decal(..) => VfxDrawSegment::Decal,
         }
     }
 }
@@ -188,7 +208,7 @@ fn document_rank_for_order(
         .map(|index| ranks[index])
 }
 
-fn vfx_draws(vfx: &VfxParticles) -> Vec<VfxDrawItem> {
+fn vfx_draws(vfx: &VfxParticles, water: bool) -> Vec<VfxDrawItem> {
     let mut draws = Vec::with_capacity(
         vfx.draw_ranges.len()
             + vfx.polyline_draw_ranges.len()
@@ -203,20 +223,58 @@ fn vfx_draws(vfx: &VfxParticles) -> Vec<VfxDrawItem> {
             .map(VfxDrawItem::Polyline),
     );
     draws.extend(vfx.mesh_draw_ranges.iter().copied().map(VfxDrawItem::Mesh));
-    draws.extend(
-        vfx.decal_draw_ranges
-            .iter()
-            .copied()
-            .filter(|range| preview_decal_uses_forward_scene(range.depth_type))
-            .map(VfxDrawItem::Decal),
-    );
+    for &range in &vfx.decal_draw_ranges {
+        if matches!(range.depth_type, 0 | 2) {
+            draws.push(VfxDrawItem::Decal(range, DecalReceiver::Scene));
+        }
+        if water && matches!(range.depth_type, 1 | 2) {
+            draws.push(VfxDrawItem::Decal(range, DecalReceiver::Water));
+        }
+    }
     draws
 }
 
-fn ordered_vfx_batches(batches: &[&VfxParticles], row: [f32; 4]) -> Vec<(usize, VfxDrawItem)> {
+fn parallel_mask_cull_indices(range: &VfxDrawRange) -> &'static [usize] {
+    if range.double_group.is_some() {
+        &[1, 2]
+    } else {
+        match vfx_cull_index(range.cull_mode) {
+            1 => &[1],
+            2 => &[2],
+            _ => &[0],
+        }
+    }
+}
+
+fn last_parallel_mask(
+    batches: &[&VfxParticles],
+    selected: Option<(usize, u32)>,
+    row: [f32; 4],
+) -> Option<(usize, VfxDrawRange)> {
+    // Each bMP draw clears the entire target. Only the final writer survives.
+    // Stage 12 key 0xfffff5 belongs to the chosen ParallelBlur Document.
+    let mut draws: Vec<_> = batches.iter().enumerate().flat_map(|(i, batch)|
+        batch.parallel_mask_ranges.iter().map(move |range| (i, VfxDrawItem::Quad(*range)))
+    ).collect();
+    if draws.is_empty() { return None; }
+    let groups: Vec<_> = batches.iter().map(|b| b.document_sort_ranges.as_slice()).collect();
+    sort_vfx_batches_by_stage(&mut draws, &groups, row, |i, item| {
+        let document = item.draw_order().and_then(|order|
+            groups[i].iter().find(|d| (d.order_start..d.order_end).contains(&order))
+        );
+        let selected_writer = document.is_some_and(|d| Some((i, d.registration_serial)) == selected);
+        Some((12, 0xfffff4 + u32::from(selected_writer)))
+    });
+    match draws.pop() {
+        Some((i, VfxDrawItem::Quad(range))) => Some((i, range)),
+        _ => None,
+    }
+}
+
+fn ordered_vfx_batches(batches: &[&VfxParticles], row: [f32; 4], water: bool) -> Vec<(usize, VfxDrawItem)> {
     let mut draws = Vec::new();
     for (i, b) in batches.iter().enumerate() {
-        draws.extend(vfx_draws(b).into_iter().map(|item| (i, item)));
+        draws.extend(vfx_draws(b, water).into_iter().map(|item| (i, item)));
     }
     let groups: Vec<_> = batches
         .iter()
@@ -231,6 +289,15 @@ fn sort_vfx_batches(
     groups: &[&[VfxDocumentSortRange]],
     row: [f32; 4],
 ) {
+    sort_vfx_batches_by_stage(draws, groups, row, |_, item| item.scene_stage());
+}
+
+fn sort_vfx_batches_by_stage(
+    draws: &mut [(usize, VfxDrawItem)],
+    groups: &[&[VfxDocumentSortRange]],
+    row: [f32; 4],
+    scene_stage: impl Fn(usize, VfxDrawItem) -> Option<(u8, u32)>,
+) {
     let mut ranges = Vec::new();
     let bases: Vec<_> = groups
         .iter()
@@ -244,13 +311,13 @@ fn sort_vfx_batches(
     let rank = |i: usize, item: VfxDrawItem| {
         document_rank_for_order(item.draw_order(), groups[i], &ranks.as_ref()?[bases[i]..])
     };
-    if draws.iter().all(|(_, item)| item.scene_stage().is_some()) {
+    if draws.iter().all(|&(i, item)| scene_stage(i, item).is_some()) {
         let complete = draws.iter().all(|&(i, item)| rank(i, item).is_some());
         draws.sort_by_cached_key(|&(i, item)| {
             (
-                item.scene_stage(),
+                scene_stage(i, item),
                 if complete { rank(i, item) } else { None },
-                if matches!(item, VfxDrawItem::Decal(_)) {
+                if matches!(item, VfxDrawItem::Decal(..)) {
                     0
                 } else {
                     item.priority()
@@ -308,6 +375,7 @@ mod document_sort_tests {
             draw_order: Some(order),
             last_draw_order: Some(order),
             mesh: 0,
+            morph_mesh: None,
             blend_mode: VfxBlendMode::Blend,
             depth_mode: 0,
             cull_mode: 1,
@@ -515,21 +583,29 @@ pub struct ModelRenderContext {
     lightshaft_culled_pipeline: SurfacePipeline,
     blur_pipeline: SurfacePipeline,
     compose_pipeline: SurfacePipeline,
+    scene_effect_pipeline: SurfacePipeline,
     camera_buffer: wgpu::Buffer,
     camera_bind_group: wgpu::BindGroup,
+    point_shadow_depth: wgpu::Buffer,
+    point_shadow_pass: Option<point_shadow::PointShadowPass>,
+    camera_layout: wgpu::BindGroupLayout,
+    light_cameras: SceneLightCameras,
     material_bind_group_layout: wgpu::BindGroupLayout,
     surface_overlay_bind_group_layout: wgpu::BindGroupLayout,
     joint_bind_group_layout: wgpu::BindGroupLayout,
+    neutral_dissolve: DissolveBuffers,
     post_sampler: wgpu::Sampler,
     compose_uniform_buffer: wgpu::Buffer,
-    blur_bind_group_layout: wgpu::BindGroupLayout,
-    compose_bind_group_layout: wgpu::BindGroupLayout,
+    post_bind_group_layout: wgpu::BindGroupLayout,
     vfx_shader: Option<wgpu::ShaderModule>,
     vfx_pipeline_layout: wgpu::PipelineLayout,
     vfx_pipelines: HashMap<VfxSoftPipelineKey, wgpu::RenderPipeline>,
+    parallel_mask_pipelines: HashMap<(VfxBlendMode, usize, bool), wgpu::RenderPipeline>,
     vfx_depth_copy_pipeline: Option<wgpu::RenderPipeline>,
     vfx_soft_pipeline_layout: wgpu::PipelineLayout,
     vfx_soft_pipelines: HashMap<VfxSoftPipelineKey, wgpu::RenderPipeline>,
+    water_receiver: Option<WaterDecalReceiver>,
+    material_decals: Option<MaterialDecalPass>,
     vfx_decal_shader: Option<wgpu::ShaderModule>,
     vfx_decal_pipeline_layout: wgpu::PipelineLayout,
     vfx_decal_pipelines: HashMap<VfxBlendMode, wgpu::RenderPipeline>,
@@ -564,7 +640,7 @@ pub struct ModelInstance {
     index_buffer: wgpu::Buffer,
     transparent_index_buffer: wgpu::Buffer,
     draw_batches: Vec<DrawBatch>,
-    material_bind_groups: Vec<wgpu::BindGroup>,
+    material_bind_groups: Vec<MaterialBindings>,
     surface_overlay_bind_groups: Vec<wgpu::BindGroup>,
     bounds_center: [f32; 3],
     bounds_radius: f32,
@@ -718,19 +794,6 @@ impl ModelRenderer {
         particles.update(&self.context, &self.instance, time);
     }
 
-    /// Update a unified batch whose attachments can belong to several draw
-    /// instances. `offset` returns the preview layout translation for each MDL
-    /// logical path; missing paths can supply zero from the caller's scene.
-    pub fn update_weapon_vfx_particles_with_offset(
-        &self,
-        particles: &mut WeaponVfxParticles,
-        time: f32,
-        offset: impl Fn(&str) -> Option<[f32; 3]>,
-    ) {
-        particles.advance_to(time);
-        particles.update_with_offset(&self.context, &self.instance, time, offset);
-    }
-
     pub fn create_weapon_vfx_particles(
         &self,
         data: &crate::assets::WeaponVfxAttachments,
@@ -825,50 +888,10 @@ impl ModelRenderer {
         options: ModelRenderOptions,
         vfx: Option<&VfxParticles>,
     ) {
-        self.render_to_with_aura(
-            target_view,
-            depth_view,
-            viewport,
-            yaw,
-            pitch,
-            zoom,
-            pan,
-            options,
-            vfx,
-            None,
-        );
+        self.render_to_with_overlays(target_view, depth_view, viewport, yaw, pitch, zoom, pan, options, vfx, &[], &[]);
     }
 
-    /// Shade a prepared Aura on compatible batches of its target model.
-    pub fn render_to_with_aura(
-        &mut self,
-        target_view: &wgpu::TextureView,
-        depth_view: &wgpu::TextureView,
-        viewport: [u32; 2],
-        yaw: f32,
-        pitch: f32,
-        zoom: f32,
-        pan: [f32; 2],
-        options: ModelRenderOptions,
-        vfx: Option<&VfxParticles>,
-        aura: Option<&WeaponVfxAuraResource>,
-    ) {
-        let auras = aura.into_iter().collect::<Vec<_>>();
-        self.render_to_with_auras(
-            target_view,
-            depth_view,
-            viewport,
-            yaw,
-            pitch,
-            zoom,
-            pan,
-            options,
-            vfx,
-            &auras,
-        );
-    }
-
-    pub fn render_to_with_auras(
+    pub fn render_to_with_overlays(
         &mut self,
         target_view: &wgpu::TextureView,
         depth_view: &wgpu::TextureView,
@@ -880,6 +903,7 @@ impl ModelRenderer {
         options: ModelRenderOptions,
         vfx: Option<&VfxParticles>,
         auras: &[&WeaponVfxAuraResource],
+        dissolves: &[&VfxDissolveResource],
     ) {
         self.context.render_scene(
             &[&self.instance],
@@ -893,6 +917,7 @@ impl ModelRenderer {
             options,
             vfx,
             auras,
+            dissolves,
         );
     }
 
@@ -934,10 +959,13 @@ impl ModelRenderContext {
     /// capacity buffers. WebGPU devices expose requested limits, rather than
     /// every limit supported by the adapter.
     pub fn required_limits(adapter_limits: wgpu::Limits) -> wgpu::Limits {
+        let hardware_dissolve = dissolve::supports_hardware_sampling(&adapter_limits);
+        let texture_storage_limit = adapter_limits.max_storage_buffer_binding_size.min(wgpu::Limits::default().max_storage_buffer_binding_size);
         let mut limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter_limits);
         // The decal layout also includes the mesh and Polyline bindings:
         // two storage bindings in VFX group 1, plus decal instances in group 2.
         limits.max_storage_buffers_per_shader_stage = 3;
+        limits.max_storage_textures_per_shader_stage = 1;
         let largest_binding = JOINT_STORAGE_BUFFER_SIZE
             .max((Self::VFX_PARTICLE_CAPACITY * std::mem::size_of::<GpuVfxMeshInstance>()) as u64)
             .max(
@@ -945,7 +973,11 @@ impl ModelRenderContext {
                     as u64,
             )
             .max((Self::VFX_PARTICLE_CAPACITY * std::mem::size_of::<GpuVfxDecalInstance>()) as u64);
-        limits.max_storage_buffer_binding_size = largest_binding;
+        limits.max_storage_buffer_binding_size = largest_binding.max(texture_storage_limit);
+        if hardware_dissolve {
+            limits.max_sampled_textures_per_shader_stage = dissolve::TEXTURE_LIMIT;
+            limits.max_samplers_per_shader_stage = dissolve::SAMPLER_LIMIT;
+        }
         limits.max_vertex_buffer_array_stride = 2_048;
         limits
     }
@@ -994,7 +1026,7 @@ impl ModelRenderContext {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("model shader"),
             source: wgpu::ShaderSource::Wgsl(
-                include_str!(concat!(env!("OUT_DIR"), "/model.wgsl")).into(),
+                dissolve::model_shader(&device).into(),
             ),
         });
         let post_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1011,6 +1043,7 @@ impl ModelRenderContext {
             mapped_at_creation: false,
         });
 
+        let point_shadow_depth = point_shadow::depth_buffer(&device);
         let camera_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("weapon camera bind group layout"),
@@ -1023,7 +1056,7 @@ impl ModelRenderContext {
                         min_binding_size: None,
                     },
                     count: None,
-                }],
+                }, point_shadow::depth_layout_entry()],
             });
 
         let camera_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1032,7 +1065,7 @@ impl ModelRenderContext {
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
                 resource: camera_buffer.as_entire_binding(),
-            }],
+            }, wgpu::BindGroupEntry { binding: 2, resource: point_shadow_depth.as_entire_binding() }],
         });
 
         let material_bind_group_layout =
@@ -1181,7 +1214,7 @@ impl ModelRenderContext {
                         binding: 15,
                         visibility: wgpu::ShaderStages::FRAGMENT,
                         ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
                             view_dimension: wgpu::TextureViewDimension::D2,
                             multisampled: false,
                         },
@@ -1266,6 +1299,12 @@ impl ModelRenderContext {
                         count: None,
                     },
                     wgpu::BindGroupLayoutEntry {
+                        binding: 27,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
                         binding: 28,
                         visibility: wgpu::ShaderStages::FRAGMENT,
                         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
@@ -1283,23 +1322,20 @@ impl ModelRenderContext {
                         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                         count: None,
                     },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 31, visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
+                        count: None,
+                    },
                 ],
             });
 
-        let joint_bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("model joint bind group layout"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                }],
-            });
+        let neutral_dissolve = DissolveBuffers::new(&device, &queue, [None; 2], [0; 2], 0, None)
+            .expect("neutral 1x1 Dissolve maps");
+        let joint_bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("model joint and Dissolve bind group layout"),
+            entries: &dissolve::layout_entries(&device.limits()),
+        });
 
         let surface_overlay_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1331,6 +1367,11 @@ impl ModelRenderContext {
                         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                         count: None,
                     },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3, visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                        count: None,
+                    },
                 ],
             });
 
@@ -1345,9 +1386,9 @@ impl ModelRenderContext {
             immediate_size: 0,
         });
 
-        let blur_bind_group_layout =
+        let post_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("weapon-bloom-pass bind group layout"),
+                label: Some("HDR postprocess bind group layout"),
                 entries: &[
                     wgpu::BindGroupLayoutEntry {
                         binding: 0,
@@ -1385,40 +1426,8 @@ impl ModelRenderContext {
                         },
                         count: None,
                     },
-                ],
-            });
-        let compose_bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("weapon compose bind group layout"),
-                entries: &[
                     wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 2,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 3,
+                        binding: 4,
                         visibility: wgpu::ShaderStages::FRAGMENT,
                         ty: wgpu::BindingType::Texture {
                             sample_type: wgpu::TextureSampleType::Float { filterable: true },
@@ -1429,18 +1438,12 @@ impl ModelRenderContext {
                     },
                 ],
             });
-
-        let blur_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let post_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("weapon-bloom-pass pipeline layout"),
-            bind_group_layouts: &[Some(&blur_bind_group_layout)],
+            bind_group_layouts: &[Some(&post_bind_group_layout)],
             immediate_size: 0,
         });
-        let compose_pipeline_layout =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("weapon compose pipeline layout"),
-                bind_group_layouts: &[Some(&compose_bind_group_layout)],
-                immediate_size: 0,
-            });
+
 
         let pipeline = create_model_pipeline(
             &device,
@@ -1815,6 +1818,15 @@ impl ModelRenderContext {
                     vfx_scene_sampler_layout_entry(5),
                     vfx_scene_texture_layout_entry(6),
                     vfx_scene_sampler_layout_entry(7),
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 8, visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Depth,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: msaa_samples > 1,
+                        },
+                        count: None,
+                    },
                 ],
             });
         let vfx_decal_pipeline_layout =
@@ -1961,15 +1973,19 @@ impl ModelRenderContext {
         let blur_pipeline = create_post_pipeline(
             &device,
             &post_shader,
-            &blur_pipeline_layout,
+            &post_pipeline_layout,
             "weapon-bloom-pass pipeline",
             "blur_fs",
             POST_FORMAT,
         );
+        let scene_effect_pipeline = create_post_pipeline(
+            &device, &post_shader, &post_pipeline_layout,
+            "AVFX screen effect", "scene_effect_fs", POST_FORMAT,
+        );
         let compose_pipeline = create_post_pipeline(
             &device,
             &post_shader,
-            &compose_pipeline_layout,
+            &post_pipeline_layout,
             "weapon compose pipeline",
             "compose_fs",
             format,
@@ -1989,6 +2005,8 @@ impl ModelRenderContext {
             label: Some("weapon compose uniform"),
             contents: bytemuck::bytes_of(&PostUniform {
                 params: compose_post_params(DEFAULT_BLOOM_STRENGTH, format),
+                mask: [0.; 4],
+                filter: [0.; 4],
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -2013,21 +2031,29 @@ impl ModelRenderContext {
             lightshaft_culled_pipeline,
             blur_pipeline,
             compose_pipeline,
+            scene_effect_pipeline,
             camera_buffer,
             camera_bind_group,
+            point_shadow_depth,
+            point_shadow_pass: None,
+            camera_layout: camera_bind_group_layout,
+            light_cameras: SceneLightCameras::default(),
             material_bind_group_layout,
             surface_overlay_bind_group_layout,
             joint_bind_group_layout,
+            neutral_dissolve,
             post_sampler,
             compose_uniform_buffer,
-            blur_bind_group_layout,
-            compose_bind_group_layout,
+            post_bind_group_layout,
             vfx_shader: None,
             vfx_pipeline_layout,
             vfx_pipelines: HashMap::new(),
+            parallel_mask_pipelines: HashMap::new(),
             vfx_depth_copy_pipeline: None,
             vfx_soft_pipeline_layout,
             vfx_soft_pipelines: HashMap::new(),
+            water_receiver: None,
+            material_decals: None,
             vfx_decal_shader: None,
             vfx_decal_pipeline_layout,
             vfx_decal_pipelines: HashMap::new(),
@@ -2186,14 +2212,7 @@ impl ModelRenderContext {
                 bytemuck::cast_slice(&matrices),
             );
         }
-        let joint_bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("model joint bind group"),
-            layout: &self.joint_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: joint_buffer.as_entire_binding(),
-            }],
-        });
+        let joint_bind_group = self.neutral_dissolve.bind(self, &joint_buffer);
         (joint_buffer, joint_bind_group, joint_count)
     }
 
@@ -2304,7 +2323,7 @@ impl ModelRenderContext {
             let target = if range.soft_particle { &mut soft } else { &mut standard };
             for &cull_index in culls {
                 target.push(VfxSoftPipelineKey {
-                    geometry: VfxSoftGeometry::Mesh,
+                    geometry: VfxSoftGeometry::Mesh { morph: range.morph_mesh.is_some() },
                     blend_mode: range.blend_mode,
                     cull_index,
                     depth_mode: range.depth_mode,
@@ -2387,13 +2406,102 @@ impl ModelRenderContext {
         }
     }
 
+    fn prepare_parallel_mask_pipeline(&mut self, mode: VfxBlendMode, cull: usize, screen_copy: bool) {
+        if self.parallel_mask_pipelines.contains_key(&(mode, cull, screen_copy)) {
+            return;
+        }
+        self.ensure_vfx_shader();
+        let shader = self.vfx_shader.as_ref().unwrap();
+        let mut blend = mode.blend_state();
+        if let Some(blend) = &mut blend {
+            // 0x1403881bf: stage > 8 accumulates source alpha. Add and
+            // Screen preserve the existing alpha (0x140388138/162).
+            blend.alpha = if screen_copy || matches!(mode, VfxBlendMode::Add | VfxBlendMode::Screen) {
+                wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Zero,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                }
+            } else {
+                wgpu::BlendComponent::OVER
+            };
+        }
+        let pipeline = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("AVFX parallel blur mask Quad"),
+            layout: Some(&self.vfx_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some("vs_parallel_mask"),
+                buffers: &[GpuVfxQuad::LAYOUT],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some(mode.fragment_entry()),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: POST_FORMAT,
+                    blend,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                cull_mode: match cull {
+                    1 => Some(wgpu::Face::Front),
+                    2 => Some(wgpu::Face::Back),
+                    _ => None,
+                },
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        self.parallel_mask_pipelines.insert((mode, cull, screen_copy), pipeline);
+    }
+
+    fn draw_parallel_mask(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        scene_textures: &wgpu::BindGroup,
+        batch: &VfxParticles,
+        range: VfxDrawRange,
+    ) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("AVFX parallel blur mask"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_bind_group(0, &self.camera_bind_group, &[]);
+        pass.set_bind_group(1, &batch.bind_groups[range.group], &[]);
+        pass.set_bind_group(2, scene_textures, &[]);
+        pass.set_vertex_buffer(0, batch.instance_slice());
+        for &cull in parallel_mask_cull_indices(&range) {
+            pass.set_pipeline(&self.parallel_mask_pipelines[&(range.blend_mode, cull, range.screen_copy)]);
+            pass.draw(0..6, range.start..range.start + 1);
+        }
+    }
+
     fn create_vfx_pipeline_for_key(
         &self,
         key: VfxSoftPipelineKey,
         soft: bool,
     ) -> wgpu::RenderPipeline {
         let quad_buffers = [GpuVfxQuad::LAYOUT];
-        let mesh_buffers = [GpuVfxMeshVertex::LAYOUT];
+        let mesh_buffers = [GpuVfxMeshVertex::LAYOUT, GpuVfxMeshVertex::MORPH_LAYOUT];
         let (vertex_entry, buffers, topology) = match key.geometry {
             VfxSoftGeometry::Quad => (
                 "vs_main",
@@ -2410,9 +2518,9 @@ impl ModelRenderContext {
                 &[][..],
                 wgpu::PrimitiveTopology::TriangleList,
             ),
-            VfxSoftGeometry::Mesh => (
-                "vs_mesh",
-                &mesh_buffers[..],
+            VfxSoftGeometry::Mesh { morph } => (
+                if morph { "vs_morph_mesh" } else { "vs_mesh" },
+                &mesh_buffers[..if morph { 2 } else { 1 }],
                 wgpu::PrimitiveTopology::TriangleList,
             ),
         };
@@ -2481,9 +2589,12 @@ impl ModelRenderContext {
     fn draw_vfx_item<'pass>(
         &'pass self,
         render_pass: &mut wgpu::RenderPass<'pass>,
+        index: usize,
         vfx: &'pass VfxParticles,
         item: VfxDrawItem,
     ) {
+        let camera = self.light_cameras.group(index, vfx, item.draw_order()).unwrap_or(&self.camera_bind_group);
+        render_pass.set_bind_group(0, camera, &[]);
         match item {
             VfxDrawItem::Quad(range) => {
                 render_pass.set_vertex_buffer(0, vfx.instance_slice());
@@ -2553,6 +2664,10 @@ impl ModelRenderContext {
                 if gpu_mesh.index_count == 0 {
                     return;
                 }
+                if let Some(target) = range.morph_mesh {
+                    let Some(second) = vfx.meshes.get(target) else { return };
+                    render_pass.set_vertex_buffer(1, second.vertex_buffer.slice(..));
+                }
                 render_pass.set_vertex_buffer(0, gpu_mesh.vertex_buffer.slice(..));
                 render_pass
                     .set_index_buffer(gpu_mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -2560,7 +2675,7 @@ impl ModelRenderContext {
                 let pipeline = |cull_index| {
                     self.vfx_pipeline(
                         VfxSoftPipelineKey {
-                            geometry: VfxSoftGeometry::Mesh,
+                            geometry: VfxSoftGeometry::Mesh { morph: range.morph_mesh.is_some() },
                             blend_mode: range.blend_mode,
                             cull_index,
                             depth_mode: range.depth_mode,
@@ -2588,7 +2703,7 @@ impl ModelRenderContext {
                     );
                 }
             }
-            VfxDrawItem::Decal(_) => unreachable!("decal requires a depth-sampling pass"),
+            VfxDrawItem::Decal(..) => unreachable!("decal requires a depth-sampling pass"),
         }
     }
 
@@ -2601,7 +2716,7 @@ impl ModelRenderContext {
         render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
         for &(i, item) in draws {
             if item.segment() == VfxDrawSegment::Regular {
-                self.draw_vfx_item(render_pass, batches[i], item);
+                self.draw_vfx_item(render_pass, i, batches[i], item);
             }
         }
     }
@@ -2625,6 +2740,7 @@ impl ModelRenderContext {
         options: ModelRenderOptions,
         vfx: Option<&VfxParticles>,
         auras: &[&WeaponVfxAuraResource],
+        dissolves: &[&VfxDissolveResource],
     ) {
         self.render_scene_with_vfx_batches(
             instances,
@@ -2638,6 +2754,7 @@ impl ModelRenderContext {
             options,
             vfx.as_slice(),
             auras,
+            dissolves,
         );
     }
 
@@ -2656,9 +2773,10 @@ impl ModelRenderContext {
         options: ModelRenderOptions,
         batches: &[&VfxParticles],
         auras: &[&WeaponVfxAuraResource],
+        dissolves: &[&VfxDissolveResource],
     ) {
         let (bounds_center, bounds_radius) = scene_bounds(instances);
-        let uniform = camera_uniform(
+        let mut uniform = camera_uniform(
             bounds_center,
             bounds_radius,
             viewport,
@@ -2668,12 +2786,24 @@ impl ModelRenderContext {
             pan,
             options,
         );
+        let effects = || batches.iter().flat_map(|batch| batch.scene_effects.iter().map(|(_, _, effect)| effect));
+        apply_quake(&mut uniform, effects());
+        let (filters, selected_parallel_document) = screen_filters(batches, &uniform);
+        let shadows = self.light_cameras.prepare(&self.device, &self.queue, &self.camera_layout, &self.point_shadow_depth, &mut uniform, batches);
+        if shadows.iter().any(Option::is_some) {
+            if self.point_shadow_pass.is_none() {
+                self.point_shadow_pass = Some(point_shadow::PointShadowPass::new(self));
+            }
+            self.point_shadow_pass.as_ref().unwrap().prepare(&self.queue, &mut uniform, &shadows);
+        }
         let camera_depth_row = preview_camera_depth_row(&uniform);
         self.view_projection = uniform.view_proj;
         if let Some(draws) = &mut self.surface_draws {
             draws.clear();
         }
-        let draws = ordered_vfx_batches(batches, camera_depth_row);
+        let has_water_decals = batches.iter().any(|b| b.decal_draw_ranges.iter().any(|r| matches!(r.depth_type, 1 | 2)))
+            && instances.iter().any(|m| m.surfaces_visible && m.draw_batches.iter().any(receives_water_decals));
+        let draws = ordered_vfx_batches(batches, camera_depth_row, has_water_decals);
         self.queue
             .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
         for aura in auras {
@@ -2699,6 +2829,8 @@ impl ModelRenderContext {
             0,
             bytemuck::bytes_of(&PostUniform {
                 params: compose_post_params(options.bloom_strength(), self.format),
+                mask: [0.; 4],
+                filter: [0.; 4],
             }),
         );
         let sorted_transparent = sorted_scene_transparent_triangles(instances, yaw, pitch);
@@ -2713,9 +2845,46 @@ impl ModelRenderContext {
         }
         let viewport = [viewport[0].max(1), viewport[1].max(1)];
         self.ensure_post_process_targets(viewport);
+        if has_water_decals {
+            if let Some(receiver) = &mut self.water_receiver {
+                receiver.resize(&self.device, viewport, self.msaa_samples);
+            } else {
+                self.water_receiver = Some(WaterDecalReceiver::new(self, viewport));
+            }
+        }
         for b in batches {
             self.prepare_vfx_pipelines(b);
         }
+        let mut material_draws = Vec::new();
+        if batches.iter().any(|b| b.decal_draw_ranges.iter().any(VfxDecalDrawRange::draws_into_main_gbuffer))
+            && instances.iter().any(|m| m.surfaces_visible && m.draw_batches.iter().any(receives_material_decals)) {
+            for (i, b) in batches.iter().enumerate() {
+                material_draws.extend(b.decal_draw_ranges.iter()
+                    .filter(|r| r.draws_into_main_gbuffer())
+                    .map(|&r| (i, VfxDrawItem::Decal(r, DecalReceiver::Material))));
+            }
+        }
+        if !material_draws.is_empty() {
+            let ranges: Vec<_> = batches.iter().map(|b| b.document_sort_ranges.as_slice()).collect();
+            sort_vfx_batches(&mut material_draws, &ranges, camera_depth_row);
+            if self.material_decals.as_ref().is_none_or(|p| p.viewport != viewport) {
+                self.material_decals = Some(MaterialDecalPass::new(self, viewport));
+            }
+            let pass = self.material_decals.as_mut().unwrap();
+            for (_, item) in &material_draws {
+                if let VfxDrawItem::Decal(range, _) = item {
+                    pass.prepare(&self.device, self.vfx_decal_shader.as_ref().unwrap(),
+                        &self.vfx_decal_pipeline_layout, range.blend_mode, self.msaa_samples);
+                }
+            }
+        }
+        let parallel_writer = last_parallel_mask(batches, selected_parallel_document, camera_depth_row);
+        let mask_target = parallel_writer.map(|(_, range)| {
+            for &cull in parallel_mask_cull_indices(&range) {
+                self.prepare_parallel_mask_pipeline(range.blend_mode, cull, range.screen_copy);
+            }
+            self.post_process.as_mut().unwrap().parallel_mask(&self.device).clone()
+        });
         let has_soft_vfx = batches.iter().any(|vfx| {
             vfx.draw_ranges.iter().any(|range| range.soft_particle)
                 || vfx
@@ -2730,6 +2899,11 @@ impl ModelRenderContext {
                 .as_mut()
                 .expect("post process targets are initialized")
                 .ensure_soft_depth_target(&self.device, self.msaa_samples);
+        }
+        if !filters.is_empty() {
+            self.post_process.as_mut().unwrap().prepare_effects(
+                &self.device, &self.queue, &self.post_bind_group_layout, &self.post_sampler, &filters,
+            );
         }
         let post = self
             .post_process
@@ -2770,14 +2944,11 @@ impl ModelRenderContext {
             particles
                 .decal_draw_ranges
                 .iter()
-                .any(|range| preview_decal_uses_forward_scene(range.depth_type))
+                .any(|range| matches!(range.depth_type, 0 | 2) || has_water_decals && range.depth_type == 1)
         };
         let has_decals = batches.iter().any(|b| batch_has_decals(b));
         let has_segmented_vfx = has_soft_vfx || has_decals;
-        let decal_groups: Vec<_> = batches
-            .iter()
-            .map(|particles| {
-                batch_has_decals(particles).then(|| {
+        let decal_group = |particles: &VfxParticles, receiver_depth: &wgpu::TextureView, scene_depth: &wgpu::TextureView| {
                     self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("weapon vfx decal projection bind group"),
                         layout: &self.vfx_decal_bind_group_layout,
@@ -2788,7 +2959,7 @@ impl ModelRenderContext {
                             },
                             wgpu::BindGroupEntry {
                                 binding: 1,
-                                resource: wgpu::BindingResource::TextureView(depth_view),
+                                resource: wgpu::BindingResource::TextureView(receiver_depth),
                             },
                             wgpu::BindGroupEntry {
                                 binding: 2,
@@ -2826,17 +2997,41 @@ impl ModelRenderContext {
                                     &self.vfx_portrait_sampler,
                                 ),
                             },
+                            wgpu::BindGroupEntry {
+                                binding: 8,
+                                resource: wgpu::BindingResource::TextureView(scene_depth),
+                            },
                         ],
                     })
-                })
-            })
-            .collect();
+        };
+        let decal_groups: Vec<_> = batches.iter().map(|b| {
+            let scene = b.decal_draw_ranges.iter().any(|r| matches!(r.depth_type, 0 | 2))
+                .then(|| decal_group(b, depth_view, depth_view));
+            let water = (has_water_decals && b.decal_draw_ranges.iter().any(|r| matches!(r.depth_type, 1 | 2)))
+                .then(|| decal_group(b, &self.water_receiver.as_ref().unwrap().depth, depth_view));
+            (scene, water)
+        }).collect();
+
+        let material_pass = self.material_decals.as_ref().filter(|_| !material_draws.is_empty());
+        let material_groups: Vec<_> = batches.iter().map(|b| {
+            material_pass.filter(|_| b.decal_draw_ranges.iter().any(VfxDecalDrawRange::draws_into_main_gbuffer))
+                .map(|pass| decal_group(b, &pass.depth, &pass.depth))
+        }).collect();
 
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("weapon render encoder"),
             });
+        if let Some(pass) = &self.point_shadow_pass {
+            pass.draw(&mut encoder, &self.point_shadow_depth, instances, &shadows);
+        }
+        if let Some(pass) = material_pass {
+            pass.draw(&mut encoder, self, instances, auras, dissolves, batches, &material_draws, &material_groups);
+        }
+        if has_water_decals {
+            self.water_receiver.as_ref().unwrap().draw(&mut encoder, &self.camera_bind_group, instances);
+        }
 
         {
             let (scene_target, scene_resolve_target) = post.scene_color_target();
@@ -2875,8 +3070,9 @@ impl ModelRenderContext {
 
             render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
             for (index, &instance) in instances.iter().enumerate() {
-                if !instance.surfaces_visible { continue; }
-                render_pass.set_bind_group(2, &instance.joint_bind_group, &[]);
+                if !instance.surfaces_visible || instance.index_buffer.size() == 0 || instance.vertex_buffer.size() == 0 {
+                    continue;
+                }
                 render_pass.set_vertex_buffer(0, instance.vertex_buffer.slice(..));
                 render_pass
                     .set_index_buffer(instance.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -2886,7 +3082,11 @@ impl ModelRenderContext {
                     .iter()
                     .filter(|batch| batch.pass() == PreparedRenderPass::Opaque)
                 {
-                    let pipeline = if batch.render_backfaces() {
+                    let pass = material_pass.filter(|_| receives_material_decals(batch));
+                    render_pass.set_bind_group(0, pass.map_or(&self.camera_bind_group, |p| &p.camera), &[]);
+                    let pipeline = if let Some(p) = pass {
+                        &p.lighting[usize::from(!batch.render_backfaces())]
+                    } else if batch.render_backfaces() {
                         &self.pipeline
                     } else {
                         &self.culled_pipeline
@@ -2897,6 +3097,7 @@ impl ModelRenderContext {
                         batch,
                         None,
                         auras,
+                        dissolves,
                         &mut self.surface_draws,
                     );
                 }
@@ -2906,7 +3107,11 @@ impl ModelRenderContext {
                     .iter()
                     .filter(|batch| batch.pass() == PreparedRenderPass::Cutout)
                 {
-                    let pipeline = if batch.render_backfaces() {
+                    let pass = material_pass.filter(|_| receives_material_decals(batch));
+                    render_pass.set_bind_group(0, pass.map_or(&self.camera_bind_group, |p| &p.camera), &[]);
+                    let pipeline = if let Some(p) = pass {
+                        &p.lighting[usize::from(!batch.render_backfaces())]
+                    } else if batch.render_backfaces() {
                         &self.cutout_pipeline
                     } else {
                         &self.cutout_culled_pipeline
@@ -2917,10 +3122,12 @@ impl ModelRenderContext {
                         batch,
                         None,
                         auras,
+                        dissolves,
                         &mut self.surface_draws,
                     );
                 }
 
+                render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
                 for batch in instance
                     .draw_batches
                     .iter()
@@ -2937,6 +3144,7 @@ impl ModelRenderContext {
                         batch,
                         None,
                         auras,
+                        dissolves,
                         &mut self.surface_draws,
                     );
                 }
@@ -2952,6 +3160,7 @@ impl ModelRenderContext {
                         batch,
                         None,
                         auras,
+                        dissolves,
                         &mut self.surface_draws,
                     );
                 }
@@ -2969,7 +3178,6 @@ impl ModelRenderContext {
                     continue;
                 };
                 if bound_instance != Some(draw.instance_index) {
-                    render_pass.set_bind_group(2, &instance.joint_bind_group, &[]);
                     render_pass.set_vertex_buffer(0, instance.vertex_buffer.slice(..));
                     render_pass.set_index_buffer(
                         instance.transparent_index_buffer.slice(..),
@@ -3008,13 +3216,15 @@ impl ModelRenderContext {
                     batch,
                     Some(sorted_indices),
                     auras,
+                    dissolves,
                     &mut self.surface_draws,
                 );
             }
 
             for (index, &instance) in instances.iter().enumerate() {
-                if !instance.surfaces_visible { continue; }
-                render_pass.set_bind_group(2, &instance.joint_bind_group, &[]);
+                if !instance.surfaces_visible || instance.index_buffer.size() == 0 || instance.vertex_buffer.size() == 0 {
+                    continue;
+                }
                 render_pass.set_vertex_buffer(0, instance.vertex_buffer.slice(..));
                 render_pass
                     .set_index_buffer(instance.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -3039,6 +3249,7 @@ impl ModelRenderContext {
                         batch,
                         None,
                         auras,
+                        dissolves,
                         &mut self.surface_draws,
                     );
                 }
@@ -3243,14 +3454,17 @@ impl ModelRenderContext {
                         );
                         for &(i, item) in &draws[start..end] {
                             let vfx = batches[i];
-                            render_pass.set_bind_group(
-                                2,
-                                decal_groups[i].as_ref().expect("decal batch depth binding"),
-                                &[],
-                            );
-                            let VfxDrawItem::Decal(range) = item else {
+                            let camera = self.light_cameras.group(i, vfx, item.draw_order()).unwrap_or(&self.camera_bind_group);
+                            render_pass.set_bind_group(0, camera, &[]);
+                            let VfxDrawItem::Decal(range, receiver) = item else {
                                 unreachable!("decal segment contains ordinary geometry");
                             };
+                            let group = match receiver {
+                                DecalReceiver::Material => unreachable!("material decals precede lighting"),
+                                DecalReceiver::Scene => &decal_groups[i].0,
+                                DecalReceiver::Water => &decal_groups[i].1,
+                            };
+                            render_pass.set_bind_group(2, group.as_ref().expect("decal receiver prepared"), &[]);
                             render_pass.set_pipeline(
                                 self.vfx_decal_pipelines
                                     .get(&range.blend_mode)
@@ -3302,11 +3516,15 @@ impl ModelRenderContext {
                         &[],
                     );
                     for &(i, item) in &draws[start..end] {
-                        self.draw_vfx_item(&mut render_pass, batches[i], item);
+                        self.draw_vfx_item(&mut render_pass, i, batches[i], item);
                     }
                     start = end;
                 }
             }
+        }
+
+        if let (Some((i, range)), Some(target)) = (parallel_writer, &mask_target) {
+            self.draw_parallel_mask(&mut encoder, target, &scene_copy_bind_group, batches[i], range);
         }
 
         encoder.copy_texture_to_texture(
@@ -3328,6 +3546,10 @@ impl ModelRenderContext {
                 depth_or_array_layers: 1,
             },
         );
+
+        if !filters.is_empty() {
+            post.draw_effects(&mut encoder, &self.scene_effect_pipeline.gpu);
+        }
 
         {
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -3410,8 +3632,7 @@ impl ModelRenderContext {
         if needs_recreate {
             self.post_process = Some(PostProcessState::new(
                 &self.device,
-                &self.blur_bind_group_layout,
-                &self.compose_bind_group_layout,
+                &self.post_bind_group_layout,
                 &self.post_sampler,
                 &self.compose_uniform_buffer,
                 width,
@@ -3431,6 +3652,10 @@ impl ModelRenderContext {
 
     pub fn format(&self) -> wgpu::TextureFormat {
         self.format
+    }
+
+    pub(crate) fn material_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.material_bind_group_layout
     }
 
     pub(crate) fn surface_overlay_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
@@ -3476,6 +3701,17 @@ impl ModelInstance {
             .map(|(path, offset)| (path.as_str(), *offset))
     }
 
+    pub(crate) fn accepts_dissolve_target(&self, path: &str) -> bool {
+        self.draw_batches.iter().any(|batch| batch.accepts_dissolve_target(path))
+    }
+
+    pub(crate) fn accepts_separate_aura(&self, path: &str, parts: u32) -> bool {
+        self.draw_batches.iter().any(|batch| {
+            batch.accepts_aura_target(path) && batch.matches_aura_parts(parts)
+                && self.material_bind_groups.get(batch.material_bind_group_index).is_some_and(|m| m.separate_aura)
+        })
+    }
+
     pub(crate) fn accepts_aura_target(&self, path: &str) -> bool {
         self.draw_batches
             .iter()
@@ -3491,6 +3727,8 @@ impl ModelInstance {
         model: &M,
     ) {
         for batch in &mut self.draw_batches {
+            batch.dissolve_surface_compatible = model.materials().get(batch.material_slot).is_some_and(material_accepts_dissolve);
+            batch.face_decal_overlay = model.materials().get(batch.material_slot).is_some_and(material_uses_face_decal_overlay);
             batch.aura_surface_compatible = model
                 .materials()
                 .get(batch.material_slot)
@@ -3612,7 +3850,7 @@ impl ModelRenderContext {
                         .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                             label: Some("weapon vfx mesh vertices"),
                             contents: bytemuck::cast_slice(&vertices),
-                            usage: wgpu::BufferUsages::VERTEX,
+                            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_SRC,
                         });
                 let index_buffer =
                     self.device
@@ -3625,6 +3863,8 @@ impl ModelRenderContext {
                     vertex_buffer,
                     index_buffer,
                     index_count: mesh.indices.len() as u32,
+                    indexed_vertex_count: mesh.indices.iter().max()
+                        .map_or(0, |&index| (index as usize).saturating_add(1).min(vertices.len())),
                 }
             })
             .collect();
@@ -3654,6 +3894,7 @@ impl ModelRenderContext {
             group_cache: HashMap::new(),
             bind_groups: Vec::new(),
             draw_ranges: Vec::new(),
+            parallel_mask_ranges: Vec::new(),
             capacity: Self::VFX_PARTICLE_CAPACITY,
             count: 0,
             meshes,
@@ -3667,6 +3908,7 @@ impl ModelRenderContext {
             decal_instance_count: 0,
             decal_draw_ranges: Vec::new(),
             document_sort_ranges: Vec::new(),
+            scene_effects: Vec::new(),
         }
     }
 }

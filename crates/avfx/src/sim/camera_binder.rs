@@ -990,6 +990,7 @@ mod tests {
             let inputs = &case["inputs"];
             let target_matrix: [f32; 16] = if case["sourceKind"] == 0 {
                 let object = VfxBinderObjectSnapshot {
+                    logical_position: None,
                     position: vector(&inputs["objectPosition"]),
                     quaternion: std::array::from_fn(|axis| {
                         float(&inputs["objectQuaternion"][axis])

@@ -9,7 +9,11 @@ fn main() {
             strip: false,
             ..Default::default()
         });
+    compiler.set_feature("hardware_dissolve", false);
     compiler.build_artifact(&"package::main".parse().unwrap(), "model");
+    compiler.set_feature("hardware_dissolve", true);
+    compiler.build_artifact(&"package::main".parse().unwrap(), "model_hardware_dissolve");
+    compiler.build_artifact(&"package::decal_material_resolve".parse().unwrap(), "decal_material_resolve");
     compiler.build_artifact(&"package::postprocess".parse().unwrap(), "postprocess");
     compiler.build_artifact(&"package::vfx".parse().unwrap(), "vfx");
     compiler.build_artifact(&"package::vfx_decal_1x".parse().unwrap(), "vfx_decal_1x");

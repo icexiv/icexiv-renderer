@@ -32,7 +32,7 @@ function actionEndpoints(action,instance) {
   if(!action)return [];
   const generated=[];
   for(const {target} of action.preview?.bindings??[]){
-    if(target.origin!==1 || target.id!==-1)continue;
+    if(target.origin!==1)continue;
     const owned=instance.asset.kind==="actor"?target.kind===0:target.kind===1;
     if(owned&&!explicit.some(e=>e.target.origin===target.origin&&e.target.kind===target.kind&&e.target.id===target.id)){
       generated.push({target,entity:instance.id});
@@ -65,57 +65,86 @@ function shortAssetName(path) {
   return String(path || "").split("/").at(-1) || path;
 }
 
+const MAX_VIEWPORT_LOGS = 400;
+const MAX_DEP_RUNS = 24;
+const MAX_RECORDED_ABSENT_PATHS = 64;
+
 // CPU-only discovery via the viewport's shared worker (one 4.5MB WASM instance total).
 // A missing candidate is not an I/O failure. The source does not enumerate a manifest:
 // it only answers actual loader reads.
-async function readDependencies(plan, root, required, source, signal, progress, probeRpc) {
+async function readDependencies(plan, root, required, source, signal, progress, probeRpc, onRecord) {
   signal.throwIfAborted();
   const tStart = performance.now();
   let fetchMs = 0, probeMs = 0, rounds = 0;
   const entries = new Map(), absent = new Set(), request = JSON.stringify(plan);
+  const maxFiles = plan.kind === "territory" ? 16384 : 1024;
+  const maxBytes = plan.kind === "territory" ? 256 << 20 : 128 << 20;
   let size = 0, count = 0;
   let pending = [...new Set(required.filter(Boolean))];
-  for (let n = 0; n < 256; n++) {
-    rounds = n + 1;
-    signal.throwIfAborted();
-    if ((count += pending.length) > 16384) throw Error("Scene dependency probe budget exceeded");
-    const added = [], notFound = [], paths = pending.values();
-    let remaining = pending.length;
-    const roundTotal = entries.size + remaining;
-    if (remaining > 0) progress(entries.size, roundTotal, shortAssetName(pending[0]));
-    const tf0 = performance.now();
-    await Promise.all(Array.from({ length: Math.min(8, pending.length) }, async () => {
-      for (const path of paths) {
-        signal.throwIfAborted();
-        try {
-          const bytes = await source.read(path, { root, signal });
-          if (!(bytes instanceof Uint8Array) || bytes.byteLength > 64 << 20 ||
-            (size += bytes.byteLength) > 128 << 20 || entries.size >= 1024) throw Error(`Invalid or oversized resource: ${path}`);
-          entries.set(path, bytes);
-          added.push([path, bytes]);
-        } catch (e) {
-          if (e.name !== "NotFoundError" || required.includes(path)) throw e;
-          absent.add(path);
-          notFound.push(path);
-        } finally {
-          remaining--;
-          progress(entries.size, entries.size + remaining, shortAssetName(path));
+  const finishRecord = (status, error) => {
+    const totalMs = performance.now() - tStart;
+    onRecord?.({
+      t: Number(performance.now().toFixed(1)),
+      kind: String(plan.kind ?? "unknown"),
+      root: String(root ?? ""),
+      status,
+      rounds,
+      fileCount: entries.size,
+      bytes: size,
+      fetchMs: Number(fetchMs.toFixed(1)),
+      probeMs: Number(probeMs.toFixed(1)),
+      totalMs: Number(totalMs.toFixed(1)),
+      absentCount: absent.size,
+      absentPaths: [...absent].slice(0, MAX_RECORDED_ABSENT_PATHS),
+      ...(error ? { error: String(error?.message ?? error) } : {}),
+    });
+  };
+  try {
+    for (let n = 0; n < 256; n++) {
+      rounds = n + 1;
+      signal.throwIfAborted();
+      if ((count += pending.length) > 16384) throw Error("Scene dependency probe budget exceeded");
+      const added = [], notFound = [], paths = pending.values();
+      let remaining = pending.length;
+      const roundTotal = entries.size + remaining;
+      if (remaining > 0) progress(entries.size, roundTotal, shortAssetName(pending[0]));
+      const tf0 = performance.now();
+      await Promise.all(Array.from({ length: Math.min(8, pending.length) }, async () => {
+        for (const path of paths) {
+          signal.throwIfAborted();
+          try {
+            const bytes = await source.read(path, { root, signal });
+            if (!(bytes instanceof Uint8Array) || bytes.byteLength > 64 << 20 ||
+              (size += bytes.byteLength) > maxBytes || entries.size >= maxFiles) throw Error(`Invalid or oversized resource: ${path}`);
+            entries.set(path, bytes);
+            added.push([path, bytes]);
+          } catch (e) {
+            if (e.name !== "NotFoundError" || required.includes(path)) throw e;
+            absent.add(path);
+            notFound.push(path);
+          } finally {
+            remaining--;
+            progress(entries.size, entries.size + remaining, shortAssetName(path));
+          }
         }
+      }));
+      fetchMs += performance.now() - tf0;
+      signal.throwIfAborted();
+      const tp0 = performance.now();
+      pending = await probeRpc({ plan: request, added, absent: notFound, reset: n === 0 });
+      probeMs += performance.now() - tp0;
+      signal.throwIfAborted();
+      if (!pending.length) {
+        finishRecord("ok");
+        return [...entries];
       }
-    }));
-    fetchMs += performance.now() - tf0;
-    signal.throwIfAborted();
-    const tp0 = performance.now();
-    pending = await probeRpc({ plan: request, added, absent: notFound, reset: n === 0 });
-    probeMs += performance.now() - tp0;
-    signal.throwIfAborted();
-    if (!pending.length) {
-      console.log(`[icexiv-viewport] readDependencies(${plan.kind}, ${shortAssetName(root)}): rounds=${rounds} files=${entries.size} absent=${absent.size} (${(size / (1024 * 1024)).toFixed(2)}MB) fetch=${fetchMs.toFixed(1)}ms probe=${probeMs.toFixed(1)}ms total=${(performance.now() - tStart).toFixed(1)}ms`);
-      return [...entries];
+      if (pending.some(p => absent.has(p) || entries.has(p))) throw Error("Dependency discovery made no progress");
     }
-    if (pending.some(p => absent.has(p) || entries.has(p))) throw Error("Dependency discovery made no progress");
+    throw Error("Scene dependency depth exceeded");
+  } catch (err) {
+    if (!signal.aborted) finishRecord("error", err);
+    throw err;
   }
-  throw Error("Scene dependency depth exceeded");
 }
 
 /** Unified PBR + VFX + Actor WebGPU scene viewport. Pair with <icexiv-controls>. */
@@ -136,6 +165,38 @@ export class IcexivViewport extends HTMLElement {
   #aliases; #assembling=false;
   #programs=new Map(); #focus; #actionTimeline = null;
   #prepared=[]; #preparedBytes=0;
+  #logs=[]; #depRuns=[]; #lastGpuDiagnostics=null; #lastError=null; #deviceLoss=null;
+
+  #pushLog(entry) {
+    if (!entry) return;
+    if (this.#logs.length >= MAX_VIEWPORT_LOGS) this.#logs.shift();
+    this.#logs.push(entry);
+  }
+
+  #log(level, message, echo = true) {
+    const text = String(message ?? "");
+    if (echo) {
+      if (level === "error") console.error(text);
+      else if (level === "warn") console.warn(text);
+      else console.log(text);
+    }
+    this.#pushLog({
+      t: Number(performance.now().toFixed(1)),
+      source: "viewport",
+      level,
+      message: text.slice(0, 2000),
+    });
+  }
+
+  #recordDepRun = (rec) => {
+    if (this.#depRuns.length >= MAX_DEP_RUNS) this.#depRuns.shift();
+    this.#depRuns.push(rec);
+    if (rec.status === "ok") {
+      this.#log("info", `[icexiv-viewport] readDependencies(${rec.kind}, ${shortAssetName(rec.root)}): rounds=${rec.rounds} files=${rec.fileCount} absent=${rec.absentCount} (${(rec.bytes / (1024 * 1024)).toFixed(2)}MB) fetch=${rec.fetchMs}ms probe=${rec.probeMs}ms total=${rec.totalMs}ms`);
+    } else {
+      this.#log("error", `[icexiv-viewport] readDependencies(${rec.kind}, ${shortAssetName(rec.root)}) failed after ${rec.rounds} rounds: ${rec.error}`);
+    }
+  };
 
   constructor() {
     super();
@@ -158,6 +219,13 @@ export class IcexivViewport extends HTMLElement {
   get residentEnabled() { return this.#residentPlaying; }
 
   #emit(name, detail) {
+    if (name === "error") {
+      const msg = detail?.message ?? String(detail);
+      this.#lastError = { t: Number(performance.now().toFixed(1)), message: msg };
+      this.#log("error", `[icexiv-viewport] error: ${msg}`, false);
+    } else if (name === "renderwarning" && Array.isArray(detail) && detail.length) {
+      this.#log("warn", `[icexiv-viewport] renderwarning: ${detail.join("; ")}`, false);
+    }
     this.dispatchEvent(new CustomEvent(name, { bubbles: true, detail }));
   }
 
@@ -357,9 +425,17 @@ export class IcexivViewport extends HTMLElement {
     const canvas = this.shadowRoot.querySelector("canvas").transferControlToOffscreen();
     this.#canvasUsed = true;
     const worker = this.#worker = new Worker(new URL("./effect-worker.js" + sdkSearch, import.meta.url), { type: "module" });
-    worker.onmessage = ({ data: { id, value, error, phase } }) => {
+    this.#deviceLoss = null;
+    worker.onmessage = ({ data }) => {
+      if (data.log) { this.#pushLog(data.log); return; }
+      if (data.gpuDiagnostics) { this.#lastGpuDiagnostics = data.gpuDiagnostics; return; }
+      const { id, value, error, phase, deviceLost } = data;
       if (phase) { if (this.#pending.has(id)) this.#progress(phase); return; }
       const call = this.#pending.get(id); this.#pending.delete(id);
+      if (deviceLost) {
+        this.#deviceLoss = error || "WebGPU device lost";
+        this.pause();
+      }
       if (error) call?.reject(Error(error)); else call?.resolve(value);
     };
     worker.onerror = (e) => {
@@ -580,7 +656,7 @@ export class IcexivViewport extends HTMLElement {
           if(hit>=0){const [entry]=this.#prepared.splice(hit,1);this.#prepared.push(entry);return entry.entries;}
         }
         this.#progress(phase, 0, required.filter(Boolean).length);
-        const entries = await readDependencies(plan,root,required,source,active,(done,total,detail)=>this.#progress(phase,done,total,detail),probeRpc);
+        const entries = await readDependencies(plan,root,required,source,active,(done,total,detail)=>this.#progress(phase,done,total,detail),probeRpc,this.#recordDepRun);
         active.throwIfAborted();
         resourceSets.set(key,entries);
         if(identity!=null){
@@ -593,6 +669,8 @@ export class IcexivViewport extends HTMLElement {
 
       try {
       // Phase A: prepare and fetch ALL dependencies without disturbing the active scene.
+      if (scene.territory != null && (!Number.isSafeInteger(scene.territory) || scene.territory <= 0 || scene.territory > 65535)) throw Error("Invalid TerritoryType row");
+      const terrain = scene.territory == null ? null : await collect("exd/territorytype.exh", "territory-collision", {kind:"territory", id:scene.territory});
       const actionFiles = action ? await collect(action.program.entry, "action-files",{
         kind:"action",effects:action.program.effects??[],props:(action.program.props??[]).map(p=>p.modelMain),
         preview:action.preview??{units_per_second:30,bindings:[]},
@@ -729,6 +807,7 @@ export class IcexivViewport extends HTMLElement {
           await fullRebuild();
         }
 
+        await this.#send("territory", {territory:scene.territory, entries:terrain});
         this.#instances = instances;
         this.#aliases = aliases;
         this.#animations = nextAnimations;
@@ -789,12 +868,17 @@ export class IcexivViewport extends HTMLElement {
         this.#assembling = false;
         this.#lastTime = undefined;
         const tLoadEnd = performance.now();
-        console.log(`[icexiv-viewport] loadScene done: entities=[${instances.map(n=>n.id).join(',')}] kept=[${[...keptIds].join(',')}] phaseA=${(tPhaseB-tLoad0).toFixed(1)}ms phaseB=${(tLoadEnd-tPhaseB).toFixed(1)}ms total=${(tLoadEnd-tLoad0).toFixed(1)}ms`);
+        this.#log("info", `[icexiv-viewport] loadScene done: entities=[${instances.map(n=>n.id).join(',')}] kept=[${[...keptIds].join(',')}] phaseA=${(tPhaseB-tLoad0).toFixed(1)}ms phaseB=${(tLoadEnd-tPhaseB).toFixed(1)}ms total=${(tLoadEnd-tLoad0).toFixed(1)}ms`);
         this.#wake();
         this.#emit("timeupdate", {currentTime: this.#currentTime, duration: this.#duration});
         this.#emit("scenechange", this.sceneControls);
         return this.sceneControls;
       } catch (e) {
+        if (!active.aborted) {
+          const msg = e?.message ?? String(e);
+          this.#lastError = { t: Number(performance.now().toFixed(1)), message: msg };
+          this.#log("error", `[icexiv-viewport] loadScene failed: ${msg}`);
+        }
         this.#assembling = false;
         if (startedFresh) this.#release();
         throw e;
@@ -986,6 +1070,19 @@ export class IcexivViewport extends HTMLElement {
     this.frame();
   }
 
+  async setActionTarget(binding, entity) {
+    await this.#send("action-target", {binding, entity});
+    this.frame();
+  }
+  async setActionElements(selector, elements, entity) {
+    await this.#send("action-elements", {selector, elements, entity});
+    this.frame();
+  }
+  async setDirectionalGoal(frame, entity) {
+    await this.#send("directional-goal", {frame, entity});
+    this.frame();
+  }
+
   async playActionBundle(bundle, preview, read) {
     if (!this.#worker) throw Error("场景尚未打开");
     const epoch = this.#epoch;
@@ -1017,10 +1114,10 @@ export class IcexivViewport extends HTMLElement {
       if(!anchor)throw Error(`No attachment for ${rig??entity}: ${prop.modelMain}`);
         if(entity){
           const link={id:`@timeline/${encodeURIComponent(entity)}/${id}`,parent:entity,anchor,transform:binding?.offset,
-            window:range};
+            window:range,summonId:prop.summonId};
           await this.#send("graphWeapon",{link,entries:entries.filter(([p])=>!isMotion(p)),main:prop.modelMain,resident:true});
         }else await this.#send("addProp", {
-          propId: id, main: prop.modelMain, bone: anchor,
+          propId: id, main: prop.modelMain, bone: anchor, timeline:prop.summonId===undefined?undefined:{summonId:prop.summonId,window:range},
           grip: binding?.offset ?? IDENTITY, entries: entries.filter(([p]) => !isMotion(p)),
         });
       this.#props.push({ id, start: range[0], end: range[1], visible: true });
@@ -1038,7 +1135,7 @@ export class IcexivViewport extends HTMLElement {
       events: { effects: bundle.effects ?? [], clips: bundle.clips ?? [] },
       preview: preview ?? { units_per_second: 30, bindings: [], enabled_tracks: [] },
       entries: entries.filter(([p]) => !isMotion(p)),
-      motion,entity,loopRange:tl.loopRange,camera:[w,h,this.#yaw,this.#pitch,orbitDistance(this.#zoom,w,h)],
+      motion,entity,loopRange:tl.loopRange,pan:this.#pan,camera:[w,h,this.#yaw,this.#pitch,orbitDistance(this.#zoom,w,h)],
     });
     if (epoch !== this.#epoch) return warnings;
 
@@ -1067,7 +1164,7 @@ export class IcexivViewport extends HTMLElement {
       const p=action.program;
       const active=signal?AbortSignal.any([this.#loadAbort.signal,signal]):this.#loadAbort.signal;
       entries=await readDependencies({kind:"action",effects:p.effects??[],props:(p.props??[]).map(v=>v.modelMain),preview:action.preview},
-        p.entry,[p.sklb,...Object.values(p.paps??{}),...Object.values(p.papSkeletons??{})],this.#source,active,()=>{},args=>this.#send("probe",args));
+        p.entry,[p.sklb,...Object.values(p.paps??{}),...Object.values(p.papSkeletons??{})],this.#source,active,()=>{},args=>this.#send("probe",args),this.#recordDepRun);
       active.throwIfAborted();
     }
     if(this.#programs.has(entity)){
@@ -1157,7 +1254,7 @@ export class IcexivViewport extends HTMLElement {
   async #syncPropsAt(t) {
     if(this.#instances)return; // entity windows are evaluated before each native tick/draw
     for (const p of this.#props) {
-      const want = !this.#disabledProps.has(p.id) && t >= p.start && t <= p.end;
+      const want = !this.#disabledProps.has(p.id) && t >= p.start && t < p.end;
       if (want !== p.visible) {
         p.visible = want;
         await this.#send("setPropVisible", { propId: p.id, visible: want });
@@ -1231,6 +1328,75 @@ export class IcexivViewport extends HTMLElement {
       }
     });
   };
+
+  clearDiagnosticsLog() {
+    this.#logs = [];
+    this.#depRuns = [];
+    this.#lastError = null;
+  }
+
+  async getDiagnostics({ timeoutMs = 1500 } = {}) {
+    let workerSnap = null;
+    if (this.#worker) {
+      const id = ++this.#seq;
+      workerSnap = await new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          this.#pending.delete(id);
+          resolve(null);
+        }, timeoutMs);
+        this.#pending.set(id, {
+          resolve: (v) => { clearTimeout(timer); resolve(v); },
+          reject: () => { clearTimeout(timer); resolve(null); },
+        });
+        try {
+          this.#worker.postMessage({ type: "collectDiagnostics", id });
+        } catch {
+          clearTimeout(timer);
+          this.#pending.delete(id);
+          resolve(null);
+        }
+      });
+      if (workerSnap?.gpu) this.#lastGpuDiagnostics = workerSnap.gpu;
+      if (workerSnap?.deviceLoss) this.#deviceLoss = workerSnap.deviceLoss;
+    }
+    const gpu = this.#lastGpuDiagnostics
+      ? {
+          ...this.#lastGpuDiagnostics,
+          panics: workerSnap?.panics?.length ? workerSnap.panics : (this.#lastGpuDiagnostics.panics ?? []),
+        }
+      : (workerSnap?.panics?.length ? { panics: workerSnap.panics } : null);
+    return {
+      loaded: this.#loaded,
+      workerActive: Boolean(this.#worker),
+      deviceLoss: this.#deviceLoss ?? null,
+      lastError: this.#lastError ? { ...this.#lastError } : null,
+      gpu,
+      warnings: [...this.#warnings],
+      playback: {
+        paused: this.#paused,
+        currentTime: this.#currentTime,
+        duration: this.#duration,
+        loopRange: this.#loopRange ? [...this.#loopRange] : null,
+        camera: this.getCamera(),
+      },
+      dependencyRuns: this.#depRuns.map(r => ({ ...r, absentPaths: [...r.absentPaths] })),
+      logs: this.#logs.map(l => ({ ...l })),
+    };
+  }
+
+  async captureScreenshot({ type = "image/webp", quality = 0.86 } = {}) {
+    if (!this.#worker || !this.#loaded) throw Error("当前没有已加载的 3D 画面");
+    const [w, h] = this.#resize();
+    return this.#send("captureScreenshot", {
+      yaw: this.#yaw,
+      pitch: this.#pitch,
+      distance: orbitDistance(this.#zoom, w, h),
+      pan: this.#pan,
+      enabled: this.#actionActive || this.#residentPlaying,
+      mime: type,
+      quality,
+    });
+  }
 
   dispose() {
     this.#prepared=[];this.#preparedBytes=0;

@@ -24,6 +24,8 @@ mod material;
 mod options;
 mod pipelines;
 mod postprocess;
+pub(crate) mod document;
+mod scene_effects;
 mod vfx;
 mod vfx_attachments;
 
@@ -31,7 +33,7 @@ mod vfx_attachments;
 mod tests;
 
 pub use context::{
-    BatchInspection, FrameAttachments, ModelInstance, ModelRenderContext, ModelRenderer, SurfaceDraw,
+    BatchInspection, FrameAttachments, ModelInstance, ModelRenderContext, ModelRenderer, SurfaceDraw, VfxDissolveResource,
 };
 pub use options::{
     ModelDebugMode, ModelGlassBlendMode, ModelRenderOptions, WeaponRenderOptions, WeaponRenderer,
@@ -42,6 +44,7 @@ pub use vfx::{
     VfxParticles, VfxTextureCubeMipInput, VfxTextureInput, VfxTextureMipInput,
     VfxTextureMipRgba16fInput,
 };
+pub(crate) use vfx_attachments::{ModelSkinHost, PreparedDissolve};
 pub use vfx_attachments::{
     ParticleMaterials,
     WeaponVfxAuraBindings, WeaponVfxAuraInput, WeaponVfxAuraInstance, WeaponVfxAuraResource,
@@ -54,4 +57,5 @@ use material::*;
 use options::*;
 use pipelines::*;
 use postprocess::*;
+use scene_effects::*;
 use vfx::*;

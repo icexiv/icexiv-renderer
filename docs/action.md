@@ -8,10 +8,10 @@ Web SDK 接收内容寻址清单，不需要访问游戏安装目录。离线工
 
 ```sh
 # 离线，从自己的游戏安装读取；两个导出器可以共用 objects/
-cargo run --release --locked --manifest-path effects/tools/Cargo.toml -- --pack "$GAME/game/sqpack" \
+cargo run --release --locked --manifest-path tools/action/Cargo.toml -- --pack "$GAME/game/sqpack" \
   119 objects --actor 101 > stone.json
-cargo build --release --locked --manifest-path effects/Cargo.toml --example export
-echo 17180398476 | effects/target/release/examples/export "$GAME/game" objects > weapon.json
+cargo build --release --locked --manifest-path Cargo.toml --example export
+echo 17180398476 | target/release/examples/export "$GAME/game" objects > weapon.json
 ```
 
 `--actor 101` 选择 c0101 的基础 SKLB；导出器沿命令的 TMB 路径在对应武器动作目录中探测 PAP，并检查 `bt_common/resident/action.pap`。只有 PAP **确实包含请求的记录名**时才采用。可在 `--actor 101` 后列出明确的 PAP 路径代替探测。缺失的名称列入 `unresolvedClips`；不会拿记录 0 代替。无需骨动画时可省略 `--actor`。导出结果含逻辑路径到 SHA-256 的 `files`、PAP 名称映射、时间线 ID 和入口。只写入输出 CAS，不修改游戏。
@@ -20,7 +20,7 @@ echo 17180398476 | effects/target/release/examples/export "$GAME/game" objects >
 
 ```js
 // read(logicalPath, sha256) 返回校验过的 Uint8Array。
-await element.openEffect(weapon, read);
+await element.openScene();
 const warnings = await element.playActionBundle(stone, preview, read);
 // 更新 C012 第二端点。position 和每个 ElementId 的矩阵均以世界坐标表示。
 await element.setActionTarget({
@@ -28,13 +28,24 @@ await element.setActionTarget({
   position: [0, 0, -2],
   elements: [],
 });
-// 停止技能后，恢复原来的常驻特效开关。
-await element.stopAction();
+// 动作来自场景实体时，传入该实体 ID，例如 element.setActionTarget(binding, "target-actor")。
 ```
 
-`preview` 提供时间单位、条件轨道选择，以及每个绑定对象的变换或 ElementId。`effects/examples/stone-scene.json` 还显式提供主飞石的方向查询结果，和普通目标原点不同；这些是可复验的预览输入，不是采集的客户端状态。飞石的两条子命令都引用 `cmcn_shoot1c.avfx`，但分别使用武器与副手对象。PAP 记录名为 `cbbm_mgc_cnj_3b`。只有一个可见武器部件不表示另一个绑定目标也应放在同一坐标。
+`preview` 提供时间单位、条件轨道选择，以及每个绑定对象的变换或 ElementId。`examples/stone-scene.json` 还显式提供主飞石的方向查询结果，和普通目标原点不同；这些是可复验的预览输入，不是采集的客户端状态。飞石的两条子命令都引用 `cmcn_shoot1c.avfx`，但分别使用武器与副手对象。PAP 记录名为 `cbbm_mgc_cnj_3b`。只有一个可见武器部件不表示另一个绑定目标也应放在同一坐标。
 
 `setActionTarget` 替换指定第二端点的完整快照。已存在的 Document 在下一个正时长输入前提交新目标；暂停重绘不会消耗更新。新出生的 Document 直接使用最新快照。若同一步还有相机或施法者 ElementId 的变化，先在旧年龄刷新这些姿态，再用新目标推进一次。是否跟随变化仍由 AVFX Binder 的查询与缓存语义决定。
+
+对于会读取旧槽位的 Line 与 Powder，可把游戏分配后、模型预填前的原始字节传入 `preview.simple_slot_captures[occurrence][particleIndex][instanceId]`。值是字节数组，每个实例含 `CrC × 80` 字节，顺序与游戏槽位一致。三个键分别指定 C012 发射序号、AVFX 的 Ptcl 定义序号和分步播放器实例 ID。独立 Rust 播放器用 `VfxRuntime::with_simple_slot_captures` 接受同一份定义与实例映射。重播复用相同记录，记录缺失时可在诊断中看到触发的实例 ID。
+
+`FitGround` 会查询已放置家具的碰撞网格。独立模型、场景实体与其父级的当前变换都作用于网格。预览宿主也可在 `preview` 中传入世界三角形，例如 `"ground_triangles": [[[0, 2, 0], [4, 6, 0], [0, 2, 4]]]`。位于 `x=1,z=1` 的查询会在该斜面得到 `y=3`，前提是施法点的向下探测线段经过该高度。空场景中的施法点保留自身高度。
+
+如果角色的逻辑位置与绘制模型分离，且绘制对象启用了标志 `0x100000`，可在对应 binding 提供世界坐标 `logical_position`。这会影响 Origin、FitGround、DamageCircle 及部分 ElementId 查询。例如 30 号点的 `BCT=1/2` 分别改用 42/46 号点，两者都减去绘制对象 71 号点的位置后加上逻辑位置。普通绘制对象的四种 BCT 均读取原点号。直接驱动 Rust `ActionPlayer` 的宿主还可用 `set_damage_circle_model` 指定逐骨包围盒，或指定启用球形查询的人形目标的世界包围球。
+
+C012 的 ModelSkin 粒子继承创建它的发射器所选角色。普通发射器使用第一端点；Point Binder 使用自己的目标序号，Linear、LinearAdjust 和 Spline 使用起始端的目标序号。负数选择当前角色，序号 0 选择本次 C012 的第二端点。场景实体端点可以指向角色或其手持模型，相同 MDL 的不同实例各自持有表面绑定。仅有世界坐标的端点缺少可绘制表面，诊断会列出对应发射和槽位。
+
+武器拖尾在动作推进前读取当前装备姿势。`BWpT=0` 取右手，`BWpT=1` 取左手。两只手即使用同一份 MDL，也各自沿所属角色及装备骨骼变换其 ElementId 3、4、5。缺少 4 时取 3 和 5 的中点，缺少任意一端则使用单中心轨迹。实体场景可将第二端点绑定到另一名角色，供选择该目标的粒子读取其装备。直接驱动 Rust `ActionPlayer` 的宿主也可以调用 `set_weapon_trail_points` 提供对应端点的世界坐标。
+
+Aura 随所属 Document 更新。关闭某次发射的可见性会撤下该次表面参数，再次启用会恢复。外部控制器分离后继续持有 Aura，直到管理器回收 Document。多个 Document 同时写同一角色表面槽时，优先级较高者胜出；同优先级按构造先后选择。只对胜出的 Aura 应用子网格属性筛选。
 
 ### C012 控制器
 
@@ -59,20 +70,20 @@ await viewer.stepScene(1);                            // 下一个正时长输�
 生成 SDK 后，从同一静态服务器打开：
 
 ```text
-examples/action.html?owner=/weapon.json&action=/stone.json&preview=/effects/examples/stone-scene.json&objects=/objects/
+examples/action.html?owner=/weapon.json&action=/stone.json&preview=/examples/stone-scene.json&objects=/objects/
 ```
 
 要在同一画面显示着装角色和副手，可用相同的 CAS 导出：
 
 ```sh
-cargo run --manifest-path effects/Cargo.toml --release --example export_actor -- \
-  "$GAME/game" objects effects/examples/c0101-actor.json > actor.json
-echo 4295037913 | effects/target/release/examples/export "$GAME/game" objects --owner > offhand.json
+cargo run --manifest-path Cargo.toml --release --example export_actor -- \
+  "$GAME/game" objects examples/c0101-actor.json > actor.json
+echo 4295037913 | target/release/examples/export "$GAME/game" objects --owner > offhand.json
 ```
 
 在示例 URL 后追加 `&actor=/actor.json&offhand=/offhand.json`。`--owner` 只打包武器模型与绑定骨架，适用于没有常驻特效的副部件；有常驻特效的盾可用普通 `export`。副手使用自己的 ElementId 表、驻留粒子和光环材质。
 
-可用 `node effects/tools/verify-action-browser.mjs "$URL" frame.png` 在 Chromium WebGPU 中复验这套组合。它比较同一模拟帧在不同角色位置的像素，然后从相同种子重播并检查随机状态与整张画布是否恢复。
+可用 `node tools/action/verify-action-browser.mjs "$URL" frame.png` 在 Chromium WebGPU 中复验这套组合。它比较同一模拟帧在不同角色位置的像素，然后从相同种子重播并检查随机状态与整张画布是否恢复。
 
 `motion=off` 可只验收 C012 发射。`playActionBundle` 的第四个参数设为 `false` 等价。主动选择只看特效时，不读取 PAP 和角色 SKLB。挂点和曝光需要场景输入；运行期诊断由组件的 `renderwarning` 提供。WebGPU 需要 HTTPS 或 localhost。
 
@@ -80,7 +91,7 @@ echo 4295037913 | effects/target/release/examples/export "$GAME/game" objects --
 
 例如剑术 Action 9 的两个 C010 起点为 0 和 11，第一段时长 12；按预览时钟，两段重叠一个时间单位。宿主可显式设置 `preview.crossfade_clips = true` 在这段交集里按两条动作各自的局部时钟混合姿态。嵌套、同时起始或三段重叠仍需宿主选择轨道，不将这种预览过渡视为客户端的自动权重规则。
 
-native 可使用 `ActionPlayer::load`、`EffectPlayer::play_action` 和 `frame_with_host`。已有解包目录的离线命令、逐帧诊断和独立验收脚本见仓库 `effects/tools/action-preview.md`。目前预览使用显式条件选择和时间窗口；不能从一条 Action 行推断战斗目标、角色状态或技能取消时点。
+native 可使用 `ActionPlayer::load`、`EffectPlayer::play_action` 和 `frame_with_host`。已有解包目录的离线命令、逐帧诊断和独立验收脚本见仓库 `tools/action/action-preview.md`。目前预览使用显式条件选择和时间窗口；不能从一条 Action 行推断战斗目标、角色状态或技能取消时点。
 
 有战斗事件输入的宿主可以调用 `triggerAction(occurrence, scheduler, trigger)`，或对常驻挂载使用 `triggerResident(ownerMdlPath, scheduler, trigger)`；调度器序号从 0 开始，触发槽从 1 开始。`fadeAction(occurrence, scheduler, frames, mode)` 可发出淡入（1）、淡出（2）、淡出并停止普通发射（3）。按命令出现序号寻址，因此同一路径的另一只手不受影响。方法返回 Promise；已退场的实例返回 `false`，未支持的播放状态会报错。重播清除外部事件历史。
 
@@ -90,6 +101,7 @@ native 可使用 `ActionPlayer::load`、`EffectPlayer::play_action` 和 `frame_w
 
 `target: "actor"` 的 C010 播放会在每个模拟步把两只已装配武器的 MDL ElementId 交给相应的施术者武器绑定（ID 为 `-1`），然后更新技能粒子。没有常驻 AVFX 的武器同样使用其 MDL 和 SKLB。只指定 `weaponBinding` 时按指定端点更新；未装配的副手和命令指定的特殊绑定点仍由宿主提供。
 
-- **方向挂点不是目标原点。** 飞石 Linear Goal `BPTP=2` 使用目标场景对象的方向查询。`directional_goals` 和 `setDirectionalGoal` 接受按 occurrence、binder、ordinal 标识的完整仿射矩阵（可含剪切）。查询失败传 `missing: true`，不传矩阵；没有提供查询器时会报告后备路径。实测飞石出生时查询失败不会补发，已出生后查询失败保留上次成功结果。
-- **战斗轨道不是无条件顺序表。** 预览可接受宿主选定的条件、两端对象和事件，控制器的资格、状态位和完成时刻由独立宿主输入提供。每次 C012 发射独立使用命令 RGBA，即使共享同一 AVFX；RGB 与资源的 `RvR/G/B` 相乘，alpha 独立应用。低三位以外的未知控制器标志会诊断并跳过；非默认 TRS 与非单位宿主的组合可提供最终 `command_frames`。原生消费证据在 `effects/tools/c012-evidence.md`。
+- 飞石的 Linear Goal 使用 `DamageCircle`（`BPTP=2`）。普通角色的查询用施术者到目标中心的线段检测当前姿态下的逐骨包围盒，首个交点决定命中位置。宿主也可通过 `directional_goals` 和 `setDirectionalGoal` 按 occurrence、binder、ordinal 提供带剪切的完整仿射矩阵，或用 `missing: true` 指定查询失败。飞石出生时查询失败会跳过该次发射，出生后刷新失败则沿用上次结果。
+- 场景会随动作播放和定位更新角色、怪物、亚人及武器的逐骨包围盒。角色穿戴的各件 MDL 使用各自的基础或附加骨架。查询中心依次取骨架 EID 表的 29 号点、当前姿态的 `n_hara`、绘制对象的包围球中心。普通骨架缺少 `n_hara` 时，客户端直接沿用各 MDL 第一组包围盒合并后的本地中心。
+- **战斗轨道不是无条件顺序表。** 预览可接受宿主选定的条件、两端对象和事件，控制器的资格、状态位和完成时刻由独立宿主输入提供。每次 C012 发射独立使用命令 RGBA，即使共享同一 AVFX；RGB 与资源的 `RvR/G/B` 相乘，alpha 独立应用。低三位以外的未知控制器标志会诊断并跳过；非默认 TRS 与非单位宿主的组合可提供最终 `command_frames`。原生消费证据在 `tools/action/c012-evidence.md`。
 - **最终像素还取决于场景。** 资产没有记录某一实机帧的曝光纹理、战斗目标的绘制对象或所有环境光参数。验收逐帧一致性需要同版本、同动作、同相机的参考，以及该帧的目标与场景输入。读出资源、通过合成测试或画出相近轮廓，都不能单独证明全库还原。

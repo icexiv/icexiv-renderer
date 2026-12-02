@@ -10,7 +10,7 @@ export interface EquipmentPiece { itemId?: number; modelMain: string; modelSub?:
 export interface ActorManifest { customize: number[]; equipment: EquipmentPiece[]; sklb: string; pap: string; record: number; files: Files }
 export interface Target { origin: number; kind: number; id: number }
 export interface ElementFrame { id: number; position: XYZ; basis: Basis }
-export interface Binding { target: Target; position: XYZ; quaternion?: [number, number, number, number]; scale?: XYZ; elements?: ElementFrame[] }
+export interface Binding { target: Target; position: XYZ; logical_position?: XYZ; quaternion?: [number, number, number, number]; scale?: XYZ; elements?: ElementFrame[] }
 export type DirectionalGoal = { occurrence: number; binder: number; ordinal: number } &
   ({ basis: Basis; position: XYZ; missing?: never } | { missing: true; basis?: never; position?: never });
 export interface ControllerInput {
@@ -27,6 +27,9 @@ export interface ActionPreview {
   crossfade_clips?: boolean;
   command_frames?: {occurrence: number; position: XYZ; basis: Basis; scale: XYZ}[];
   directional_goals?: DirectionalGoal[];
+  ground_triangles?: [XYZ, XYZ, XYZ][];
+  /** Pre-initialization slot bytes, keyed by C012 occurrence, Ptcl index, and staged instance ID. */
+  simple_slot_captures?: Record<number, Record<number, Record<string, number[]>>>;
 }
 export interface Link {
   tmb: string; actor: number; track: number; command: number;
@@ -78,6 +81,7 @@ export interface SceneSelection {part?:string; variants?:Record<string,string>; 
 /** Parts are mutually exclusive representations. A primary weapon coexists with
  * an actor via a bone attachment. Action IDs select programs, not PAP records. */
 export interface LegacyPreviewScene {
+  territory?:number;
   parts?: (WeaponPart|MeshPart|ObjectPart)[];
   actor?: SceneActor;
   attachment?: {bone:string; grip?:Matrix};
@@ -97,6 +101,8 @@ export type SceneEntity = {id:string;transform?:Matrix;motion?:EntityMotion} & (
 export type SceneAttachment = {parent:string;child:string} & (
   {kind?:"bone";anchor:string;offset?:Matrix;inheritBoneScale?:boolean} | {kind:"origin";anchor?:never;offset?:Matrix} | {kind:"wear";anchor?:never;offset?:never});
 export interface PreviewScene {
+  /** TerritoryType row supplying world-space collision to this scene. */
+  territory?:number;
   entities:SceneEntity[];
   attachments?:SceneAttachment[];
   actions?:SceneAction[];
@@ -112,6 +118,65 @@ export interface SceneSource {
 }
 export interface ResidentControl { entity: string; count: number; enabled: boolean }
 export interface CameraState { yaw: number; pitch: number; zoom: number; pan: [number, number] }
+export interface ViewportLogEntry {
+  t: number;
+  source: "viewport" | "worker";
+  level: "info" | "warn" | "error";
+  message: string;
+}
+export interface DependencyRunSummary {
+  t: number;
+  kind: string;
+  root: string;
+  status: "ok" | "error";
+  rounds: number;
+  fileCount: number;
+  bytes: number;
+  fetchMs: number;
+  probeMs: number;
+  totalMs: number;
+  absentCount: number;
+  absentPaths: string[];
+  error?: string;
+}
+export interface GpuDiagnostics {
+  adapter?: {
+    name: string;
+    vendor: number;
+    device: number;
+    deviceType: string;
+    driver: string;
+    driverInfo: string;
+    backend: string;
+  };
+  surfaceFormat?: string;
+  canvasSize?: [number, number];
+  bcCompression?: boolean;
+  enabledFeatures?: string;
+  adapterFeatures?: string;
+  limits?: Record<string, number>;
+  uncapturedErrors?: string[];
+  diagnostics?: string[];
+  offhandDiagnostics?: string[];
+  panics?: string[];
+}
+export interface ViewportDiagnostics {
+  loaded: boolean;
+  workerActive: boolean;
+  deviceLoss: string | null;
+  lastError: { t: number; message: string } | null;
+  gpu: GpuDiagnostics | null;
+  warnings: string[];
+  playback: {
+    paused: boolean;
+    currentTime: number;
+    duration: number;
+    loopRange: number[] | null;
+    camera: CameraState;
+  };
+  dependencyRuns: DependencyRunSummary[];
+  logs: ViewportLogEntry[];
+}
 export interface SceneControls {
   parts:{id:string;label:string}[]; actions:{id:string;label:string}[];
   variants:Record<string,{id:string;label:string}[]>;animations:Record<string,StandalonePlayback>;transport?:string;
@@ -144,11 +209,17 @@ export class IcexivViewport extends HTMLElement {
   readonly timeline:{duration:number;loopRange:number[]|null;hasFiniteDuration:boolean;hasContinuous:boolean;roots:unknown[]}|null;
   play():void; pause():void; seek(seconds:number):void; dispose():void; frame():void;
   setZoom(zoom:number):void; getCamera():CameraState; setCamera(state:Partial<CameraState>):Promise<void>; resetCamera():Promise<void>; setCameraPreset(name:string):Promise<void>;
+  getDiagnostics(options?:{timeoutMs?:number}):Promise<ViewportDiagnostics>;
+  captureScreenshot(options?:{type?:string;quality?:number}):Promise<Blob>;
+  clearDiagnosticsLog():void;
   setTrackEnabled(node:unknown, enabled:boolean):Promise<void>;
   openScene():Promise<void>;
   setActorBundle(actor:ActorManifest, read:ResourceReader, overrides?:{files?:Files;customize?:number[];equipment?:EquipmentPiece[]}):Promise<void>;
   updateActorBundle(...args:Parameters<IcexivViewport["setActorBundle"]>):Promise<void>;
   addProp(id:string, main:string, bone:string, files:Files, read:ResourceReader):Promise<void>;
+  setActionTarget(binding:Binding, entity?:string):Promise<void>;
+  setActionElements(selector:Target, elements:ElementFrame[], entity?:string):Promise<void>;
+  setDirectionalGoal(frame:DirectionalGoal, entity?:string):Promise<void>;
   playActionBundle(bundle:ActionBundle, preview:ActionPreview, read:ResourceReader):Promise<string[]|undefined>;
   setStandalone(spec:object, files:Files, read:ResourceReader, animation?:StandaloneAnimation):Promise<StandalonePlayback|null>;
   selectStandaloneAnimation(record:string):Promise<void>; seekStandaloneAnimation(seconds:number):Promise<void>; clearStandalone():Promise<void>;

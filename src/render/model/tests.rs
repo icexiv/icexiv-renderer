@@ -51,24 +51,25 @@ impl ModelRenderData for ComponentTestModel {
 #[test]
 fn model_shader_keeps_surface_pipeline_stages_separate() {
     let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
-    let fs_main = shader_fn_body(shader, "fs_main");
+    let shade_material = shader_fn_body(shader, "shade_material");
+    assert!(shader_fn_body(shader, "fs_main").contains("shade_material("));
 
     for stage in [
         "resolve_surface_samples(input, color_table_blend)",
         "resolve_surface_state(",
         "resolve_surface_output(",
     ] {
-        assert!(fs_main.contains(stage), "fs_main must dispatch {stage}");
+        assert!(shade_material.contains(stage), "shade_material must dispatch {stage}");
     }
     for implementation_detail in ["textureSample(", "smoothstep"] {
         assert!(
-            !fs_main.contains(implementation_detail),
-            "fs_main must not inline {implementation_detail}"
+            !shade_material.contains(implementation_detail),
+            "shade_material must not inline {implementation_detail}"
         );
     }
     assert!(
-        fs_main.lines().count() < 70,
-        "fs_main grew back into a monolith"
+        shade_material.lines().count() < 70,
+        "shade_material grew back into a monolith"
     );
     for unsupported_glass_formula in ["glass_params", "glass_tint", "resolve_glass_factors"] {
         assert!(
@@ -197,9 +198,8 @@ fn model_shader_composes_colorset_diffuse_at_source_resolution() {
     for required in [
         "material.colorset_params.x > 0.5",
         "textureSampleBias(base_color_texture, base_color_sampler, uv, mip_bias)",
-        "textureDimensions(colorset_diffuse_texture)",
-        "textureLoad(colorset_diffuse_texture, packed_ramp_texel(uv, dimensions, 0u), 0)",
-        "textureLoad(colorset_diffuse_texture, packed_ramp_texel(uv, dimensions, 1u), 0)",
+        "load_colorset_diffuse(uv, 0u)",
+        "load_colorset_diffuse(uv, 1u)",
         "return diffuse * row_color;",
     ] {
         assert!(
@@ -230,10 +230,11 @@ fn model_shader_stays_within_material_binding_budget() {
         .count();
     assert_eq!(
         material_bindings + overlay_bindings,
-        texture_bindings + sampler_bindings + 2,
-        "model material and overlay bindings must include exactly two uniform buffers"
+        texture_bindings + sampler_bindings + 4,
+        "material and overlay layouts have three uniforms and one ColorTable storage buffer"
     );
-    assert_eq!(overlay_bindings, 3);
+    assert_eq!(overlay_bindings, 4);
+    assert!(shader.contains("var<storage, read> colorset_diffuse_words"));
     // Self-imposed conservative budget (formerly the WebGL2 limits; the
     // renderer now requires WebGPU everywhere but keeps the ceiling to
     // stop bind-group sprawl).
@@ -245,7 +246,7 @@ fn model_shader_stays_within_material_binding_budget() {
         sampler_bindings <= 16,
         "material bind group budget allows at most 16 samplers per stage, found {sampler_bindings}"
     );
-    // The freed material-map slot now carries the colorset diffuse ramp.
+    // Binding 15 also carries the differently sized Aura map or skin face paint.
     assert!(
         shader.contains("var colorset_diffuse_texture: texture_2d<f32>;")
             && !shader.contains("material_map_texture")
@@ -266,7 +267,7 @@ fn model_shader_keeps_face_decal_on_array_layer_zero() {
 }
 
 #[test]
-fn aura_targets_only_matching_model_surfaces_without_face_decal() {
+fn aura_targets_matching_compatible_model_surfaces() {
     for shader_package in ["skin.shpk", "character.shpk", "characterlegacy.shpk"] {
         let mut material = fallback_material();
         material.shader_package_name = Some(shader_package.to_string());
@@ -288,7 +289,7 @@ fn aura_targets_only_matching_model_surfaces_without_face_decal() {
             decal_texture: Some(0),
         });
         let (_, _, batches) = flatten_model(&model);
-        assert!(!batches[0].accepts_aura_target("chara/weapon/w0001/model/main.mdl"));
+        assert!(batches[0].accepts_aura_target("chara/weapon/w0001/model/main.mdl"));
     }
 
     let mut material = fallback_material();
@@ -492,7 +493,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
         },
         ..Default::default()
     };
-    let mut playback = VfxPlayback::new_with_model_skin(mounts.attachments[0].data.runtime(), &[0]);
+    let mut playback = VfxPlayback::new_with_model_surfaces(mounts.attachments[0].data.runtime(), &[0]);
     assert_eq!(playback.fallback_reason(), None);
     assert!(playback.update_to(0.1));
     assert_eq!(playback.model_skin_instances().len(), 1);
@@ -632,6 +633,64 @@ fn aura_bind_group_can_draw_matching_model_surface() {
             })
             .count();
         assert!(changed > 20, "Aura must change model pixels in half {half}");
+    }
+
+    // Both submeshes belong to the same body MDL; an AuTT part filter must
+    // survive registration, GPU batching and the actual model draw.
+    let mut body_model = dual_model.clone();
+    for (part, mesh) in body_model.meshes.iter_mut().enumerate() {
+        mesh.path = format!("body.mdl#mesh{part}");
+        mesh.submesh = Some(crate::assets::ModelSubmeshInfo {
+            index: part,
+            table_index: part,
+            attribute_index_mask: 1 << part,
+            attribute_index_mask_hex: format!("0x{:08X}", 1u32 << part),
+            attribute_names: vec![["atr_parts_b", "atr_parts_rod"][part].into()],
+            bone_start_index: 0,
+            bone_count: 0,
+        });
+    }
+    let body_pixels = |flags: &[i32], enabled: bool| {
+        let mut body_mounts = mounts.clone();
+        body_mounts.model_skin_targets = WeaponVfxModelTargets {
+            body: vec!["body.mdl".into()],
+            ..Default::default()
+        };
+        body_mounts.attachments[0].model_path = "body.mdl".into();
+        let template = body_mounts.attachments[0].clone();
+        body_mounts.attachments = flags.iter().map(|&flags| {
+            let mut attachment = template.clone();
+            let AvfxParticleData::ModelSkin(data) = &mut attachment.data.file.particles[0].data else {
+                unreachable!()
+            };
+            data.aura_target = flags;
+            attachment
+        }).collect();
+        let options = ModelSnapshotOptions::new("aura-body-submesh")
+            .with_prepared_model_options(PreparedModelOptions::default().with_enabled_attribute_mask(u32::MAX))
+            .with_output_dir("target/weapon-vfx-audit/model-skin-shaders")
+            .with_viewport(128, 96)
+            .with_camera(0.0, 0.0, 3.2, [0.0; 2])
+            .with_hdr_scene_capture()
+            .with_weapon_vfx(body_mounts, 0.1);
+        render_model_snapshot_with_options(if enabled { options.with_all_unambiguous_auras() } else { options }, &body_model)
+            .expect("render body Aura").hdr_scene_rgba.unwrap()
+    };
+    let baseline = body_pixels(&[1], false);
+    let changed = |flags| body_pixels(flags, true).iter().zip(&baseline)
+        .map(|(a,b)| (a[0]-b[0]).abs() > 0.05).collect::<Vec<_>>();
+    let part_b = changed(&[0x41]);
+    let rod = changed(&[0x201]);
+    assert!(part_b.iter().filter(|&&hit| hit).count() > 20);
+    assert!(rod.iter().filter(|&&hit| hit).count() > 20);
+    let all = changed(&[1]);
+    // The client stores one winning Aura on the character, then resolves
+    // the winning mask against each MDL. Equal priority preserves earlier birth.
+    assert!(changed(&[0x41, 0x201]) == part_b);
+    assert!(changed(&[0x201, 0x41]) == rod);
+    for i in 0..all.len() {
+        assert_eq!(all[i], part_b[i] || rod[i]);
+        assert!(!(part_b[i] && rod[i]));
     }
 
     model.materials[0].shader_package_name = Some("character.shpk".into());
@@ -1260,10 +1319,12 @@ fn model_shader_composes_colortable_lighting_fields_independently() {
         "let uses_legacy_colortable = material.properties.x > 0.5 && material.family_params.x > 0.5;",
         "let roughness = clamp(roughness_source, 0.06, 1.0);",
         "let specular_strength = max(surface.properties.w, 0.0);",
-        "let specular_weight = specular_strength * select(1.0, clamp(surface.mask.r, 0.0, 1.0), uses_colortable_specular_mask)",
-        "let preview_f0_specular_weight = select(specular_weight, 1.0, uses_legacy_colortable)",
+        "let colortable_specular_mask = select(1.0, clamp(surface.mask.r, 0.0, 1.0), uses_colortable_specular_mask)",
+        "let specular_weight = specular_strength * colortable_specular_mask;",
+        "let uses_legacy_multimaterial = uses_legacy_colortable && uses_colortable_specular_mask;",
+        "let preview_f0_specular_weight = select(0.08 * select(specular_weight, 1.0, uses_legacy_colortable), colortable_specular_mask, uses_legacy_multimaterial)",
         "let uses_colortable_specular_mask = material.properties.x > 0.5 && legacy_specular_mode < 0.5;",
-        "surface.material_specular * (0.08 * preview_f0_specular_weight)",
+        "surface.material_specular * preview_f0_specular_weight",
         "let specular_mask = clamp(resolve_specular_mask_factor(surface.mask.r), 0.0, 1.35);",
     ] {
         assert!(
@@ -1438,7 +1499,8 @@ fn model_shader_scales_only_character_colortable_emissive_by_lit_luminance() {
         "select(surface.emissive_texture_term, surface.color_table_emissive, uses_character_colortable_emissive_scale)",
         "let color = lit + unscaled_emissive + surface.ring_emission;",
         "source_emissive * color_table_emissive_scale)",
-        "out.color = vec4<f32>(aura.main + aura.emissive, surface.alpha);",
+        "let color_layers = dissolve_color(dissolve_state, aura.main, aura.emissive);",
+        "out.color = vec4<f32>(color_layers.main + color_layers.emissive, surface.alpha);",
     ] {
         assert!(
             shader.contains(required) || surface.contains(required),
@@ -4314,6 +4376,9 @@ fn test_batch(material_slot: usize, pass: PreparedRenderPass, center: [f32; 3]) 
         material_slot,
         material_bind_group_index: material_slot,
         aura_surface_compatible: false,
+        face_decal_overlay: false,
+        dissolve_surface_compatible: false,
+        aura_parts: 0,
         draw_role: ModelMeshDrawRole::Normal,
         index_start: 0,
         index_count: 3,
@@ -4445,4 +4510,473 @@ fn skin_face_material_forces_opaque_pass_and_alpha_policy() {
         alpha_mode_value_for_pass(&material, batch.prepared_material),
         0.0
     );
+}
+
+#[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "requires a native GPU adapter"]
+fn mounted_scene_effect_changes_hdr_pixels_only_during_its_owner_lifetime() {
+    use crate::assets::*;
+    use crate::render::test_support::{ModelSnapshotOptions, render_model_snapshot_with_options};
+
+    let mut mesh = test_mesh("normal", 0.0);
+    mesh.path = "effector.mdl#mesh0".into();
+    for (vertex, position) in
+        mesh.vertices
+            .iter_mut()
+            .zip([[-0.5, -0.5, 0.], [0.5, -0.5, 0.], [0., 0.5, 0.]])
+    {
+        vertex.position = position;
+        vertex.normal = [0., 0., 1.];
+    }
+    let model = crate::render::ModelData {
+        bounds: Default::default(),
+        materials: vec![fallback_material()],
+        textures: vec![],
+        meshes: vec![mesh],
+    };
+    let curve = |z| {
+        Some(AvfxCurve {
+            keys: vec![AvfxCurveKey {
+                time: 0,
+                interpolation: 1,
+                x: 0.,
+                y: 0.,
+                z,
+            }],
+            ..Default::default()
+        })
+    };
+    let blur = AvfxEffectorBlurData {
+        length: curve(0.5),
+        outer_radius: curve(2.),
+        angle: curve(28.),
+        angle_strength: curve(0.7),
+        one_side: true,
+        strength: curve(1.),
+        gradation: curve(1.),
+        ..Default::default()
+    };
+    let filters = [
+        (
+            0,
+            AvfxEffectorData::PointLight {
+                color: AvfxColorCurve::default(),
+                distance_scale: curve(10.),
+                position: Some(AvfxCurve3Axis {
+                    z: curve(1.),
+                    ..Default::default()
+                }),
+                rotation: None,
+                attenuation: Some(2),
+                enable_shadow: false,
+                enable_character_shadow: false,
+                enable_map_shadow: false,
+                enable_move_shadow: false,
+                shadow_create_distance_near: None,
+                shadow_create_distance_far: None,
+            },
+        ),
+        (
+            1,
+            AvfxEffectorData::DirectionalLight {
+                ambient: Default::default(),
+                color: Default::default(),
+                power: curve(1.),
+                power_random: None,
+                rotation: None,
+            },
+        ),
+        (4, AvfxEffectorData::GaussianBlur(blur.clone())),
+        (7, AvfxEffectorData::RadialBlur(blur.clone())),
+        (5, AvfxEffectorData::DirectionalBlur(blur)),
+        (
+            3,
+            AvfxEffectorData::ChromaticAberration {
+                refraction_strength: curve(0.4),
+                separation_strength: curve(0.2),
+                effect_strength: curve(0.4),
+                strength: curve(1.),
+                gradation: curve(1.),
+                inner_radius: None,
+                outer_radius: curve(2.),
+                fade_start_distance: None,
+                fade_end_distance: None,
+                fade_base_point: None,
+            },
+        ),
+        (
+            6,
+            AvfxEffectorData::CameraQuake {
+                attenuation: curve(1.),
+                position: Some(AvfxCurve3Axis {
+                    x: curve(0.2),
+                    ..Default::default()
+                }),
+                radius_in: None,
+                radius_out: None,
+                radius_in_random: None,
+                radius_out_random: None,
+                attenuation_random: None,
+                rotation: None,
+            },
+        ),
+    ];
+    let folder = tempfile::tempdir().unwrap();
+    let options = ModelSnapshotOptions::new("effector")
+        .with_camera(0., 0., 3., [0.; 2])
+        .with_viewport(64, 64)
+        .with_output_dir(folder.path())
+        .with_hdr_scene_capture();
+    let render = |options| {
+        render_model_snapshot_with_options(options, &model)
+            .unwrap()
+            .hdr_scene_rgba
+            .unwrap()
+    };
+    let baseline = render(options.clone());
+    for (ty, data) in filters {
+        let mut mounts = WeaponVfxAttachments {
+            attachments: vec![WeaponVfxAttachment {
+                model_path: "effector.mdl".into(),
+                data: WeaponVfxData {
+                    file: AvfxFile {
+                        timelines: vec![AvfxTimeline {
+                            binder_index: -1,
+                            items: vec![AvfxTimelineItem {
+                                enabled: true,
+                                start_time: 2,
+                                end_time: 12,
+                                effector_index: -1,
+                                emitter_index: 0,
+                                binder_index: -1,
+                                clip_index: -1,
+                                platform: 0,
+                            }],
+                            ..Default::default()
+                        }],
+                        emitters: vec![AvfxEmitter {
+                            emitter_type: Some(EmitterType::Point),
+                            effector_index: 0,
+                            ..Default::default()
+                        }],
+                        effectors: vec![AvfxEffector {
+                            raw_effector_type: ty,
+                            affect_game: true,
+                            data: Some(data),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            }],
+            ..Default::default()
+        };
+        let before = render(options.clone().with_weapon_vfx(mounts.clone(), 0.));
+        assert!(before == baseline);
+        let during = render(options.clone().with_weapon_vfx(mounts.clone(), 0.2));
+        let mut after_options = options.clone().with_weapon_vfx(mounts.clone(), 1.);
+        after_options.weapon_vfx_camera_inputs = (0..=30)
+            .map(|frame| crate::render::test_support::WeaponVfxCameraInput {
+                time: frame as f32 / 30.,
+                yaw: 0.,
+                pitch: 0.,
+                zoom: 3.,
+                pan: [0.; 2],
+                roll: 0.,
+            })
+            .collect();
+        let after = render(after_options);
+        if ty == 3 {
+            check_chromatic_hdr_against_client_constants(&baseline, &during);
+        } else if ty == 4 {
+            check_gaussian_hdr_against_client_kernel(&baseline, &during);
+        }
+        if ty == 5 || ty == 7 {
+            check_parallel_or_radial_hdr(&baseline, &during, ty == 5);
+        }
+        if ty == 5 {
+            let mut pair = mounts.clone();
+            let mut suppressed = pair.attachments[0].clone();
+            let effector = &mut suppressed.data.file.effectors[0];
+            let Some(AvfxEffectorData::DirectionalBlur(blur)) = &mut effector.data else { unreachable!() };
+            // An unmasked parallel effect without AStr has zero merge coverage.
+            blur.angle_strength = None;
+            pair.attachments.push(suppressed);
+            assert!(render(options.clone().with_weapon_vfx(pair.clone(), 0.2)) == baseline);
+            pair.attachments.reverse();
+            assert!(render(options.clone().with_weapon_vfx(pair, 0.2)) == during);
+        }
+        assert!(after == baseline, "EfVT {ty} outlived its emitter");
+        if ty < 2 {
+            mounts.attachments[0].data.file.effectors[0].affect_game = false;
+            assert!(
+                render(options.clone().with_weapon_vfx(mounts.clone(), 0.2)) == baseline,
+                "private light reached model"
+            );
+            if ty == 1 {
+                let mut receiver = mounts.attachments[0].clone();
+                let file = &mut receiver.data.file;
+                file.effectors.clear();
+                let emitter = &mut file.emitters[0];
+                emitter.effector_index = -1;
+                emitter.create_count = curve(1.).unwrap();
+                emitter.create_interval = curve(100.).unwrap();
+                emitter.particle_items.push(AvfxEmitterItem {
+                    enabled: true,
+                    parameter_link: -1,
+                    create_count: 1,
+                    create_probability: 100,
+                    ..Default::default()
+                });
+                file.particles.push(AvfxParticle {
+                    particle_type: Some(ParticleType::Quad),
+                    collision_type: -1,
+                    ..Default::default()
+                });
+                let mut receiver_only = mounts.clone();
+                receiver_only.attachments = vec![receiver.clone()];
+                let unlit = render(options.clone().with_weapon_vfx(receiver_only, 0.2));
+                assert!(unlit != baseline, "receiver quad missing");
+                mounts.attachments.push(receiver);
+                assert!(
+                    render(options.clone().with_weapon_vfx(mounts.clone(), 0.2)) == unlit,
+                    "private light reached another Document"
+                );
+                mounts.attachments[0].data.file.effectors[0].affect_other_vfx = true;
+                let shared = render(options.clone().with_weapon_vfx(mounts.clone(), 0.2));
+                assert!(shared != unlit, "shared light missed another Document");
+                let mut own = mounts.attachments.remove(0).data.file.effectors.remove(0);
+                own.affect_other_vfx = false;
+                let file = &mut mounts.attachments[0].data.file;
+                file.effectors.push(own);
+                file.emitters[0].effector_index = 0;
+                assert!(
+                    render(options.clone().with_weapon_vfx(mounts, 0.2)) == shared,
+                    "owner missed its private light"
+                );
+            }
+        }
+        assert!(
+            baseline
+                .iter()
+                .zip(during)
+                .filter(|(a, b)| (0..3).any(|i| (a[i] - b[i]).abs() > 0.005))
+                .count()
+                > 8,
+            "EfVT {ty} did not affect the visible triangle"
+        );
+    }
+}
+
+#[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
+fn check_chromatic_hdr_against_client_constants(base: &[[f32; 4]], actual: &[[f32; 4]]) {
+    // g_ChromaticAberrationColors captured at the client's second constant
+    // upload (0x14036ef98) for CSR=.4, CSS=.2, CGE=.4, Str=Gra=1, radii 0..2.
+    // Each pair of rows has one scale and two translations.
+    let matrices = [
+        [1., 0., 0.040000003],
+        [1.1, -0.03810512, -0.022000004],
+        [1.2, 0.041569225, -0.024],
+    ];
+    let mut worst = 0.0_f32;
+    for (i, pixel) in actual.iter().enumerate() {
+        let uv = (glam::Vec2::new((i % 64) as f32, (i / 64) as f32) + 0.5) / 64.;
+        let offset = uv - 0.5;
+        let d2 = offset.length_squared();
+        let bend = 0.4 + d2 * 0.6;
+        let opacity = 1. - 0.5 * d2;
+        for (c, [scale, shift_x, shift_y]) in matrices.into_iter().enumerate() {
+            let delta = offset * (scale - 1.) + glam::Vec2::new(shift_x, shift_y);
+            let sample = sample_hdr64(base, (uv + delta * bend) * 64. - 0.5)[c];
+            let expected = base[i][c] + (sample - base[i][c]) * opacity;
+            worst = worst.max((pixel[c] - expected).abs());
+        }
+        worst = worst.max((pixel[3] - base[i][3] * (1. - opacity)).abs());
+    }
+    assert!(worst < 0.004, "client chromatic HDR mismatch {worst}");
+}
+
+#[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
+fn sample_hdr64(src: &[[f32; 4]], at: glam::Vec2) -> glam::Vec4 {
+    let texel =
+        |x: i32, y: i32| glam::Vec4::from(src[(y.clamp(0, 63) * 64 + x.clamp(0, 63)) as usize]);
+    let [x, y] = at.floor().as_ivec2().to_array();
+    let t = at - at.floor();
+    texel(x, y)
+        .lerp(texel(x + 1, y), t.x)
+        .lerp(texel(x, y + 1).lerp(texel(x + 1, y + 1), t.x), t.y)
+}
+
+#[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
+fn check_gaussian_hdr_against_client_kernel(base: &[[f32; 4]], actual: &[[f32; 4]]) {
+    // Pairs copied by the native VSSampling16 constant uploader and the original
+    // pixel program's index-dependent weights, including its final center tap.
+    let offsets = [
+        [-1.5, -1.5],
+        [1.5, -1.5],
+        [-1.5, 1.5],
+        [1.5, 1.5],
+        [-1., -2.],
+        [0., -2.],
+        [1., -2.],
+        [-2., -1.],
+        [-2., 0.],
+        [-2., 1.],
+        [2., -1.],
+        [2., 0.],
+        [2., 1.],
+        [-1., 2.],
+        [0., 2.],
+        [1., 2.],
+    ];
+    let mut src = base.to_vec();
+    // For Len=0.5 the client supplies 1/8, 1/4 and 1/2 to the three passes.
+    for length in [0.125, 0.25, 0.5] {
+        let mut dst = Vec::with_capacity(src.len());
+        for (i, center) in src.iter().enumerate() {
+            let pos = glam::Vec2::new((i % 64) as f32, (i / 64) as f32);
+            let mut sum = glam::Vec4::from(*center) * 0.100127;
+            for (tap, offset) in offsets.into_iter().enumerate() {
+                let weight = match tap {
+                    0..=3 => 0.0570505,
+                    5 | 8 | 11 | 14 => 0.0607299,
+                    _ => 0.053594,
+                };
+                sum += sample_hdr64(&src, pos + glam::Vec2::from(offset) * (16. * length)) * weight;
+            }
+            dst.push(sum.to_array().map(|v| half::f16::from_f32(v).to_f32()));
+        }
+        src = dst;
+    }
+    let mut worst = 0.0_f32;
+    for (i, pixel) in actual.iter().enumerate() {
+        let uv = (glam::Vec2::new((i % 64) as f32, (i / 64) as f32) + 0.5) / 64.;
+        let gain = 1. - 0.5 * (uv - 0.5).length_squared();
+        let expected = glam::Vec4::from(base[i]).lerp(src[i].into(), gain);
+        worst = worst.max((expected - glam::Vec4::from(*pixel)).abs().max_element());
+    }
+    assert!(
+        worst < 0.004,
+        "client GaussianBlur/DonutMerge mismatch {worst}"
+    );
+}
+
+#[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
+fn check_parallel_or_radial_hdr(base: &[[f32; 4]], actual: &[[f32; 4]], parallel: bool) {
+    use glam::{Vec2, Vec4};
+    let mut src = base.to_vec();
+    let (sin, cos) = 28f32.to_radians().sin_cos();
+    for length in [0.125, 0.25, 0.5] {
+        src = (0..src.len()).map(|i| {
+            let pos = Vec2::new((i % 64) as f32, (i / 64) as f32);
+            let mut sum = Vec4::from(src[i]);
+            if parallel {
+                let offset = Vec2::new(cos, -sin) * (8. * length);
+                sum += sample_hdr64(&src, pos + offset) * (2. / 3.);
+                sum += sample_hdr64(&src, pos + offset * 2.) / 3.;
+                sum *= 0.5;
+            } else {
+                let offset = (Vec2::splat(31.5) - pos) * (length / 3.);
+                for tap in 1..4 {
+                    sum += sample_hdr64(&src, pos + offset * tap as f32) * (1. - 0.25 * tap as f32);
+                }
+                sum /= 2.5;
+            }
+            sum.to_array().map(|x| half::f16::from_f32(x).to_f32())
+        }).collect();
+    }
+    let mut worst = 0.0_f32;
+    for (i, pixel) in actual.iter().enumerate() {
+        let uv = (Vec2::new((i % 64) as f32, (i / 64) as f32) + 0.5) / 64.;
+        let weight = if parallel { 0.7 } else { 1. - 0.5 * (uv - 0.5).length_squared() };
+        let mut expected = Vec4::from(base[i]).lerp(src[i].into(), weight);
+        if parallel {
+            expected.w = base[i][3];
+            assert_eq!(pixel[3], expected.w);
+        }
+        worst = worst.max((expected - Vec4::from(*pixel)).abs().max_element());
+    }
+    assert!(worst < 0.004, "parallel={parallel}, client blur HDR mismatch {worst}");
+}
+
+#[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "requires XIV_GAME_DIR and native wgpu"]
+fn retail_point_light_character_shadow_changes_receiver_hdr() -> anyhow::Result<()> {
+    use crate::assets::{resource::{Resource, SqPackResource}, *};
+    use crate::render::test_support;
+    use crate::timeline::{ActionPlayer, Preview, Event};
+    use serde_json::json;
+
+    let path = "vfx/ws/wax_ws_s15/eff/wax_ws_s15c3x.avfx";
+    let mut game = SqPackResource::from_existing(std::env::var("XIV_GAME_DIR")?);
+    let file = AvfxFile::parse(&game.read(path)?).map_err(anyhow::Error::msg)?;
+    let mut playback = VfxPlayback::new(VfxRuntime::new(&file));
+    for _ in 0..30 { playback.advance(1. / 30.).map_err(anyhow::Error::msg)?; }
+    let mut lights = Vec::new();
+    playback.visit_scene_effects(|e| lights.push(e));
+    assert!(lights.iter().any(|e| matches!(e.kind, VfxSceneEffectKind::PointLight { shadow: Some(s), intensity, .. }
+        if s.character && !s.map && s.near == 0.5 && s.far == 15. && intensity[0] > 1.)));
+    test_support::require_gpu_test_opt_in().map_err(anyhow::Error::msg)?;
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: ModelRenderContext::required_limits(adapter.limits()), ..Default::default()
+    }))?;
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let target = test_support::create_target_texture(&device, 192, 192, format).create_view(&Default::default());
+    let depth = test_support::create_depth_texture(&device, 192, 192, 1).create_view(&Default::default());
+    let binding = |origin| json!({"origin":origin,"kind":0,"id":-1});
+    let event: Event = serde_json::from_value(json!({
+        "chain":[{"tmb":"point-shadow.tmb","actor":0,"track":0,"command":1,"actor_start":0,"track_start":0,
+            "start":0,"duration":120,"ability_delay":0,"conditions":null}],
+        "avfx":path,"targets":[binding(1),binding(2)],"scale":[1,1,1],"rotation_radians":[0,0,0],
+        "position":[0,0,0],"color":[1,1,1,1],"visibility":0
+    }))?;
+    let config: Preview = serde_json::from_value(json!({"units_per_second":30,
+        "bindings":[{"target":binding(1),"position":[0,0,0]},{"target":binding(2),"position":[0,0,0]}]}))?;
+    let (mut action, _) = ActionPlayer::load(vec![event], config, |name| Ok(game.read(name)?))?;
+    for f in 0..=30 { action.advance_to(f as f64 / 30.)?; }
+    let plane = |path: &str, center: [f32; 3], extent: f32| {
+        let mut mesh = test_mesh("normal", 0.);
+        mesh.path = format!("{path}#mesh0");
+        mesh.vertices = [[-1.,-1.],[1.,-1.],[1.,1.],[-1.,1.]].map(|[x,y]| {
+            let mut vertex = test_vertex([center[0]+extent*x, center[1]+extent*y, center[2]]);
+            vertex.normal = [0.,0.,1.];
+            vertex
+        }).to_vec();
+        mesh.indices = vec![0,1,2,0,2,3];
+        mesh
+    };
+    let receiver = "bgcommon/test/shadow_receiver.mdl";
+    let render = |caster: &str, shadow_enabled: bool| -> anyhow::Result<Vec<[f32;4]>> {
+        let model = crate::render::ModelData { bounds: Default::default(), materials: vec![fallback_material()],
+            textures: vec![], meshes: vec![plane(receiver, [0.,0.,0.], 1.8), plane(caster, [0.,0.7,0.6], 0.22)] };
+        let mut renderer = ModelRenderer::new(device.clone(), queue.clone(), format, &model);
+        let mut batch = renderer.context().create_vfx_particles(&[], &[]);
+        action.sample_scene_effects(&mut batch, 0);
+        assert!(batch.scene_effects.iter().any(|(_,_,e)| matches!(e.kind, VfxSceneEffectKind::PointLight { shadow: Some(_), .. })));
+        if !shadow_enabled {
+            for (_,_,effect) in &mut batch.scene_effects {
+                if let VfxSceneEffectKind::PointLight { shadow, .. } = &mut effect.kind { *shadow = None; }
+            }
+        }
+        renderer.render_to(&target, &depth, [192,192], 0.,0.,2.8,[0.;2],Default::default(), Some(&batch));
+        Ok(test_support::read_texture_rgba16f(&renderer, renderer.hdr_scene_texture().unwrap(), 192, 192)?)
+    };
+    let character = "chara/test/shadow_caster.mdl";
+    let map = "bgcommon/test/shadow_caster.mdl";
+    let lit = render(character, false)?;
+    let shaded = render(character, true)?;
+    let map_only = render(map, true)?;
+    let map_control = render(map, false)?;
+    assert_eq!(map_only, map_control, "character-only light selected a map caster");
+    assert_eq!(map_control, lit);
+    let darkened = shaded.iter().zip(&lit).filter(|(a,b)| b[0] - a[0] > 0.008).count();
+    let brightened = shaded.iter().zip(&lit).filter(|(a,b)| a[0] - b[0] > 0.008).count();
+    eprintln!("retail frame 30: {darkened} darker HDR pixels, {brightened} brighter");
+    assert!(darkened > 40 && brightened == 0);
+    Ok(())
 }

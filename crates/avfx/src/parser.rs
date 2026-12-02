@@ -781,8 +781,9 @@ pub struct AvfxEmitterItem {
     pub influence_coord_binder: bool,
     /// `ICSK`：位置影响的黏着系数。
     pub influence_coord_unstickiness: f32,
-    /// `IPbV`/`IPbL`：继承父级速度/寿命。
+    /// `IPbV`：出生速度加上发射器最近一次变换更新的世界平移差。
     pub inherit_parent_velocity: bool,
+    /// `IPbL`：继承父发射器寿命。
     pub inherit_parent_life: bool,
     /// ItPr 覆盖粒子寿命（`bOvr`/`OvrV`/`OvrR`）。
     pub override_life: bool,
@@ -1138,6 +1139,15 @@ pub struct AvfxParticleDataPolyline {
     pub color_edge_center: AvfxColorCurve,
     pub color_edge_end: AvfxColorCurve,
     pub source: AvfxGenericData,
+}
+
+impl AvfxParticleDataPolyline {
+    pub(crate) fn supports_history(&self, particle: &AvfxParticle) -> bool {
+        (2..=64).contains(&self.point_count)
+            && !particle.simple_anim_enable
+            && matches!(particle.rotation_direction_base, 0..=3)
+            && (!self.not_billboard || matches!(self.not_billboard_base_axis_type, 0..=2))
+    }
 }
 
 /// Decal 粒子 Data（VFXEditor `AvfxParticleDataDecal`）。
@@ -1768,7 +1778,7 @@ pub struct AvfxParticle {
     pub draw_priority: i32,
     /// `DsSp`：软粒子（深度衰减；由支持的几何在独立场景深度 pass 消费）。
     pub is_soft_particle: bool,
-    /// `Coll`：碰撞类型。
+    /// `Coll` raw value. The client reads the low signed nibble.
     pub collision_type: i32,
     /// `bS11`/`ShUT`/`ShR`/`ShT`/`UniV`/`HybV`/`bE24`：阴影与 Dawntrail 新增参数。
     pub s11_enabled: bool,
@@ -1832,6 +1842,20 @@ pub struct AvfxParticle {
 }
 
 impl AvfxParticle {
+    pub(crate) fn collision_mode(&self) -> i8 {
+        (self.collision_type as i8) << 4 >> 4
+    }
+
+
+    pub(crate) fn supports_simple_line(&self) -> bool {
+        self.particle_type == Some(ParticleType::Line)
+            && self.simple_anim_enable
+            && self.simple.as_ref().is_some_and(|simple| {
+                matches!(simple.injection_position_type as i8, 0..=1)
+                    && matches!(simple.injection_direction_type as i8, 0..=5)
+            })
+    }
+
     /// 定义的名义寿命（帧）；未启用或负值表示没有寿命上限。
     /// 实例还会应用寿命随机/覆盖、时钟速率和局部循环；零不是永生。
     pub fn life_frames(&self) -> Option<f32> {
@@ -1942,8 +1966,7 @@ pub struct AvfxBinder {
     pub data: Option<AvfxBinderData>,
 }
 
-/// Effector `Data` fields follow VFXEditor's type-specific layouts. None of
-/// these fields is sampled by the preview yet.
+/// Effector `Data` fields follow VFXEditor's type-specific layouts.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AvfxEffectorData {
@@ -2235,6 +2258,7 @@ impl AvfxFile {
         let mut unknown_blocks = BTreeMap::new();
         let mut file = Self {
             version: root.scalar("Ver").unwrap_or(0),
+            global: parse_global_parameters(&root),
             ..Default::default()
         };
 
@@ -2258,7 +2282,7 @@ impl AvfxFile {
                 "Bind" => {
                     let index = file.binders.len();
                     let binder = parse_binder(&node);
-                    warn_unsupported_binder(&binder, index, &mut warnings);
+                    warn_unsupported_binder(&binder, index, file.global.ags_enabled, &mut warnings);
                     file.binders.push(binder);
                 }
                 "Efct" => {
@@ -2296,7 +2320,6 @@ impl AvfxFile {
         ] {
             warn_count_mismatch(&root, count_name, actual, &mut warnings);
         }
-        file.global = parse_global_parameters(&root);
         warn_unsupported_global_parameters(&file.global, &mut warnings);
         file.validate_references(&mut warnings);
         file.warnings = warnings;
@@ -2501,7 +2524,7 @@ impl AvfxFile {
                 }
                 AvfxParticleData::LightModel { model_index } => check(
                     format!("{owner}.Data.MNO"),
-                    *model_index,
+                    signed_byte_index(*model_index),
                     "Modl",
                     self.models.len(),
                 ),
@@ -3349,7 +3372,7 @@ fn last_container_payload<'a>(node: &AvfxNodeView<'a>, name: &str) -> Option<&'a
     node.children_named(name).last().map(|last| last.payload())
 }
 
-// Timeline entries may omit ClNo; emitter entries have several field counts.
+// Timeline entries may omit ClNo, so their record lengths can vary.
 // Split at the leading enabled field, never by a divisible total byte length.
 fn item_payloads<'a>(payload: &'a [u8], first_field: &str) -> Vec<&'a [u8]> {
     let mut result = Vec::new();
@@ -3558,17 +3581,18 @@ fn parse_timeline(
     }
 }
 
-/// Emitter 的 ItPr/ItEm 条目以 `bEnb` 开始，字段数量可变。
+/// Each outer ItPr/ItEm compiles one slot. Cumulative writer output can repeat
+/// earlier fields inside that slot, with the last assignment taking effect.
 fn parse_emitter_items(node: &AvfxNodeView, name: &str) -> Vec<AvfxEmitterItem> {
-    let Some(payload) = last_container_payload(node, name) else {
-        return Vec::new();
-    };
-    item_payloads(payload, "bEnb")
-        .into_iter()
-        .map(|chunk| {
-            let fields = Fields::walk(chunk);
+    node.children_named(name)
+        .map(|item| {
+            let fields = Fields {
+                scalars: child_blocks(item.payload())
+                    .map(|field| (field.name().to_string(), field.payload()))
+                    .collect(),
+            };
             AvfxEmitterItem {
-                enabled: fields.boolean("bEnb").unwrap_or(false),
+                enabled: fields.boolean("bEnb").unwrap_or(true),
                 target_index: fields.i32("TgtB").unwrap_or(-1),
                 local_direction: fields.i32("LoDr").unwrap_or(0),
                 create_time: fields.i32("CrTm").unwrap_or(1),
@@ -3708,13 +3732,7 @@ fn parse_emitter(node: &AvfxNodeView, index: usize, warnings: &mut Vec<String>) 
     };
     emitter.emitter_type = Some(EmitterType::from_raw(emitter.raw_emitter_type));
     emitter.particle_items = parse_emitter_items(node, "ItPr");
-    // ItEm 末容器前缀是全部粒子条目的重复（VFXEditor `AvfxEmitter` 读法），
-    // 解析时跳过。
-    let mut emitter_items = parse_emitter_items(node, "ItEm");
-    if emitter_items.len() >= emitter.particle_items.len() {
-        emitter_items.drain(..emitter.particle_items.len());
-    }
-    emitter.emitter_items = emitter_items;
+    emitter.emitter_items = parse_emitter_items(node, "ItEm");
     warn_count_mismatch(node, "PrCn", emitter.particle_items.len(), warnings);
     warn_count_mismatch(node, "EmCn", emitter.emitter_items.len(), warnings);
     if let Some(data) = node.child("Data") {
@@ -3846,7 +3864,7 @@ fn parse_emitter(node: &AvfxNodeView, index: usize, warnings: &mut Vec<String>) 
         .collect();
     if !direction_fields.is_empty() {
         warnings.push(format!(
-            "Emit[{index}]: nonzero {} steer this emitter's injected motion via continuous integration; staged child-emitter history remains approximate, and zero-velocity roots are unaffected",
+            "Emit[{index}]: nonzero {} steer this emitter's injected velocity at each staged motion callback; the continuous sampler integrates the curves",
             direction_fields.join(", ")
         ));
     }
@@ -3855,12 +3873,6 @@ fn parse_emitter(node: &AvfxNodeView, index: usize, warnings: &mut Vec<String>) 
         ("ItEm", &emitter.emitter_items),
     ] {
         for (item_index, item) in items.iter().enumerate().filter(|(_, item)| item.enabled) {
-            if item.influence_coord_unstickiness != 0.0 {
-                warnings.push(format!(
-                    "emitter[{index}].{kind}[{item_index}]: ICSK={} unstickiness is unsupported; PICd follow uses the exact parent position",
-                    item.influence_coord_unstickiness
-                ));
-            }
             if matches!(item.parent_influence_coord, 1 | 7) && item.influence_coord_pos {
                 let (shape, curves) = match &emitter.data {
                     Some(AvfxEmitterData::ConeModel(data)) => (
@@ -4215,7 +4227,10 @@ fn parse_particle_data(
                 directional_light_type: fields.i32("DLT").unwrap_or(0),
                 point_light_type: fields.i32("PLT").unwrap_or(0),
                 is_lightning: fields.boolean("bLgt").unwrap_or(false),
-                is_morph: fields.boolean("bShp").unwrap_or(false),
+                is_morph: fields
+                    .bytes("bShp")
+                    .and_then(|bytes| bytes.first())
+                    .is_some_and(|byte| byte & 1 != 0),
                 model_indexes: fields.bytes("MdNo").map(read_int_list).unwrap_or_default(),
                 animation_number: curve("NoAn"),
                 morph: curve("Moph"),
@@ -4483,9 +4498,9 @@ fn parse_particle_data(
             };
             AvfxParticleData::Dissolve(AvfxParticleDataDissolve {
                 reverse: fields.boolean("bRev").unwrap_or(false),
-                bst: fields.i32("BST").unwrap_or(0),
+                bst: fields.i32("BST").unwrap_or(1),
                 npt: fields.i32("NPT").unwrap_or(0),
-                dissolve_target: fields.i32("DTT").unwrap_or(0),
+                dissolve_target: fields.i32("DTT").unwrap_or(1),
                 erosion_rate: curve("EroR"),
                 end_color_width: curve("EdW"),
                 color: AvfxParticleDataDissolveColor {
@@ -4904,17 +4919,9 @@ fn parse_particle(node: &AvfxNodeView, index: usize, warnings: &mut Vec<String>)
         }
     }
     if let AvfxParticleData::Polyline(data) = &particle.data {
-        let unsupported_static = !matches!(data.create_line_type, 0 | 1)
-            || !(2..=64).contains(&data.point_count)
-            || data.bind_weapon
-            || data.bind_weapon_type != 0
-            || data.connect_target
-            || data.tag_number != 0
-            || particle.simple_anim_enable
-            || !matches!(particle.rotation_direction_base, 0..=2)
-            || (data.not_billboard && !matches!(data.not_billboard_base_axis_type, 0..=2));
-        let unsupported_continuous = data.create_line_type == 0 && data.is_spline;
-        if unsupported_static || unsupported_continuous {
+        let unsupported =
+            !matches!(data.create_line_type, 0 | 1) || !data.supports_history(&particle);
+        if unsupported {
             warnings.push(format!(
                 "Ptcl[{index}] Polyline configuration is unsupported for the available history/binding path; particle is skipped"
             ));
@@ -5352,11 +5359,7 @@ fn parse_particle(node: &AvfxNodeView, index: usize, warnings: &mut Vec<String>)
         AvfxParticleData::DecalRing(data) => Some(data.ddtt),
         _ => None,
     };
-    if let Some(depth_type @ 3..=5) = decal_depth_type {
-        warnings.push(format!(
-            "Ptcl[{index}].Data.DDTT={depth_type} uses the deferred material GBuffer path; forward preview skips the particle"
-        ));
-    } else if let Some(depth_type) = decal_depth_type.filter(|value| !(0..=5).contains(value)) {
+    if let Some(depth_type) = decal_depth_type.filter(|value| !(0..=5).contains(value)) {
         warnings.push(format!(
             "Ptcl[{index}].Data.DDTT={depth_type} is unsupported; particle is skipped"
         ));
@@ -5383,14 +5386,7 @@ fn parse_particle(node: &AvfxNodeView, index: usize, warnings: &mut Vec<String>)
             "Ptcl[{index}].Smpl.SIPT=2 requires an external point source; preview has no source and skips child births"
         ));
     }
-    let simple_line_supported = particle.particle_type == Some(ParticleType::Line)
-        && particle.simple_anim_enable
-        && particle.simple.as_ref().is_some_and(|simple| {
-            simple.injection_position_type == 0
-                && (0..=5).contains(&simple.injection_direction_type)
-                && simple.injection_model_index == -1
-                && simple.injection_vertex_bind_model_index == -1
-        });
+    let simple_line_supported = particle.supports_simple_line();
     if particle.particle_type == Some(ParticleType::Line)
         && particle.simple_anim_enable
         && particle.simple.is_some()
@@ -5458,6 +5454,7 @@ fn parse_particle(node: &AvfxNodeView, index: usize, warnings: &mut Vec<String>)
             | ParticleType::Polygon
             | ParticleType::Decal
             | ParticleType::DecalRing
+            | ParticleType::Dissolve
             | ParticleType::Polyline
             | ParticleType::LightModel,
         ) => {}
@@ -5475,16 +5472,13 @@ fn parse_particle(node: &AvfxNodeView, index: usize, warnings: &mut Vec<String>)
             particle.rotation_direction_base
         )),
         Some(ParticleType::ModelSkin) => warnings.push(format!(
-            "Ptcl[{index}] ModelSkin targets client model-surface render resources; the preview has no compatible Aura surface resource or shader and skips the particle"
+            "Ptcl[{index}] ModelSkin targets client model-surface render resources; playback requires a compatible Aura surface and texture"
         )),
         Some(ParticleType::Parameter) => warnings.push(format!(
-            "Ptcl[{index}] Parameter has no client particle-object allocation; particle is skipped"
+            "Ptcl[{index}] Parameter supplies PrLk animation and produces no draw when emitted directly"
         )),
         Some(ParticleType::Reserve0) => warnings.push(format!(
             "Ptcl[{index}] Reserve0 has no client particle-object allocation; particle is skipped"
-        )),
-        Some(ParticleType::Dissolve) => warnings.push(format!(
-            "Ptcl[{index}] Dissolve targets client model render resources; the preview has no compatible target path and skips the particle"
         )),
         Some(ParticleType::Unknown(raw)) if raw == u32::MAX => {}
         Some(ParticleType::Unknown(raw)) => warnings.push(format!(
@@ -5718,7 +5712,45 @@ fn parse_binder(node: &AvfxNodeView) -> AvfxBinder {
     }
 }
 
-fn warn_unsupported_binder(binder: &AvfxBinder, index: usize, warnings: &mut Vec<String>) {
+impl AvfxBinder {
+    pub(crate) fn supports_camera_position_connection(&self) -> bool {
+        [&self.properties_start, &self.properties_goal]
+            .into_iter()
+            .flatten()
+            .all(|p| p.position.axis_connect & 15 <= 9 && p.position.axis_connect_random & 15 <= 9)
+    }
+
+    pub(crate) fn supports_camera_distance_curves(&self, has_rng: bool) -> bool {
+        let Some(data) = &self.data else {
+            return false;
+        };
+        let valid = |curve: &AvfxCurve| {
+            curve.pre_behavior <= 3
+                && curve.post_behavior <= 3
+                && curve.keys.iter().all(|key| {
+                    key.interpolation <= 2 && [key.x, key.y, key.z].into_iter().all(f32::is_finite)
+                })
+        };
+        data.distance.as_ref().is_none_or(valid)
+            && data.distance_random.as_ref().is_none_or(|curve| {
+                valid(curve)
+                    && (has_rng
+                        || curve.keys.is_empty()
+                        || (curve.random_type == 0
+                            && curve
+                                .keys
+                                .iter()
+                                .all(|key| key.x == 0. && key.y == 0. && key.z == 0.)))
+            })
+    }
+}
+
+fn warn_unsupported_binder(
+    binder: &AvfxBinder,
+    index: usize,
+    root_ags: bool,
+    warnings: &mut Vec<String>,
+) {
     if !binder.vfx_scale_bias.is_finite() {
         warnings.push(format!(
             "Bind[{index}].bVSb={} is nonfinite; binder scale sampling may be skipped",
@@ -5734,6 +5766,16 @@ fn warn_unsupported_binder(binder: &AvfxBinder, index: usize, warnings: &mut Vec
         warnings.push(format!(
             "Bind[{index}]: {kind} binder has limited local matrix preview support; external targets and full curve motion remain incomplete"
         ));
+    } else if binder.binder_type == 3 {
+        if !binder.supports_camera_position_connection()
+            || !binder.supports_camera_distance_curves(false)
+        {
+            warnings.push(format!("Bind[{index}]: Camera binder needs compatible distance curves and random inputs, or explicit distance samples"));
+        } else if root_ags {
+            warnings.push(format!(
+                "Bind[{index}]: Camera binder uses the live view and bAGS host or query sources"
+            ));
+        }
     } else if binder.binder_type != 0 {
         warnings.push(format!(
             "Bind[{index}]: BnVr={} binder type is parsed but unsupported",
@@ -5916,7 +5958,7 @@ fn parse_effector_data(raw_type: u32, data: &AvfxNodeView) -> AvfxEffectorData {
     }
 }
 
-/// `Efct` parameters and type-specific `Data`; runtime effects are not sampled.
+/// `Efct` parameters and type-specific `Data`.
 fn parse_effector(node: &AvfxNodeView) -> AvfxEffector {
     let raw_effector_type = node.scalar("EfVT").unwrap_or(u32::MAX);
     let data_node = node.child("Data");
@@ -6303,7 +6345,6 @@ mod tests {
                     None,
                 ),
                 cone_data,
-                container("ItPr", Vec::new()),
                 container("ItPr", vec![emitter_item()]),
             ],
         );
@@ -6528,7 +6569,7 @@ mod tests {
 
     #[test]
     fn byte_light_model_index_survives_parsing_and_mesh_sampling() {
-        for index in [0_u8, 1, 127, 128, 254, 255] {
+        for index in [0_u8, 1, 126, 127, 128, 254, 255] {
             let mut children = vec![
                 container("TmLn", vec![block("Item", &timeline_item(0, -1))]),
                 container(
@@ -6568,7 +6609,7 @@ mod tests {
             let runtime = crate::sim::VfxRuntime::new(&file);
             let mut meshes = Vec::new();
             runtime.sample_mesh(0.0, &mut meshes);
-            assert!(!meshes.is_empty(), "MNO={index} produced no mesh");
+            assert_eq!(!meshes.is_empty(), index < 127, "MNO={index}");
             assert!(
                 meshes
                     .iter()
@@ -6694,24 +6735,33 @@ mod tests {
             ))
             .unwrap()
         };
-        let continuous_spline = parse(vec![u32_block("bSpl", 1)]);
+        let continuous_spline = parse(vec![
+            u32_block("bSpl", 1),
+            u32_block("PnC", 5),
+            u32_block("BWpT", 2),
+            u32_block("TagN", 1),
+        ]);
         assert!(matches!(
             &continuous_spline.particles[0].data,
             AvfxParticleData::Polyline(_)
         ));
         assert!(
-            continuous_spline
+            !continuous_spline
                 .warnings
                 .iter()
                 .any(|warning| warning.contains("Polyline configuration is unsupported"))
         );
 
-        let bound = parse(vec![u32_block("BdWp", 1)]);
+        let bound = parse(vec![
+            u32_block("BdWp", 1),
+            u32_block("LnCT", 1),
+            u32_block("PnC", 5),
+        ]);
         assert!(
-            bound
+            !bound
                 .warnings
                 .iter()
-                .any(|warning| warning.contains("Polyline configuration is unsupported"))
+                .any(|warning| warning.contains("weapon endpoints are unavailable"))
         );
 
         for fields in [
@@ -6731,6 +6781,7 @@ mod tests {
             u32_block("LnCT", 1),
             u32_block("bSpl", 1),
             u32_block("bLcl", 1),
+            u32_block("bCtg", 1),
             u32_block("PnC", 2),
         ]);
         assert!(
@@ -7033,7 +7084,7 @@ mod tests {
             ("Ptcl[0].Smpl.IJMN".to_owned(), 1, "Modl", 1),
             ("Ptcl[0].Smpl.VBMN".to_owned(), 2, "Modl", 1),
             ("Ptcl[0].TC1.TLst[2]".to_owned(), 1, "Tex", 1),
-            ("Ptcl[1].Data.MNO".to_owned(), 255, "Modl", 1),
+            ("Ptcl[1].Data.MNO".to_owned(), 3, "Modl", 1),
         ];
         for layer in ["TC1", "TC2", "TC3", "TC4", "TN", "TD", "TR", "TP"] {
             let mut fields = vec![u32_block("bEna", 1), i32_block("TxNo", 255)];
@@ -7073,7 +7124,7 @@ mod tests {
                     "Ptcl",
                     vec![
                         u32_block("PrVT", 13),
-                        container("Data", vec![block("MNO", &[255])]),
+                        container("Data", vec![block("MNO", &[3])]),
                         container("UvSt", Vec::new()),
                     ],
                 ),
@@ -7709,7 +7760,7 @@ mod tests {
     }
 
     #[test]
-    fn coordinate_inheritance_diagnostics_report_unimplemented_motion_options() {
+    fn coordinate_inheritance_diagnostics_omit_inactive_unstickiness() {
         let file = AvfxFile::parse(&container(
             "AVFX",
             vec![container(
@@ -7727,7 +7778,8 @@ mod tests {
         ))
         .unwrap();
         assert!(
-            file.warnings
+            !file
+                .warnings
                 .iter()
                 .any(|warning| warning.contains("ICSK=0.5"))
         );
@@ -7963,6 +8015,33 @@ mod tests {
             assert_eq!(item.clip_index, raw_clip as i32);
             assert_eq!(item.target(), target);
             assert_eq!(file.warnings, expected);
+        }
+    }
+
+    #[test]
+    fn model_morph_flag_is_the_low_bit_of_the_first_byte() {
+        for (payload, expected) in [
+            (&[][..], false),
+            (&[2], false),
+            (&[0, 1, 0, 0], false),
+            (&[1], true),
+            (&[255, 255, 255, 255], true),
+        ] {
+            let bytes = container(
+                "AVFX",
+                vec![container(
+                    "Ptcl",
+                    vec![
+                        u32_block("PrVT", 5),
+                        container("Data", vec![block("bShp", payload)]),
+                    ],
+                )],
+            );
+            let file = AvfxFile::parse(&bytes).unwrap();
+            let AvfxParticleData::Model { is_morph, .. } = file.particles[0].data else {
+                unreachable!()
+            };
+            assert_eq!(is_morph, expected);
         }
     }
 
@@ -8537,6 +8616,25 @@ mod tests {
             assert_eq!(actual, [expected; 11], "payload={payload:?}");
             if expected {
                 assert!(file.warnings.iter().any(|warning| warning.contains("bFTO")));
+            }
+        }
+    }
+
+    #[test]
+    fn camera_binder_diagnostics_follow_its_distance_and_root_inputs() {
+        let distance = container("Data", vec![curve("Dst", vec![key_bytes(0, 1, 0.0, 0.0, 2.0)], 0)]);
+        for (root_ags, data, expected) in [
+            (false, Some(distance.clone()), None),
+            (true, Some(distance), Some("uses the live view and bAGS")),
+            (false, None, Some("needs compatible distance")),
+        ] {
+            let mut binder = vec![i32_block("BnVr", 3)];
+            binder.extend(data);
+            let file = AvfxFile::parse(&container("AVFX", vec![u32_block("bAGS", u32::from(root_ags)), container("Bind", binder)])).unwrap();
+            let warning = file.warnings.iter().find(|s| s.starts_with("Bind[0]: Camera binder"));
+            assert_eq!(warning.is_some(), expected.is_some());
+            if let Some(expected) = expected {
+                assert!(warning.unwrap().contains(expected));
             }
         }
     }
@@ -9145,7 +9243,7 @@ mod tests {
             assert_eq!(
                 file.warnings,
                 [format!(
-                    "Emit[0]: nonzero {field} steer this emitter's injected motion via continuous integration; staged child-emitter history remains approximate, and zero-velocity roots are unaffected"
+                    "Emit[0]: nonzero {field} steer this emitter's injected velocity at each staged motion callback; the continuous sampler integrates the curves"
                 )]
             );
 
@@ -9887,14 +9985,13 @@ mod tests {
                 file.warnings
                     .iter()
                     .any(|warning| warning.contains("no client particle-object allocation")),
-                matches!(raw_type, 0 | 7)
+                raw_type == 7
             );
             assert_eq!(
                 file.warnings
                     .iter()
-                    .any(|warning| warning
-                        .contains("Dissolve targets client model render resources")),
-                raw_type == 15
+                    .any(|warning| warning.contains("supplies PrLk animation")),
+                raw_type == 0
             );
             assert_eq!(
                 file.warnings
@@ -10107,10 +10204,7 @@ mod tests {
                 .ends_with(&block("Opaque", &[0xaa; 5]))
         );
         assert_eq!(f32::from_bits(data.source.scalars["SS"] as u32), 1.25);
-        assert!(decal.warnings.iter().any(|warning| {
-            warning
-                == "Ptcl[0].Data.DDTT=3 uses the deferred material GBuffer path; forward preview skips the particle"
-        }));
+        assert!(decal.warnings.iter().all(|warning| !warning.contains("DDTT=3")));
 
         let ring = parse(
             11,
@@ -10425,11 +10519,7 @@ mod tests {
                 .raw_payload
                 .ends_with(&block("Opaque", &[7, 8, 9]))
         );
-        assert!(
-            file.warnings
-                .iter()
-                .any(|warning| warning.contains("Dissolve targets client model render resources"))
-        );
+        assert!(!file.warnings.iter().any(|warning| warning.contains("skips the particle")));
     }
 
     #[test]
@@ -10828,19 +10918,45 @@ mod tests {
     }
 
     #[test]
-    fn entry_boundaries_do_not_depend_on_total_payload_divisibility() {
-        let old = emitter_item()[..288].to_vec();
-        let entries = vec![old; 26]; // 7488 is divisible by both 288 and 312.
+    fn each_emitter_container_compiles_its_last_fields_into_one_slot() {
         let bytes = container(
             "AVFX",
             vec![container(
                 "Emit",
                 vec![
-                    container("ItPr", entries.clone()),
-                    container("ItEm", [entries, vec![emitter_item()]].concat()),
+                    container("ItPr", vec![i32_block("TgtB", 2), i32_block("TgtB", 4)]),
+                    container("ItPr", vec![i32_block("TgtB", 3)]),
+                    container("ItEm", vec![i32_block("TgtB", 1)]),
                 ],
             )],
         );
+        let file = AvfxFile::parse(&bytes).unwrap();
+        let emitter = &file.emitters[0];
+        assert_eq!(
+            emitter
+                .particle_items
+                .iter()
+                .map(|i| (i.target_index, i.enabled))
+                .collect::<Vec<_>>(),
+            [(4, true), (3, true)]
+        );
+        assert_eq!(emitter.emitter_items.len(), 1);
+        assert_eq!(emitter.emitter_items[0].target_index, 1);
+    }
+
+    #[test]
+    fn entry_boundaries_do_not_depend_on_total_payload_divisibility() {
+        let old = emitter_item()[..288].to_vec();
+        let mut fields = Vec::new();
+        let mut blocks = Vec::new();
+        for _ in 0..26 {
+            fields.push(old.clone());
+            blocks.push(container("ItPr", fields.clone()));
+        }
+        // The cumulative particle prefix is divisible by both 288 and 312.
+        fields.push(emitter_item());
+        blocks.push(container("ItEm", fields));
+        let bytes = container("AVFX", vec![container("Emit", blocks)]);
         let file = AvfxFile::parse(&bytes).unwrap();
         assert_eq!(file.emitters[0].particle_items.len(), 26);
         assert_eq!(file.emitters[0].emitter_items.len(), 1);
@@ -11005,11 +11121,20 @@ mod tests {
     }
 
     #[test]
-    fn line_simple_diagnostics_match_the_supported_unbound_path() {
+    fn line_simple_diagnostics_follow_the_slot_injection_modes() {
         for (simple_fields, expected) in [
             (Some(vec![]), None),
+            (Some(vec![i32_block("IJMN", 0)]), None),
             (
-                Some(vec![i32_block("IJMN", 0)]),
+                Some(vec![
+                    i32_block("SIPT", 1),
+                    i32_block("IJMN", 0),
+                    i32_block("VBMN", 1),
+                ]),
+                None,
+            ),
+            (
+                Some(vec![i32_block("SIPT", 3)]),
                 Some("injection/binding configuration is unsupported"),
             ),
             (Some(vec![u32_block("bBnP", 1)]), None),
@@ -11031,6 +11156,14 @@ mod tests {
                     .any(|warning| expected.is_some_and(|text| warning.contains(text))),
                 expected.is_some()
             );
+            if expected.is_none() {
+                assert!(
+                    !file
+                        .warnings
+                        .iter()
+                        .any(|w| w.contains("injection/binding configuration is unsupported"))
+                );
+            }
             assert!(
                 !file
                     .warnings
@@ -11205,10 +11338,11 @@ mod tests {
         assert_eq!(packed.mips[0].rgba, [[10; 16], [30; 16]].concat());
         assert_eq!((packed.mips[1].width, packed.mips[1].height), (1, 1));
         assert_eq!(packed.mips[1].rgba, [[11; 4], [31; 4]].concat());
-        assert_eq!(
-            VfxAuraTextureArrayRgba::pack([None, None, None]),
-            Err(VfxAuraTextureArrayError::NoLayers)
-        );
+        let neutral = VfxAuraTextureArrayRgba::pack([None; 3]).unwrap();
+        assert_eq!((neutral.width, neutral.height, neutral.layer_count()), (1, 1, 0));
+        assert_eq!(neutral.slot_layers, [None; 3]);
+        assert_eq!(neutral.mips.len(), 1);
+        assert!(neutral.mips[0].rgba.is_empty());
     }
 
     #[test]
@@ -11235,24 +11369,35 @@ mod tests {
     }
 
     #[test]
-    fn aura_array_rejects_incompatible_or_non_rgba8_inputs() {
+    fn aura_array_preserves_two_layouts_and_rejects_unsupported_sources() {
         let valid = aura_test_texture(10, 11);
         let mut incompatible = valid.clone();
         incompatible.mips.clear();
         incompatible.source_mip_count = 1;
-        assert_eq!(
-            VfxAuraTextureArrayRgba::pack([Some(&valid), Some(&incompatible), None]),
-            Err(VfxAuraTextureArrayError::IncompatibleLayout { slot: 1 })
-        );
+        let split = VfxAuraTextureArrayRgba::pack([Some(&valid), Some(&incompatible), None]).unwrap();
+        let (slot, levels) = split.separate.unwrap();
+        assert_eq!(slot, 1);
+        assert_eq!(levels[0].rgba, incompatible.rgba);
+        assert_eq!(levels.len(), incompatible.source_mip_count as usize);
         incompatible = valid.clone();
         incompatible.width = 4;
         incompatible.rgba.resize(32, 12);
         incompatible.mips[0].width = 2;
         incompatible.mips[0].rgba.resize(8, 13);
-        assert_eq!(
-            VfxAuraTextureArrayRgba::pack([Some(&valid), Some(&incompatible), None]),
-            Err(VfxAuraTextureArrayError::IncompatibleLayout { slot: 1 })
-        );
+        let split = VfxAuraTextureArrayRgba::pack([Some(&valid), Some(&incompatible), None]).unwrap();
+        let (slot, levels) = split.separate.unwrap();
+        assert_eq!(slot, 1);
+        assert_eq!(levels[0].rgba, incompatible.rgba);
+        assert_eq!(levels.len(), incompatible.source_mip_count as usize);
+        let split = VfxAuraTextureArrayRgba::pack([Some(&incompatible), Some(&valid), Some(&valid)]).unwrap();
+        assert_eq!(split.slot_layers, [None, Some(0), Some(1)]);
+        assert_eq!(split.separate.as_ref().unwrap().0, 0);
+        assert_eq!(split.separate.as_ref().unwrap().1[1], incompatible.mips[0]);
+        let mut single_mip = valid.clone();
+        single_mip.mips.clear();
+        single_mip.source_mip_count = 1;
+        assert_eq!(VfxAuraTextureArrayRgba::pack([Some(&valid), Some(&incompatible), Some(&single_mip)]),
+                   Err(VfxAuraTextureArrayError::IncompatibleLayout { slot: 2 }));
         let mut cube = valid.clone();
         cube.is_cube = true;
         assert_eq!(
@@ -11558,6 +11703,16 @@ mod tests {
     }
 
     #[test]
+    fn floating_atex_keeps_signed_and_hdr_channels_in_authored_mips() {
+        let pixel = [-1.5_f32, 2.25, 0.25, 1.0];
+        let raw: Vec<_> = pixel.into_iter().flat_map(f32::to_le_bytes).collect();
+        let expected: Vec<_> = pixel.into_iter().flat_map(|v| f16::from_f32(v).to_le_bytes()).collect();
+        let decoded = decode_atex_rgba(&synthetic_tex(0x2470, 1, 1, 1, &[vec![raw]])).unwrap();
+        assert_eq!(decoded.rgba16f_mips[0].rgba16f, expected);
+        assert_eq!(decoded.rgba, [0, 255, 64, 255]);
+    }
+
+    #[test]
     fn atex_decoder_preserves_uncompressed_half_float_cube_faces() {
         let faces = [0x3800_u16, 0x3c00, 0x4000, 0x4200, 0xb800, 0]
             .into_iter()
@@ -11773,10 +11928,12 @@ impl VfxTextureRgba {
     }
 }
 
-/// ModelSkin Aura's TC2/TC3/TD inputs packed as one RGBA8 2D array.
-/// Each mip stores its enabled layers contiguously in slot order.
+/// ModelSkin RGBA8 inputs sharing an extent occupy one array in TC2/TC3/TD
+/// order. A second layout preserves its own mip chain in a separate texture.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VfxAuraTextureArrayRgba {
+    /// One map whose extent or mip count differs from the other active maps.
+    pub separate: Option<(usize, Vec<VfxTextureMipRgba>)>,
     pub width: u32,
     pub height: u32,
     pub slot_layers: [Option<u32>; 3],
@@ -11786,7 +11943,6 @@ pub struct VfxAuraTextureArrayRgba {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VfxAuraTextureArrayError {
     NotModelSkin,
-    NoLayers,
     UnsupportedSource { slot: usize },
     MissingTexture { slot: usize, index: i32 },
     UnsupportedFormat { slot: usize },
@@ -11846,6 +12002,12 @@ impl VfxAuraTextureArrayRgba {
     pub fn pack(slots: [Option<&VfxTextureRgba>; 3]) -> Result<Self, VfxAuraTextureArrayError> {
         let mut slot_layers = [None; 3];
         let mut enabled: Vec<&VfxTextureRgba> = Vec::new();
+        let layout = |t: &VfxTextureRgba| (t.width, t.height, t.source_mip_count);
+        // Prefer the first map on a tie, keeping two matching maps in the array.
+        let primary = slots.iter().flatten().rev().map(|t| layout(t)).max_by_key(|key| {
+            slots.iter().flatten().filter(|t| layout(t) == *key).count()
+        });
+        let mut separate = None;
         for (slot, texture) in slots.into_iter().enumerate() {
             let Some(texture) = texture else { continue };
             if texture.source_type != VfxTextureSourceType::D2
@@ -11881,19 +12043,27 @@ impl VfxAuraTextureArrayRgba {
                     return Err(VfxAuraTextureArrayError::InvalidMip { slot, level });
                 }
             }
-            if let Some(reference) = enabled.first().copied() {
-                if texture.width != reference.width
-                    || texture.height != reference.height
-                    || texture.source_mip_count != reference.source_mip_count
-                {
+            if Some(layout(texture)) != primary {
+                if separate.is_some() {
                     return Err(VfxAuraTextureArrayError::IncompatibleLayout { slot });
                 }
+                let mut levels = vec![VfxTextureMipRgba {
+                    width: texture.width, height: texture.height, rgba: texture.rgba.clone(),
+                }];
+                levels.extend_from_slice(&texture.mips);
+                separate = Some((slot, levels));
+                continue;
             }
             slot_layers[slot] = Some(enabled.len() as u32);
             enabled.push(texture);
         }
         let Some(reference) = enabled.first() else {
-            return Err(VfxAuraTextureArrayError::NoLayers);
+            // The Aura color and Fresnel remain active without any texture stage.
+            // The uploader supplies the same neutral layers as for partially authored input.
+            return Ok(Self {
+                width: 1, height: 1, slot_layers, separate,
+                mips: vec![VfxTextureMipRgba { width: 1, height: 1, rgba: Vec::new() }],
+            });
         };
         let mut mips = Vec::with_capacity(reference.source_mip_count as usize);
         for level in 0..reference.source_mip_count as usize {
@@ -11922,6 +12092,7 @@ impl VfxAuraTextureArrayRgba {
         Ok(Self {
             width: reference.width,
             height: reference.height,
+            separate,
             slot_layers,
             mips,
         })
@@ -11932,11 +12103,9 @@ impl VfxAuraTextureArrayRgba {
     }
 }
 
-/// 解码 `.atex` 贴图（avfx 内 `Tex` 块引用）。atex 在 `.tex` 负载前有
-/// 8 字节头（`atex` 魔数 + 版本），tolerant：无魔数时按裸 tex 解析；
-/// 数组贴图逐 mip 取第 0 层，cube 逐 mip 保留六面；BC6H_SF16 / R16G16B16A16F 保留 HDR 半浮点。
-/// TEX 头与 surface span 语义对齐 Meddle
-/// `TexFile.TexHeader` / `SliceSize` / `SliceSpan`。
+/// Decode an AVFX texture's TEX payload or an eight-byte `atex`-prefixed payload.
+/// Each mip retains its first image for 2D sampling. Cubemaps retain all six faces,
+/// and floating-point textures retain a filterable RGBA16F chain for the GPU.
 pub fn decode_atex_rgba(bytes: &[u8]) -> Option<VfxTextureRgba> {
     let payload = if bytes.starts_with(b"atex") {
         bytes.get(8..)?
@@ -11991,18 +12160,18 @@ fn decode_tex_rgba_mips(payload: &[u8]) -> Option<DecodedTexMipChain> {
         _ => VfxTextureSourceType::Other,
     };
     let is_cube = source_type == VfxTextureSourceType::Cube;
-    let is_hdr = matches!(format, 0x6330 | 0x2460);
+    let base_width = u16::from_le_bytes(header.get(8..10)?.try_into().ok()?);
+    let base_height = u16::from_le_bytes(header.get(10..12)?.try_into().ok()?);
+    if base_width == 0 || base_height == 0 {
+        return None;
+    }
+    let is_hdr = crate::tex::plane_header(format, base_width, base_height)?.format().float_channels().is_some();
     let cube_format = if is_cube && is_hdr {
         VfxTextureCubeFormat::Rgba16Float
     } else {
         VfxTextureCubeFormat::Rgba8Unorm
     };
-    let base_width = u16::from_le_bytes(header.get(8..10)?.try_into().ok()?) as u32;
-    let base_height = u16::from_le_bytes(header.get(10..12)?.try_into().ok()?) as u32;
-    if base_width == 0 || base_height == 0 {
-        return None;
-    }
-    let declared_mips = usize::from(header[14].max(1)).min(MAX_SURFACE_OFFSETS);
+    let declared_mips = usize::from((header[14] & 0x7f).max(1)).min(MAX_SURFACE_OFFSETS);
     let mut offsets = Vec::with_capacity(declared_mips);
     for index in 0..declared_mips {
         let start = SURFACE_OFFSET_START + index * 4;
@@ -12017,7 +12186,7 @@ fn decode_tex_rgba_mips(payload: &[u8]) -> Option<DecodedTexMipChain> {
     }
 
     let source_mip_count = offsets.len() as u32;
-    let max_mip_count = (u32::BITS - base_width.max(base_height).leading_zeros()) as usize;
+    let max_mip_count = (u16::BITS - base_width.max(base_height).leading_zeros()) as usize;
     let mut levels = Vec::with_capacity(offsets.len().min(max_mip_count));
     let mut rgba16f_mips = Vec::new();
     let mut cube_mips = Vec::new();
@@ -12027,35 +12196,38 @@ fn decode_tex_rgba_mips(payload: &[u8]) -> Option<DecodedTexMipChain> {
         }
         let width = (base_width >> index).max(1);
         let height = (base_height >> index).max(1);
-        let slice_size = tex_mip_slice_size(format, width, height)?;
+        let plane = crate::tex::plane_header(format, width, height)?;
+        let slice_size = plane.mip_range(0).ok()?.len();
+        let surface = |bytes| plane.mip(0, bytes).ok()?.image_by_index(0).ok();
+        let (width, height) = (u32::from(width), u32::from(height));
         let Some(slice) = payload.get(offset..offset.checked_add(slice_size)?) else {
             break;
         };
-        let decoded = if is_hdr {
-            decode_hdr_slice_rgba16f(format, slice, width, height)
-                .map(|hdr| (rgba16f_to_rgba8(&hdr), hdr))
-        } else {
-            decode_tex_slice_rgba(header, slice, width, height).map(|rgba| {
-                let face = if is_cube { rgba.clone() } else { Vec::new() };
-                (rgba, face)
-            })
+        let first = surface(slice)?;
+        let decode = |face| {
+            if is_hdr {
+                crate::tex::rgba16f(face)
+            } else {
+                crate::tex::rgba8(face)
+            }
         };
-        let Some((rgba, cube_face_zero)) = decoded else {
-            break;
-        };
-        levels.push(VfxTextureMipRgba {
-            width,
-            height,
-            rgba,
-        });
-        if is_hdr {
+        let Some(color) = decode(first) else { break };
+        // The compatibility view and authored GPU mips share dimensions.
+        // Only a cubemap needs to keep another copy of the face-zero bytes.
+        let cube_face_zero = is_cube.then(|| color.clone());
+        let rgba = if is_hdr {
+            let preview = rgba16f_to_rgba8(&color);
             rgba16f_mips.push(VfxTextureMipRgba16f {
                 width,
                 height,
-                rgba16f: cube_face_zero.clone(),
+                rgba16f: color,
             });
-        }
-        if is_cube {
+            preview
+        } else {
+            color
+        };
+        levels.push(VfxTextureMipRgba { width, height, rgba });
+        if let Some(cube_face_zero) = cube_face_zero {
             if width != height {
                 break;
             }
@@ -12074,22 +12246,8 @@ fn decode_tex_rgba_mips(payload: &[u8]) -> Option<DecodedTexMipChain> {
             let mut complete = true;
             for (face, output) in faces.iter_mut().enumerate().skip(1) {
                 let start = offset + face * slice_size;
-                let decoded = if is_hdr {
-                    decode_hdr_slice_rgba16f(
-                        format,
-                        &payload[start..start + slice_size],
-                        width,
-                        height,
-                    )
-                } else {
-                    decode_tex_slice_rgba(
-                        header,
-                        &payload[start..start + slice_size],
-                        width,
-                        height,
-                    )
-                };
-                let Some(decoded) = decoded else {
+                let face = surface(&payload[start..start + slice_size])?;
+                let Some(decoded) = decode(face) else {
                     complete = false;
                     break;
                 };
@@ -12119,49 +12277,6 @@ fn decode_tex_rgba_mips(payload: &[u8]) -> Option<DecodedTexMipChain> {
     })
 }
 
-fn tex_mip_slice_size(format: u32, width: u32, height: u32) -> Option<usize> {
-    let bits_per_pixel = 1_usize.checked_shl((format & 0xf0) >> 4)?;
-    match (format & 0xf000) >> 12 {
-        3 | 6 => usize::try_from(width.div_ceil(4).max(1))
-            .ok()?
-            .checked_mul(usize::try_from(height.div_ceil(4).max(1)).ok()?)?
-            .checked_mul(bits_per_pixel)?
-            .checked_mul(2),
-        1 | 2 | 4 | 5 => usize::try_from(width)
-            .ok()?
-            .checked_mul(usize::try_from(height).ok()?)?
-            .checked_mul(bits_per_pixel)?
-            .checked_div(8),
-        _ => None,
-    }
-}
-
-fn decode_hdr_slice_rgba16f(format: u32, slice: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
-    match format {
-        0x6330 => decode_bc6h_slice_rgba16f(slice, width, height),
-        0x2460 => {
-            let expected = usize::try_from(width)
-                .ok()?
-                .checked_mul(usize::try_from(height).ok()?)?
-                .checked_mul(8)?;
-            Some(slice.get(..expected)?.to_vec())
-        }
-        _ => None,
-    }
-}
-
-fn decode_bc6h_slice_rgba16f(slice: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
-    let width = usize::try_from(width).ok()?;
-    let height = usize::try_from(height).ok()?;
-    let rgba32f =
-        crate::tex::decode_tex_slice_rgba32f_raw(0x6330, slice, width, height)?;
-    let mut rgba16f = Vec::with_capacity(rgba32f.len().checked_mul(2)?);
-    for value in rgba32f {
-        rgba16f.extend_from_slice(&f16::from_f32(value).to_le_bytes());
-    }
-    Some(rgba16f)
-}
-
 fn rgba16f_to_rgba8(rgba16f: &[u8]) -> Vec<u8> {
     rgba16f
         .chunks_exact(2)
@@ -12170,25 +12285,4 @@ fn rgba16f_to_rgba8(rgba16f: &[u8]) -> Vec<u8> {
             (value.clamp(0.0, 1.0) * 255.0).round() as u8
         })
         .collect()
-}
-
-fn decode_tex_slice_rgba(
-    source_header: &[u8],
-    slice: &[u8],
-    width: u32,
-    height: u32,
-) -> Option<Vec<u8>> {
-    let format = u32::from_le_bytes(source_header.get(4..8)?.try_into().ok()?);
-    let width_usize = usize::try_from(width).ok()?;
-    let height_usize = usize::try_from(height).ok()?;
-    let rgba =
-        crate::tex::decode_tex_slice_rgba_raw(format, slice, width_usize, height_usize, 1)?;
-    let expected = width_usize.checked_mul(height_usize)?.checked_mul(4)?;
-    (rgba.len() >= expected).then(|| {
-        if rgba.len() == expected {
-            rgba
-        } else {
-            rgba[..expected].to_vec()
-        }
-    })
 }

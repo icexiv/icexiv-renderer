@@ -2,6 +2,7 @@ import package::alpha::{ordered_dither_threshold, resolve_material_alpha};
 import package::arrays::{resolve_detail_array, resolve_tile_array};
 import package::bindings::{FragmentOutput, VertexInput, VertexOutput, base_color_sampler, base_color_texture, camera, material, normal_sampler, normal_texture, tile_properties_texture, tile_sampler};
 import package::color_table::{sample_color_table_base};
+import package::dissolve::dissolve_at;
 import package::debug::{debug_fragment_output};
 import package::shading::{resolve_lightshaft_color, resolve_surface_output};
 import package::skinning::{joint_data, skin_vertex, scene_normal};
@@ -43,6 +44,11 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     return out;
 }
 
+@fragment
+fn fs_point_shadow(input: VertexOutput) -> @location(0) f32 {
+    return input.clip_position.z;
+}
+
 @vertex
 fn vs_outline(input: VertexInput) -> VertexOutput {
     let width = clamp(material.outline_params.a, 0.0, 0.1);
@@ -81,14 +87,26 @@ fn vs_outline(input: VertexInput) -> VertexOutput {
 }
 
 @fragment
-fn fs_outline() -> FragmentOutput {
+fn fs_outline(input: VertexOutput) -> FragmentOutput {
+    _ = dissolve_at(input);
     var out: FragmentOutput;
     out.color = vec4<f32>(clamp(material.outline_params.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
     return out;
 }
 
+// Water/river.shpk use the authored transparency as their alpha source.
+@fragment
+fn fs_water_receiver(input: VertexOutput) {
+    let flags = resolve_surface_pass_flags();
+    let alpha = resolve_material_alpha(input.color.a, 1.0, 1.0, 1.0, false, false);
+    if (flags.uses_alpha && alpha < 0.01) || (flags.is_mask && alpha < material.render.w) {
+        discard;
+    }
+}
+
 @fragment
 fn fs_dither_depth(input: VertexOutput) -> FragmentOutput {
+    _ = dissolve_at(input);
     let base_uv = resolve_uv(input, material.uv_sources0.x, material.uv_scroll_masks0.x);
     let secondary_base_uv = resolve_uv(input, material.uv_sources2.x, material.uv_scroll_masks2.x);
     let normal_uv = resolve_uv(input, material.uv_sources0.y, material.uv_scroll_masks0.y);
@@ -130,6 +148,24 @@ fn fs_dither_depth(input: VertexOutput) -> FragmentOutput {
 
 @fragment
 fn fs_main(input: VertexOutput) -> FragmentOutput {
+    return shade_material(input, false, vec4<f32>(0., 0., 0., -1.));
+}
+
+@fragment
+fn fs_decal_material_seed(input: VertexOutput) -> FragmentOutput {
+    return shade_material(input, true, vec4<f32>(0., 0., 0., -1.));
+}
+
+@group(0) @binding(1) var projected_material: texture_storage_2d_array<rgba16float, read>;
+
+@fragment
+fn fs_decal_material_lighting(input: VertexOutput, @builtin(sample_index) sample: u32) -> FragmentOutput {
+    let projected = textureLoad(projected_material, vec2<i32>(input.clip_position.xy), i32(sample));
+    return shade_material(input, false, projected);
+}
+
+fn shade_material(input: VertexOutput, seed_decal: bool, projected: vec4<f32>) -> FragmentOutput {
+    let dissolve_state = dissolve_at(input);
     let pass_flags = resolve_surface_pass_flags();
     let blend_normal_uv = resolve_uv(input, material.uv_sources0.y, material.uv_scroll_masks0.y);
     let blend_normal = textureSampleBias(
@@ -143,13 +179,18 @@ fn fs_main(input: VertexOutput) -> FragmentOutput {
     let tile_array = resolve_tile_array(input, extra);
     let detail_array = resolve_detail_array(input);
     let samples = resolve_surface_samples(input, color_table_blend);
-    let surface = resolve_surface_state(
+    var surface = resolve_surface_state(
         input,
         pass_flags,
         samples,
         tile_array,
     );
-    if camera.options.w > 0.5 {
+    if projected.a >= 0.0 {
+        surface.base = projected.rgb * projected.rgb;
+        // Bg packages copy their specular map blue channel to GBuffer1.z.
+        if material.feature_params.w > 0.5 { surface.properties.x *= projected.a; }
+    }
+    if !seed_decal && camera.options.w > 0.5 {
         return debug_fragment_output(
             input,
             camera.options.w,
@@ -182,12 +223,15 @@ fn fs_main(input: VertexOutput) -> FragmentOutput {
     if pass_flags.uses_alpha && surface.alpha < 0.01 {
         discard;
     }
+    if seed_decal {
+        return FragmentOutput(vec4<f32>(sqrt(max(surface.base, vec3<f32>(0.0))), 1.0));
+    }
     if pass_flags.is_lightshaft {
         var out: FragmentOutput;
         out.color = surface.lightshaft;
         return out;
     }
-    return resolve_surface_output(surface, input);
+    return resolve_surface_output(surface, input, dissolve_state);
 }
 
 @fragment

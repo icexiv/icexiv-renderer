@@ -1,45 +1,29 @@
-//! Minimal `icexiv_data::tex` slice decoder for `.atex` textures referenced by AVFX.
-use icexiv_data::tex::{Format, Header};
+//! Decode an ATEX image plane with the TEX format and layout rules from icexiv-data.
+use half::f16;
+use icexiv_data::tex::{Format, Header, Surface};
 
 const MAX_DECODE_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
-const TYPE_2D: u32 = 0x0080_0000;
 
-fn parse_single_2d_header(format: u32, width: usize, height: usize) -> Option<Header> {
-    let w = u16::try_from(width).ok()?;
-    let h = u16::try_from(height).ok()?;
-    let mut header_bytes = [0_u8; 80];
-    header_bytes[0..4].copy_from_slice(&TYPE_2D.to_le_bytes());
-    header_bytes[4..8].copy_from_slice(&format.to_le_bytes());
-    header_bytes[8..10].copy_from_slice(&w.to_le_bytes());
-    header_bytes[10..12].copy_from_slice(&h.to_le_bytes());
-    header_bytes[12..14].copy_from_slice(&1_u16.to_le_bytes());
-    header_bytes[14] = 1;
-    header_bytes[15] = 0;
-    header_bytes[28..32].copy_from_slice(&80_u32.to_le_bytes());
-    Header::parse(&header_bytes).ok()
+/// Describe an individual face at this mip. The ATEX adapter can retain earlier
+/// levels when a later offset in the source header is missing or truncated.
+pub(crate) fn plane_header(format: u32, width: u16, height: u16) -> Option<Header> {
+    let mut header = [0_u8; 80];
+    header[0..4].copy_from_slice(&0x0080_0000_u32.to_le_bytes());
+    header[4..8].copy_from_slice(&format.to_le_bytes());
+    header[8..10].copy_from_slice(&width.to_le_bytes());
+    header[10..12].copy_from_slice(&height.to_le_bytes());
+    header[12..14].copy_from_slice(&1_u16.to_le_bytes());
+    header[14] = 1;
+    header[28..32].copy_from_slice(&80_u32.to_le_bytes());
+    Header::parse(&header).ok()
 }
 
-pub(crate) fn decode_tex_slice_rgba_raw(
-    format: u32,
-    data: &[u8],
-    width: usize,
-    height: usize,
-    depth: usize,
-) -> Option<Vec<u8>> {
-    let stacked_height = height.checked_mul(depth.max(1))?;
-    let header = parse_single_2d_header(format, width, stacked_height)?;
-    let range = header.mip_range(0).ok()?;
-    let slice_len = range.end.checked_sub(range.start)?;
-    let slice = data.get(..slice_len)?;
-    let mip = header.mip(0, slice).ok()?;
-    let mut rgba = mip.decode_rgba8(MAX_DECODE_OUTPUT_BYTES).ok()?;
-    match header.format() {
+pub(crate) fn rgba8(surface: Surface<'_>) -> Option<Vec<u8>> {
+    let mut rgba = surface.decode_rgba8(MAX_DECODE_OUTPUT_BYTES).ok()?;
+    match surface.format() {
         Format::A8 => {
             for px in rgba.chunks_exact_mut(4) {
-                let v = px[3];
-                px[0] = v;
-                px[1] = v;
-                px[2] = v;
+                px.fill(px[3]);
             }
         }
         Format::Bc4 => {
@@ -52,16 +36,16 @@ pub(crate) fn decode_tex_slice_rgba_raw(
     Some(rgba)
 }
 
-pub(crate) fn decode_tex_slice_rgba32f_raw(
-    format: u32,
-    data: &[u8],
-    width: usize,
-    height: usize,
-) -> Option<Vec<f32>> {
-    let header = parse_single_2d_header(format, width, height)?;
-    let range = header.mip_range(0).ok()?;
-    let slice_len = range.end.checked_sub(range.start)?;
-    let slice = data.get(..slice_len)?;
-    let mip = header.mip(0, slice).ok()?;
-    mip.decode_rgba32f(MAX_DECODE_OUTPUT_BYTES).ok()
+pub(crate) fn rgba16f(surface: Surface<'_>) -> Option<Vec<u8>> {
+    if surface.format() == Format::R16G16B16A16F {
+        let bytes = surface.data();
+        return (bytes.len() <= MAX_DECODE_OUTPUT_BYTES).then(|| bytes.to_vec());
+    }
+    let pixels = surface.decode_rgba32f(MAX_DECODE_OUTPUT_BYTES).ok()?;
+    Some(
+        pixels
+            .into_iter()
+            .flat_map(|value| f16::from_f32(value).to_le_bytes())
+            .collect(),
+    )
 }

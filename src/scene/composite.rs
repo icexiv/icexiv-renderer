@@ -2,16 +2,44 @@
 //! merges their document draw ranges before selecting soft/decal pass segments.
 use super::*;
 use crate::assets::{VfxCameraViewSnapshot, VfxMeshInstance, VfxQuad};
+use crate::render::model::VfxParticleStyle;
 use std::collections::{HashMap, HashSet};
 use timeline::{ActionPlayer, DrawAssets};
 
 #[derive(Default)]
+pub(super) struct ActionAuraHost<'a> {
+    pub targets: crate::assets::WeaponVfxModelTargets,
+    pub models: [Vec<&'a crate::render::ModelInstance>; 4],
+    pub summons: Vec<ActionSummon<'a>>,
+}
+
+pub(super) struct ActionSummon<'a> {
+    pub window: [f64; 2],
+    pub path: &'a str,
+    pub meshes: Vec<&'a crate::render::ModelInstance>,
+}
+
+impl ActionAuraHost<'_> {
+    pub(super) fn surfaces(&self) -> crate::render::model::ModelSkinHost<'_> {
+        crate::render::model::ModelSkinHost {
+            targets: &self.targets, models: self.models.each_ref().map(Vec::as_slice),
+        }
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Composite {
     pub(super) batch: Option<crate::render::VfxParticles>,
+    pub(super) aura_resources: Vec<Vec<crate::render::WeaponVfxAuraResource>>,
+    active_auras: Vec<(usize, usize)>,
+    pub(super) dissolve_resources: Vec<Vec<crate::render::model::PreparedDissolve>>,
+    active_dissolves: Vec<(usize,usize)>,
     quads: Vec<VfxQuad>,
     meshes: Vec<VfxMeshInstance>,
     quad_tone: Vec<bool>,
     mesh_tone: Vec<bool>,
+    quad_styles: Vec<VfxParticleStyle>,
+    mesh_styles: Vec<VfxParticleStyle>,
     quad_color: Vec<[f32; 4]>,
     mesh_color: Vec<[f32; 4]>,
 }
@@ -30,12 +58,30 @@ impl EffectPlayer {
     pub fn play_action(&mut self, mut action: ActionPlayer, draw: DrawAssets) {
         self.clear_action();
         action.environment = self.random.borrowed();
+        action.attach_scene_ground(self.scene_ground.clone());
         action.reset();
         self.composite.batch = Some(
             self.renderer
                 .context()
                 .create_vfx_particles(&draw.textures, &draw.models),
         );
+        let targets = self.aura_targets();
+        let (ctx, weapon) = self.renderer.scene_parts();
+        let models = scene_models(weapon, self.actor.as_ref(), self.offhand.as_ref(), &self.props, &self.standalone, true);
+        (self.composite.aura_resources, self.composite.dissolve_resources) = action.prepare_surfaces(ctx, |selector| {
+            if selector.origin != 1 { return ActionAuraHost::default(); }
+            let mut owner = ActionAuraHost { targets: targets.clone(), models: [models.clone(), models.clone(), models.clone(), Vec::new()], summons: Vec::new() };
+            if let Some(offhand) = &self.offhand {
+                owner.models[2] = vec![&offhand.mesh];
+            }
+            for prop in &self.props {
+                if let (Some(info), Some(path)) = (prop.timeline, prop.mounts.model_skin_targets.weapon.as_deref())
+                    && info.summon_id == 0 {
+                    owner.summons.push(ActionSummon { window: info.window, path, meshes: vec![&prop.mesh] });
+                }
+            }
+            owner
+        });
         self.action = Some((action, self.tick));
     }
 
@@ -79,9 +125,7 @@ impl EffectPlayer {
             let t = step as f64 / 60.;
             self.instances.seek(self.host_tick as f64 / 60., t);
             self.entities_with_host(|p, _| host(p, t))?;
-            if let Some((action, _)) = &mut self.action {
-                action.advance_to(t)?;
-            }
+            self.advance_action_to(t)?;
         }
         self.remainder = 0.;
         Ok(())
@@ -112,18 +156,22 @@ impl EffectPlayer {
         if let Some((action, _)) = &mut self.action {
             action.set_camera_view(view)?;
         }
-        let mounts = self.all_mounts();
-        if mounts.attachments.is_empty() {
-            return Ok(());
-        }
         if self.particles.is_none() {
+            let mounts = self.all_mounts();
+            if mounts.attachments.is_empty() {
+                return Ok(());
+            }
             let (ctx, weapon) = self.renderer.scene_parts();
+            let models = scene_models(weapon, self.actor.as_ref(), self.offhand.as_ref(), &self.props, &self.standalone, true);
+            let offhand: Vec<_> = self.offhand.iter().map(|o| &o.mesh).collect();
+            let aux = if offhand.is_empty() { &models } else { &offhand };
             self.particles = Some(
                 ctx.create_weapon_vfx_particles_with_stream(
-                    weapon,
+                    &models,
+                    crate::render::model::ModelSkinHost { models: [&models, &models, aux, &[]], targets: &mounts.model_skin_targets },
                     &mounts,
                     view,
-                    Some(self.random.0.clone()),
+                    Some(self.random.streams.clone()),
                 )
                 .map_err(anyhow::Error::msg)?,
             );
@@ -179,24 +227,59 @@ impl EffectPlayer {
         if let Some(p) = &mut self.particles {
             p.advance_to((self.tick - self.resident_origin) as f32 / 60.);
         }
-        if let Some((a, origin)) = &mut self.action {
-            a.advance_to((self.tick - *origin) as f64 / 60.)?;
+        if let Some((_, origin)) = &self.action {
+            self.advance_action_to((self.tick - *origin) as f64 / 60.)?;
+        }
+        Ok(())
+    }
+
+    fn advance_action_to(&mut self, seconds: f64) -> Result<()> {
+        let trails = self.action.as_ref().filter(|(action, _)| self.actor.is_some() && action.uses_weapon_trails())
+            .map(|_| self.equipped_weapon_trails());
+        let circle = if self.action.as_ref().is_some_and(|(a, _)| a.uses_damage_circle()) {
+            self.sample_actor_partials()?;
+            if let Some(actor) = &self.actor {
+                actor.damage_circle(actor.placement)?
+            } else if let Some(standalone) = &self.standalone_damage_circle {
+                standalone.model()?
+            } else if let (Some(rig), Some(pose)) = (&self.owner_damage_circle, &self.pose) {
+                let points = self.mounts.attachments.first().map_or(self.standalone_points.as_slice(), |m| m.data.bind_points.as_slice());
+                let elements = crate::assets::bind_point_pose_targets(points, &pose.bind, &pose.current_pose)
+                    .map_err(anyhow::Error::msg)?;
+                let bones = crate::assets::world_matrices(&pose.bind, &pose.current_pose);
+                let mut model = rig.posed(&pose.bind, &bones, glam::Mat4::IDENTITY, &elements);
+                if let (Some(model), Some(root)) = (&mut model, pose.sampled_root) {
+                    model.rotation = root.to_scale_rotation_translation().1.to_array();
+                }
+                model
+            } else { None }
+        } else { None };
+        if let Some((action, _)) = &mut self.action {
+            if action.uses_damage_circle() {
+                let casters: Vec<_> = action.host_selectors().filter(|t| t.origin == 1).collect();
+                for selector in casters { action.set_damage_circle_model(selector, circle.clone())?; }
+            }
+            if let Some(trails) = trails {
+                action.update_equipped_caster_trails(trails);
+            }
+            action.advance_to(seconds)?;
         }
         Ok(())
     }
 
     pub(super) fn upload_documents(&mut self, t: f32) {
         if let Some(p) = &mut self.particles {
-            let (_, weapon) = self.renderer.scene_parts();
+            let (ctx, weapon) = self.renderer.scene_parts();
             let mut offsets = HashMap::new();
-            for instance in scene_models(
+            let models = scene_models(
                 weapon,
                 self.actor.as_ref(),
                 self.offhand.as_ref(),
                 &self.props,
                 &self.standalone,
                 true,
-            ) {
+            );
+            for instance in &models {
                 offsets.extend(
                     instance
                         .mdl_preview_offsets()
@@ -218,8 +301,7 @@ impl EffectPlayer {
                 )
                 .map(|attachment| attachment.model_path.clone())
                 .collect();
-            self.renderer
-                .update_weapon_vfx_particles_with_offset(p, t, |path| {
+            p.update_with_offset(ctx, &models, t, |path| {
                     offsets
                         .get(path)
                         .copied()
@@ -236,6 +318,12 @@ impl EffectPlayer {
     }
 }
 impl Composite {
+    pub(super) fn active_dissolves(&self) -> impl Iterator<Item = &crate::render::model::VfxDissolveResource> {
+        self.active_dissolves.iter().map(|&(cue, index)| &self.dissolve_resources[cue][index].gpu)
+    }
+    pub(super) fn active_auras(&self) -> impl Iterator<Item = &crate::render::WeaponVfxAuraResource> {
+        self.active_auras.iter().map(|&(c, r)| &self.aura_resources[c][r])
+    }
     pub(super) fn upload(
         &mut self,
         ctx: &crate::render::ModelRenderContext,
@@ -246,18 +334,43 @@ impl Composite {
         let Some(batch) = &mut c.batch else {
             return;
         };
+        c.active_dissolves.clear();
+        action.visit_dissolves(|cue, packet| {
+            for (i, resource) in c.dissolve_resources[cue].iter().enumerate() {
+                if action.summon_matches(cue, resource.target_list_index, resource.summon_index) && resource.upload(ctx, packet, [0.;3]) {
+                    c.active_dissolves.push((cue,i));
+                }
+            }
+        });
+        c.active_auras.clear();
+        action.visit_auras(|cue, instance| {
+            for (idx, resource) in c.aura_resources[cue].iter().enumerate() {
+                if action.summon_matches(cue, resource.target_list_index, resource.summon_index)
+                    && resource.particle_index == instance.particle_index
+                    && resource.target_list_index == instance.aura_target_selector.and_then(|v| usize::try_from(v).ok())
+                    && instance.aura_registered_target_slots.is_some_and(|mask| mask & resource.slot_bit != 0)
+                {
+                    resource.upload_instance(ctx, &instance);
+                    c.active_auras.push((cue, idx));
+                }
+            }
+        });
         let capacity = batch.capacity();
         c.quads.clear();
         c.meshes.clear();
         c.quad_tone.clear();
         c.mesh_tone.clear();
+        c.quad_styles.clear();
+        c.mesh_styles.clear();
         c.quad_color.clear();
         c.mesh_color.clear();
         batch.clear_document_ranges();
+        batch.scene_effects.clear();
+        action.sample_scene_effects(batch, serial_base);
         let mut order_base = 0u64;
         let mut particle_base = 0;
         action.visit_packets(
-            |position, sko, serial, definitions, qs, ms, qt, mt, color| {
+            |position, sko, serial, definitions, qs, ms, materials, camera, color| {
                 let max_order = qs
                     .iter()
                     .filter_map(|q| q.draw_order)
@@ -265,17 +378,22 @@ impl Composite {
                     .max();
                 let q_count = qs.len().min(capacity - c.quads.len());
                 let m_count = ms.len().min(capacity - c.meshes.len());
-                c.quad_tone.extend_from_slice(&qt[..q_count]);
-                c.mesh_tone.extend_from_slice(&mt[..m_count]);
                 c.quad_color.extend(std::iter::repeat_n(color, q_count));
                 c.mesh_color.extend(std::iter::repeat_n(color, m_count));
-                c.quads.extend(qs[..q_count].iter().copied().map(|mut q| {
+                c.quads.extend(qs.drain(..q_count).map(|mut q| {
+                    let (tone, style) = materials.sample(q.particle_index, q.position, position, camera);
+                    c.quad_tone.push(tone);
+                    c.quad_styles.push(style);
                     q.draw_order = q.draw_order.map(|order| order.saturating_add(order_base));
                     q.particle_index += particle_base;
                     q
                 }));
                 c.meshes.extend(ms[..m_count].iter().copied().map(|mut m| {
+                    let (tone, style) = materials.sample(m.particle_index, m.position, position, camera);
+                    c.mesh_tone.push(tone);
+                    c.mesh_styles.push(style);
                     m.draw_order = m.draw_order.map(|order| order.saturating_add(order_base));
+                    m.particle_index += particle_base;
                     m
                 }));
                 if let Some(last) = max_order {
@@ -292,7 +410,7 @@ impl Composite {
                 particle_base += definitions;
             },
         );
-        batch.update_documents(ctx, &c.quads, &c.quad_tone, &c.quad_color);
-        batch.update_mesh_documents(ctx, &c.meshes, &c.mesh_tone, &c.mesh_color);
+        batch.update_documents_with_styles(ctx, &c.quads, &c.quad_tone, &c.quad_color, &c.quad_styles);
+        batch.update_mesh_documents_with_styles(ctx, &c.meshes, &c.mesh_tone, &c.mesh_color, &c.mesh_styles);
     }
 }

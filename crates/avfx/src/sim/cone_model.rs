@@ -9,6 +9,7 @@ pub(super) fn sample(
     data: &ConeModelEmitterData,
     frame: f32,
     create_index: u64,
+    birth_draws: Option<super::ShapeBirthDraws>,
     rng: &mut SplitMix64,
 ) -> Option<([f32; 3], [f32; 3], f32, ShapeBinding)> {
     let method = data.generate_method as u8;
@@ -34,11 +35,12 @@ pub(super) fn sample(
     } else {
         0.0
     };
-    let speed = cone::curve_value_at(
+    let speed = cone::curve_value_at_draw(
         &data.injection_speed,
         &data.injection_speed_random,
         ages,
         first[5],
+        birth_draws.and_then(|d| d.speed),
         rng,
     );
     let rotation = rotation(data, ages, &first, rng);
@@ -48,11 +50,17 @@ pub(super) fn sample(
     let ordinal = if method & 1 != 0 {
         (create_index % count as u64) as i32 + x - 1
     } else {
-        count.wrapping_mul(i32::from(rng.next_u64() as u16)) / 65536 + x - 1
+        count.wrapping_mul(i32::from(
+            birth_draws.map_or_else(|| rng.next_u64() as u16, |d| d.coordinates[0]),
+        )) / 65536
+            + x
+            - 1
     };
     let direction = quat_rotate(rotation, vertex_direction(ordinal, x, y, spread));
     let offset = direction.map(|v| v * radius);
-    let direction = if on_vertex && animation.emitter.any_direction {
+    let direction = if let Some(direction) = birth_draws.and_then(|birth| birth.direction) {
+        quat_rotate(rotation, direction)
+    } else if on_vertex && animation.emitter.any_direction {
         let mut angles = [0.0; 3];
         for axis in (0..3).rev() {
             angles[axis] = cone::curve_value_at(
@@ -118,7 +126,11 @@ pub(super) fn position(
 
 fn first_draws(animation: &EmitterAnimation) -> [u16; 9] {
     let mut rng = SplitMix64::seeded(animation.random.clone().next_u64(), 0, 0, 0x434D_4F44);
-    std::array::from_fn(|_| rng.next_u64() as u16)
+    let mut first = std::array::from_fn(|_| rng.next_u64() as u16);
+    if let Some(super::EmitterShapeFirst::ConeModel(shape)) = animation.shape_first {
+        first[..6].copy_from_slice(&shape);
+    }
+    first
 }
 
 fn rotation(

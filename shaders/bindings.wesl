@@ -78,6 +78,8 @@ struct Material {
     iris_ring_color: vec4<f32>, // rgb: g_IrisRingColor, a: 启用
     iris_ring_a: vec4<f32>,     // x: g_IrisRingEmissiveIntensity, yz: g_IrisRingUvRadius.xy, w: 左眼 limbal 强度
     iris_ring_b: vec4<f32>,     // xy: g_IrisRingUvFadeWidth.xy, z: 右眼 limbal 强度
+    dissolve_slots: vec4<u32>, // TC1/TD material binding choices, authored multi-map present
+
 };
 
 struct VertexInput {
@@ -201,6 +203,9 @@ var sphere_sampler: sampler;
 @group(1) @binding(26)
 var index_sampler: sampler;
 
+@group(1) @binding(27)
+var face_decal_sampler: sampler;
+
 @group(1) @binding(28)
 var multi_map_sampler: sampler;
 
@@ -209,6 +214,9 @@ var tile_array_sampler: sampler;
 
 @group(1) @binding(30)
 var detail_array_sampler: sampler;
+
+@group(1) @binding(31)
+var<storage, read> colorset_diffuse_words: array<u32>;
 
 struct SurfaceOverlay {
     aura_params: array<vec4<f32>, 16>,
@@ -222,6 +230,9 @@ var surface_overlay_texture: texture_2d_array<f32>;
 
 @group(3) @binding(2)
 var surface_overlay_sampler: sampler;
+
+@group(3) @binding(3)
+var<uniform> aura_separate_slot: vec4<u32>;
 
 struct FragmentOutput {
     @location(0) color: vec4<f32>,

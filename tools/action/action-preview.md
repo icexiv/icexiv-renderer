@@ -20,7 +20,7 @@ The example clock is a **preview policy**: 30 raw TMB units/s, additive actor/tr
 
 At load, C002 ancestors, C010 windows and C012 occurrences use the same TMTR condition gate. A nonempty `enabled_tracks` is an authoritative list for conditional tracks; the Stone example uses this to show both children. To execute the conditions instead, clear the list and supply the integer snapshot: `preview.enabled_tracks=[]; preview.condition_inputs={variables:{"268435497":35}}`. This selects Stone child track 4; value 42 selects track 3. Optional `condition_inputs.actors[tmbPath][actorId]` maps packed selectors to actor-specific values. Missing variables or unsupported operations diagnose and skip the occurrence. With neither an explicit selection nor inputs, conditional tracks remain inactive. [Executable evidence and reproduction](tmtr-evidence.md).
 
-For an identity host, C012 TRS supplies the Document matrix automatically: signed scale, rotations about X then Y then Z (radians), then translation. For nondefault TRS combined with a nonidentity external host, supply a resolved `preview.command_frames` entry `{occurrence, basis, position, scale}`. The columns and translation give the final Document matrix; `scale` is its independent scale getter. Neither path reinterprets the endpoint selectors or adds a post-sampling offset to bound particles. Each occurrence's `color` is linear RGBA: command RGB multiplies AVFX revised RGB, and command alpha is independent. Both apply at fragment time. Controller masks `1` (external lifetime), `2` (eligibility bypass), and `4` (state-32 stop) compose independently. All flag words `0..7` are admitted subject to the resolved scene inputs. Unknown bits, nonpositive durations and nonzero ability delays remain diagnosed and skipped. See the [controller API](../../docs/action.md#c012-控制器). See [C012 evidence and real-resource checks](c012-evidence.md), including why Stone's Linear Item binder falls back.
+For an identity host, C012 TRS supplies the Document matrix automatically: signed scale, rotations about X then Y then Z (radians), then translation. For nondefault TRS combined with a nonidentity external host, supply a resolved `preview.command_frames` entry `{occurrence, basis, position, scale}`. The columns and translation give the final Document matrix; `scale` is its independent scale getter. Neither path reinterprets the endpoint selectors or adds a post-sampling offset to bound particles. Each occurrence's `color` is linear RGBA: command RGB multiplies AVFX revised RGB, and command alpha is independent. Both apply at fragment time. Controller masks `1` (external lifetime), `2` (eligibility bypass), and `4` (state-32 stop) compose independently. All flag words `0..7` are admitted subject to the resolved scene inputs. Unknown bits, nonpositive durations and nonzero ability delays remain diagnosed and skipped. See the [controller API](../../docs/action.md#c012-控制器). See [C012 evidence and real-resource checks](c012-evidence.md), including the model inputs for Stone's Linear Item binder.
 
 `element.setActionElements(selector, elements)` replaces the first endpoint's world-space ElementIds. `element.setActionTarget(binding)` queues a complete second endpoint using the same `{target, position, quaternion?, scale?, elements?}` format as `preview.bindings`. Omitting `elements` supplies an empty list. Each ElementId has `{id, basis, position}` in world coordinates. The native equivalents are `ActionPlayer::set_caster_elements`, `ActionPlayer::set_target_binding` and `EffectPlayer::set_action_target`.
 
@@ -64,7 +64,7 @@ ACTION_ROOT="$EXTRACTED" STONE_MANIFEST=stone-motion.json \
   stone_live_element_and_camera -- --ignored --test-threads=1
 ```
 
-For the main Stone occurrence, set `preview.directional_goals` to an array of
+To supply a captured result for the main Stone occurrence, set `preview.directional_goals` to an array of
 `{occurrence, binder: 0, ordinal: 0, basis, position}` records **before birth**.
 The occurrence index is 2 in the full Stone import. `basis` and `position` are
 the final **directional listener query** return, not the target's generic
@@ -72,5 +72,4 @@ object TRS or an ElementId. Supply caster ElementId 16 separately. Call
 `await element.setDirectionalGoal(frame)` to refresh the result on subsequent
 positive inputs. Use `{occurrence,binder:0,ordinal:0,missing:true}` when the
 provider returned false, including at birth. Affine columns can include shear.
-Do not invent the result from two positions:
-see [the native inputs and tested reduction](c012-evidence.md#stone-the-directional-goal-query).
+For the ordinary draw object the segment is tested against the current posed bone boxes. See [the native inputs and tested reduction](c012-evidence.md#stone-the-directional-goal-query).

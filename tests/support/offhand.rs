@@ -136,6 +136,7 @@ pub fn check(
             a.id
         );
     }
+    check_weapon_trails(player, game, view, &pixels, &rest, &shifted)?;
     player.apply_actor_pose(&rest)?;
     let event: Event = serde_json::from_value(serde_json::json!({
         "chain":[{"tmb":"probe","actor":0,"track":0,"command":0,"actor_start":0,"track_start":0,"start":0,"duration":60,"ability_delay":0}],
@@ -234,5 +235,133 @@ pub fn check(
     );
     ensure!(action_delta > 0, "spell did not affect HDR composite");
     player.clear_offhand();
+    Ok(())
+}
+
+/// The dagger action binds separate histories to two instances of the same w5004 model.
+fn check_weapon_trails(
+    player: &mut EffectPlayer,
+    game: &mut SqPackResource,
+    view: &wgpu::TextureView,
+    pixels: &impl Fn() -> Result<Vec<u8>>,
+    rest: &icexiv_renderer::assets::SkeletonPose,
+    shifted: &icexiv_renderer::assets::SkeletonPose,
+) -> Result<()> {
+    use icexiv_renderer::assets::{AvfxFile, AvfxParticleData};
+    let path = "vfx/action/ab_dgr036/eff/ab_dgr036c4v.avfx";
+    let file = AvfxFile::parse(&game.read(path)?)?;
+    let event = serde_json::json!({
+        "chain":[{"tmb":"weapon-trails","actor":0,"track":0,"command":0,"actor_start":0,"track_start":0,"start":0,"duration":90,"ability_delay":0}],
+        "avfx":path,"targets":[{"origin":1,"kind":1,"id":-1},{"origin":2,"kind":0,"id":-1}],
+        "color":[1,1,1,1],"visibility":0,"scale":[1,1,1],"rotation_radians":[0,0,0],"position":[0,0,0]
+    });
+    let preview: Preview = serde_json::from_str(include_str!("../../examples/stone-preview.json"))?;
+    let (action, assets) =
+        ActionPlayer::load(vec![serde_json::from_value(event)?], preview, |p| {
+            Ok(game.read(p)?)
+        })?;
+    ensure!(assets.textures.len() == 1 && assets.textures[0].is_some());
+    player.reset();
+    player.set_resident_visible(false);
+    player.apply_actor_pose(rest)?;
+    player.play_action(action, assets);
+    player.refresh_equipped_action_weapons()?;
+    let frame = |p: &mut EffectPlayer, dt| p.frame(view, [256; 2], 0.45, 0.18, 3.2, dt, true);
+    let heads = |p: &mut EffectPlayer| -> Result<[Option<[[f32; 3]; 2]>; 2]> {
+        let mut hands = [None; 2];
+        for quad in p.action_player_mut().unwrap().sample().0 {
+            let AvfxParticleData::Polyline(data) = &file.particles[quad.particle_index].data else {
+                continue;
+            };
+            if let Some(line) = quad.polyline
+                && let Some([first, last]) = line.weapon_edges
+            {
+                hands[data.bind_weapon_type as usize] = Some([first[0], last[0]]);
+            }
+        }
+        Ok(hands)
+    };
+    let mut initial = [None; 2];
+    for _ in 0..60 {
+        frame(player, 1. / 60.)?;
+        initial = heads(player)?;
+        if initial.iter().all(Option::is_some) {
+            break;
+        }
+    }
+    let [Some(main), Some(off)] = initial else {
+        anyhow::bail!("dagger trail hands {initial:?}, {:?}", player.diagnostics())
+    };
+    ensure!(
+        main != off,
+        "two w5004 instances produced identical weapon trails"
+    );
+    player.apply_actor_pose(shifted)?;
+    player.refresh_equipped_action_weapons()?;
+    frame(player, 1. / 60.)?;
+    let [Some(main_after), Some(off_after)] = heads(player)? else {
+        anyhow::bail!("posed trail lost a hand")
+    };
+    ensure!(
+        main_after == main && off_after != off,
+        "left-hand pose moved the wrong trail"
+    );
+    let elements = player.offhand_elements().unwrap();
+    for (actual, id) in off_after.into_iter().zip([3, 5]) {
+        let expected = elements
+            .iter()
+            .find(|e| e.id == id)
+            .unwrap()
+            .matrix
+            .position;
+        ensure!(
+            glam::Vec3::from(actual).distance(expected.into()) < 2e-5,
+            "left trail did not follow ElementId {id}"
+        );
+    }
+    // Sweep through the bright part of the authored 12-frame particle.
+    // A single translation at birth can still have zero alpha and area.
+    let left = player
+        .actor_skeleton()
+        .unwrap()
+        .bone_index("n_buki_l")
+        .unwrap();
+    let mut pose = rest.clone();
+    for tick in 1..=12 {
+        let fraction = tick as f32 / 12.;
+        let mut bone = rest.transform(left).unwrap();
+        bone.translation[0] += 0.125 + fraction * 0.55;
+        bone.translation[1] += (fraction * std::f32::consts::PI).sin() * 0.3;
+        pose.set_transform(left, bone)?;
+        player.apply_actor_pose(&pose)?;
+        player.refresh_equipped_action_weapons()?;
+        frame(player, 1. / 60.)?;
+        if tick == 6 || tick == 12 {
+            let shown = pixels()?;
+            player
+                .action_player_mut()
+                .unwrap()
+                .set_occurrence_enabled(0, false);
+            frame(player, 0.)?;
+            let hidden = pixels()?;
+            let changed = shown
+                .chunks_exact(4)
+                .zip(hidden.chunks_exact(4))
+                .filter(|(a, b)| a != b)
+                .count();
+            if tick == 6 {
+                ensure!(changed > 0, "moving left-hand trail produced no pixels");
+                eprintln!("dual weapon action: {changed} changed pixels from the left-hand sweep");
+            } else {
+                ensure!(changed == 0, "faded trail still changed {changed} pixels");
+            }
+            player
+                .action_player_mut()
+                .unwrap()
+                .set_occurrence_enabled(0, true);
+        }
+    }
+    player.clear_action();
+    player.set_resident_visible(true);
     Ok(())
 }

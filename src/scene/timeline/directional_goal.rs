@@ -1,9 +1,5 @@
-//! Numeric adapter for a *successful* action-listener BPTP=2 return. The
-//! selector is a Document occurrence / Linear binder / target-list ordinal.
+//! Explicit result of a scene object's directional Binder query.
 use super::*;
-// Private lookup key in the isolated per-occurrence numeric target list.
-// This is not a game ElementId, and never appears in host binding snapshots.
-pub(super) const QUERY_SLOT: i32 = 1;
 
 #[derive(Deserialize)]
 pub struct DirectionalGoalFrame {
@@ -28,36 +24,20 @@ pub enum DirectionalQuery {
     },
 }
 
-// Keep the object input private to this occurrence. In this shape no other
-// binder can read the target object's kind-0 source, and the caster still has
-// its own object and ElementId providers.
-pub(super) fn eligible(file: &AvfxFile) -> bool {
-    let [b] = file.binders.as_slice() else {
-        return false;
-    };
-    let (Some(s), Some(g)) = (&b.properties_start, &b.properties_goal) else {
-        return false;
-    };
-    b.binder_type == 1
-        && b.properties_1.is_none()
-        && b.properties_2.is_none()
-        && s.bind_point_type == 0
-        && s.bind_target_point_type == 3
-        && g.bind_point_type == 1
-        && g.bind_target_point_type == 2
-        && g.bind_point_id == 0
-        && matches!(g.binder_name.as_str(), "" | "null")
-        && g.bct == 0
-        && !g.ring_enabled
+pub(super) fn targets_directional_point(file: &AvfxFile, index: usize) -> bool {
+    file.binders.get(index).is_some_and(|b| {
+        b.binder_type != 3
+            && [&b.properties_start, &b.properties_goal]
+                .into_iter()
+                .flatten()
+                .any(|p| p.bind_point_type as u8 & 3 == 1 && p.bind_target_point_type == 2)
+    })
 }
 
 impl DirectionalGoalFrame {
-    pub(super) fn resolved(&self) -> Result<Arc<VfxBinderTargetObjectSnapshot>> {
-        ensure!(
-            self.binder == 0 && self.ordinal == 0,
-            "only Linear binder 0 goal / target-list ordinal 0 is supported"
-        );
-        let targets = match self.result {
+    pub(super) fn resolved(&self) -> Result<Option<VfxBinderMatrix>> {
+        ensure!(self.ordinal == 0, "C012 has one target-list ordinal");
+        match self.result {
             DirectionalQuery::Matrix { basis, position } => {
                 ensure!(
                     basis
@@ -67,24 +47,16 @@ impl DirectionalGoalFrame {
                         .all(f32::is_finite),
                     "nonfinite directional goal matrix"
                 );
-                vec![VfxBinderTargetSnapshot {
-                    id: QUERY_SLOT as u32,
-                    matrix: VfxBinderMatrix { basis, position },
-                }]
+                Ok(Some(VfxBinderMatrix { basis, position }))
             }
             DirectionalQuery::Missing { missing } => {
                 ensure!(
                     missing,
                     "an unsuccessful directional query must specify missing:true"
                 );
-                vec![]
+                Ok(None)
             }
-        };
-        Ok(Arc::new(VfxBinderTargetObjectSnapshot {
-            object: None,
-            targets,
-            vfx_scale: 1.,
-        }))
+        }
     }
 }
 
@@ -103,8 +75,7 @@ mod tests {
             ordinal: 0,
             result: DirectionalQuery::Matrix { basis, position },
         };
-        let target = f.resolved().unwrap();
-        let m = target.targets[0].matrix;
+        let m = f.resolved().unwrap().unwrap();
         assert_eq!(m.position, position);
         for (a, b) in m
             .basis
@@ -114,14 +85,13 @@ mod tests {
         {
             assert!((a - b).abs() < 2e-6);
         }
-        assert!(target.object.is_none());
         let mut shear = basis;
         shear[1][2] = 1.;
         f.result = DirectionalQuery::Matrix {
             basis: shear,
             position,
         };
-        assert_eq!(f.resolved().unwrap().targets[0].matrix.basis, shear);
+        assert_eq!(f.resolved().unwrap().unwrap().basis, shear);
         shear[1][2] = f32::NAN;
         f.result = DirectionalQuery::Matrix {
             basis: shear,
@@ -129,7 +99,7 @@ mod tests {
         };
         assert!(f.resolved().is_err());
         f.result = DirectionalQuery::Missing { missing: true };
-        assert!(f.resolved().unwrap().targets.is_empty());
+        assert!(f.resolved().unwrap().is_none());
         f.ordinal = 1;
         assert!(f.resolved().is_err());
     }

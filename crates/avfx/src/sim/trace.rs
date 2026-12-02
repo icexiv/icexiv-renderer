@@ -23,6 +23,7 @@ pub enum VfxTraceTarget {
     Particle,
     Emitter,
     Helper,
+    ParameterLink,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -110,6 +111,8 @@ impl VfxRuntime {
             update_frames.push(framework_clock.advance(seconds)?);
         }
         let mut context = Context {
+            remaining_line_prewarm: super::powder::PREWARM_SLOT_LIMIT,
+            model_surface_definitions: Default::default(),
             file: &self.file,
             events: Vec::new(),
             creation_path: Vec::new(),
@@ -117,6 +120,7 @@ impl VfxRuntime {
             root_constructor_cache: false,
             root_color_seed: None,
             particle_birth_root: None,
+            emitter_motion: None,
             color_environment: self.color_curve_environment()?,
             model_skin_host: self.model_skin_host.as_ref().map(|host| host.share()),
             model_skin_creation_order: self
@@ -166,8 +170,11 @@ impl VfxRuntime {
 
 // Probe budgets return an error, never a truncated successful trace.
 pub(super) const OPERATION_LIMIT: usize = 100_000;
+pub(super) const STAGED_INSTANCE_LIMIT: usize = 16_384;
 
 struct Context<'a> {
+    remaining_line_prewarm: usize,
+    model_surface_definitions: std::sync::Arc<HashSet<usize>>,
     file: &'a AvfxFile,
     events: Vec<VfxCreationEvent>,
     creation_path: Vec<EmitterSnapshot>,
@@ -183,6 +190,7 @@ struct Context<'a> {
     root_constructor_cache: bool,
     root_color_seed: Option<u64>,
     particle_birth_root: Option<std::sync::Arc<super::playback::ParticleBirthRoot>>,
+    emitter_motion: Option<super::emitter_motion::Environment>,
     color_environment: Option<super::color_curves::VfxClientColorCurveEnvironment>,
     model_skin_host: Option<super::model_skin_target::TargetEnvironment>,
     model_skin_creation_order: Option<super::model_skin_target::CreationOrderEnvironment>,
@@ -262,6 +270,12 @@ struct Delay {
 }
 
 struct EmitterState {
+    // Only emitters with IPbV recipients need to retain their previous world position.
+    previous_world_position: Option<[f32; 3]>,
+    world_delta: [f32; 3],
+    direction_first: Option<[super::VfxClientScalarCurveState; 3]>,
+    motion: Option<super::emitter_motion::EmitterMotion>,
+    shape_first: Option<super::EmitterShapeFirst>,
     countdown: f32,
     overshoot: f32,
     creation_event: u64,
@@ -272,6 +286,14 @@ struct EmitterState {
     /// This preserves repeatability without claiming the client's process-wide
     /// TLS RNG sequence.
     probability_attempts: [Vec<u64>; 2],
+}
+
+#[derive(Clone, Copy)]
+struct EmitterInjection<'a> {
+    ordinal: i16,
+    shape_ordinal: u64,
+    draws: Option<super::ShapeBirthDraws>,
+    parameter_link: Option<&'a super::parameter_link::Shared>,
 }
 
 struct Node {
@@ -292,11 +314,15 @@ struct Node {
     gravity_offset: f32,
     gravity_seed: u64,
     gravity_evaluations: u64,
+    collision: Option<super::playback::ParticleCollisionFrame>,
+    birth_draws: Option<super::ShapeBirthDraws>,
     injection_ordinal: i16,
     shape_ordinal: u64,
     delta: f32,
     input_delta: f32,
     powder_prewarm: Vec<PowderPrewarm>,
+    prewarm_line_slots: Option<Box<super::powder::SpawnerState>>,
+    detached_parent: Option<std::sync::Arc<super::unstick::ParentSrt>>,
     ancestor_path: Vec<EmitterSnapshot>,
     birth_path: std::sync::Arc<[EmitterSnapshot]>,
     dead: bool,
@@ -322,6 +348,8 @@ struct Node {
     source: Option<ItemRef>,
     emitter: Option<EmitterState>,
     helper: Option<Delay>,
+    parameter_source: Option<super::parameter_link::Source>,
+    parameter_link: Option<super::parameter_link::Shared>,
     children: Vec<Node>,
 }
 
@@ -330,7 +358,7 @@ impl Node {
         id: u64,
         definition: usize,
         clock: InstanceClock,
-        injection: Option<(i16, u64)>,
+        injection: Option<EmitterInjection<'_>>,
         context: &mut Context,
         depth: usize,
     ) -> Result<Self, String> {
@@ -341,7 +369,7 @@ impl Node {
         id: u64,
         definition: usize,
         clock: InstanceClock,
-        injection: Option<(i16, u64)>,
+        injection: Option<EmitterInjection<'_>>,
         context: &mut Context,
         depth: usize,
         initial_age: f32,
@@ -376,11 +404,15 @@ impl Node {
             gravity_evaluations: 0,
             // Constructor initialization can create descendants immediately;
             // their birth snapshots must already see this incoming injection.
-            injection_ordinal: injection.map_or(0, |value| value.0),
-            shape_ordinal: injection.map_or(0, |value| value.1),
+            injection_ordinal: injection.map_or(0, |value| value.ordinal),
+            collision: None,
+            birth_draws: injection.and_then(|value| value.draws),
+            shape_ordinal: injection.map_or(0, |value| value.shape_ordinal),
             delta: 0.0,
             input_delta: 0.0,
             powder_prewarm: Vec::new(),
+            prewarm_line_slots: None,
+            detached_parent: None,
             ancestor_path: context.creation_path.clone(),
             birth_path: context.creation_path.clone().into(),
             dead: false,
@@ -420,6 +452,12 @@ impl Node {
             model_skin_numeric_targets: None,
             source: context.creation_source,
             emitter: Some(EmitterState {
+                previous_world_position: super::emitter_motion::has_inheriting_items(emitter)
+                    .then_some([0.; 3]),
+                world_delta: [0.; 3],
+                direction_first: None,
+                motion: None,
+                shape_first: None,
                 countdown: 0.0,
                 overshoot: 0.0,
                 creation_event: 0,
@@ -434,10 +472,58 @@ impl Node {
                     vec![0; emitter.emitter_items.len()],
                 ],
             }),
+            parameter_source: None,
+            parameter_link: injection.and_then(|value| value.parameter_link).cloned(),
             helper: None,
             children: Vec::new(),
         };
+        node.refresh_detached_parent(context);
+        if context.simulate_motion
+            && !node.birth_path.is_empty()
+            && (super::emitter_motion::active(emitter)
+                || super::emitter_motion::has_inheriting_items(emitter)
+                || node.source.zip(node.birth_path.last()).is_some_and(|(source, parent)| {
+                    source.get(context.file, parent.definition).inherit_parent_velocity
+                }))
+        {
+            let environment = context
+                .emitter_motion
+                .as_ref()
+                .ok_or("missing emitter VR environment")?;
+            let root = context
+                .particle_birth_root
+                .as_ref()
+                .ok_or("staged emitter VR requires birth transform")?;
+            let mut path = node.birth_path.to_vec();
+            path.push(node.emitter_snapshot_source(context.update, context.root_constructor_cache));
+            let input = root
+                .emitter_injection(context.file, &path)
+                .ok_or("staged emitter VR requires resolved birth velocity and basis")?;
+            node.emitter.as_mut().unwrap().motion = Some(environment.construct(emitter, input));
+        }
+        if let Some(environment) = &context.color_environment
+            && environment.particle_construction
+            && super::emitter_shape::uses_vertex_injection(emitter)
+            && emitter
+                .injection_angle_random
+                .iter()
+                .any(|curve| !curve.keys.is_empty())
+        {
+            let state = node.emitter.as_mut().unwrap();
+            state.direction_first = Some(match &state.motion {
+                Some(motion) => motion.direction,
+                None => environment.construct_direction_first(emitter),
+            });
+        }
         node.refresh_emitter_color(context);
+        node.update_emitter_motion(context)?;
+        node.update_world_delta(context)?;
+        if let Some(environment) = &context.color_environment
+            && environment.particle_construction
+            && let Some(data) = &emitter.data
+        {
+            node.emitter.as_mut().unwrap().shape_first = environment.construct_shape_first(data);
+        }
         node.initialize(context, depth)?;
         Ok(node)
     }
@@ -452,8 +538,14 @@ impl Node {
                 && item.generate_delay != 0
                 && (item.create_count > 1 || !item.generate_delay_by_one)
             {
+                let owner = self.attach_parameter(source, &item, context)?;
+                let parent = if let Some(index) = owner {
+                    &mut self.children[index]
+                } else {
+                    &mut *self
+                };
                 let id = context.allocate()?;
-                self.event(
+                parent.event(
                     source,
                     VfxTraceAction::Create,
                     VfxTraceTarget::Helper,
@@ -461,68 +553,33 @@ impl Node {
                     None,
                     context,
                 )?;
-                self.children.push(Self {
+                let mut helper = parent.auxiliary_child(
                     id,
-                    definition: item.target_index as usize,
-                    kind: VfxTraceTarget::Helper,
-                    clock: InstanceClock::new(-1.0, 1.0, 0, 0),
-                    age: 0.0,
-                    total_age: 0.0,
-                    curve_age: 0.0,
-                    curve_total_age: 0.0,
-                    render_curve_age: 0.0,
-                    render_curve_total_age: 0.0,
-                    parent_curve_age: 0.0,
-                    parent_curve_total_age: 0.0,
-                    parent_gravity_offset: 0.0,
-                    gravity_velocity: 0.0,
-                    gravity_offset: 0.0,
-                    gravity_seed: 0,
-                    gravity_evaluations: 0,
-                    injection_ordinal: 0,
-                    shape_ordinal: 0,
-                    delta: 0.0,
-                    input_delta: 0.0,
-                    powder_prewarm: Vec::new(),
-                    ancestor_path: context.creation_path.clone(),
-                    birth_path: context.creation_path.clone().into(),
-                    dead: false,
-                    common_flags: 0x3f00_0000,
-                    numeric: super::VfxCommonNumericState::default(),
-                    color_seed: 0,
-                    color_parent_mode: 0,
-                    initial_parent_color: [1.0; 4],
-                    color: [1.0; 4],
-                    client_color: None,
-                    client_model_skin: None,
-                    client_particle: None,
-                    client_injection: None,
-                    client_model_skin_uv: None,
-                    model_skin_target: None,
-                    model_skin_numeric_revision: 0,
-                    model_skin_creation_serial: None,
-                    model_skin_numeric_color: None,
-                    model_skin_numeric_targets: None,
-                    source: Some(source),
-                    emitter: None,
-                    helper: Some(Delay {
-                        item: source,
-                        delay: item.generate_delay,
-                        count: item.create_count,
-                        by_one: item.generate_delay_by_one,
-                        called: 0,
-                        trigger: item.create_time,
-                        armed_update: None,
-                    }),
-                    children: Vec::new(),
+                    source,
+                    item.target_index as usize,
+                    VfxTraceTarget::Helper,
+                    context,
+                );
+                helper.parent_curve_age = 0.;
+                helper.parent_curve_total_age = 0.;
+                helper.parent_gravity_offset = 0.;
+                helper.helper = Some(Delay {
+                    item: source,
+                    delay: item.generate_delay,
+                    count: item.create_count,
+                    by_one: item.generate_delay_by_one,
+                    called: 0,
+                    trigger: item.create_time,
+                    armed_update: None,
                 });
-                let helper = self.children.last_mut().unwrap();
+                parent.children.push(helper);
+                let helper = parent.children.last_mut().unwrap();
                 helper.numeric.inherit_fade_after_attach(
                     &mut helper.common_flags,
-                    self.common_flags,
-                    self.numeric,
+                    parent.common_flags,
+                    parent.numeric,
                 );
-                if self.common_flags & 0x0080_0000 != 0 {
+                if parent.common_flags & 0x0080_0000 != 0 {
                     helper.unlock_loop_recursive(context)?;
                 }
             }
@@ -548,7 +605,11 @@ impl Node {
         injection_ordinal: Option<i16>,
         context: &mut Context,
     ) -> Result<(), String> {
-        let item = source.get(context.file, self.definition);
+        let emitter_index = self
+            .parameter_source
+            .as_ref()
+            .map_or(self.definition, |p| p.emitter_index);
+        let item = source.get(context.file, emitter_index);
         context.record(VfxCreationEvent {
             update: context.update,
             phase: context.phase,
@@ -556,9 +617,13 @@ impl Node {
             target,
             parent_instance: self.id,
             instance,
-            emitter_index: self.definition,
+            emitter_index,
             item_index: source.index,
-            target_index: item.target_index as usize,
+            target_index: if target == VfxTraceTarget::ParameterLink {
+                item.parameter_link
+            } else {
+                item.target_index
+            } as usize,
             trigger: item.create_time,
             emitter_age: self.age,
             injection_ordinal,
@@ -588,6 +653,113 @@ impl Node {
             0.0,
             seed,
         )
+    }
+
+    fn auxiliary_child(
+        &self,
+        id: u64,
+        source: ItemRef,
+        definition: usize,
+        kind: VfxTraceTarget,
+        context: &Context,
+    ) -> Self {
+        Self {
+            id,
+            definition,
+            kind,
+            clock: InstanceClock::new(-1.0, 1.0, 0, 0),
+            age: 0.0,
+            total_age: 0.0,
+            curve_age: 0.0,
+            curve_total_age: 0.0,
+            render_curve_age: 0.0,
+            render_curve_total_age: 0.0,
+            parent_curve_age: self.age,
+            parent_curve_total_age: self.total_age,
+            parent_gravity_offset: self.gravity_offset,
+            gravity_velocity: 0.0,
+            gravity_offset: 0.0,
+            gravity_seed: 0,
+            gravity_evaluations: 0,
+            injection_ordinal: 0,
+            collision: None,
+            birth_draws: None,
+            shape_ordinal: 0,
+            delta: 0.0,
+            input_delta: 0.0,
+            powder_prewarm: Vec::new(),
+            prewarm_line_slots: None,
+            detached_parent: None,
+            ancestor_path: context.creation_path.clone(),
+            birth_path: context.creation_path.clone().into(),
+            dead: false,
+            common_flags: 0x3f00_0000,
+            numeric: super::VfxCommonNumericState::default(),
+            color_seed: 0,
+            color_parent_mode: 0,
+            initial_parent_color: [1.0; 4],
+            color: [1.0; 4],
+            client_color: None,
+            client_model_skin: None,
+            client_particle: None,
+            client_injection: None,
+            client_model_skin_uv: None,
+            model_skin_target: None,
+            model_skin_numeric_revision: 0,
+            model_skin_creation_serial: None,
+            model_skin_numeric_color: None,
+            model_skin_numeric_targets: None,
+            source: Some(source),
+            emitter: None,
+            parameter_source: None,
+            parameter_link: None,
+            helper: None,
+            children: Vec::new(),
+        }
+    }
+
+    fn attach_parameter(
+        &mut self,
+        source: ItemRef,
+        item: &AvfxEmitterItem,
+        context: &mut Context,
+    ) -> Result<Option<usize>, String> {
+        if item.parameter_link < 0 || self.common_flags & 0x18_0000 == 0x18_0000 {
+            return Ok(None);
+        }
+        let definition = item.parameter_link as usize;
+        let id = context.allocate()?;
+        let (curves, cache) = super::parameter_link::Source::new(
+            &context.file.particles[definition],
+            context.color_environment.as_ref(),
+            id,
+            self.definition,
+        )?;
+        let mut node = self.auxiliary_child(
+            id,
+            source,
+            definition,
+            VfxTraceTarget::ParameterLink,
+            context,
+        );
+        node.parameter_source = Some(curves);
+        node.parameter_link = Some(cache);
+        node.numeric.inherit_fade_after_attach(
+            &mut node.common_flags,
+            self.common_flags,
+            self.numeric,
+        );
+        self.event(
+            source,
+            VfxTraceAction::Create,
+            VfxTraceTarget::ParameterLink,
+            Some(id),
+            None,
+            context,
+        )?;
+        let index = self.children.len();
+        self.children.push(node);
+        Ok(Some(index))
     }
 
     fn batch(&mut self, trigger: i32, context: &mut Context, depth: usize) -> Result<(), String> {
@@ -627,61 +799,23 @@ impl Node {
                     )?;
                     continue;
                 }
-                self.children.push(Self {
+                let mut helper = self.auxiliary_child(
                     id,
-                    definition: item.target_index as usize,
-                    kind: VfxTraceTarget::Helper,
-                    clock: InstanceClock::new(-1.0, 1.0, 0, 0),
-                    age: 0.0,
-                    total_age: 0.0,
-                    curve_age: 0.0,
-                    curve_total_age: 0.0,
-                    render_curve_age: 0.0,
-                    render_curve_total_age: 0.0,
-                    parent_curve_age: self.age,
-                    parent_curve_total_age: self.total_age,
-                    parent_gravity_offset: self.gravity_offset,
-                    gravity_velocity: 0.0,
-                    gravity_offset: 0.0,
-                    gravity_seed: 0,
-                    gravity_evaluations: 0,
-                    injection_ordinal: 0,
-                    shape_ordinal: 0,
-                    delta: 0.0,
-                    input_delta: 0.0,
-                    powder_prewarm: Vec::new(),
-                    ancestor_path: context.creation_path.clone(),
-                    birth_path: context.creation_path.clone().into(),
-                    dead: false,
-                    common_flags: 0x3f00_0000,
-                    numeric: super::VfxCommonNumericState::default(),
-                    color_seed: 0,
-                    color_parent_mode: 0,
-                    initial_parent_color: [1.0; 4],
-                    color: [1.0; 4],
-                    client_color: None,
-                    client_model_skin: None,
-                    client_particle: None,
-                    client_injection: None,
-                    client_model_skin_uv: None,
-                    model_skin_target: None,
-                    model_skin_numeric_revision: 0,
-                    model_skin_creation_serial: None,
-                    model_skin_numeric_color: None,
-                    model_skin_numeric_targets: None,
-                    source: Some(source),
-                    emitter: None,
-                    helper: Some(Delay {
-                        item: source,
-                        delay: item.generate_delay,
-                        count: item.create_count,
-                        by_one: item.generate_delay_by_one,
-                        called: 0,
-                        trigger,
-                        armed_update: Some(context.update),
-                    }),
-                    children: Vec::new(),
+                    source,
+                    item.target_index as usize,
+                    VfxTraceTarget::Helper,
+                    context,
+                );
+                helper.helper = Some(Delay {
+                    item: source,
+                    delay: item.generate_delay,
+                    count: item.create_count,
+                    by_one: item.generate_delay_by_one,
+                    called: 0,
+                    trigger,
+                    armed_update: Some(context.update),
                 });
+                self.children.push(helper);
                 let helper = self.children.last_mut().unwrap();
                 helper.numeric.inherit_fade_after_attach(
                     &mut helper.common_flags,
@@ -710,8 +844,18 @@ impl Node {
             } else {
                 emitter_create_count_at(emitter, &item, self.age, self.total_age)
             };
+            // The source is allocated before probability, child-limit and zero-count checks.
+            let link_node = self.attach_parameter(source, &item, context)?;
+            let link = link_node.and_then(|i| self.children[i].parameter_link.clone());
             for _ in 0..count {
-                self.create(source, context, depth)?;
+                self.create(source, context, depth, link.as_ref())?;
+            }
+            drop(link);
+            if let Some(i) = link_node
+                && std::sync::Arc::strong_count(self.children[i].parameter_link.as_ref().unwrap())
+                    == 1
+            {
+                self.children[i].mark_dead();
             }
         }
         if trigger == 0 {
@@ -737,12 +881,13 @@ impl Node {
         source: ItemRef,
         context: &mut Context,
         depth: usize,
+        link: Option<&super::parameter_link::Shared>,
     ) -> Result<(), String> {
         let mut path = self.ancestor_path.clone();
         path.push(self.emitter_snapshot_source(context.update, context.root_constructor_cache));
         let previous = std::mem::replace(&mut context.creation_path, path);
         let previous_source = context.creation_source.replace(source);
-        let result = self.create_with_path(source, context, depth);
+        let result = self.create_with_path(source, context, depth, link);
         context.creation_source = previous_source;
         context.creation_path = previous;
         result
@@ -753,6 +898,7 @@ impl Node {
         source: ItemRef,
         context: &mut Context,
         depth: usize,
+        link: Option<&super::parameter_link::Shared>,
     ) -> Result<(), String> {
         context.tick()?;
         let item = source.get(context.file, self.definition);
@@ -816,12 +962,30 @@ impl Node {
             Some(ordinal),
             context,
         )?;
+        let birth_draws = context
+            .color_environment
+            .as_ref()
+            .filter(|env| env.particle_construction)
+            .and_then(|env| {
+                env.draw_shape_birth(
+                    self.definition,
+                    &context.file.emitters[self.definition],
+                    context.file.models.len(),
+                    self.emitter.as_ref()?.direction_first,
+                    [self.age, self.total_age],
+                )
+            });
         let mut child = if source.kind == 1 {
             Self::emitter(
                 id,
                 target,
                 clock,
-                Some((ordinal, shape_ordinal)),
+                Some(EmitterInjection {
+                    ordinal,
+                    shape_ordinal,
+                    draws: birth_draws,
+                    parameter_link: link,
+                }),
                 context,
                 depth + 1,
             )?
@@ -845,11 +1009,15 @@ impl Node {
                 gravity_seed: SplitMix64::seeded(id, target as u64, source.index as u64, 0x6A17)
                     .next_u64(),
                 gravity_evaluations: 0,
+                collision: None,
+                birth_draws,
                 injection_ordinal: ordinal,
                 shape_ordinal,
                 delta: 0.0,
                 input_delta: 0.0,
                 powder_prewarm: Vec::new(),
+                prewarm_line_slots: None,
+                detached_parent: None,
                 ancestor_path: context.creation_path.clone(),
                 birth_path: context.creation_path.clone().into(),
                 dead: false,
@@ -875,11 +1043,14 @@ impl Node {
                 model_skin_numeric_targets: None,
                 source: None,
                 emitter: None,
+                parameter_source: None,
+                parameter_link: None,
                 helper: None,
                 children: Vec::new(),
             }
         };
         if child.kind == VfxTraceTarget::Particle {
+            child.parameter_link = link.cloned();
             if let Some(environment) = context
                 .color_environment
                 .as_ref()
@@ -890,6 +1061,16 @@ impl Node {
                 child.client_particle = Some(state);
                 child.client_injection = Some(Default::default());
                 child.client_color = Some(color);
+            } else if item.inherit_parent_velocity {
+                let particle = &context.file.particles[target];
+                // A plain staged preview also has enough information to integrate
+                // straight injection when all random motion channels are neutral.
+                if particle.rotation_velocity.iter().chain(&particle.rotation_velocity_random)
+                    .chain(std::iter::once(&particle.air_resistance_random))
+                    .all(|curve| curve.keys.iter().all(|key| key.z == 0.0))
+                {
+                    child.client_injection = Some(Default::default());
+                }
             }
         }
         if child.kind == VfxTraceTarget::Particle && child.client_color.is_some() {
@@ -901,16 +1082,19 @@ impl Node {
             child.numeric.alpha = 0.0;
         }
         if let Some(state) = child.client_particle.as_mut() {
-            context
+            let environment = context
                 .color_environment
                 .as_ref()
-                .expect("particle environment retained")
-                .construct_particle_derived(state, &context.file.particles[target]);
+                .expect("particle environment retained");
+            let particle = &context.file.particles[target];
+            // Base constructor 0x1403e2bbd/2bd3 fills the slots before the
+            // concrete Line samples its length and endpoint colors.
+            state.simple_slots = environment.construct_simple_slots(particle, &context.file.models);
+            environment.construct_particle_derived(state, particle);
         }
         if child.kind == VfxTraceTarget::Particle {
-            if let crate::parser::AvfxParticleData::ModelSkin(data) =
-                &context.file.particles[target].data
-            {
+            let surface = &context.file.particles[target].data;
+            if matches!(surface, crate::parser::AvfxParticleData::ModelSkin(_) | crate::parser::AvfxParticleData::Dissolve(_)) {
                 child.model_skin_creation_serial = context
                     .model_skin_creation_order
                     .as_ref()
@@ -919,7 +1103,9 @@ impl Node {
                 child.model_skin_target = context
                     .model_skin_host
                     .as_ref()
-                    .map(|host| super::VfxModelSkinTargetState::new(host.selector));
+                    .map(|host| super::VfxModelSkinTargetState::new(host.birth_selector(
+                        context.particle_birth_root.as_ref().map_or(-1, |root| root.model_skin_selector),
+                    )));
                 child.client_model_skin_uv = context
                     .color_environment
                     .as_ref()
@@ -928,6 +1114,8 @@ impl Node {
                     })
                     .transpose()?
                     .flatten();
+            }
+            if let crate::parser::AvfxParticleData::ModelSkin(data) = surface {
                 child.client_model_skin = context
                     .color_environment
                     .as_ref()
@@ -952,6 +1140,26 @@ impl Node {
             // Derived constructors/factory refresh properties after the base
             // constructor's alpha reset, before attach and StFr processing.
             child.refresh_particle_color(context);
+            if matches!(
+                context.file.particles[target].particle_type,
+                Some(crate::parser::ParticleType::Powder)
+            ) && let Some(slots) = child
+                .client_particle
+                .as_mut()
+                .and_then(|state| state.simple_slots.as_mut())
+            {
+                // Powder allocates its per-slot CrLR array after its second
+                // property refresh (0x1403f9d49, 0x1403f9da4).
+                context
+                    .color_environment
+                    .as_ref()
+                    .unwrap()
+                    .construct_powder_lifetimes(
+                        slots,
+                        context.file.particles[target].simple.as_ref().unwrap(),
+                    );
+            }
+            child.refresh_detached_parent(context);
         }
         if source.kind == 1 {
             child.parent_curve_age = self.curve_age;
@@ -965,7 +1173,8 @@ impl Node {
                     super::playback::ParticleBirth {
                         id: child.id,
                         item_index: source.index,
-                        shape_ordinal: child.shape_ordinal,
+                        birth_draws: child.birth_draws,
+                shape_ordinal: child.shape_ordinal,
                         ages: CurveAges {
                             local: child.parent_curve_age,
                             total: child.parent_curve_total_age,
@@ -1042,6 +1251,20 @@ impl Node {
         constructor_cache: bool,
     ) -> EmitterSnapshot {
         EmitterSnapshot {
+            parameter_values: self
+                .parameter_link
+                .as_ref()
+                .map(|link| *link.lock().expect("PrLk cache poisoned")),
+            world_delta: self
+                .emitter
+                .as_ref()
+                .map_or([0.; 3], |state| state.world_delta),
+            displacement: self
+                .emitter
+                .as_ref()
+                .and_then(|s| s.motion.as_ref().map(|motion| motion.displacement)),
+            shape_first: self.emitter.as_ref().and_then(|s| s.shape_first),
+            detached_parent: self.detached_parent.clone(),
             input_update,
             constructor_cache,
             birth_path: self.birth_path.clone(),
@@ -1049,6 +1272,7 @@ impl Node {
             definition: self.definition,
             clock: self.clock,
             injection_ordinal: self.injection_ordinal,
+            birth_draws: self.birth_draws,
             shape_ordinal: self.shape_ordinal,
             source_item_index: self.source.map(|source| source.index),
             parent_curve_age: self.parent_curve_age,
@@ -1061,10 +1285,38 @@ impl Node {
         }
     }
 
+    fn refresh_detached_parent(&mut self, context: &Context) {
+        let Some((source, parent)) = self.source.zip(self.ancestor_path.last()) else {
+            return;
+        };
+        let item = source.get(context.file, parent.definition);
+        if !super::unstick::enabled(&item) {
+            return;
+        }
+        let Some(target) = context
+            .particle_birth_root
+            .as_ref()
+            .and_then(|root| root.emitter_world(context.file, &self.ancestor_path))
+            .map(super::unstick::ParentSrt::read)
+        else {
+            return;
+        };
+        let next = self.detached_parent.as_ref().map_or(target, |old| {
+            old.advance(
+                target,
+                self.age,
+                self.clock.life,
+                item.influence_coord_unstickiness,
+                self.kind == VfxTraceTarget::Particle,
+            )
+        });
+        self.detached_parent = Some(std::sync::Arc::new(next));
+    }
+
     fn refresh_emitter_color(&mut self, context: &Context) {
         let file = context.file;
-        if let Some(state) = self.client_color {
-            self.color = context
+        let color = if let Some(state) = self.client_color {
+            context
                 .color_environment
                 .as_ref()
                 .expect("retained Color environment")
@@ -1073,25 +1325,39 @@ impl Node {
                     &file.emitters[self.definition].color,
                     self.curve_age,
                     self.curve_total_age,
-                );
-            self.numeric.alpha = self.color[3];
-            return;
-        }
-        let animation = super::EmitterColorAnimation {
-            emitter: &file.emitters[self.definition],
-            emitter_index: self.definition,
-            instance_seed: self.color_seed,
-            clock: self.clock,
-            parent: super::ParentColor::None,
+                )
+        } else {
+            let animation = super::EmitterColorAnimation {
+                emitter: &file.emitters[self.definition],
+                emitter_index: self.definition,
+                instance_seed: self.color_seed,
+                clock: self.clock,
+                parent: super::ParentColor::None,
+            };
+            animation.at_ages(
+                self.curve_age,
+                CurveAges {
+                    local: self.curve_age,
+                    total: self.curve_total_age,
+                },
+            )
         };
-        self.color = animation.at_ages(
-            self.curve_age,
-            CurveAges {
-                local: self.curve_age,
-                total: self.curve_total_age,
-            },
-        );
+        self.color = self.parameter_link.as_ref().map_or(color, |link| {
+            link.lock().expect("PrLk cache poisoned").apply_color(color)
+        });
         self.numeric.alpha = self.color[3];
+    }
+
+    fn apply_parameter_color(&mut self) {
+        if self.kind == VfxTraceTarget::Particle
+            && let Some(link) = &self.parameter_link
+        {
+            self.color = link
+                .lock()
+                .expect("PrLk cache poisoned")
+                .apply_color(self.color);
+            self.numeric.alpha = self.color[3];
+        }
     }
 
     fn compose_parent_color(&mut self) {
@@ -1197,6 +1463,7 @@ impl Node {
     fn clear_input_delta(&mut self) {
         self.input_delta = 0.0;
         self.powder_prewarm.clear();
+        self.prewarm_line_slots = None;
         for child in &mut self.children {
             child.clear_input_delta();
         }
@@ -1267,6 +1534,20 @@ impl Node {
                     self.curve_age = self.age;
                     self.curve_total_age = self.total_age;
                 }
+                if !null_update && let Some(source) = &self.parameter_source {
+                    let values = source.evaluate(
+                        &context.file.particles[self.definition],
+                        [self.age, self.total_age],
+                    );
+                    self.color = values.color;
+                    self.numeric.alpha = self.color[3];
+                    *self
+                        .parameter_link
+                        .as_ref()
+                        .unwrap()
+                        .lock()
+                        .expect("PrLk cache poisoned") = values;
+                }
                 if self.emitter.is_some() {
                     self.refresh_emitter_color(context);
                     if null_update {
@@ -1295,6 +1576,7 @@ impl Node {
                     if null_update {
                         // Nonempty +e8 executes +130 after property/motion;
                         // its PICo result remains in +d0..dc until next +f0.
+                        self.apply_parameter_color();
                         self.compose_parent_color();
                     }
                 }
@@ -1304,7 +1586,10 @@ impl Node {
                 }
                 // These +e8 callbacks integrate at the old age; Quad +e8 is empty.
                 if null_update && (self.emitter.is_some() || prewarm_properties) {
+                    self.refresh_detached_parent(context);
                     self.update_gravity(context)?;
+                    self.update_emitter_motion(context)?;
+                    self.update_world_delta(context)?;
                     self.update_injection(context)?;
                 }
                 if null_update && self.kind == VfxTraceTarget::Particle {
@@ -1315,8 +1600,42 @@ impl Node {
                     ) && definition.simple_anim_enable
                     {
                         context.charge(self.ancestor_path.len())?;
+                        let mut line_random = None;
+                        if definition.particle_type == Some(crate::parser::ParticleType::Line)
+                            && let Some(simple) = definition.simple.as_ref()
+                            && simple.create_interval_life as i16 > 0
+                            && let Some(ctor) =
+                                self.client_particle.and_then(|state| state.simple_slots)
+                        {
+                            let count = (simple.create_count as i16).max(0) as usize;
+                            let work = count * super::powder::substeps(self.delta.max(0.0));
+                            context.remaining_line_prewarm = context
+                                .remaining_line_prewarm
+                                .checked_sub(work)
+                                .ok_or("staged playback: Powder substep budget")?;
+                            let slots = self.prewarm_line_slots.get_or_insert_with(|| {
+                                let definitions = ctor.build(simple, |_| None);
+                                Box::new(super::powder::SpawnerState::new_line(
+                                    definitions.into_iter(),
+                                    0,
+                                ))
+                            });
+                            line_random = Some(
+                                context
+                                    .color_environment
+                                    .as_ref()
+                                    .unwrap()
+                                    .prewarm_line_slots(slots, simple, self.delta.max(0.0)),
+                            );
+                        }
                         self.powder_prewarm.push(PowderPrewarm {
+                            line_random,
+                            detached_parent: self.detached_parent.as_deref().copied(),
                             client_particle_xyz: self.client_particle.map(|state| state.cache),
+                            parameter_values: self
+                                .parameter_link
+                                .as_ref()
+                                .map(|v| *v.lock().expect("PrLk cache poisoned")),
                             client_injection: self
                                 .client_injection
                                 .as_ref()
@@ -1397,6 +1716,20 @@ impl Node {
         // Vec removal shifts later siblings; account for that work as well.
         context.charge(self.children.len() - index)?;
         let child = self.children.remove(index);
+        // The parameter object and its final retiring recipient own the last two handles.
+        if matches!(child.kind, VfxTraceTarget::Particle | VfxTraceTarget::Emitter)
+            && let Some(link) = &child.parameter_link
+            && std::sync::Arc::strong_count(link) == 2
+            && let Some(owner) = self.children.iter_mut().find(|node| {
+                node.parameter_source.is_some()
+                    && node
+                        .parameter_link
+                        .as_ref()
+                        .is_some_and(|other| std::sync::Arc::ptr_eq(link, other))
+            })
+        {
+            owner.mark_dead();
+        }
         context.retained -= 1;
         self.event(
             child.source.unwrap(),
@@ -1411,15 +1744,26 @@ impl Node {
     fn prepare(&mut self, context: &mut Context, depth: usize) -> Result<(), String> {
         context.tick()?;
         if !self.dead && self.emitter.is_some() {
+            self.refresh_detached_parent(context);
             self.compose_parent_color();
             self.update_gravity(context)?;
+            self.update_emitter_motion(context)?;
+            self.update_world_delta(context)?;
             self.periodic(context, depth)?;
         }
         // +70 follows next after each callback. Appended children can be visited
         // this phase, including zero-age, one-by-one helper callbacks.
         let mut index = 0;
         while index < self.children.len() {
-            let child = &self.children[index];
+            // A delayed PrLk helper is visited inside the parameter object's child list.
+            // Its constructor still points at this emitter as its logical parent.
+            let nested = self.children[index].parameter_source.is_some()
+                && !self.children[index].children.is_empty();
+            let child = if nested {
+                &self.children[index].children[0]
+            } else {
+                &self.children[index]
+            };
             let request = child
                 .helper
                 .as_ref()
@@ -1444,15 +1788,20 @@ impl Node {
                 });
             if let Some((source, count)) = request {
                 for _ in 0..count {
-                    self.create(source, context, depth)?;
+                    self.create(source, context, depth, None)?;
                 }
-                let child = &mut self.children[index];
+                let (parent, helper_index) = if nested {
+                    (&mut self.children[index], 0)
+                } else {
+                    (&mut *self, index)
+                };
+                let child = &mut parent.children[helper_index];
                 let helper = child.helper.as_mut().unwrap();
                 helper.called = helper.called.wrapping_add(count);
                 if !helper.by_one || helper.called == helper.count {
                     child.mark_dead();
                     let id = child.id;
-                    self.event(
+                    parent.event(
                         source,
                         VfxTraceAction::Finish,
                         VfxTraceTarget::Helper,
@@ -1461,7 +1810,7 @@ impl Node {
                         context,
                     )?;
                 }
-            } else if self.children[index].helper.is_none() {
+            } else if !nested && self.children[index].helper.is_none() {
                 // +70 creation observes ancestors after their gravity callback,
                 // not the snapshots left by the earlier age-update traversal.
                 let parent =
@@ -1471,6 +1820,49 @@ impl Node {
                 self.children[index].prepare(context, depth + 1)?;
             }
             index += 1;
+        }
+        Ok(())
+    }
+
+    fn update_world_delta(&mut self, context: &Context) -> Result<(), String> {
+        let Some(previous) = self
+            .emitter
+            .as_ref()
+            .and_then(|state| state.previous_world_position)
+        else {
+            return Ok(());
+        };
+        let Some(root) = &context.particle_birth_root else {
+            return Ok(());
+        };
+        let mut path = self.ancestor_path.clone();
+        path.push(self.emitter_snapshot_source(context.update, context.root_constructor_cache));
+        let world = root
+            .emitter_world(context.file, &path)
+            .ok_or("IPbV requires the emitter's resolved world transform")?;
+        let state = self.emitter.as_mut().unwrap();
+        state.world_delta = std::array::from_fn(|axis| world.position[axis] - previous[axis]);
+        state.previous_world_position = Some(world.position);
+        Ok(())
+    }
+
+    fn update_emitter_motion(&mut self, context: &Context) -> Result<(), String> {
+        if let Some(motion) = self
+            .emitter
+            .as_mut()
+            .and_then(|state| state.motion.as_mut())
+        {
+            context
+                .emitter_motion
+                .as_ref()
+                .expect("motion environment retained")
+                .advance(
+                    self.definition,
+                    &context.file.emitters[self.definition],
+                    [self.age, self.total_age],
+                    self.delta,
+                    motion,
+                )?;
         }
         Ok(())
     }
@@ -1509,7 +1901,7 @@ impl Node {
                 let particle = &context.file.particles[self.definition];
                 (&particle.gravity, &particle.gravity_random)
             }
-            VfxTraceTarget::Helper => return Ok(()),
+            VfxTraceTarget::Helper | VfxTraceTarget::ParameterLink => return Ok(()),
         };
         // Client stores f32 velocity first, then uses that velocity for this step.
         // First random modes retain one instance coefficient while their amplitude
@@ -1546,9 +1938,13 @@ impl Node {
         let Some(cache) = &self.client_injection else {
             return Ok(());
         };
-        let state = self
-            .client_particle
-            .expect("particle motion owns First states");
+        let Some(state) = self.client_particle else {
+            let resistance = &context.file.particles[self.definition].air_resistance;
+            let value = (!resistance.keys.is_empty())
+                .then(|| resistance.value_at(self.age, self.total_age, 1.0));
+            cache.advance(self.delta, value);
+            return Ok(());
+        };
         context
             .color_environment
             .as_ref()
@@ -1566,23 +1962,24 @@ impl Node {
     fn prepare_particles(&mut self, context: &mut Context) -> Result<(), String> {
         context.tick()?;
         if self.common_flags & 0x2400_0000 == 0x2400_0000 && self.kind == VfxTraceTarget::Particle {
+            self.refresh_detached_parent(context);
             self.update_gravity(context)?;
             self.update_injection(context)?;
         }
         let mut aura_ready = self.common_flags & 0x2400_0000 == 0x2400_0000;
         if aura_ready {
             if let Some(target) = &mut self.model_skin_target {
-                let crate::parser::AvfxParticleData::ModelSkin(data) =
-                    &context.file.particles[self.definition].data
-                else {
-                    unreachable!()
+                let flags = match &context.file.particles[self.definition].data {
+                    crate::parser::AvfxParticleData::ModelSkin(data) => data.aura_target,
+                    crate::parser::AvfxParticleData::Dissolve(data) => data.dissolve_target,
+                    _ => unreachable!(),
                 };
                 let input = context
                     .model_skin_host
                     .as_ref()
                     .expect("retained ModelSkin host")
-                    .input();
-                let query = target.query(data.aura_target as u32, input);
+                    .input_for(target.selector);
+                let query = target.query(flags as u32, input);
                 aura_ready = query.begin_numeric(&mut self.common_flags);
                 if aura_ready {
                     self.model_skin_numeric_targets = query.list.map(|list| {
@@ -1597,6 +1994,20 @@ impl Node {
             }
         }
         if aura_ready {
+            // The concrete +100 callback queries the surface only on a live
+            // Numeric pass. A resolved missing target skips its material work.
+            if self.kind == VfxTraceTarget::Particle {
+                let kind = context.file.particles[self.definition].particle_type;
+                if let Some(kind @ (crate::parser::ParticleType::ModelSkin | crate::parser::ParticleType::Dissolve)) = kind
+                    && !context.model_surface_definitions.contains(&self.definition)
+                {
+                    return Err(format!(
+                        "Ptcl[{}]: staged {kind:?} requires a compatible model surface target at instance {}",
+                        self.definition, self.id
+                    ));
+                }
+            }
+            self.apply_parameter_color();
             if self.client_model_skin.is_some() {
                 self.compose_parent_color();
             }
@@ -1656,6 +2067,14 @@ impl Node {
             }
             self.numeric.finish_refresh(step);
             self.color[3] = self.numeric.alpha;
+            if self.parameter_source.is_some() {
+                self.parameter_link
+                    .as_ref()
+                    .unwrap()
+                    .lock()
+                    .expect("PrLk cache poisoned")
+                    .color[3] = self.color[3];
+            }
         }
         // +78 runs after every root's +70, including children created by +70.
         // Newborn delta is zero unless StFr left a null-update delta behind.
@@ -1698,8 +2117,11 @@ impl Node {
 
 #[derive(Clone, Debug)]
 pub(super) struct PowderPrewarm {
+    pub line_random: Option<super::VfxClientRandomState>,
+    pub detached_parent: Option<super::unstick::ParentSrt>,
     pub client_injection: Option<super::particle_curves::VfxClientParticleInjectionCache>,
     pub client_particle_xyz: Option<[[f32; 3]; 3]>,
+    pub parameter_values: Option<super::parameter_link::Values>,
     pub ancestor_path: Vec<EmitterSnapshot>,
     pub parent: Option<EmitterSnapshot>,
     pub delta: f32,
@@ -1710,6 +2132,11 @@ pub(super) struct PowderPrewarm {
 
 #[derive(Clone, Debug)]
 pub(super) struct EmitterSnapshot {
+    pub parameter_values: Option<super::parameter_link::Values>,
+    pub world_delta: [f32; 3],
+    pub displacement: Option<[f32; 3]>,
+    pub shape_first: Option<super::EmitterShapeFirst>,
+    pub detached_parent: Option<std::sync::Arc<super::unstick::ParentSrt>>,
     /// External Binder/Document cache generation, independent of instance age.
     pub input_update: usize,
     /// Root Item Binder construction can create particles before that Binder's
@@ -1720,6 +2147,7 @@ pub(super) struct EmitterSnapshot {
     pub definition: usize,
     pub clock: InstanceClock,
     pub injection_ordinal: i16,
+    pub birth_draws: Option<super::ShapeBirthDraws>,
     pub shape_ordinal: u64,
     pub source_item_index: Option<usize>,
     pub parent_curve_age: f32,
@@ -1732,6 +2160,8 @@ pub(super) struct EmitterSnapshot {
 }
 
 pub(super) struct ParticleView {
+    pub parameter_values: Option<super::parameter_link::Values>,
+    pub detached_parent: Option<super::unstick::ParentSrt>,
     pub client_particle: Option<super::particle_curves::VfxClientParticleCurveState>,
     pub client_injection: Option<super::particle_curves::VfxClientParticleInjectionCache>,
     pub client_particle_xyz: Option<[[f32; 3]; 3]>,
@@ -1741,6 +2171,7 @@ pub(super) struct ParticleView {
     pub model_skin_creation_serial: Option<u64>,
     pub model_skin_numeric_color: Option<[f32; 4]>,
     pub model_skin_numeric_targets: Option<u8>,
+    pub model_skin_selector: Option<i32>,
     pub color: [f32; 4],
     pub parent_color: Option<[f32; 4]>,
     pub birth_path: std::sync::Arc<[EmitterSnapshot]>,
@@ -1767,6 +2198,8 @@ pub(super) struct ParticleView {
     pub parent_gravity_offset: f32,
     pub gravity_offset: f32,
     pub injection_ordinal: i16,
+    pub collision: Option<super::playback::ParticleCollisionFrame>,
+    pub birth_draws: Option<super::ShapeBirthDraws>,
     pub shape_ordinal: u64,
     pub emitter_path: Vec<EmitterSnapshot>,
 }
@@ -1785,11 +2218,13 @@ pub(super) struct CommonNodeSnapshot {
 /// views are collected recursively so admitted child emitters can contribute
 /// their own particles.
 pub(super) struct Instances {
+    pub(super) model_surface_definitions: std::sync::Arc<HashSet<usize>>,
     roots: Vec<RootSlot>,
     update: usize,
     next_instance: u64,
     retained: usize,
     elapsed_frames: f32,
+    emitter_motion: Option<super::emitter_motion::Environment>,
     color_environment: Option<super::color_curves::VfxClientColorCurveEnvironment>,
     model_skin_host: Option<super::model_skin_target::TargetEnvironment>,
     model_skin_creation_order: Option<super::model_skin_target::CreationOrderEnvironment>,
@@ -2038,6 +2473,8 @@ impl RootPreparation<'_, '_> {
 impl Instances {
     fn context<'a>(&self, file: &'a AvfxFile) -> Context<'a> {
         Context {
+            remaining_line_prewarm: super::powder::PREWARM_SLOT_LIMIT,
+            model_surface_definitions: self.model_surface_definitions.clone(),
             file,
             events: Vec::new(),
             creation_path: Vec::new(),
@@ -2045,6 +2482,7 @@ impl Instances {
             root_constructor_cache: false,
             root_color_seed: None,
             particle_birth_root: None,
+            emitter_motion: self.emitter_motion.clone(),
             color_environment: self.color_environment.clone(),
             model_skin_host: self.model_skin_host.as_ref().map(|host| host.share()),
             model_skin_creation_order: self
@@ -2058,7 +2496,7 @@ impl Instances {
             record_events: false,
             simulate_motion: true,
             retained: self.retained,
-            instance_limit: 16_384,
+            instance_limit: STAGED_INSTANCE_LIMIT,
         }
     }
 
@@ -2080,7 +2518,7 @@ impl Instances {
 
     #[cfg(test)]
     pub fn new_with_roots(file: &AvfxFile, roots: &[RootInitialization]) -> Result<Self, String> {
-        Self::new_with_roots_continuing(file, roots, None, None, None, None)
+        Self::new_with_roots_continuing(file, roots, None, Default::default(), None, None, None)
     }
 
     /// Document replacement releases the old tree, while instance identities
@@ -2090,6 +2528,7 @@ impl Instances {
         file: &AvfxFile,
         roots: &[RootInitialization],
         previous: Option<&Self>,
+        model_surface_definitions: std::sync::Arc<HashSet<usize>>,
         color_environment: Option<super::color_curves::VfxClientColorCurveEnvironment>,
         model_skin_host: Option<super::model_skin_target::TargetEnvironment>,
         model_skin_creation_order: Option<super::model_skin_target::CreationOrderEnvironment>,
@@ -2099,6 +2538,7 @@ impl Instances {
             roots,
             previous,
             Vec::new(),
+            model_surface_definitions,
             color_environment,
             model_skin_host,
             model_skin_creation_order,
@@ -2110,16 +2550,33 @@ impl Instances {
         roots: &[RootInitialization],
         previous: Option<&Self>,
         births: Vec<super::playback::ParticleBirthRoot>,
+        model_surface_definitions: std::sync::Arc<HashSet<usize>>,
         color_environment: Option<super::color_curves::VfxClientColorCurveEnvironment>,
         model_skin_host: Option<super::model_skin_target::TargetEnvironment>,
         model_skin_creation_order: Option<super::model_skin_target::CreationOrderEnvironment>,
     ) -> Result<Self, String> {
         let mut state = Self {
+            model_surface_definitions,
             roots: Vec::new(),
             update: previous.map_or(0, |value| value.update),
             next_instance: previous.map_or(0, |value| value.next_instance),
             retained: 0,
             elapsed_frames: 0.0,
+            emitter_motion: previous
+                .and_then(|state| state.emitter_motion.clone())
+                .or_else(|| {
+                    file.emitters
+                        .iter()
+                        .any(|emitter| super::emitter_motion::active(emitter)
+                            || super::emitter_motion::has_inheriting_items(emitter))
+                        .then(|| {
+                            super::emitter_motion::Environment::new(
+                                color_environment
+                                    .as_ref()
+                                    .map(|env| env.emitter_motion_settings()),
+                            )
+                        })
+                }),
             color_environment,
             model_skin_host,
             model_skin_creation_order,
@@ -2433,6 +2890,41 @@ impl Instances {
         }
     }
 
+    pub fn apply_particle_collisions(
+        &mut self,
+        mut frames: std::collections::HashMap<u64, super::playback::ParticleCollisionFrame>,
+    ) {
+        fn apply(
+            node: &mut Node,
+            frames: &mut std::collections::HashMap<u64, super::playback::ParticleCollisionFrame>,
+        ) {
+            if let Some(frame) = frames.remove(&node.id) {
+                use super::playback::ParticleContact;
+                match frame.contact {
+                    ParticleContact::Miss => {}
+                    ParticleContact::Retire => node.mark_dead(),
+                    ParticleContact::Snap => node.gravity_offset = 0.0,
+                    ParticleContact::Reflect(normal) => {
+                        node.gravity_offset = 0.0;
+                        node.client_injection
+                            .as_ref()
+                            .expect("validated reflection owns particle motion")
+                            .reflect(normal);
+                    }
+                }
+                node.collision = Some(frame);
+            }
+            for child in &mut node.children {
+                apply(child, frames);
+            }
+        }
+        for root in &mut self.roots {
+            if let Some(node) = &mut root.child {
+                apply(node, &mut frames);
+            }
+        }
+    }
+
     pub fn needs_particle_motion_birth(&self) -> bool {
         fn needs(node: &Node) -> bool {
             (!node.dead
@@ -2460,6 +2952,34 @@ impl Instances {
             .evaluate_particle_textures(index, state, particle, ages)
     }
 
+    pub(super) fn visit_emitters(
+        &self,
+        root: usize,
+        visit: &mut dyn FnMut(&[EmitterSnapshot], f32),
+    ) {
+        fn walk(
+            node: &Node,
+            update: usize,
+            path: &mut Vec<EmitterSnapshot>,
+            visit: &mut dyn FnMut(&[EmitterSnapshot], f32),
+        ) {
+            if node.kind != VfxTraceTarget::Emitter {
+                return;
+            }
+            path.push(node.emitter_snapshot(update));
+            if !node.dead && node.common_flags & 0x40000 == 0 {
+                visit(path, node.total_age);
+            }
+            for child in &node.children {
+                walk(child, update, path, visit);
+            }
+            path.pop();
+        }
+        if let Some(node) = &self.roots[root].child {
+            walk(node, self.update, &mut Vec::new(), visit);
+        }
+    }
+
     pub fn particles(&self, root: usize) -> impl Iterator<Item = ParticleView> + '_ {
         let mut views = Vec::new();
         if let Some(root_node) = &self.roots[root].child {
@@ -2484,6 +3004,11 @@ fn collect_particles(
         if child.kind == VfxTraceTarget::Particle && !child.dead {
             let source = child.source.expect("particle source must be retained");
             views.push(ParticleView {
+                parameter_values: child
+                    .parameter_link
+                    .as_ref()
+                    .map(|link| *link.lock().expect("PrLk cache poisoned")),
+                detached_parent: child.detached_parent.as_deref().copied(),
                 client_particle: child.client_particle,
                 client_particle_xyz: child.client_particle.map(|state| state.cache),
                 client_injection: child.client_injection.clone(),
@@ -2498,6 +3023,7 @@ fn collect_particles(
                     .map(|_| child.model_skin_numeric_revision),
                 model_skin_numeric_color: child.model_skin_numeric_color,
                 model_skin_numeric_targets: child.model_skin_numeric_targets,
+                model_skin_selector: child.model_skin_target.map(|t| t.selector),
                 color: child.color,
                 parent_color: match child.color_parent_mode {
                     1 => Some(child.initial_parent_color),
@@ -2526,6 +3052,8 @@ fn collect_particles(
                 parent_gravity_offset: child.parent_gravity_offset,
                 gravity_offset: child.gravity_offset,
                 injection_ordinal: child.injection_ordinal,
+                collision: child.collision,
+                birth_draws: child.birth_draws,
                 shape_ordinal: child.shape_ordinal,
                 emitter_path: path.clone(),
             });
@@ -2546,7 +3074,7 @@ pub(super) fn validate(
     visited: &mut [bool],
     depth: usize,
 ) -> Result<(), String> {
-    validate_inner(file, index, visited, depth, false, &HashSet::new())
+    validate_inner(file, index, visited, depth, false, false)
 }
 
 pub(super) fn validate_staged(
@@ -2554,9 +3082,16 @@ pub(super) fn validate_staged(
     index: usize,
     visited: &mut [bool],
     depth: usize,
-    model_skin_targets: &HashSet<usize>,
+    particle_collision_world: bool,
 ) -> Result<(), String> {
-    validate_inner(file, index, visited, depth, true, model_skin_targets)
+    validate_inner(
+        file,
+        index,
+        visited,
+        depth,
+        true,
+        particle_collision_world,
+    )
 }
 
 fn validate_inner(
@@ -2565,7 +3100,7 @@ fn validate_inner(
     visited: &mut [bool],
     depth: usize,
     allow_sphere_model: bool,
-    model_skin_targets: &HashSet<usize>,
+    particle_collision_world: bool,
 ) -> Result<(), String> {
     if depth > 64 {
         return Err("creation trace nesting limit".into());
@@ -2602,22 +3137,11 @@ fn validate_inner(
             .ok()
             .and_then(|index| file.effectors.get(index))
             .ok_or_else(|| format!("Emit[{index}]: invalid emitter effector"))?;
-        if effector.affect_other_vfx {
+        if effector.affect_other_vfx && !effector.supports_other_vfx() {
             return Err(format!(
                 "Emit[{index}]: probe excludes VFX-affecting emitter effector"
             ));
         }
-    }
-    if depth > 0
-        && emitter
-            .rotation_velocity
-            .iter()
-            .chain(&emitter.rotation_velocity_random)
-            .any(|curve| curve.keys.iter().any(|key| key.z != 0.0))
-    {
-        return Err(format!(
-            "Emit[{index}]: staged playback excludes nonzero emitter VR history"
-        ));
     }
     if nonzero(&emitter.create_interval_random) && !allow_sphere_model {
         return Err(format!(
@@ -2636,12 +3160,23 @@ fn validate_inner(
                 if kind == 0 { "ItPr" } else { "ItEm" }
             );
             if item.parameter_link != -1
-                || item.generate_delay < 0
+                && ((kind == 1 && item.generate_delay != 0)
+                    || !matches!(item.create_time, 0 | 1)
+                    || usize::try_from(item.parameter_link)
+                        .ok()
+                        .and_then(|i| file.particles.get(i))
+                        .is_none())
+            {
+                return Err(format!(
+                    "{location}: unsupported PrLk target, delayed or finish generation"
+                ));
+            }
+            if item.generate_delay < 0
                 || !(0..=100).contains(&item.create_probability)
                 || !(0..=2).contains(&item.create_time)
             {
                 return Err(format!(
-                    "{location}: unsupported PrLk, negative GenD, probability or CrTm"
+                    "{location}: unsupported negative GenD, probability or CrTm"
                 ));
             }
             let target = usize::try_from(item.target_index)
@@ -2651,15 +3186,26 @@ fn validate_inner(
                     .particles
                     .get(target)
                     .ok_or_else(|| format!("{location}: invalid target"))?;
-                let model_skin =
-                    particle.particle_type == Some(crate::parser::ParticleType::ModelSkin);
-                let model_skin_ready = model_skin && model_skin_targets.contains(&target);
-                if model_skin && !model_skin_ready {
-                    return Err(format!(
-                        "{location}: staged ModelSkin requires a compatible model surface target"
-                    ));
+                let model_skin = matches!(
+                    particle.particle_type,
+                    Some(crate::parser::ParticleType::ModelSkin | crate::parser::ParticleType::Dissolve)
+                );
+                if model_skin {
+                    if !allow_sphere_model {
+                        return Err(format!(
+                            "{location}: staged {:?} requires a compatible model surface target",
+                            particle.particle_type.unwrap()
+                        ));
+                    }
+                    if !matches!(
+                        (&particle.particle_type, &particle.data),
+                        (Some(crate::parser::ParticleType::ModelSkin), crate::parser::AvfxParticleData::ModelSkin(_))
+                            | (Some(crate::parser::ParticleType::Dissolve), crate::parser::AvfxParticleData::Dissolve(_))
+                    ) {
+                        return Err(format!("{location}: missing or mismatched model surface particle data"));
+                    }
                 }
-                if model_skin_ready
+                if model_skin
                     && matches!(
                         &particle.data,
                         crate::parser::AvfxParticleData::ModelSkin(data)
@@ -2671,7 +3217,7 @@ fn validate_inner(
                         "{location}: staged ModelSkin FrsT=3 requires an unsupported RBDT facing basis"
                     ));
                 }
-                if !model_skin_ready
+                if !model_skin
                     && !matches!(
                         particle.particle_type,
                         Some(
@@ -2692,8 +3238,14 @@ fn validate_inner(
                 {
                     return Err(format!("{location}: unsupported staged particle type"));
                 }
-                if particle.collision_type != -1 {
-                    return Err(format!("{location}: staged collisions are not implemented"));
+                let collision = particle.collision_mode();
+                if matches!(collision, 0..=2) {
+                    if !particle_collision_world {
+                        return Err(format!("{location}: particle collision requires a scene raycast"));
+                    }
+                    if item.start_frame_null_update && item.start_frame > 0 {
+                        return Err(format!("{location}: unsupported particle collision prewarm"));
+                    }
                 }
                 Some(particle.life)
             } else {
@@ -2714,7 +3266,7 @@ fn validate_inner(
                     visited,
                     depth + 1,
                     allow_sphere_model,
-                    model_skin_targets,
+                    particle_collision_world,
                 )?;
             }
         }
@@ -4120,6 +4672,119 @@ mod tests {
     }
 
     #[test]
+    fn delayed_parameter_helper_stays_on_its_source_and_calls_the_emitter_without_a_link() {
+        let mut file = fixture();
+        file.emitters[0].particle_items[0] = AvfxEmitterItem {
+            parameter_link: 1,
+            generate_delay: 3,
+            ..item(1)
+        };
+        file.particles[0].life = AvfxLife {
+            enabled: true,
+            value: 1.,
+            ..Default::default()
+        };
+        file.particles.push(file.particles[0].clone());
+        let mut instances = Instances::new(&file, &[(0, -1., 0.)]).unwrap();
+        for age in 0..=6 {
+            let root = instances.roots[0].child.as_ref().unwrap();
+            let source = &root.children[0];
+            assert_eq!(source.kind, VfxTraceTarget::ParameterLink);
+            assert!(!source.dead);
+            assert_eq!(
+                std::sync::Arc::strong_count(source.parameter_link.as_ref().unwrap()),
+                1
+            );
+            if age < 3 {
+                assert_eq!(root.children.len(), 1);
+                assert_eq!(source.children.len(), 1);
+                assert_eq!(source.children[0].kind, VfxTraceTarget::Helper);
+            } else if age == 3 {
+                assert!(source.children[0].dead);
+                assert_eq!(root.children[1].kind, VfxTraceTarget::Particle);
+                assert!(root.children[1].parameter_link.is_none());
+            } else if age == 6 {
+                assert_eq!(root.children.len(), 1);
+                assert!(source.children.is_empty());
+            }
+            instances.update(&file, 1.).unwrap();
+        }
+    }
+
+    #[test]
+    fn parameter_link_occupies_one_slot_per_batch_until_the_last_recipient_is_destroyed() {
+        let mut file = fixture();
+        file.emitters[0].particle_items[0] = AvfxEmitterItem {
+            create_count: 4,
+            parameter_link: 1,
+            ..item(1)
+        };
+        file.particles[0].life = AvfxLife {
+            enabled: true,
+            value: 1.,
+            ..Default::default()
+        };
+        let mut linked = file.particles[0].clone();
+        linked.scale.x = Some(constant(3.));
+        linked.color.alpha = Some(constant(0.25));
+        file.particles.push(linked);
+        let mut instances = Instances::new(&file, &[(0, -1., 0.)]).unwrap();
+        {
+            let root = instances.roots[0].child.as_ref().unwrap();
+            assert_eq!(root.children.len(), 5);
+            let owner = &root.children[0];
+            assert_eq!(owner.kind, VfxTraceTarget::ParameterLink);
+            assert_eq!(owner.clock.life, -1.);
+            let cache = owner.parameter_link.as_ref().unwrap();
+            assert_eq!(cache.lock().unwrap().xyz, [[0.; 3]; 3]);
+            assert_eq!(cache.lock().unwrap().color, [1.; 4]);
+            for recipient in &root.children[1..] {
+                assert_eq!(recipient.kind, VfxTraceTarget::Particle);
+                assert!(std::sync::Arc::ptr_eq(
+                    recipient.parameter_link.as_ref().unwrap(),
+                    cache
+                ));
+            }
+        }
+        instances.update(&file, 1.).unwrap();
+        let recipients: Vec<_> = instances.particles(0).collect();
+        assert_eq!(recipients.len(), 4);
+        for recipient in recipients {
+            let values = recipient.parameter_values.unwrap();
+            assert_eq!(values.xyz[0], [3., 1., 1.]);
+            assert_eq!(recipient.color[3], 0.25);
+        }
+        instances.update(&file, 1.).unwrap();
+        instances.update(&file, 1.).unwrap();
+        let root = instances.roots[0].child.as_ref().unwrap();
+        assert_eq!(root.children.len(), 1);
+        assert!(root.children[0].dead);
+        instances.update(&file, 1.).unwrap();
+        assert!(
+            instances.roots[0]
+                .child
+                .as_ref()
+                .unwrap()
+                .children
+                .is_empty()
+        );
+
+        file.emitters[0].child_limit = 1;
+        let trace = trace(&file, &[]);
+        assert_eq!(trace.live_particles, 0);
+        assert_eq!(
+            trace
+                .events
+                .iter()
+                .filter(|e| e.action == VfxTraceAction::CapacityRejected)
+                .count(),
+            4
+        );
+        assert_eq!(trace.events[0].target, VfxTraceTarget::ParameterLink);
+        assert_eq!(trace.events[0].target_index, 1);
+    }
+
+    #[test]
     fn unsupported_inputs_and_exhausted_budgets_never_return_successful_traces() {
         let mut file = fixture();
         let runtime = VfxRuntime::new(&file);
@@ -4132,7 +4797,7 @@ mod tests {
             VfxRuntime::new(&file)
                 .trace_emitter_updates(0, -1.0, &[])
                 .unwrap_err()
-                .contains("collisions")
+                .contains("particle collision requires a scene raycast")
         );
         file.particles[0].collision_type = -1;
         file.particles[0].particle_type = Some(ParticleType::ModelSkin);
@@ -4143,7 +4808,7 @@ mod tests {
                 .contains("ModelSkin requires a compatible model surface target")
         );
         file.particles[0].particle_type = Some(ParticleType::Quad);
-        file.emitters[0].particle_items[0].parameter_link = 0;
+        file.emitters[0].particle_items[0].parameter_link = file.particles.len() as i32;
         assert!(
             VfxRuntime::new(&file)
                 .trace_emitter_updates(0, -1.0, &[])

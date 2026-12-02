@@ -24,6 +24,8 @@ pub struct NodeSpec {
     pub anchor: Option<String>,
     #[serde(default)]
     pub rigid_anchor: bool,
+    /// Original C198 destination. Prop zero supplies the fourth mesh surface.
+    pub summon_id: Option<u8>,
     pub transform: Option<Frame>,
     #[serde(default)]
     pub time: f64,
@@ -47,6 +49,7 @@ pub(crate) struct Piece {
     rig: Option<ModelSkeleton>,
     bones: Vec<Frame>,
     pub(crate) points: Vec<crate::assets::avfx::VfxBindPoint>,
+    bounds: Option<super::damage_circle::DamageCircleRig>,
 }
 impl Piece {
     pub(crate) fn new(mesh: ModelInstance, rig: Option<&ModelSkeleton>) -> Self {
@@ -57,6 +60,7 @@ impl Piece {
                 .unwrap_or_default(),
             rig: rig.cloned(),
             points: vec![],
+            bounds: None,
         }
     }
 }
@@ -74,6 +78,7 @@ struct Node {
     clock: f64,
     body: Body,
     bounds: Vec<([f32; 3], f32)>,
+    collision: Option<crate::assets::furniture::collision::CollisionMesh>,
     sampled: Option<f64>,
     input: f64,
     enabled: bool,
@@ -93,13 +98,16 @@ impl EntityAction {
         (host as i64 - self.origin).max(0) as u64
     }
 }
-impl Node {
+impl Body {
     fn meshes(&self) -> Box<dyn Iterator<Item = &ModelInstance> + '_> {
-        match &self.body {
+        match self {
             Body::Models(p, _) => Box::new(p.iter().map(|p| &p.mesh)),
             Body::Actor(a, ..) => Box::new(std::iter::once(&a.mesh)),
         }
     }
+}
+
+impl Node {
     fn anchor(&self, name: Option<&str>) -> Result<Mat4> {
         self.link_frame(name, false)
     }
@@ -190,6 +198,18 @@ impl Node {
         self.sampled = Some(self.clock);
         Ok(())
     }
+    fn damage_circle(&self) -> Result<Option<crate::assets::avfx::VfxDamageCircleModel>> {
+        match &self.body {
+            Body::Actor(actor, _) => actor.damage_circle(self.world),
+            Body::Models(parts, _) => {
+                let elements = self.elements()?;
+                Ok(parts.iter().find_map(|p| p.bounds.as_ref()?.posed(
+                    p.rig.as_ref()?, &p.bones, self.world, &elements,
+                )))
+            }
+        }
+    }
+
     fn elements(&self) -> Result<Vec<crate::assets::VfxBinderTargetSnapshot>> {
         let mut out = vec![];
         match &self.body {
@@ -197,16 +217,9 @@ impl Node {
             Body::Models(parts, _) => {
                 for p in parts {
                     for pt in &p.points {
-                        let bone = match pt.parent_bone.as_ref() {
-                            Some(name) => p
-                                .rig
-                                .as_ref()
-                                .and_then(|sk| sk.bone_index(name))
-                                .map(|i| Mat4::from_cols_array(&p.bones[i]))
-                                .with_context(|| format!("missing ElementId bone {name}"))?,
-                            None => Mat4::IDENTITY,
-                        };
-                        let m = bone * Mat4::from_cols_array(&pt.local_matrix());
+                        let m = Mat4::from_cols_array(&crate::assets::vfx::bind_point_world_matrix(
+                            pt, p.rig.as_ref(), &p.bones,
+                        ));
                         out.push(crate::assets::VfxBinderTargetSnapshot {
                             id: pt.id,
                             matrix: crate::assets::VfxBinderMatrix {
@@ -232,10 +245,8 @@ impl Node {
     }
     fn advance(
         &mut self,
-        ctx: &ModelRenderContext,
         view: crate::assets::VfxCameraViewSnapshot,
         t: f32,
-        random: &particles::ParticleEnvironment,
     ) -> Result<()> {
         if self.mounts.attachments.is_empty() || !self.resident_enabled {
             return Ok(());
@@ -246,17 +257,6 @@ impl Node {
             Body::Models(p, m) => (&p[0].mesh, m.as_ref().map(|m| &m.pose)),
             Body::Actor(a, ..) => (&a.mesh, Some(&a.last_pose)),
         };
-        if self.particles.is_none() {
-            self.particles = Some(
-                ctx.create_weapon_vfx_particles_with_stream(
-                    mesh,
-                    &self.mounts,
-                    view,
-                    Some(random.0.clone()),
-                )
-                .map_err(anyhow::Error::msg)?,
-            );
-        }
         let particles = self.particles.as_mut().unwrap();
         particles
             .set_instance_pose(pose, self.world)
@@ -280,6 +280,7 @@ impl Instances {
         &mut self,
         spec: NodeSpec,
         body: Body,
+        collision: Option<crate::assets::furniture::collision::CollisionMesh>,
         mounts: WeaponVfxAttachments,
     ) -> Result<()> {
         ensure!(
@@ -317,6 +318,7 @@ impl Instances {
             clock: 0.,
             body,
             bounds: vec![],
+            collision,
             sampled: None,
             input: 0.,
             enabled: true,
@@ -326,7 +328,7 @@ impl Instances {
             resident_origin: None,
             particles: None,
         };
-        n.bounds = n.meshes().map(ModelInstance::bounds_sphere).collect();
+        n.bounds = n.body.meshes().map(ModelInstance::bounds_sphere).collect();
         self.ids.insert(n.spec.id.clone(), self.nodes.len());
         self.nodes.push(n);
         Ok(())
@@ -340,7 +342,7 @@ impl Instances {
         self.nodes
             .iter()
             .filter(|n| n.visible)
-            .flat_map(Node::meshes)
+            .flat_map(|node| node.body.meshes())
     }
     pub(crate) fn has_residents(&self) -> bool {
         self.nodes.iter().any(|n| !n.mounts.attachments.is_empty())
@@ -403,6 +405,97 @@ impl Instances {
             .filter(|n| n.visible && n.resident_enabled)
             .filter_map(|n| n.particles.as_ref().map(|p| p.particles()))
     }
+    pub(super) fn diagnostics(&self) -> impl Iterator<Item = String> + '_ {
+        self.nodes.iter().flat_map(|n| {
+            let resource_notes = n
+                .mounts
+                .diagnostic_groups()
+                .into_iter()
+                .map(|g| scene_note(&g.message));
+            let action_notes = n
+                .action
+                .iter()
+                .flat_map(|a| a.player.diagnostics.iter().cloned());
+            resource_notes
+                .chain(action_notes)
+                .map(|note| format!("{}: {note}", n.spec.id))
+        })
+    }
+
+    pub(crate) fn action_auras(&self) -> impl Iterator<Item = &crate::render::WeaponVfxAuraResource> {
+        self.nodes.iter().filter(|n| n.visible).filter_map(|n| n.action.as_ref())
+            .flat_map(|action| action.draw.active_auras())
+    }
+
+    pub(crate) fn action_dissolves(&self) -> impl Iterator<Item = &crate::render::model::VfxDissolveResource> {
+        self.nodes.iter().filter(|n| n.visible).filter_map(|n| n.action.as_ref()).flat_map(|a| a.draw.active_dissolves())
+    }
+
+    fn action_host_index(&self, owner: usize, selector: timeline::BindTarget) -> Option<usize> {
+        let assigned = self.nodes.iter().position(|node| node.spec.endpoints.iter().any(|endpoint| {
+            endpoint.target == selector && endpoint.owner.as_deref() == Some(self.nodes[owner].spec.id.as_str())
+        }));
+        assigned.or((selector.origin == 1).then_some(owner))
+    }
+
+    fn character_owner(&self, index: usize) -> usize {
+        if self.nodes[index].mounts.model_skin_targets.weapon.is_some()
+            && let Some(parent) = self.nodes[index].parent
+            && matches!(self.nodes[parent].body, Body::Actor(..)) {
+            parent
+        } else {
+            index
+        }
+    }
+
+    fn weapon_trails(&self, index: usize) -> crate::assets::VfxWeaponTrailPoints {
+        let owner = self.character_owner(index);
+        let mut hands = [None; 2];
+        for node in self.nodes.iter().filter(|node| node.parent == Some(owner)) {
+            if node.spec.summon_id.is_some() || node.mounts.model_skin_targets.weapon.is_none() { continue; }
+            let slot = match node.spec.anchor.as_deref() {
+                Some("n_buki_r") => 0,
+                Some("n_buki_l") => 1,
+                _ => continue,
+            };
+            if let Body::Models(pieces, _) = &node.body {
+                hands[slot] = pieces.iter().find_map(|piece|
+                    pose::posed_weapon_trail(&piece.points, piece.rig.as_ref(), &piece.bones, node.world));
+            }
+        }
+        hands
+    }
+
+    fn action_aura_host(&self, owner: usize, selector: timeline::BindTarget) -> composite::ActionAuraHost<'_> {
+        self.action_host_index(owner, selector).map(|index| self.entity_aura_host(index, true)).unwrap_or_default()
+    }
+
+    fn entity_aura_host(&self, index: usize, action: bool) -> composite::ActionAuraHost<'_> {
+        let index = self.character_owner(index);
+        let n = &self.nodes[index];
+        let targets = n.mounts.model_skin_targets.clone();
+        let meshes: Vec<_> = n.body.meshes().collect();
+        let mut host = composite::ActionAuraHost { targets, models: [meshes.clone(), meshes.clone(), meshes, Vec::new()], summons: Vec::new() };
+        if matches!(n.body, Body::Actor(..)) {
+            for child in self.nodes.iter().filter(|c| c.parent == Some(index)) {
+                let Some(path) = &child.mounts.model_skin_targets.weapon else { continue };
+                if let Some(summon_id) = child.spec.summon_id {
+                    if action && summon_id == 0 && let Some(window) = child.spec.window {
+                        host.summons.push(composite::ActionSummon { window, path, meshes: child.body.meshes().collect() });
+                    }
+                    continue;
+                }
+                let slot = match child.spec.anchor.as_deref() {
+                    Some("n_buki_r") => { host.targets.weapon = Some(path.clone()); 1 },
+                    Some("n_buki_l") => { host.targets.off_hand = Some(path.clone()); 2 },
+                    _ => continue,
+                };
+                host.models[slot] = child.body.meshes().collect();
+            }
+        }
+        host
+    }
+
     pub(crate) fn action_batches(&self) -> impl Iterator<Item = &crate::render::VfxParticles> {
         self.nodes
             .iter()
@@ -415,37 +508,24 @@ impl Instances {
             .filter(|n| n.visible && n.resident_enabled)
             .filter_map(|n| n.particles.as_ref())
     }
-    pub(crate) fn lights(&self) -> impl Iterator<Item = ([f32; 4], [f32; 4])> + '_ {
-        self.nodes
-            .iter()
-            .filter(|n| n.visible && n.resident_enabled)
-            .filter_map(|n| Some((n.world, n.particles.as_ref()?.preview_point_lights())))
-            .flat_map(|(world, (positions, colors))| {
-                positions
-                    .into_iter()
-                    .zip(colors)
-                    .filter(|(_, c)| c[3] > 0.)
-                    .map(move |(p, c)| {
-                        let pos = world.transform_point3(glam::Vec3::from_slice(&p));
-                        ([pos.x, pos.y, pos.z, p[3]], c)
-                    })
-            })
-    }
     pub(crate) fn upload(&mut self, ctx: &ModelRenderContext, t: f32) {
-        for (i, n) in self.nodes.iter_mut().enumerate() {
+        for i in 0..self.nodes.len() {
+            let n = &mut self.nodes[i];
             if let Some(a) = &mut n.action {
                 a.draw.upload(ctx, &a.player, (i + 1) * 2048);
             }
-            if n.visible && n.resident_enabled {
-                if let Some(p) = &mut n.particles {
-                    let mesh = match &n.body {
-                        Body::Models(v, _) => &v[0].mesh,
-                        Body::Actor(a, ..) => &a.mesh,
-                    };
-                    let local_t = (t - n.resident_origin.unwrap_or(t)).max(0.0);
-                    p.update(ctx, mesh, local_t);
-                }
+            if !n.visible || !n.resident_enabled { continue }
+            let Some(mut particles) = n.particles.take() else { continue };
+            let local_t = (t - n.resident_origin.unwrap_or(t)).max(0.0);
+            let owners: Vec<_> = self.nodes[i].body.meshes().collect();
+            let offset = |path: &str| owners.iter().find_map(|mesh| mesh.mdl_preview_offset(path));
+            if !particles.has_surface_resources() {
+                particles.update_with_offset(ctx, &owners, local_t, offset);
+            } else {
+                let surfaces = self.entity_aura_host(i, false).models.into_iter().flatten().collect::<Vec<_>>();
+                particles.update_with_offset(ctx, &surfaces, local_t, offset);
             }
+            self.nodes[i].particles = Some(particles);
         }
     }
     pub(crate) fn advance(
@@ -456,11 +536,31 @@ impl Instances {
         host_tick: u64,
         random: &particles::ParticleEnvironment,
     ) -> Result<()> {
-        for n in &mut self.nodes {
+        for i in 0..self.nodes.len() {
+            let n = &self.nodes[i];
+            if n.visible && n.resident_enabled && !n.mounts.attachments.is_empty() && n.particles.is_none() {
+                let host = self.entity_aura_host(i, false);
+                let models: Vec<_> = n.body.meshes().collect();
+                let particles = ctx.create_weapon_vfx_particles_with_stream(
+                    &models, host.surfaces(), &n.mounts, view,
+                    Some(random.streams.clone()),
+                ).map_err(anyhow::Error::msg)?;
+                self.nodes[i].particles = Some(particles);
+            }
+            let trails = self.nodes[i].action.as_ref().filter(|a| a.player.uses_weapon_trails()).map(|a| {
+                a.player.host_selectors().map(|selector| {
+                    let points = self.action_host_index(i, selector).map(|host| self.weapon_trails(host)).unwrap_or_default();
+                    (selector, points)
+                }).collect::<Vec<_>>()
+            });
+            let n = &mut self.nodes[i];
             if n.visible && n.resident_enabled {
-                n.advance(ctx, view, t, random)?;
+                n.advance(view, t)?;
             }
             if let Some(a) = &mut n.action {
+                for (selector, points) in trails.into_iter().flatten() {
+                    a.player.set_weapon_trail_points(selector, points)?;
+                }
                 a.player.set_camera_view(view)?;
                 a.player.advance_to(a.tick(host_tick) as f64 / 60.)?;
             }
@@ -520,6 +620,8 @@ impl EffectPlayer {
             .ids
             .get(id)
             .context("unknown action entity")?;
+        player.environment = self.random.borrowed();
+        player.attach_scene_ground(self.scene_ground.clone());
         player.reset();
         let mut batch = composite::Composite::default();
         batch.batch = Some(
@@ -527,6 +629,7 @@ impl EffectPlayer {
                 .context()
                 .create_vfx_particles(&draw.textures, &draw.models),
         );
+        (batch.aura_resources, batch.dissolve_resources) = player.prepare_surfaces(self.renderer.context(), |target| self.instances.action_aura_host(i, target));
         self.instances.nodes[i].action = Some(EntityAction {
             player,
             draw: batch,
@@ -643,7 +746,7 @@ impl EffectPlayer {
             spec,
             standalone::StandaloneSpec::Chara { .. } | standalone::StandaloneSpec::Chocobo { .. }
         );
-        let (pieces, mounts, motion) =
+        let standalone::PreparedObject { instances: mut pieces, mounts, motion, collision, damage_circle } =
             Self::prepare_object(source, spec, animation, 0, |data, opts, sk| {
                 let mut mesh = ctx.create_model_with_skeleton(data, opts, sk);
                 if center_on_target_ring {
@@ -654,9 +757,14 @@ impl EffectPlayer {
                 }
                 Piece::new(mesh, sk)
             })?;
+        if let (Some(circle), [piece]) = (damage_circle, pieces.as_mut_slice()) {
+            piece.points = circle.points;
+            piece.bounds = Some(circle.rig);
+        }
         self.instances.add(
             node,
             Body::Models(pieces, motion),
+            collision,
             Self::forward_depth_mounts(mounts),
         )
     }
@@ -684,6 +792,7 @@ impl EffectPlayer {
         {
             piece.points.extend(pose::mdl_points(&source.read(p)?)?);
         }
+        piece.bounds = sk.map(|s| super::damage_circle::DamageCircleRig::load(source, &data.model.loaded_paths, s)).transpose()?;
         let motion = anim
             .map(|a| {
                 standalone::StandaloneMotion::load(
@@ -697,10 +806,14 @@ impl EffectPlayer {
         self.instances.add(
             node,
             Body::Models(vec![piece], motion),
+            None,
             if resident {
                 data.mounts
             } else {
-                Default::default()
+                WeaponVfxAttachments {
+                    model_skin_targets: data.mounts.model_skin_targets,
+                    ..Default::default()
+                }
             },
         )
     }
@@ -721,7 +834,7 @@ impl EffectPlayer {
         )?;
         let mounts = std::mem::take(&mut actor.vfx_mounts);
         self.instances
-            .add(node, Body::Actor(actor, Box::new(sample)), mounts)
+            .add(node, Body::Actor(actor, Box::new(sample)), None, mounts)
     }
     pub fn entity_world(&self, id: &str, bone: Option<&str>) -> Result<Frame> {
         self.instances.frame(id, bone)
@@ -734,6 +847,7 @@ impl EffectPlayer {
     }
     pub fn clear_entities(&mut self) {
         self.instances = Default::default();
+        self.refresh_scene_ground();
         self.host_tick = 0;
         self.tick = 0;
         self.resident_origin = 0;
@@ -817,6 +931,20 @@ impl EffectPlayer {
         }
         self.evaluate_entities()
     }
+    pub(super) fn refresh_scene_ground(&self) {
+        let fixed = self
+            .standalone_collision
+            .iter()
+            .map(|mesh| (mesh, Mat4::IDENTITY));
+        let nodes = self
+            .instances
+            .nodes
+            .iter()
+            .filter(|n| n.visible)
+            .filter_map(|n| n.collision.as_ref().map(|mesh| (mesh, n.world)));
+        self.scene_ground.update(fixed.chain(nodes));
+    }
+
     pub fn evaluate_entities(&mut self) -> Result<()> {
         self.entities_with_host(|_, _| Ok(()))
     }
@@ -871,6 +999,7 @@ impl EffectPlayer {
                 a.sample_entity(self.renderer.context(), &locals)?;
             }
         }
+        self.refresh_scene_ground();
         let mut frames = vec![];
         for n in &self.instances.nodes {
             for e in &n.spec.endpoints {
@@ -893,6 +1022,24 @@ impl EffectPlayer {
                 a.player.set_scene_endpoint(target, m, els)?;
             }
         }
+        // Seeks and normal playback both publish the newly sampled poses before
+        // advancing the action. A removed endpoint clears the last geometry.
+        for i in 0..self.instances.nodes.len() {
+            let Some(action) = &self.instances.nodes[i].action else { continue };
+            if !action.player.uses_damage_circle() { continue; }
+            let selectors: Vec<_> = action.player.host_selectors().collect();
+            for selector in selectors {
+                let model = match self.instances.action_host_index(i, selector) {
+                    Some(index) => self.instances.nodes[index].damage_circle()?,
+                    None => None,
+                };
+                self.instances.nodes[i].action.as_mut().unwrap().player
+                    .set_damage_circle_model(selector, model)?;
+            }
+        }
         Ok(())
     }
 }
+
+#[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+mod retail_effects;
