@@ -250,7 +250,7 @@ fn load_owner<R: Resource>(
             }
             Err(error) => {
                 diagnostics.push(format!("failed to read AVFX {path}: {error}"));
-                continue;
+                break;
             }
         };
         match AvfxFile::parse(&bytes) {

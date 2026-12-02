@@ -146,8 +146,12 @@ pub fn chara_material_candidate_paths(
         return candidates;
     }
 
-    push_unique_path(&mut candidates, normalized_name.clone());
-    if normalized_name.starts_with("chara/") {
+    if normalized_name.starts_with("chara/")
+        || normalized_name.starts_with("bgcommon/")
+        || normalized_name.starts_with("bg/")
+        || normalized_name.starts_with("common/")
+    {
+        push_unique_path(&mut candidates, normalized_name);
         return candidates;
     }
 
@@ -499,7 +503,6 @@ mod tests {
         assert_eq!(
             candidates,
             [
-                "mt_m8003b0001_a.mtrl",
                 "chara/monster/m8003/obj/body/b0001/material/v0002/mt_m8003b0001_a.mtrl",
                 "chara/monster/m8003/obj/body/b0001/material/v0001/mt_m8003b0001_a.mtrl",
                 "chara/monster/m8003/obj/body/b0001/material/v0101/mt_m8003b0001_a.mtrl",

@@ -48,7 +48,7 @@ use crate::assets::model::{
 
 use crate::assets::staining::{
     DAWNTRAIL_STAINING_TEMPLATE_PATH, LEGACY_STAINING_TEMPLATE_PATH, MAX_STAIN_ID,
-    StainingTemplate, apply_staining_template_to_rows,
+    StainingTemplate, apply_staining_templates_to_rows,
 };
 
 const APPLY_ALPHA_TEST: u32 = 0xA9A3_EE25;
@@ -889,19 +889,27 @@ fn apply_weapon_staining_with_ids(
     }
     let dye_table = dye_table?;
 
-    let (template_path, template, load_error) = match dye_table {
+    let (template_path, dawntrail_template, legacy_template, load_error) = match dye_table {
         ModelColorDyeTable::Legacy(_) => (
             LEGACY_STAINING_TEMPLATE_PATH,
+            None,
             staining.legacy.template.as_ref(),
             staining.legacy.error.clone(),
         ),
-        ModelColorDyeTable::Dawntrail(_) => {
-            if let Some(template) = staining.dawntrail.template.as_ref() {
-                (DAWNTRAIL_STAINING_TEMPLATE_PATH, Some(template), None)
-            } else if let Some(template) = staining.legacy.template.as_ref() {
-                (LEGACY_STAINING_TEMPLATE_PATH, Some(template), None)
+        ModelColorDyeTable::Dawntrail(dye_rows) => {
+            let uses_legacy_keys = dye_rows.iter().any(|row| row.template > 0 && row.template < 1000);
+            let uses_dawntrail_keys = dye_rows.iter().any(|row| row.template >= 1000);
+            let preferred_path = if uses_legacy_keys && !uses_dawntrail_keys {
+                LEGACY_STAINING_TEMPLATE_PATH
+            } else if staining.dawntrail.template.is_some() {
+                DAWNTRAIL_STAINING_TEMPLATE_PATH
+            } else if staining.legacy.template.is_some() {
+                LEGACY_STAINING_TEMPLATE_PATH
             } else {
-                let error = [
+                DAWNTRAIL_STAINING_TEMPLATE_PATH
+            };
+            let error = if staining.dawntrail.template.is_none() && staining.legacy.template.is_none() {
+                let joined = [
                     staining.dawntrail.error.as_deref(),
                     staining.legacy.error.as_deref(),
                 ]
@@ -909,12 +917,16 @@ fn apply_weapon_staining_with_ids(
                 .flatten()
                 .collect::<Vec<_>>()
                 .join("; ");
-                (
-                    DAWNTRAIL_STAINING_TEMPLATE_PATH,
-                    None,
-                    (!error.is_empty()).then_some(error),
-                )
-            }
+                (!joined.is_empty()).then_some(joined)
+            } else {
+                None
+            };
+            (
+                preferred_path,
+                staining.dawntrail.template.as_ref(),
+                staining.legacy.template.as_ref(),
+                error,
+            )
         }
         ModelColorDyeTable::Opaque => {
             return Some(ModelStainingApplication {
@@ -934,19 +946,25 @@ fn apply_weapon_staining_with_ids(
             error: Some("material has no supported ColorTable rows".to_string()),
         });
     };
-    let Some(template) = template else {
+    if dawntrail_template.is_none() && legacy_template.is_none() {
         return Some(ModelStainingApplication {
             stain_ids,
             template_path: template_path.to_string(),
             report: StainingApplicationReport::default(),
             error: load_error.or_else(|| Some(format!("{template_path} is unavailable"))),
         });
-    };
+    }
 
     Some(ModelStainingApplication {
         stain_ids,
         template_path: template_path.to_string(),
-        report: apply_staining_template_to_rows(rows, dye_table, &stain_ids, template),
+        report: apply_staining_templates_to_rows(
+            rows,
+            dye_table,
+            &stain_ids,
+            dawntrail_template,
+            legacy_template,
+        ),
         error: None,
     })
 }
@@ -1340,6 +1358,7 @@ pub fn load_equipment_model_from_resource<R: crate::assets::resource::Resource>(
         slot,
         race_id: request.race_id,
         material_version: main_version,
+        strip_embedded_human_skin: true,
     });
     load_model_meshes_from_resource(
         resource,
@@ -1367,6 +1386,7 @@ pub fn load_equipment_model_from_resource<R: crate::assets::resource::Resource>(
                 slot,
                 race_id: request.race_id,
                 material_version: sub_version,
+                strip_embedded_human_skin: true,
             });
             if let Err(failure) = load_model_meshes_from_resource(
                 resource,
@@ -2543,6 +2563,19 @@ struct EquipmentModelPathContext {
     /// 材质版本目录覆盖（着装装配从 IMC 条目解析的 MaterialSet）；None 时按
     /// variant 猜测（`equipment_material_candidate_paths` 原行为）。
     material_version: Option<u16>,
+    /// 单件预览剔除内嵌角色肤质占位网格，避免下载整套人体皮肤材质与数组贴图。
+    strip_embedded_human_skin: bool,
+}
+
+fn strip_embedded_human_skin_meshes(meshes: &mut Vec<WeaponModelMesh>) {
+    let is_skin = |material_name: &str| {
+        let normalized = crate::assets::model::normalize_resource_path(material_name);
+        let file = normalized.rsplit('/').next().unwrap_or(normalized.as_str());
+        crate::assets::model::human_body_ids_from_material_file(file).is_some()
+    };
+    if meshes.iter().any(|mesh| !is_skin(&mesh.material_name)) {
+        meshes.retain(|mesh| !is_skin(&mesh.material_name));
+    }
 }
 
 /// 家具路径上下文：SGB 给出的精确 MDL 路径 + 同一家具全部 SGB 引用文件
@@ -2671,13 +2704,21 @@ fn load_model_meshes_from_resource<R: crate::assets::resource::Resource>(
     for path in paths.model_candidate_paths() {
         let bytes = match resource.read(&path) {
             Ok(bytes) => bytes,
-            Err(error) => {
+            Err(error @ crate::assets::resource::Error::FileNotFound { .. }) => {
                 candidates.push(model_load_candidate(
                     path,
                     resource_error_status(&error),
                     error.to_string(),
                 ));
                 continue;
+            }
+            Err(error) => {
+                candidates.push(model_load_candidate(
+                    path,
+                    resource_error_status(&error),
+                    error.to_string(),
+                ));
+                break;
             }
         };
 
@@ -2697,6 +2738,9 @@ fn load_model_meshes_from_resource<R: crate::assets::resource::Resource>(
                 ));
             }
         };
+        if matches!(&paths, ModelPathContext::Equipment(ctx) if ctx.strip_embedded_human_skin) {
+            strip_embedded_human_skin_meshes(&mut path_meshes);
+        }
         push_loaded_path(loaded_paths, path.clone());
         assign_model_materials_from_resource(
             resource,
@@ -2787,8 +2831,10 @@ fn load_model_material_from_resource<R: crate::assets::resource::Resource>(
     let fallback = material_color(material_index);
     let candidates = paths.material_candidate_paths(model_path, &material_name);
     for path in candidates {
-        let Ok(bytes) = resource.read(&path) else {
-            continue;
+        let bytes = match resource.read(&path) {
+            Ok(bytes) => bytes,
+            Err(crate::assets::resource::Error::FileNotFound { .. }) => continue,
+            Err(_) => break,
         };
         let Ok(material) = ParsedMaterial::parse(&bytes)
         else {
@@ -3183,8 +3229,10 @@ fn load_weapon_texture_from_resource<R: crate::assets::resource::Resource>(
             return Some(index);
         }
 
-        let Ok(bytes) = resource.read(&path) else {
-            continue;
+        let bytes = match resource.read(&path) {
+            Ok(bytes) => bytes,
+            Err(crate::assets::resource::Error::FileNotFound { .. }) => continue,
+            Err(_) => break,
         };
         let Some(decoded) = crate::assets::texture_decode::decode_tex_bytes_for_model(
             &bytes,
@@ -3328,6 +3376,7 @@ pub async fn load_equipment_model_from_async_resource<R: AsyncGameResource>(
         slot,
         race_id: request.race_id,
         material_version: main_version,
+        strip_embedded_human_skin: true,
     });
     load_model_meshes_from_async_resource(
         resource,
@@ -3357,6 +3406,7 @@ pub async fn load_equipment_model_from_async_resource<R: AsyncGameResource>(
                 slot,
                 race_id: request.race_id,
                 material_version: sub_version,
+                strip_embedded_human_skin: true,
             });
             if let Err(failure) = load_model_meshes_from_async_resource(
                 resource,
@@ -4393,8 +4443,10 @@ fn load_character_decal_texture_from_resource<R: crate::assets::resource::Resour
         if let Some(index) = textures.iter().position(|texture| texture.path == path) {
             return Some(index);
         }
-        let Ok(bytes) = resource.read(&path) else {
-            continue;
+        let bytes = match resource.read(&path) {
+            Ok(bytes) => bytes,
+            Err(crate::assets::resource::Error::FileNotFound { .. }) => continue,
+            Err(_) => break,
         };
         let Some(decoded) = crate::assets::texture_decode::decode_tex_bytes_for_model(&bytes, true)
         else {
@@ -5035,6 +5087,7 @@ pub fn load_dressed_character_with_skeleton_from_resource<R: crate::assets::reso
                 slot,
                 race_id: request.customize.race_code(),
                 material_version,
+                strip_embedded_human_skin: false,
             }),
             &piece_staining,
             &mut loaded_paths,
@@ -5069,6 +5122,7 @@ pub fn load_dressed_character_with_skeleton_from_resource<R: crate::assets::reso
                         slot,
                         race_id: request.customize.race_code(),
                         material_version: sub_version,
+                        strip_embedded_human_skin: false,
                     }),
                     &piece_staining,
                     &mut loaded_paths,
@@ -5317,6 +5371,7 @@ pub async fn load_dressed_character_with_skeleton_from_async_resource<R: AsyncGa
                 slot,
                 race_id: request.customize.race_code(),
                 material_version,
+                strip_embedded_human_skin: false,
             }),
             &piece_staining,
             &mut loaded_paths,
@@ -5352,6 +5407,7 @@ pub async fn load_dressed_character_with_skeleton_from_async_resource<R: AsyncGa
                         slot,
                         race_id: request.customize.race_code(),
                         material_version: sub_version,
+                        strip_embedded_human_skin: false,
                     }),
                     &piece_staining,
                     &mut loaded_paths,
@@ -5840,6 +5896,7 @@ fn load_dressed_piece_from_resource<R: crate::assets::resource::Resource>(
             slot,
             race_id: context.race_code,
             material_version,
+            strip_embedded_human_skin: false,
         }),
         &piece_staining,
         loaded_paths,
@@ -5874,6 +5931,7 @@ fn load_dressed_piece_from_resource<R: crate::assets::resource::Resource>(
                 slot,
                 race_id: context.race_code,
                 material_version: sub_version,
+                strip_embedded_human_skin: false,
             }),
             &piece_staining,
             loaded_paths,
@@ -6003,6 +6061,7 @@ async fn load_dressed_piece_from_async_resource<R: AsyncGameResource>(
             slot,
             race_id: context.race_code,
             material_version,
+            strip_embedded_human_skin: false,
         }),
         &piece_staining,
         loaded_paths,
@@ -6038,6 +6097,7 @@ async fn load_dressed_piece_from_async_resource<R: AsyncGameResource>(
                 slot,
                 race_id: context.race_code,
                 material_version: sub_version,
+                strip_embedded_human_skin: false,
             }),
             &piece_staining,
             loaded_paths,
@@ -7228,6 +7288,9 @@ async fn load_model_meshes_from_async_resource<R: AsyncGameResource>(
                 ));
             }
         };
+        if matches!(&paths, ModelPathContext::Equipment(ctx) if ctx.strip_embedded_human_skin) {
+            strip_embedded_human_skin_meshes(&mut path_meshes);
+        }
         push_loaded_path(loaded_paths, path.clone());
         assign_model_materials_from_async_resource(
             resource,
@@ -10103,12 +10166,13 @@ fn weapon_texture_candidate_paths(material_path: &str, texture_path: &str) -> Ve
         return candidates;
     }
 
-    push_unique_path(&mut candidates, texture_path.clone());
     if texture_path.starts_with("chara/")
+        || texture_path.starts_with("bgcommon/")
         || texture_path.starts_with("bg/")
         || texture_path.starts_with("ui/")
         || texture_path.starts_with("common/")
     {
+        push_unique_path(&mut candidates, texture_path);
         return candidates;
     }
 

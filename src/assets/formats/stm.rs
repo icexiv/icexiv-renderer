@@ -168,8 +168,31 @@ pub fn apply_staining_template_to_rows(
     stain_ids: &[u8],
     template: &StainingTemplate,
 ) -> StainingApplicationReport {
+    match template.kind() {
+        StainingTemplateKind::Legacy => {
+            apply_staining_templates_to_rows(rows, dye_table, stain_ids, None, Some(template))
+        }
+        StainingTemplateKind::Dawntrail => {
+            apply_staining_templates_to_rows(rows, dye_table, stain_ids, Some(template), None)
+        }
+    }
+}
+
+pub fn apply_staining_templates_to_rows(
+    rows: &mut [ColorTableRowColors],
+    dye_table: &ModelColorDyeTable,
+    stain_ids: &[u8],
+    dawntrail_template: Option<&StainingTemplate>,
+    legacy_template: Option<&StainingTemplate>,
+) -> StainingApplicationReport {
     match dye_table {
         ModelColorDyeTable::Legacy(dye_rows) => {
+            let Some(template) = legacy_template else {
+                return StainingApplicationReport {
+                    template_kind_mismatch: dawntrail_template.is_some(),
+                    ..StainingApplicationReport::default()
+                };
+            };
             if template.kind() != StainingTemplateKind::Legacy {
                 return StainingApplicationReport {
                     template_kind_mismatch: true,
@@ -179,7 +202,7 @@ pub fn apply_staining_template_to_rows(
             apply_legacy_rows(rows, dye_rows, stain_ids, template)
         }
         ModelColorDyeTable::Dawntrail(dye_rows) => {
-            apply_dawntrail_rows(rows, dye_rows, stain_ids, template)
+            apply_dawntrail_rows(rows, dye_rows, stain_ids, dawntrail_template, legacy_template)
         }
         ModelColorDyeTable::Opaque => StainingApplicationReport::default(),
     }
@@ -228,7 +251,8 @@ fn apply_dawntrail_rows(
     rows: &mut [ColorTableRowColors],
     dye_rows: &[ModelDawntrailColorDyeTableRow],
     stain_ids: &[u8],
-    template: &StainingTemplate,
+    dawntrail_template: Option<&StainingTemplate>,
+    legacy_template: Option<&StainingTemplate>,
 ) -> StainingApplicationReport {
     let mut report = StainingApplicationReport {
         rows_unavailable: dye_rows
@@ -251,7 +275,12 @@ fn apply_dawntrail_rows(
             report.rows_skipped_no_stain += 1;
             continue;
         };
-        let Some(dye) = template.dye(dye_row.template, stain_id) else {
+        let Some(dye) = dawntrail_template
+            .and_then(|template| template.dye(dye_row.template, stain_id))
+            .or_else(|| {
+                legacy_template.and_then(|template| template.dye(dye_row.template, stain_id))
+            })
+        else {
             report.rows_skipped_missing_template += 1;
             continue;
         };
@@ -627,6 +656,53 @@ mod tests {
 
         assert_eq!(report.rows_considered, 0);
         assert_eq!(report.rows_skipped_missing_template, 0);
+    }
+
+    #[test]
+    fn applies_dawntrail_dye_table_with_legacy_template_ids_via_fallback() {
+        let gud_template = staining_template_from_entries(
+            STM_VERSION_2_1,
+            3,
+            9,
+            &[(
+                1540,
+                [[0.1, 0.2, 0.3], [1.0, 1.0, 1.0], [0.0, 0.0, 0.0]],
+                &[0.1, 0.2, 0.3, 0.4, 0.5, 2.0, 0.0, 0.0, 0.0],
+            )],
+        );
+        let legacy_template = staining_template_from_entries(
+            STM_VERSION_LEGACY,
+            3,
+            2,
+            &[(
+                540,
+                [[0.75, 0.5, 0.25], [0.9, 0.8, 0.7], [0.0, 0.0, 0.0]],
+                &[5.0, 1.0],
+            )],
+        );
+        let mut legacy_in_dt = dawntrail_dye_row(540, 0);
+        legacy_in_dt.diffuse = true;
+        legacy_in_dt.specular = true;
+        legacy_in_dt.scalar3 = true;
+        let dye_table = ModelColorDyeTable::Dawntrail(vec![legacy_in_dt]);
+        let mut rows = vec![ColorTableRowColors::default()];
+
+        let report = apply_staining_templates_to_rows(
+            &mut rows,
+            &dye_table,
+            &[1, 0],
+            Some(&gud_template),
+            Some(&legacy_template),
+        );
+
+        assert_eq!(report.rows_considered, 1);
+        assert_eq!(report.rows_changed, 1);
+        assert_eq!(report.rows_skipped_missing_template, 0);
+        assert_eq!(rows[0].diffuse, [0.75, 0.5, 0.25]);
+        for (actual, expected) in rows[0].specular.iter().zip([0.9_f32, 0.8, 0.7]) {
+            assert!((actual - expected).abs() < 1e-3);
+        }
+        assert_eq!(rows[0].gloss_strength, 5.0);
     }
 
     #[test]

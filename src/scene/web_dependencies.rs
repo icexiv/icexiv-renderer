@@ -11,13 +11,17 @@ use wasm_bindgen::prelude::*;
 pub(super) struct Probe(pub(super) js_sys::Function);
 impl Resource for Probe {
     fn read(&mut self, path: &str) -> crate::assets::resource::Result<Vec<u8>> {
-        let bytes = self
+        let val = self
             .0
             .call2(&JsValue::NULL, &path.into(), &JsValue::FALSE)
-            .ok()
-            .and_then(|v| v.dyn_into::<js_sys::Uint8Array>().ok())
-            .ok_or_else(|| crate::assets::resource::Error::FileNotFound { path: path.into() })?;
-        Ok(bytes.to_vec())
+            .map_err(|_| crate::assets::resource::Error::Other("probe callback failed".into()))?;
+        match val.dyn_into::<js_sys::Uint8Array>() {
+            Ok(bytes) => Ok(bytes.to_vec()),
+            Err(val) if val.is_null() => {
+                Err(crate::assets::resource::Error::FileNotFound { path: path.into() })
+            }
+            Err(_) => Err(crate::assets::resource::Error::Other(format!("pending: {path}"))),
+        }
     }
     fn exists(&mut self, path: &str) -> bool {
         self.0

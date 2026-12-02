@@ -635,8 +635,12 @@ pub fn character_material_candidate_paths(
     if normalized_name.is_empty() {
         return candidates;
     }
-    push_unique(&mut candidates, normalized_name.clone());
-    if normalized_name.starts_with("chara/") {
+    if normalized_name.starts_with("chara/")
+        || normalized_name.starts_with("bgcommon/")
+        || normalized_name.starts_with("bg/")
+        || normalized_name.starts_with("common/")
+    {
+        push_unique(&mut candidates, normalized_name);
         return candidates;
     }
 
@@ -705,15 +709,14 @@ pub fn character_material_candidate_paths(
             // - 小衣（mt_c{race}e0001_...）：装备根 chara/equipment/e0001。
             let _ = body_slot;
             let skin_race = skin_race_for(customize.race_code());
-            if human_material_root_from_file(&material_file).is_some() {
+            if let Some(root) = human_material_root_from_file(&material_file) {
                 let skin_file = rewrite_material_race(&material_file, skin_race);
                 let skin_root = format!("chara/human/c{skin_race:04}/obj/body/b0001/material");
                 push_unique(&mut candidates, format!("{skin_root}/v0001/{skin_file}"));
                 push_unique(&mut candidates, format!("{skin_root}/{skin_file}"));
-            }
-            if let Some(root) = human_material_root_from_file(&material_file) {
                 push_unique(&mut candidates, format!("{root}/v0001/{material_file}"));
                 push_unique(&mut candidates, format!("{root}/{material_file}"));
+                return candidates;
             }
             push_unique(
                 &mut candidates,
@@ -1636,7 +1639,7 @@ mod tests {
             "/mt_c1801h0116_hir_a.mtrl",
         );
         assert_eq!(
-            candidates[1],
+            candidates[0],
             "chara/human/c0201/obj/hair/h0116/material/v0001/mt_c0201h0116_hir_a.mtrl"
         );
         assert!(candidates.contains(
@@ -1651,7 +1654,7 @@ mod tests {
             "/mt_c1801h0040_hir_a.mtrl",
         );
         assert_eq!(
-            own[1],
+            own[0],
             "chara/human/c1801/obj/hair/h0040/material/v0001/mt_c1801h0040_hir_a.mtrl"
         );
         // 硌狮共享段也不重写。
@@ -1666,7 +1669,7 @@ mod tests {
             "/mt_c1501h0116_hir_a.mtrl",
         );
         assert_eq!(
-            hroth_candidates[1],
+            hroth_candidates[0],
             "chara/human/c1501/obj/hair/h0116/material/v0001/mt_c1501h0116_hir_a.mtrl"
         );
     }
@@ -1683,13 +1686,9 @@ mod tests {
         assert_eq!(
             candidates,
             [
-                "mt_c0101b0001_a.mtrl",
                 // 自身肤族根（中原男自用，与内嵌文件名反推一致，去重后次序如下）。
                 "chara/human/c0101/obj/body/b0001/material/v0001/mt_c0101b0001_a.mtrl",
                 "chara/human/c0101/obj/body/b0001/material/mt_c0101b0001_a.mtrl",
-                // 装备根（小衣材质）。
-                "chara/equipment/e0001/material/v0001/mt_c0101b0001_a.mtrl",
-                "chara/equipment/e0001/material/mt_c0101b0001_a.mtrl",
             ]
         );
         // 鲁加女皮肤回退（肤族=高地女）：自身肤族根优先于内嵌文件名根。
@@ -1704,7 +1703,7 @@ mod tests {
             "/mt_c1001b0001_a.mtrl",
         );
         assert_eq!(
-            roe_candidates[1],
+            roe_candidates[0],
             "chara/human/c0401/obj/body/b0001/material/v0001/mt_c0401b0001_a.mtrl"
         );
         // 维埃拉女加载中原女文件（内嵌 mt_c0201b0001_a）：游戏仍用角色自身
@@ -1720,7 +1719,7 @@ mod tests {
             "/mt_c0201b0001_a.mtrl",
         );
         assert_eq!(
-            viera_candidates[1],
+            viera_candidates[0],
             "chara/human/c1801/obj/body/b0001/material/v0001/mt_c1801b0001_a.mtrl"
         );
         assert!(viera_candidates.contains(
@@ -1739,10 +1738,7 @@ mod tests {
         );
         assert_eq!(
             face,
-            [
-                "mt_c0101f0004_fac_a.mtrl",
-                "chara/human/c0101/obj/face/f0004/material/mt_c0101f0004_fac_a.mtrl",
-            ]
+            ["chara/human/c0101/obj/face/f0004/material/mt_c0101f0004_fac_a.mtrl"]
         );
         let mut viera = hyur_male();
         viera.race = RACE_VIERA;

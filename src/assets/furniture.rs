@@ -101,8 +101,10 @@ pub fn furniture_material_candidate_paths(
         return candidates;
     }
 
-    // 材质名本身可能已是完整路径（bg 模型常见），优先原样尝试。
-    push_unique_path(&mut candidates, normalized_name.clone());
+    // 材质名本身可能已是完整路径（bg 模型常见），仅在包含目录前缀且非相对 v####/ 时优先原样尝试。
+    if normalized_name.contains('/') && !normalized_name.starts_with('v') {
+        push_unique_path(&mut candidates, normalized_name.clone());
+    }
     let material_file = normalized_name
         .rsplit('/')
         .next()
@@ -438,7 +440,6 @@ mod tests {
         assert_eq!(
             candidates,
             [
-                "mt_fun_b0_m0001_a.mtrl",
                 "bgcommon/hou/indoor/general/0001/material/v0001/mt_fun_b0_m0001_a.mtrl",
                 "bgcommon/hou/indoor/general/0001/material/mt_fun_b0_m0001_a.mtrl",
             ]
@@ -455,11 +456,16 @@ mod tests {
         assert_eq!(
             candidates,
             [
-                "v0001/mt_fun_b0_m0001_a.mtrl",
                 "bgcommon/hou/indoor/general/0001/material/v0001/mt_fun_b0_m0001_a.mtrl",
                 "bgcommon/hou/indoor/general/0001/material/mt_fun_b0_m0001_a.mtrl",
             ]
         );
+        let full = furniture_material_candidate_paths(
+            "bgcommon/hou/indoor/general/0001/model/fun_b0_m0001.mdl",
+            "bgcommon/hou/common/material/mt_shared.mtrl",
+            &[],
+        );
+        assert_eq!(full[0], "bgcommon/hou/common/material/mt_shared.mtrl");
         assert!(furniture_material_candidate_paths("bgcommon/x/model/y.mdl", "", &[]).is_empty());
     }
 

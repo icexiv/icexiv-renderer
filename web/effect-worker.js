@@ -224,8 +224,14 @@ async function dispatch(m) {
         const read = (name, exists) => {
           const path = name.toLowerCase().replaceAll("\\","/");
           const bytes = dependencyBytes.get(path);
-          if (!bytes && !absentDependencies.has(path)) missing.add(path);
-          return exists ? Boolean(bytes) : probeTexBytes(path, bytes);
+          if (exists) {
+            if (!bytes && !absentDependencies.has(path)) missing.add(path);
+            return Boolean(bytes);
+          }
+          if (bytes) return probeTexBytes(path, bytes);
+          if (absentDependencies.has(path)) return null;
+          missing.add(path);
+          return false;
         };
         try {probe_scene_dependencies(m.plan,read);}
         catch (e) {if (!missing.size) throw e;}

@@ -3770,8 +3770,12 @@ pub fn weapon_material_candidate_paths(
         return candidates;
     }
 
-    push_unique_path(&mut candidates, normalized_name.clone());
-    if normalized_name.starts_with("chara/") {
+    if normalized_name.starts_with("chara/")
+        || normalized_name.starts_with("bgcommon/")
+        || normalized_name.starts_with("bg/")
+        || normalized_name.starts_with("common/")
+    {
+        push_unique_path(&mut candidates, normalized_name);
         return candidates;
     }
 
@@ -3781,6 +3785,17 @@ pub fn weapon_material_candidate_paths(
     };
     let material_root = format!("{object_root}/material");
 
+    let material_file = normalized_name
+        .rsplit('/')
+        .next()
+        .unwrap_or(normalized_name.as_str());
+    if let Some((race_id, body_id)) = human_body_ids_from_material_file(material_file) {
+        let skin_root = format!("chara/human/c{race_id:04}/obj/body/b{body_id:04}/material");
+        push_unique_path(&mut candidates, format!("{skin_root}/v0001/{material_file}"));
+        push_unique_path(&mut candidates, format!("{skin_root}/{material_file}"));
+        return candidates;
+    }
+
     if normalized_name.starts_with("v") {
         push_unique_path(
             &mut candidates,
@@ -3788,10 +3803,6 @@ pub fn weapon_material_candidate_paths(
         );
     }
 
-    let material_file = normalized_name
-        .rsplit('/')
-        .next()
-        .unwrap_or(normalized_name.as_str());
     let mut material_roots = vec![material_root];
     if let Some((material_model_id, material_body_id)) =
         weapon_ids_from_material_file(material_file)
@@ -3801,12 +3812,6 @@ pub fn weapon_material_candidate_paths(
             format!(
                 "chara/weapon/w{material_model_id:04}/obj/body/b{material_body_id:04}/material"
             ),
-        );
-    }
-    if let Some((race_id, body_id)) = human_body_ids_from_material_file(material_file) {
-        push_unique_path(
-            &mut material_roots,
-            format!("chara/human/c{race_id:04}/obj/body/b{body_id:04}/material"),
         );
     }
 
@@ -3837,7 +3842,7 @@ fn weapon_ids_from_material_file(material_file: &str) -> Option<(u16, u16)> {
     Some((model_id.parse().ok()?, body_id.parse().ok()?))
 }
 
-fn human_body_ids_from_material_file(material_file: &str) -> Option<(u16, u16)> {
+pub(crate) fn human_body_ids_from_material_file(material_file: &str) -> Option<(u16, u16)> {
     let tail = material_file.strip_prefix("mt_c")?;
     let (race_id, tail) = tail.split_at_checked(4)?;
     let tail = tail.strip_prefix('b')?;
@@ -3996,8 +4001,12 @@ pub fn equipment_material_candidate_paths_with_version(
         return candidates;
     }
 
-    push_unique_path(&mut candidates, normalized_name.clone());
-    if normalized_name.starts_with("chara/") {
+    if normalized_name.starts_with("chara/")
+        || normalized_name.starts_with("bgcommon/")
+        || normalized_name.starts_with("bg/")
+        || normalized_name.starts_with("common/")
+    {
+        push_unique_path(&mut candidates, normalized_name);
         return candidates;
     }
 
@@ -4007,6 +4016,17 @@ pub fn equipment_material_candidate_paths_with_version(
     };
     let material_root = format!("{object_root}/material");
 
+    let material_file = normalized_name
+        .rsplit('/')
+        .next()
+        .unwrap_or(normalized_name.as_str());
+    if let Some((race_id, body_id)) = human_body_ids_from_material_file(material_file) {
+        let skin_root = format!("chara/human/c{race_id:04}/obj/body/b{body_id:04}/material");
+        push_unique_path(&mut candidates, format!("{skin_root}/v0001/{material_file}"));
+        push_unique_path(&mut candidates, format!("{skin_root}/{material_file}"));
+        return candidates;
+    }
+
     if normalized_name.starts_with("v") {
         push_unique_path(
             &mut candidates,
@@ -4014,10 +4034,6 @@ pub fn equipment_material_candidate_paths_with_version(
         );
     }
 
-    let material_file = normalized_name
-        .rsplit('/')
-        .next()
-        .unwrap_or(normalized_name.as_str());
     let mut material_roots = vec![material_root];
     if let Some((is_accessory, set_id)) = equipment_ids_from_material_file(material_file) {
         let root = if is_accessory {
@@ -4026,12 +4042,6 @@ pub fn equipment_material_candidate_paths_with_version(
             "chara/equipment/e"
         };
         push_unique_path(&mut material_roots, format!("{root}{set_id:04}/material"));
-    }
-    if let Some((race_id, body_id)) = human_body_ids_from_material_file(material_file) {
-        push_unique_path(
-            &mut material_roots,
-            format!("chara/human/c{race_id:04}/obj/body/b{body_id:04}/material"),
-        );
     }
 
     // 材质版本目录由 IMC 条目的 MaterialSet 决定；调用方未解析 IMC 时用物品的
@@ -4136,7 +4146,7 @@ pub fn material_color(material_index: u16) -> [f32; 3] {
     COLORS[material_index as usize % COLORS.len()]
 }
 
-fn normalize_resource_path(path: &str) -> String {
+pub(crate) fn normalize_resource_path(path: &str) -> String {
     let normalized = path.replace('\\', "/");
     let mut parts = Vec::new();
     for part in normalized.trim_start_matches('/').split('/') {
@@ -7313,7 +7323,6 @@ mod color_table_bake_tests {
         assert_eq!(
             candidates,
             vec![
-                "mt_c0101e0123_top_a.mtrl".to_string(),
                 "chara/equipment/e0123/material/v0002/mt_c0101e0123_top_a.mtrl".to_string(),
                 "chara/equipment/e0123/material/v0001/mt_c0101e0123_top_a.mtrl".to_string(),
                 "chara/equipment/e0123/material/mt_c0101e0123_top_a.mtrl".to_string(),
