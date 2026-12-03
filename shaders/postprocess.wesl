@@ -1,6 +1,6 @@
 struct PostUniform {
     // blur: xy: texel offset, z: bloom threshold (scene-linear), w: extract bright-pass flag
-    // compose: x: bloom strength, y: exposure, z: encode sRGB in shader (non-sRGB target), w: unused
+    // compose: x: bloom strength, y: exposure, z: encode sRGB in shader (non-sRGB target), w: custom background active (mask = linear rgb + alpha)
     params: vec4<f32>,
     mask: vec4<f32>,
     filter_params: vec4<f32>,
@@ -69,12 +69,23 @@ fn blur_fs(input: VertexOutput) -> @location(0) vec4<f32> {
 
 @fragment
 fn compose_fs(input: VertexOutput) -> @location(0) vec4<f32> {
-    let scene = textureSample(source_texture, source_sampler, input.uv).rgb;
+    let sampled = textureSample(source_texture, source_sampler, input.uv);
+    let scene = sampled.rgb;
     let bloom = textureSample(bloom_texture, source_sampler, input.uv).rgb;
     let strength = post.params.x;
     let exposure = post.params.y;
     var color = (scene + bloom * strength) * exposure;
     color = tonemap_pbr_neutral(color);
+    var out_alpha = 1.0;
+    if post.params.w > 0.5 {
+        let cov = clamp(sampled.a, 0.0, 1.0);
+        let peak_srgb = linear_to_srgb_channel(max(color.r, max(color.g, color.b)));
+        let fg_alpha = clamp(max(cov, peak_srgb), 0.0, 1.0);
+        let bg_linear = post.mask.rgb;
+        let bg_alpha = clamp(post.mask.w, 0.0, 1.0);
+        out_alpha = fg_alpha + (1.0 - fg_alpha) * bg_alpha;
+        color = clamp(color + (1.0 - fg_alpha) * bg_linear * bg_alpha, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
     if post.params.z > 0.5 {
         color = vec3<f32>(
             linear_to_srgb_channel(color.r),
@@ -82,7 +93,7 @@ fn compose_fs(input: VertexOutput) -> @location(0) vec4<f32> {
             linear_to_srgb_channel(color.b),
         );
     }
-    return vec4<f32>(color, 1.0);
+    return vec4<f32>(color, out_alpha);
 }
 
 // Khronos PBR Neutral tone mapper (https://github.com/KhronosGroup/ToneMapping,

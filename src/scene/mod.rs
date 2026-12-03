@@ -207,6 +207,11 @@ pub struct EffectPlayer {
     resident_visible: bool,
     owner_visible: bool,
     pan: [f32; 2],
+    camera_roll: f32,
+    background_color: Option<[f32; 4]>,
+    light_yaw: f32,
+    key_light_intensity: f32,
+    ambient_intensity: f32,
     depth: Option<([u32; 2], wgpu::TextureView)>,
     tick: u64,
     resident_origin: u64,
@@ -264,6 +269,49 @@ impl EffectPlayer {
         self.pan = pan;
         Ok(())
     }
+    pub fn set_camera_roll(&mut self, roll: f32) -> Result<()> {
+        if !roll.is_finite() {
+            bail!("invalid camera roll");
+        }
+        self.camera_roll = roll;
+        Ok(())
+    }
+    /// Set a custom background color in sRGB `[0.0..=1.0]` plus alpha `[0.0..=1.0]`,
+    /// or `None` to restore the default studio HDR clear color.
+    pub fn set_background_color(&mut self, srgb_rgba: Option<[f32; 4]>) -> Result<()> {
+        fn srgb_to_linear(c: f32) -> f32 {
+            let c = c.clamp(0.0, 1.0);
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        match srgb_rgba {
+            None => self.background_color = None,
+            Some(rgba) => {
+                if !rgba.into_iter().all(f32::is_finite) {
+                    bail!("invalid background color");
+                }
+                self.background_color = Some([
+                    srgb_to_linear(rgba[0]),
+                    srgb_to_linear(rgba[1]),
+                    srgb_to_linear(rgba[2]),
+                    rgba[3].clamp(0.0, 1.0),
+                ]);
+            }
+        }
+        Ok(())
+    }
+    pub fn set_lighting(&mut self, yaw: f32, key_intensity: f32, ambient_intensity: f32) -> Result<()> {
+        if !yaw.is_finite() || !key_intensity.is_finite() || !ambient_intensity.is_finite() {
+            bail!("invalid lighting parameters");
+        }
+        self.light_yaw = yaw;
+        self.key_light_intensity = key_intensity.clamp(0.0, 4.0);
+        self.ambient_intensity = ambient_intensity.clamp(0.0, 4.0);
+        Ok(())
+    }
     pub fn new(
         device: wgpu::Device,
         queue: wgpu::Queue,
@@ -317,6 +365,11 @@ impl EffectPlayer {
             resident_visible: true,
             owner_visible: true,
             pan: [0.; 2],
+            camera_roll: 0.,
+            background_color: None,
+            light_yaw: 0.,
+            key_light_intensity: 1.,
+            ambient_intensity: 1.,
             depth: None,
             tick: 0,
             resident_origin: 0,
@@ -552,6 +605,11 @@ impl EffectPlayer {
         self.material_seconds += delta.clamp(0., 0.1);
         let mut opts = ModelRenderOptions {
             uv_scroll_time: self.material_seconds as f32,
+            camera_roll: self.camera_roll,
+            background_color: self.background_color,
+            light_yaw: self.light_yaw,
+            key_light_intensity: self.key_light_intensity,
+            ambient_intensity: self.ambient_intensity,
             vfx_enabled: enabled,
             ..Default::default()
         };

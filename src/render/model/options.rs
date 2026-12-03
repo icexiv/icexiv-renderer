@@ -99,6 +99,15 @@ pub struct ModelRenderOptions {
     pub uv_scroll_time: f32,
     /// Camera roll around the view direction, in radians.
     pub camera_roll: f32,
+    /// Optional custom scene background in linear RGB + alpha (`[0.0..=1.0; 4]`).
+    /// `None` preserves the default studio HDR clear color.
+    pub background_color: Option<[f32; 4]>,
+    /// Horizontal rotation offset (radians) applied to the camera-relative key light.
+    pub light_yaw: f32,
+    /// Direct key light intensity multiplier (`1.0` = default studio key light).
+    pub key_light_intensity: f32,
+    /// Hemisphere ambient + studio environment intensity multiplier (`1.0` = default).
+    pub ambient_intensity: f32,
     /// VFX 粒子采样时钟（秒）；web 循环每帧写入，快照路径固定值保证确定性。
     pub vfx_time: f32,
     /// 是否绘制常驻 VFX 粒子批次（页面「武器特效」开关）。
@@ -132,6 +141,10 @@ impl Default for ModelRenderOptions {
             bloom_strength: DEFAULT_BLOOM_STRENGTH,
             uv_scroll_time: 0.0,
             camera_roll: 0.0,
+            background_color: None,
+            light_yaw: 0.0,
+            key_light_intensity: 1.0,
+            ambient_intensity: 1.0,
             vfx_time: 0.0,
             vfx_enabled: true,
             particle_tone: [0., 1., 1.],
@@ -162,6 +175,24 @@ impl ModelRenderOptions {
                 self.camera_roll
             } else {
                 0.0
+            },
+            background_color: self.background_color.map(|rgba| {
+                rgba.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 })
+            }),
+            light_yaw: if self.light_yaw.is_finite() {
+                self.light_yaw
+            } else {
+                0.0
+            },
+            key_light_intensity: if self.key_light_intensity.is_finite() {
+                self.key_light_intensity.clamp(0.0, 4.0)
+            } else {
+                1.0
+            },
+            ambient_intensity: if self.ambient_intensity.is_finite() {
+                self.ambient_intensity.clamp(0.0, 4.0)
+            } else {
+                1.0
             },
             vfx_time: if self.vfx_time.is_finite() {
                 self.vfx_time

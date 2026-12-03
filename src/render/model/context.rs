@@ -2775,6 +2775,7 @@ impl ModelRenderContext {
         auras: &[&WeaponVfxAuraResource],
         dissolves: &[&VfxDissolveResource],
     ) {
+        let options = options.normalized();
         let (bounds_center, bounds_radius) = scene_bounds(instances);
         let mut uniform = camera_uniform(
             bounds_center,
@@ -2824,12 +2825,19 @@ impl ModelRenderContext {
                     .write_buffer(&aura.uniform_buffer, 0, bytemuck::bytes_of(&aura_uniform));
             }
         }
+        let mut compose_params = compose_post_params(options.bloom_strength(), self.format);
+        let compose_bg = if let Some(bg) = options.background_color {
+            compose_params[3] = 1.0;
+            bg
+        } else {
+            [0.; 4]
+        };
         self.queue.write_buffer(
             &self.compose_uniform_buffer,
             0,
             bytemuck::bytes_of(&PostUniform {
-                params: compose_post_params(options.bloom_strength(), self.format),
-                mask: [0.; 4],
+                params: compose_params,
+                mask: compose_bg,
                 filter: [0.; 4],
             }),
         );
@@ -3046,11 +3054,15 @@ impl ModelRenderContext {
                     },
                     depth_slice: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.055,
-                            g: 0.061,
-                            b: 0.067,
-                            a: 1.0,
+                        load: wgpu::LoadOp::Clear(if options.background_color.is_some() {
+                            wgpu::Color::TRANSPARENT
+                        } else {
+                            wgpu::Color {
+                                r: 0.055,
+                                g: 0.061,
+                                b: 0.067,
+                                a: 1.0,
+                            }
                         }),
                         store: wgpu::StoreOp::Store,
                     },

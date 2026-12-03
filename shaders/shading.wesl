@@ -234,11 +234,8 @@ fn resolve_surface_output(
     let rim_tint = mix(vec3<f32>(0.48, 0.58, 0.72), surface.base, metalness * 0.70);
     let effector_lights = diffuse_weight * surface.base
         * effector_irradiance(camera, normal, input.world_position, model_point_visibility(camera, input.world_position, normal)) / 3.14159265;
-    let opaque_lit = direct_diffuse
-        + direct_specular
-        + ambient_diffuse
-        + environment_specular
-        + rim_tint * rim
+    let opaque_lit = (direct_diffuse + direct_specular) * camera.viewport.z
+        + (ambient_diffuse + environment_specular + rim_tint * rim) * camera.viewport.w
         + effector_lights;
     let lighting_enabled = material.alpha_policy_params.y > 0.5;
     let lit = select(surface.base, opaque_lit, lighting_enabled);
@@ -270,6 +267,7 @@ fn resolve_surface_output(
     );
     let color_layers = dissolve_color(dissolve_state, aura.main, aura.emissive);
     out.color = vec4<f32>(color_layers.main + color_layers.emissive, surface.alpha);
+    if material.alpha_policy_params.w < 0.5 { out.color.a = 1.0; }
     return out;
 }
 

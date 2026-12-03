@@ -2,13 +2,37 @@ import {projectFfxivTimeline} from "./icexiv-timeline.js";
 import {compileScene, entityScene} from "./scene-graph.js";
 export {entityScene,heldAttachment,mountedScene} from "./scene-graph.js";
 const STUDIO_RGB=[37,44,49];
+const STUDIO_HEX="#252c31";
 
-const HOME = { yaw: 0.35, pitch: 0.1, zoom: 1, pan: [0, 0] };
+const HOME = { yaw: 0.35, pitch: 0.1, roll: 0, zoom: 1, pan: [0, 0] };
 const PRESETS = {
-  full: { yaw: 0.35, pitch: 0.1, zoom: 1.0, pan: [0, 0] },
-  upper: { yaw: 0.25, pitch: 0.08, zoom: 1.45, pan: [0, 0.26] },
-  head: { yaw: 0.18, pitch: 0.04, zoom: 2.1, pan: [0, 0.56] },
+  full: { yaw: 0.35, pitch: 0.1, roll: 0, zoom: 1.0, pan: [0, 0] },
+  upper: { yaw: 0.25, pitch: 0.08, roll: 0, zoom: 1.45, pan: [0, 0.26] },
+  head: { yaw: 0.18, pitch: 0.04, roll: 0, zoom: 2.1, pan: [0, 0.56] },
 };
+const DEFAULT_LIGHTING = { yaw: 0, key: 1, ambient: 1 };
+
+function parseHexRgb(raw, fallback = STUDIO_HEX) {
+  const s = String(raw || "").trim();
+  const m6 = /^#?([0-9a-f]{6})$/i.exec(s);
+  if (m6) {
+    const n = parseInt(m6[1], 16);
+    return {
+      hex: `#${m6[1].toLowerCase()}`,
+      rgb: [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255],
+    };
+  }
+  const m3 = /^#?([0-9a-f]{3})$/i.exec(s);
+  if (m3) {
+    const [r, g, b] = m3[1].toLowerCase().split("").map(c => c + c);
+    return {
+      hex: `#${r}${g}${b}`,
+      rgb: [parseInt(r, 16) / 255, parseInt(g, 16) / 255, parseInt(b, 16) / 255],
+    };
+  }
+  if (raw !== fallback) return parseHexRgb(fallback, STUDIO_HEX);
+  return { hex: STUDIO_HEX, rgb: STUDIO_RGB.map(v => v / 255) };
+}
 const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 const orbitDistance = (zoom, w, h) => 2.8 / zoom / Math.min(1, w / h);
 const hasEffectFiles = files => Object.keys(files ?? {}).some(path => /(?:^|\/)vfx\/|\.avfx$/i.test(path));
@@ -152,7 +176,9 @@ export class IcexivViewport extends HTMLElement {
   #worker; #observer; #visibility; #raf = 0; #epoch = 0; #drag = null;
   #onScreen = true; #canvasUsed = false; #loaded = false;
   #pending = new Map(); #seq = 0; #busy = false; #dirty = false;
-  #yaw = HOME.yaw; #pitch = HOME.pitch; #zoom = HOME.zoom; #pan = [...HOME.pan];
+  #yaw = HOME.yaw; #pitch = HOME.pitch; #roll = HOME.roll; #zoom = HOME.zoom; #pan = [...HOME.pan];
+  #bgMode = "studio"; #bgColor = STUDIO_HEX;
+  #lighting = { ...DEFAULT_LIGHTING };
   #paused = true; #lastTime; #currentTime = 0; #duration = 0; #loopRange = null;
   #timeline = null; #actionActive = false; #actorPlaying = false; #residentPlaying = false; #reported = false;
   #standaloneMotion = false;
@@ -202,9 +228,19 @@ export class IcexivViewport extends HTMLElement {
     super();
     const root = this.attachShadow({ mode: "open" });
     root.innerHTML = `<style>
-      :host { display: block; min-width: 0; position: relative; background: rgb(${STUDIO_RGB.join(" ")}); }
+      :host { display: block; min-width: 0; position: relative; background: var(--viewport-bg, rgb(${STUDIO_RGB.join(" ")})); }
+      :host([data-bg-mode="transparent"]) {
+        background-color: #1e2227;
+        background-image:
+          linear-gradient(45deg, #2a3038 25%, transparent 25%),
+          linear-gradient(-45deg, #2a3038 25%, transparent 25%),
+          linear-gradient(45deg, transparent 75%, #2a3038 75%),
+          linear-gradient(-45deg, transparent 75%, #2a3038 75%);
+        background-size: 16px 16px;
+        background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+      }
       :host([hidden]) { display: none; }
-      canvas { display: block; width: 100%; height: var(--viewport-height, clamp(16rem, 45vw, 29rem)); touch-action: none; cursor: grab; background: rgb(${STUDIO_RGB.join(" ")}); }
+      canvas { display: block; width: 100%; height: var(--viewport-height, clamp(16rem, 45vw, 29rem)); touch-action: none; cursor: grab; background: transparent; }
       canvas:active { cursor: grabbing; }
       canvas:focus-visible { outline: 2px solid var(--accent, #17665d); outline-offset: -3px; }
     </style><canvas tabindex="0" aria-label="3D 预览画布，左键拖动旋转，右键或 Shift 拖动平移，滚轮缩放，方向键微调，Home 复位"></canvas>`;
@@ -337,23 +373,29 @@ export class IcexivViewport extends HTMLElement {
     };
   }
 
-  #orbit(y, p) { this.#yaw += y; this.#pitch = Math.max(-1.35, Math.min(1.35, this.#pitch + p)); this.frame(); }
-  #scale(f) { this.#zoom = Math.min(4.5, Math.max(0.35, this.#zoom * f)); this.frame(); }
+  #emitCamera() {
+    this.dispatchEvent(new CustomEvent("camerachange", { bubbles: true, detail: this.getCamera() }));
+  }
+
+  #orbit(y, p) { this.#yaw += y; this.#pitch = Math.max(-1.35, Math.min(1.35, this.#pitch + p)); this.#emitCamera(); this.frame(); }
+  #scale(f) { this.#zoom = Math.min(4.5, Math.max(0.35, this.#zoom * f)); this.#emitCamera(); this.frame(); }
   #panBy(dx, dy) {
     this.#pan[0] = Math.max(-1.5, Math.min(1.5, this.#pan[0] + dx));
     this.#pan[1] = Math.max(-1.5, Math.min(1.5, this.#pan[1] + dy));
+    this.#emitCamera();
     this.frame();
   }
 
-  setZoom(zoom) { this.#zoom = Math.min(4.5, Math.max(0.35, Number(zoom) || 1)); this.frame(); }
+  setZoom(zoom) { this.#zoom = Math.min(4.5, Math.max(0.35, Number(zoom) || 1)); this.#emitCamera(); this.frame(); }
 
   getCamera() {
-    return { yaw: this.#yaw, pitch: this.#pitch, zoom: this.#zoom, pan: [...this.#pan] };
+    return { yaw: this.#yaw, pitch: this.#pitch, roll: this.#roll, zoom: this.#zoom, pan: [...this.#pan] };
   }
 
-  async setCamera({ yaw, pitch, zoom, pan } = {}) {
+  async setCamera({ yaw, pitch, roll, zoom, pan } = {}) {
     if (Number.isFinite(yaw)) this.#yaw = yaw;
     if (Number.isFinite(pitch)) this.#pitch = Math.max(-1.35, Math.min(1.35, pitch));
+    if (Number.isFinite(roll)) this.#roll = Math.max(-Math.PI, Math.min(Math.PI, roll));
     if (Number.isFinite(zoom)) this.#zoom = Math.min(4.5, Math.max(0.35, zoom));
     if (Array.isArray(pan) && pan.length >= 2) {
       this.#pan = [
@@ -361,16 +403,98 @@ export class IcexivViewport extends HTMLElement {
         Math.max(-1.5, Math.min(1.5, Number(pan[1]) || 0)),
       ];
     }
+    this.#emitCamera();
     this.frame();
   }
 
   async setCameraPreset(name) {
     const p = PRESETS[name] || HOME;
-    this.#yaw = p.yaw; this.#pitch = p.pitch; this.#zoom = p.zoom; this.#pan = [...p.pan];
+    this.#yaw = p.yaw; this.#pitch = p.pitch; this.#roll = p.roll ?? 0; this.#zoom = p.zoom; this.#pan = [...p.pan];
+    this.#emitCamera();
     this.frame();
   }
 
   resetCamera() { return this.setCameraPreset("full"); }
+
+  #workerBackgroundPayload(mode = this.#bgMode, color = this.#bgColor) {
+    if (mode === "transparent") return [0, 0, 0, 0];
+    if (mode === "solid") {
+      const { rgb } = parseHexRgb(color);
+      return [rgb[0], rgb[1], rgb[2], 1];
+    }
+    return null;
+  }
+
+  #applyHostBackgroundStyle() {
+    if (this.#bgMode === "transparent") {
+      this.setAttribute("data-bg-mode", "transparent");
+      this.style.removeProperty("--viewport-bg");
+    } else if (this.#bgMode === "solid") {
+      this.removeAttribute("data-bg-mode");
+      this.style.setProperty("--viewport-bg", this.#bgColor);
+    } else {
+      this.removeAttribute("data-bg-mode");
+      this.style.removeProperty("--viewport-bg");
+    }
+  }
+
+  async #syncWorkerEnvironment() {
+    if (!this.#worker) return;
+    if (this.#pan[0] || this.#pan[1]) {
+      await this.#send("setPan", { x: this.#pan[0], y: this.#pan[1] });
+    }
+    const hasCustomBg = this.#bgMode !== "studio";
+    const hasCustomLight = this.#lighting.yaw !== DEFAULT_LIGHTING.yaw
+      || this.#lighting.key !== DEFAULT_LIGHTING.key
+      || this.#lighting.ambient !== DEFAULT_LIGHTING.ambient;
+    if (hasCustomBg || hasCustomLight) {
+      await this.#send("sceneEnvironment", {
+        background: this.#workerBackgroundPayload(),
+        lighting: { ...this.#lighting },
+      });
+    }
+  }
+
+  getSceneEnvironment() {
+    return {
+      background: { mode: this.#bgMode, color: this.#bgColor },
+      lighting: { ...this.#lighting },
+    };
+  }
+
+  async setSceneEnvironment({ background, lighting } = {}) {
+    if (background) {
+      if (background.color !== undefined) {
+        this.#bgColor = parseHexRgb(background.color, this.#bgColor).hex;
+      }
+      if (background.mode === "studio" || background.mode === "solid" || background.mode === "transparent") {
+        this.#bgMode = background.mode;
+      } else if (background.color !== undefined) {
+        this.#bgMode = "solid";
+      }
+      this.#applyHostBackgroundStyle();
+    }
+    if (lighting) {
+      if (Number.isFinite(lighting.yaw)) this.#lighting.yaw = Math.max(-Math.PI, Math.min(Math.PI, lighting.yaw));
+      if (Number.isFinite(lighting.key)) this.#lighting.key = Math.max(0, Math.min(4, lighting.key));
+      if (Number.isFinite(lighting.ambient)) this.#lighting.ambient = Math.max(0, Math.min(4, lighting.ambient));
+    }
+    if (this.#worker) {
+      await this.#send("sceneEnvironment", {
+        ...(background ? { background: this.#workerBackgroundPayload() } : {}),
+        ...(lighting ? { lighting: { ...this.#lighting } } : {}),
+      });
+    }
+    this.dispatchEvent(new CustomEvent("environmentchange", { bubbles: true, detail: this.getSceneEnvironment() }));
+    this.frame();
+  }
+
+  async resetSceneEnvironment() {
+    return this.setSceneEnvironment({
+      background: { mode: "studio", color: STUDIO_HEX },
+      lighting: { ...DEFAULT_LIGHTING },
+    });
+  }
 
   #resize() {
     const c = this.shadowRoot.querySelector("canvas"), box = c.getBoundingClientRect();
@@ -416,6 +540,7 @@ export class IcexivViewport extends HTMLElement {
   async openScene() {
     this.dispose();
     await this.#startScene();
+    await this.#syncWorkerEnvironment();
   }
 
   async #startScene(owner) {
@@ -715,11 +840,11 @@ export class IcexivViewport extends HTMLElement {
       this.#assembling = true;
         if (startPromise) {
           await startPromise;
-          if (this.#pan[0] || this.#pan[1]) await this.#send("setPan", {x: this.#pan[0], y: this.#pan[1]});
+          await this.#syncWorkerEnvironment();
         } else if (!this.#worker) {
           startedFresh = true;
           await this.#startScene();
-          if (this.#pan[0] || this.#pan[1]) await this.#send("setPan", {x: this.#pan[0], y: this.#pan[1]});
+          await this.#syncWorkerEnvironment();
         }
 
         const prevInstances = this.#instances;
@@ -1135,7 +1260,7 @@ export class IcexivViewport extends HTMLElement {
       events: { effects: bundle.effects ?? [], clips: bundle.clips ?? [] },
       preview: preview ?? { units_per_second: 30, bindings: [], enabled_tracks: [] },
       entries: entries.filter(([p]) => !isMotion(p)),
-      motion,entity,loopRange:tl.loopRange,pan:this.#pan,camera:[w,h,this.#yaw,this.#pitch,orbitDistance(this.#zoom,w,h)],
+      motion,entity,loopRange:tl.loopRange,pan:this.#pan,roll:this.#roll,camera:[w,h,this.#yaw,this.#pitch,orbitDistance(this.#zoom,w,h)],
     });
     if (epoch !== this.#epoch) return warnings;
 
@@ -1229,7 +1354,7 @@ export class IcexivViewport extends HTMLElement {
     if (this.#duration > 0) { this.seek(Math.min(this.#duration, this.#currentTime + ticks/60)); return; }
     if (!this.#worker) return;
     const [w,h] = this.#resize();
-    for (let i=0;i<ticks;i++) await this.#send("frame",{w,h,yaw:this.#yaw,pitch:this.#pitch,
+    for (let i=0;i<ticks;i++) await this.#send("frame",{w,h,yaw:this.#yaw,pitch:this.#pitch,roll:this.#roll,
       distance:orbitDistance(this.#zoom,w,h),pan:this.#pan,dt:1/60,enabled:this.#residentPlaying});
   }
 
@@ -1284,7 +1409,7 @@ export class IcexivViewport extends HTMLElement {
         }
         const dt = this.#paused || this.#lastTime === undefined ? 0 : (now - this.#lastTime) / 1000;
         const result = await this.#send("frame", {
-          w, h, yaw: this.#yaw, pitch: this.#pitch,
+          w, h, yaw: this.#yaw, pitch: this.#pitch, roll: this.#roll,
           distance: orbitDistance(this.#zoom, w, h),
           pan: this.#pan,
           dt,
@@ -1384,17 +1509,28 @@ export class IcexivViewport extends HTMLElement {
     };
   }
 
-  async captureScreenshot({ type = "image/webp", quality = 0.86 } = {}) {
+  async captureScreenshot({ type = "image/webp", quality = 0.86, background } = {}) {
     if (!this.#worker || !this.#loaded) throw Error("当前没有已加载的 3D 画面");
     const [w, h] = this.#resize();
+    let overrideBackground;
+    if (background !== undefined) {
+      if (background === "transparent") overrideBackground = [0, 0, 0, 0];
+      else if (background === "studio") overrideBackground = null;
+      else if (typeof background === "string") {
+        const { rgb } = parseHexRgb(background);
+        overrideBackground = [rgb[0], rgb[1], rgb[2], 1];
+      }
+    }
     return this.#send("captureScreenshot", {
       yaw: this.#yaw,
       pitch: this.#pitch,
+      roll: this.#roll,
       distance: orbitDistance(this.#zoom, w, h),
       pan: this.#pan,
       enabled: this.#actionActive || this.#residentPlaying,
       mime: type,
       quality,
+      ...(overrideBackground !== undefined ? { overrideBackground } : {}),
     });
   }
 

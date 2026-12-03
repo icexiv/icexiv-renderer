@@ -225,6 +225,10 @@ async fn open_webgpu(canvas: &OffscreenCanvas) -> Result<OpenedWebGpu, JsError> 
     let mut config = surface
         .get_default_config(&adapter, canvas.width().max(1), canvas.height().max(1))
         .ok_or_else(|| err("no WebGPU surface"))?;
+    let caps = surface.get_capabilities(&adapter);
+    if caps.alpha_modes.contains(&w::CompositeAlphaMode::PreMultiplied) {
+        config.alpha_mode = w::CompositeAlphaMode::PreMultiplied;
+    }
     let format = config.format.add_srgb_suffix();
     if format != config.format {
         config.view_formats.push(format);
@@ -354,6 +358,27 @@ impl WeaponEffectViewer {
 
     pub fn set_pan(&mut self, x: f32, y: f32) -> Result<(), JsError> {
         self.player.set_pan([x, y]).map_err(err)
+    }
+    pub fn set_camera_roll(&mut self, roll: f32) -> Result<(), JsError> {
+        self.player.set_camera_roll(roll).map_err(err)
+    }
+    pub fn set_background(&mut self, r: f32, g: f32, b: f32, a: f32) -> Result<(), JsError> {
+        self.player
+            .set_background_color(Some([r, g, b, a]))
+            .map_err(err)
+    }
+    pub fn clear_background(&mut self) {
+        let _ = self.player.set_background_color(None);
+    }
+    pub fn set_lighting(
+        &mut self,
+        yaw: f32,
+        key_intensity: f32,
+        ambient_intensity: f32,
+    ) -> Result<(), JsError> {
+        self.player
+            .set_lighting(yaw, key_intensity, ambient_intensity)
+            .map_err(err)
     }
     pub fn graph_object(
         &mut self,
@@ -853,9 +878,16 @@ impl WeaponEffectViewer {
         zoom: f32,
     ) -> Result<(), JsError> {
         self.player.evaluate_entities().map_err(err)?;
-        let view =
-            self.player
-                .camera_view([w.max(1), h.max(1)], yaw, pitch, zoom, Default::default());
+        let view = self.player.camera_view(
+            [w.max(1), h.max(1)],
+            yaw,
+            pitch,
+            zoom,
+            crate::render::ModelRenderOptions {
+                camera_roll: self.player.camera_roll,
+                ..Default::default()
+            },
+        );
         self.action_for_endpoint(entity.as_deref())?
             .set_camera_view(view)
             .map_err(err)

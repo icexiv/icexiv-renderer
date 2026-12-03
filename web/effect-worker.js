@@ -62,9 +62,16 @@ function entriesMB(entries) {
 
 let canvas, viewer, ownerFiles, clip;
 let deviceLoss;
+let activeBackground = null;
+function applyViewerBackground(bg) {
+  if (!viewer) return;
+  if (!bg) viewer.clear_background();
+  else viewer.set_background(bg[0], bg[1], bg[2], bg[3]);
+}
 function useViewer(next) {
   viewer = next;
   deviceLoss = undefined;
+  activeBackground = null;
   try {
     const gpuDiagnostics = JSON.parse(next.gpu_diagnostics());
     self.postMessage({ gpuDiagnostics });
@@ -261,6 +268,15 @@ async function dispatch(m) {
       case "setPan":
         viewer.set_pan(m.x, m.y);
         break;
+      case "sceneEnvironment":
+        if (m.background !== undefined) {
+          activeBackground = m.background;
+          applyViewerBackground(activeBackground);
+        }
+        if (m.lighting) {
+          viewer.set_lighting(m.lighting.yaw, m.lighting.key, m.lighting.ambient);
+        }
+        break;
       case "bindActorToObject":
         viewer.bind_actor_to_object(m.anchor, m.offset);
         break;
@@ -424,6 +440,7 @@ async function dispatch(m) {
         const previewJson = JSON.stringify(m.preview);
         const next = await prepareSequence(manifest.clips,previewJson,m.motion);
         viewer.set_pan(m.pan[0],m.pan[1]);
+        if (Number.isFinite(m.roll)) viewer.set_camera_roll(m.roll);
         if(m.entity){
           try{
             viewer.install_action(m.entity,JSON.stringify(manifest.effects),previewJson,bundle(m.entries));
@@ -551,6 +568,7 @@ async function dispatch(m) {
         if (canvas.width !== m.w) canvas.width = m.w;
         if (canvas.height !== m.h) canvas.height = m.h;
         if (m.pan) viewer.set_pan(m.pan[0], m.pan[1]);
+        if (Number.isFinite(m.roll)) viewer.set_camera_roll(m.roll);
         viewer.frame(m.yaw, m.pitch, m.distance, m.dt, m.enabled);
         const tf1 = logFrame ? performance.now() : 0;
         if(m.dt>0)for(const [id,seq] of entityActions)if(seq.loopRange && viewer.entity_action_time(id)>=seq.loopRange[1]){
@@ -584,11 +602,22 @@ async function dispatch(m) {
       }
       case "captureScreenshot": {
         if (!viewer || !canvas?.convertToBlob) throw Error("当前没有可截图的渲染画面");
-        if (m.pan) viewer.set_pan(m.pan[0], m.pan[1]);
-        viewer.frame(m.yaw, m.pitch, m.distance, 0, m.enabled);
-        const blobPromise = canvas.convertToBlob({ type: m.mime || "image/webp", quality: m.quality ?? 0.86 });
-        await viewer.submitted();
-        value = await blobPromise;
+        const overrideBg = m.overrideBackground !== undefined;
+        if (overrideBg) applyViewerBackground(m.overrideBackground);
+        try {
+          if (m.pan) viewer.set_pan(m.pan[0], m.pan[1]);
+          if (Number.isFinite(m.roll)) viewer.set_camera_roll(m.roll);
+          viewer.frame(m.yaw, m.pitch, m.distance, 0, m.enabled);
+          const blobPromise = canvas.convertToBlob({ type: m.mime || "image/webp", quality: m.quality ?? 0.86 });
+          await viewer.submitted();
+          value = await blobPromise;
+        } finally {
+          if (overrideBg) {
+            applyViewerBackground(activeBackground);
+            viewer.frame(m.yaw, m.pitch, m.distance, 0, m.enabled);
+            await viewer.submitted();
+          }
+        }
         break;
       }
     }

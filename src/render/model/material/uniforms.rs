@@ -96,8 +96,16 @@ pub(crate) fn camera_uniform_and_vfx_view(
         0.01,
         distance + radius * 6.0,
     );
-    let light =
-        (right * PREVIEW_KEY_RIGHT + up * PREVIEW_KEY_UP + view_dir * PREVIEW_KEY_VIEW).normalize();
+    let (key_right, key_view) = if options.light_yaw != 0.0 {
+        let (sin_ly, cos_ly) = options.light_yaw.sin_cos();
+        (
+            PREVIEW_KEY_RIGHT * cos_ly + PREVIEW_KEY_VIEW * sin_ly,
+            PREVIEW_KEY_VIEW * cos_ly - PREVIEW_KEY_RIGHT * sin_ly,
+        )
+    } else {
+        (PREVIEW_KEY_RIGHT, PREVIEW_KEY_VIEW)
+    };
+    let light = (right * key_right + up * PREVIEW_KEY_UP + view_dir * key_view).normalize();
 
     let view_proj = projection * view;
     let binder = crate::assets::VfxCameraViewSnapshot::from_view_matrices(
@@ -142,8 +150,8 @@ pub(crate) fn camera_uniform_and_vfx_view(
         viewport: [
             viewport[0].max(1) as f32,
             viewport[1].max(1) as f32,
-            0.0,
-            0.0,
+            options.key_light_intensity,
+            options.ambient_intensity,
         ],
     };
     (uniform, binder)
@@ -490,5 +498,52 @@ mod tests {
         assert!((glam::Vec3::from_array(level.up()) - glam::Vec3::Y).length() < 1.0e-5);
         assert!((glam::Vec3::from_array(rolled.up()) + glam::Vec3::X).length() < 1.0e-5);
         assert_eq!(make(f32::NAN).view_proj, level.view_proj);
+    }
+
+    #[test]
+    fn custom_lighting_and_background_options_normalize_and_pack_into_camera_uniform() {
+        let base = camera_uniform(
+            [0.0; 3],
+            1.0,
+            [128, 96],
+            0.0,
+            0.0,
+            2.0,
+            [0.0; 2],
+            ModelRenderOptions::default(),
+        );
+        assert_eq!(base.viewport, [128.0, 96.0, 1.0, 1.0]);
+
+        let rotated = camera_uniform(
+            [0.0; 3],
+            1.0,
+            [128, 96],
+            0.0,
+            0.0,
+            2.0,
+            [0.0; 2],
+            ModelRenderOptions {
+                light_yaw: std::f32::consts::PI,
+                key_light_intensity: 1.6,
+                ambient_intensity: 0.4,
+                background_color: Some([1.5, -0.2, 0.5, 0.0]),
+                ..Default::default()
+            },
+        );
+        assert_eq!(rotated.viewport, [128.0, 96.0, 1.6, 0.4]);
+        assert!((rotated.light_dir[0] + base.light_dir[0]).abs() < 1e-5);
+        assert!((rotated.light_dir[1] - base.light_dir[1]).abs() < 1e-5);
+        assert!((rotated.light_dir[2] + base.light_dir[2]).abs() < 1e-5);
+
+        let norm = ModelRenderOptions {
+            background_color: Some([1.5, -0.2, f32::NAN, 0.8]),
+            key_light_intensity: 9.0,
+            ambient_intensity: -1.0,
+            ..Default::default()
+        }
+        .normalized();
+        assert_eq!(norm.background_color, Some([1.0, 0.0, 0.0, 0.8]));
+        assert_eq!(norm.key_light_intensity, 4.0);
+        assert_eq!(norm.ambient_intensity, 0.0);
     }
 }

@@ -8,7 +8,7 @@ struct Camera {
     options: vec4<f32>, // x: normal mapping, y: normal y sign, z: uv scroll time, w: debug mode
     dynamic_emissive_color: vec4<f32>, // runtime material dynamic emissive multiplier
     instance_env_parameter: vec4<f32>, // x: runtime InstanceParameter.m_EnvParameter.w
-    viewport: vec4<f32>, // x/y framebuffer dimensions in pixels
+    viewport: vec4<f32>, // x/y framebuffer dimensions in pixels, z: key light scale, w: ambient scale
     view_right: vec4<f32>, // view rotation axes, before projection
     view_up: vec4<f32>,
     particle_tone: vec4<f32>, // T.x, T.w, center sample red, unused

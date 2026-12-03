@@ -117,7 +117,11 @@ export interface SceneSource {
   read(path:string, options:{root:string; signal:AbortSignal}): Promise<Uint8Array> | Uint8Array;
 }
 export interface ResidentControl { entity: string; count: number; enabled: boolean }
-export interface CameraState { yaw: number; pitch: number; zoom: number; pan: [number, number] }
+export interface CameraState { yaw: number; pitch: number; roll: number; zoom: number; pan: [number, number] }
+export type BackgroundMode = "studio" | "solid" | "transparent";
+export interface SceneBackground { mode: BackgroundMode; color: string }
+export interface SceneLighting { yaw: number; key: number; ambient: number }
+export interface SceneEnvironment { background: SceneBackground; lighting: SceneLighting }
 export interface ViewportLogEntry {
   t: number;
   source: "viewport" | "worker";
@@ -209,8 +213,11 @@ export class IcexivViewport extends HTMLElement {
   readonly timeline:{duration:number;loopRange:number[]|null;hasFiniteDuration:boolean;hasContinuous:boolean;roots:unknown[]}|null;
   play():void; pause():void; seek(seconds:number):void; dispose():void; frame():void;
   setZoom(zoom:number):void; getCamera():CameraState; setCamera(state:Partial<CameraState>):Promise<void>; resetCamera():Promise<void>; setCameraPreset(name:string):Promise<void>;
+  getSceneEnvironment():SceneEnvironment;
+  setSceneEnvironment(env:{background?:Partial<SceneBackground>;lighting?:Partial<SceneLighting>}):Promise<void>;
+  resetSceneEnvironment():Promise<void>;
   getDiagnostics(options?:{timeoutMs?:number}):Promise<ViewportDiagnostics>;
-  captureScreenshot(options?:{type?:string;quality?:number}):Promise<Blob>;
+  captureScreenshot(options?:{type?:string;quality?:number;background?:BackgroundMode|string}):Promise<Blob>;
   clearDiagnosticsLog():void;
   setTrackEnabled(node:unknown, enabled:boolean):Promise<void>;
   openScene():Promise<void>;
