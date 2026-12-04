@@ -32,3 +32,4 @@ flowchart TB
 - [各分支装配详图](assembly/details.md)
 - [AVFX 资源扫描](avfx-audit.md)
 - [历史研究与验收记录](archive/README.md)
+- [技术债审计与冻结前重构方案](_logs/2026-12-04-renderer-tech-debt-audit.md)
