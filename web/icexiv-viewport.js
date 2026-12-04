@@ -1,5 +1,5 @@
 import {projectFfxivTimeline} from "./icexiv-timeline.js";
-import {compileScene, entityScene} from "./scene-graph.js";
+import {compileScene, entityScene, sceneCustomize} from "./scene-graph.js";
 export {entityScene,heldAttachment,mountedScene} from "./scene-graph.js";
 const STUDIO_RGB=[37,44,49];
 const STUDIO_HEX="#252c31";
@@ -36,20 +36,6 @@ function parseHexRgb(raw, fallback = STUDIO_HEX) {
 const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 const orbitDistance = (zoom, w, h) => 2.8 / zoom / Math.min(1, w / h);
 const hasEffectFiles = files => Object.keys(files ?? {}).some(path => /(?:^|\/)vfx\/|\.avfx$/i.test(path));
-
-function sceneCustomize(actor) {
-  const bytes = Uint8Array.from(actor.customize), a = actor.appearance;
-  if (a?.kind === "hair") {
-    bytes[6] = a.feature;
-    if (a.color != null) bytes[10] = a.color;
-    bytes[7] = a.highlight == null ? 0 : 0x80;
-    bytes[11] = a.highlight ?? 0;
-  } else if (a?.kind === "facePaint") {
-    bytes[24] = (a.feature & 0x7f) | (a.flip ? 0x80 : 0);
-    bytes[25] = a.color;
-  }
-  return bytes;
-}
 
 function actionEndpoints(action,instance) {
   const explicit=action?.endpoints??[];

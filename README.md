@@ -2,9 +2,7 @@
 
 FFXIV 模型、骨骼动作和特效预览器，提供 Rust 与 WebGPU 接口。输入为从 SqPack 提取的逻辑文件：装备 MDL（Win32 `0x01000005` 或 `0x01000006`）、材质和纹理、配套的 SKLB／PAP，以及 AVFX 和它引用的资源。
 
-预览显示 LOD 0 的 normal/glass 网格，自动居中，以相机相对光源显示绑定姿势。传入配套 MTRL 和 TEX 后，每个材质槽可使用索引图与 Dawntrail 色表、或漫反射贴图绘制装备配色。只传 MDL 时显示中性材质。轨道相机与灯光基于 `xiv-companion` (`1a7950a`) 的 `renderer/model/material/uniforms.rs`。支持的采样器和外观限制见[装备模型预览](docs/README.md)，按变体绑定材质见[宿主集成](docs/integration.md)。
-
-项目的渲染范围、已知缺口和按资源查询的办法见[渲染覆盖清单](docs/render-inventory.md)。
+装配流程见[文档首页](docs/README.md)。按物品查看中断、资源回退和加载器诊断，见[物品装配审计](docs/render-inventory.md)。
 
 ## 开发与构建
 
@@ -41,30 +39,7 @@ just lab
 
 ## Web SDK
 
-[`EquipmentViewer` 与 `SkeletonClip`](docs/motion.md) 支持装备蒙皮和独立骨姿态采样。[武器常驻特效](docs/weapon-effects.md)由 `effects/` 模块按需提供；在同一个场景中绘制武器与特效，可随角色的持械骨更新挂点。
-
-[从 Action ID 播放动作与特效](docs/action.md)给出飞石（119）的资源导出、浏览器示例和 SDK 调用方式。
-
-需要带 `wasm32-unknown-unknown` 标准库的 Rust 工具链、Node/npm 和与 Cargo.lock 匹配的 `wasm-bindgen-cli 0.2.129`。
-
-```sh
-just build
-```
-
-输出 `pkg/icexiv_renderer.js`、`pkg/icexiv_renderer_bg.wasm` 与 TypeScript 声明。将 `pkg/` 放到静态站点，保留 JS 和 WASM 的相对位置。构建后也可以 `npm pack`，在宿主项目安装本地 tarball，以 `@icexiv/renderer` 导入。WASM 文件使用 `application/wasm`。示例 `examples/viewer.html` 可通过 localhost 或 HTTPS 的静态站点打开，选择本地文件并拖动旋转。
-
-```js
-import init, { EquipmentViewer } from "./pkg/icexiv_renderer.js";
-
-await init();
-const viewer = await EquipmentViewer.create(canvas); // canvas.width/height 是像素大小
-viewer.setModel(mdlBytes); // Uint8Array
-viewer.draw(0.35, 0.1);   // yaw、pitch，弧度。调整大小或角度后再 draw
-// 替换装备时可复用 viewer。页面卸载时：
-viewer.free();
-```
-
-页面应捕获初始化/加载错误：浏览器需支持 WebGPU，MDL 解析错误会抛出 JavaScript Error。SDK 不自建帧循环。
+`just build` 生成 `pkg/`，其中包含 WASM、浏览器组件和 TypeScript 声明。把目录整体发布到静态站点，或通过 `npm pack` 安装到宿主项目。通过 `viewport.loadScene(scene, {source})` 装配模型、人物、动作或特效。[接入示例](docs/integration.md) · [场景接口](docs/preview-scene.md)
 
 ## CI 与发行
 

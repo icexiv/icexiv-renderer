@@ -47,6 +47,10 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub trait Resource {
     fn read(&mut self, path: &str) -> Result<Vec<u8>>;
     fn exists(&mut self, path: &str) -> bool;
+    #[cfg(feature = "assembly-audit")]
+    fn assembly_choice(
+        &mut self, _layer: &str, _requested: &str, _selected: Option<&str>, _candidate: Option<usize>,
+    ) {}
     fn platform(&self) -> Platform {
         Platform::Win32
     }

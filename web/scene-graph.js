@@ -126,3 +126,17 @@ export function mountedScene(scene,recipe,occupants){
   }
   return {...scene,entities,attachments};
 }
+
+export function sceneCustomize(actor) {
+  const bytes = Uint8Array.from(actor.customize), a = actor.appearance;
+  if (a?.kind === "hair") {
+    bytes[6] = a.feature;
+    if (a.color != null) bytes[10] = a.color;
+    bytes[7] = a.highlight == null ? 0 : 0x80;
+    bytes[11] = a.highlight ?? 0;
+  } else if (a?.kind === "facePaint") {
+    bytes[24] = (a.feature & 0x7f) | (a.flip ? 0x80 : 0);
+    bytes[25] = a.color;
+  }
+  return bytes;
+}

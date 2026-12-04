@@ -8,7 +8,7 @@ use serde::Deserialize;
 use wasm_bindgen::prelude::*;
 
 #[derive(Clone)]
-pub(super) struct Probe(pub(super) js_sys::Function);
+pub(in crate::scene) struct Probe(pub(in crate::scene) js_sys::Function);
 impl Resource for Probe {
     fn read(&mut self, path: &str) -> crate::assets::resource::Result<Vec<u8>> {
         let val = self
@@ -19,6 +19,9 @@ impl Resource for Probe {
             Ok(bytes) => Ok(bytes.to_vec()),
             Err(val) if val.is_null() => {
                 Err(crate::assets::resource::Error::FileNotFound { path: path.into() })
+            }
+            Err(val) if val.is_string() => {
+                Err(crate::assets::resource::Error::Other(val.as_string().unwrap_or_default()))
             }
             Err(_) => Err(crate::assets::resource::Error::Other(format!("pending: {path}"))),
         }

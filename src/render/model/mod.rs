@@ -21,6 +21,8 @@ use crate::render::{
 mod context;
 mod instance;
 pub(crate) use context::{GpuModelAsset, ModelCacheKey};
+#[cfg(all(target_arch = "wasm32", feature = "assembly-audit"))]
+pub(crate) use instance::flatten_model_with_options_and_skeleton;
 mod material;
 mod options;
 mod pipelines;

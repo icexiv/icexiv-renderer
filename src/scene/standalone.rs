@@ -411,6 +411,13 @@ impl<R: Resource + Clone> Resource for SlotFilter<R> {
         }
         self.inner.exists(path)
     }
+
+    #[cfg(feature = "assembly-audit")]
+    fn assembly_choice(&mut self, layer: &str, requested: &str, selected: Option<&str>, candidate: Option<usize>) {
+        if layer != "mdl" || requested.ends_with(self.allow_suffix) {
+            self.inner.assembly_choice(layer, requested, selected, candidate);
+        }
+    }
 }
 
 impl EffectPlayer {
@@ -761,6 +768,7 @@ impl EffectPlayer {
                     "failed to load any chocobo slot: {}",
                     errors.join("; ")
                 );
+                mounts.diagnostics.extend(errors);
             }
         }
         Ok(PreparedObject { instances, mounts, motion, collision, damage_circle })

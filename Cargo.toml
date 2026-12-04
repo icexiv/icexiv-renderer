@@ -16,6 +16,7 @@ path = "src/bin/icexiv-inspector.rs"
 required-features = ["inspector"]
 
 [features]
+assembly-audit = []
 gpu-tests = ["dep:image", "dep:pollster"]
 inspector = [
     "icexiv-data/local",

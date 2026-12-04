@@ -27,6 +27,8 @@ mod territory;
 pub mod timeline;
 #[cfg(target_arch = "wasm32")]
 mod web;
+#[cfg(all(target_arch = "wasm32", feature = "assembly-audit"))]
+mod assembly_audit;
 
 pub struct EffectAssets {
     model: WeaponModelData,

@@ -6,6 +6,8 @@ use web_sys::OffscreenCanvas;
 use wgpu as w;
 #[path = "web_dependencies.rs"]
 mod dependencies;
+#[cfg(feature = "assembly-audit")]
+pub(super) use dependencies::Probe;
 
 fn err(e: impl std::fmt::Display) -> JsError {
     JsError::new(&e.to_string())

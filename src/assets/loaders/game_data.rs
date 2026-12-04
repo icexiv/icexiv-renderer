@@ -2701,7 +2701,10 @@ fn load_model_meshes_from_resource<R: crate::assets::resource::Resource>(
     use anyhow::Context;
 
     let mut candidates = Vec::new();
-    for path in paths.model_candidate_paths() {
+    let paths_to_try = paths.model_candidate_paths();
+    #[cfg(feature = "assembly-audit")]
+    let first = paths_to_try.first().cloned().unwrap_or_default();
+    for (_index, path) in paths_to_try.into_iter().enumerate() {
         let bytes = match resource.read(&path) {
             Ok(bytes) => bytes,
             Err(error @ crate::assets::resource::Error::FileNotFound { .. }) => {
@@ -2727,6 +2730,8 @@ fn load_model_meshes_from_resource<R: crate::assets::resource::Resource>(
         {
             Ok(path_meshes) => path_meshes,
             Err(error) => {
+                #[cfg(feature = "assembly-audit")]
+                resource.assembly_choice("mdl-parse", &path, None, None);
                 candidates.push(model_load_candidate(
                     path,
                     WeaponModelLoadCandidateStatus::ParseError,
@@ -2741,6 +2746,8 @@ fn load_model_meshes_from_resource<R: crate::assets::resource::Resource>(
         if matches!(&paths, ModelPathContext::Equipment(ctx) if ctx.strip_embedded_human_skin) {
             strip_embedded_human_skin_meshes(&mut path_meshes);
         }
+        #[cfg(feature = "assembly-audit")]
+        resource.assembly_choice("mdl", &first, Some(&path), Some(_index));
         push_loaded_path(loaded_paths, path.clone());
         assign_model_materials_from_resource(
             resource,
@@ -2757,6 +2764,8 @@ fn load_model_meshes_from_resource<R: crate::assets::resource::Resource>(
         return Ok(());
     }
 
+    #[cfg(feature = "assembly-audit")]
+    resource.assembly_choice("mdl", &first, None, None);
     Err(WeaponModelMeshLoadFailure::new(
         paths.diagnostic_model(),
         candidates,
@@ -2830,7 +2839,7 @@ fn load_model_material_from_resource<R: crate::assets::resource::Resource>(
 ) -> WeaponModelMaterial {
     let fallback = material_color(material_index);
     let candidates = paths.material_candidate_paths(model_path, &material_name);
-    for path in candidates {
+    for (_index, path) in candidates.into_iter().enumerate() {
         let bytes = match resource.read(&path) {
             Ok(bytes) => bytes,
             Err(crate::assets::resource::Error::FileNotFound { .. }) => continue,
@@ -2838,8 +2847,12 @@ fn load_model_material_from_resource<R: crate::assets::resource::Resource>(
         };
         let Ok(material) = ParsedMaterial::parse(&bytes)
         else {
+            #[cfg(feature = "assembly-audit")]
+            resource.assembly_choice("mtrl-parse", &path, None, None);
             continue;
         };
+        #[cfg(feature = "assembly-audit")]
+        resource.assembly_choice("mtrl", &material_name, Some(&path), Some(_index));
         let texture_paths = material_texture_paths_from_offsets(&bytes, &material.texture_paths);
 
         push_loaded_path(loaded_paths, path.clone());
@@ -3122,6 +3135,8 @@ fn load_model_material_from_resource<R: crate::assets::resource::Resource>(
         };
     }
 
+    #[cfg(feature = "assembly-audit")]
+    resource.assembly_choice("mtrl", &material_name, None, None);
     fallback_weapon_material(slot, material_index, material_name, fallback)
 }
 
@@ -3222,10 +3237,12 @@ fn load_weapon_texture_from_resource<R: crate::assets::resource::Resource>(
     textures: &mut Vec<WeaponModelTexture>,
     loaded_paths: &mut Vec<String>,
 ) -> Option<usize> {
-    for path in weapon_texture_candidate_paths(material_path, raw_texture_path) {
+    for (_index, path) in weapon_texture_candidate_paths(material_path, raw_texture_path).into_iter().enumerate() {
         if let Some(index) = textures.iter().position(|texture| texture.path == path) {
             textures[index].kind =
                 merge_texture_kind(textures[index].kind, kind, sampler_kind.is_some());
+            #[cfg(feature = "assembly-audit")]
+            resource.assembly_choice("tex", raw_texture_path, Some(&path), Some(_index));
             return Some(index);
         }
 
@@ -3238,6 +3255,8 @@ fn load_weapon_texture_from_resource<R: crate::assets::resource::Resource>(
             &bytes,
             kind != WeaponModelTextureKind::Index,
         ) else {
+            #[cfg(feature = "assembly-audit")]
+            resource.assembly_choice("tex-decode", &path, None, None);
             continue;
         };
         let index = textures.len();
@@ -3253,10 +3272,14 @@ fn load_weapon_texture_from_resource<R: crate::assets::resource::Resource>(
             rgba_f32: None,
             bc: decoded.bc,
         });
+        #[cfg(feature = "assembly-audit")]
+        resource.assembly_choice("tex", raw_texture_path, Some(&path), Some(_index));
         push_loaded_path(loaded_paths, path);
         return Some(index);
     }
 
+    #[cfg(feature = "assembly-audit")]
+    resource.assembly_choice("tex", raw_texture_path, None, None);
     None
 }
 
@@ -3552,6 +3575,8 @@ fn collect_furniture_sgb_assets_from_resource<R: crate::assets::resource::Resour
         let bytes = match resource.read(&sgb_path) {
             Ok(bytes) => bytes,
             Err(error) => {
+                #[cfg(feature = "assembly-audit")]
+                resource.assembly_choice("sgb", &sgb_path, None, None);
                 if is_root {
                     return Err(format!("failed to read {sgb_path}: {error}"));
                 }
@@ -3559,6 +3584,8 @@ fn collect_furniture_sgb_assets_from_resource<R: crate::assets::resource::Resour
             }
         };
         is_root = false;
+        #[cfg(feature = "assembly-audit")]
+        resource.assembly_choice("sgb", &sgb_path, Some(&sgb_path), Some(0));
         let extracted = extract_sgb_asset_paths(&bytes);
         assets.scanned_sgbs.push(sgb_path);
         for model in extracted.models {
