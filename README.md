@@ -105,3 +105,5 @@ renderer.render(&target_view, &scene, &assets, RenderFrame {
 同一个 Renderer 再次渲染同一 Scene，或切换到引用相同 `AssetId` 的另一个 Scene 时，会命中 GPU 模型缓存，不重复上传顶点、索引与纹理。`Renderer::stats()` 报告命中、未命中、淘汰和上传字节数。动态变换与关节矩阵仍按实体更新。默认缓存预算为 2 GiB；`examples/measure_assets.rs` 可输出单件物品的几何字节和纹理估算。
 
 现有 `EffectPlayer` 与 Web SDK 保留，继续承担动作、常驻 AVFX、附件和旧场景协议；新 API 是后续统一这些功能的 CPU/GPU 主边界。
+
+新宿主推荐从 `icexiv_renderer::prelude` 导入稳定边界；旧类型和入口同时保留在原路径，并可在 `icexiv_renderer::legacy` 中找到。此次整理只增加入口，不删除或修改现有公共路径。

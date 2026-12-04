@@ -1,7 +1,9 @@
 //! Unified FFXIV native and WebGPU model, character, animation, and AVFX renderer.
 pub mod animation;
 pub mod assets;
+pub mod legacy;
 pub mod paths;
+pub mod prelude;
 pub mod render;
 pub mod scene;
 
