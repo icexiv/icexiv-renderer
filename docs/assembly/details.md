@@ -4,21 +4,7 @@
 
 ## 物品页的入口
 
-国服 CSV `ae29be8`、DB 配方版本 2、本地 VFS `50fa292a…`。逐件取网页的首选预览、默认模式和未染色状态，运行场景构建器和 renderer 场景图编译器。
-
-#pele.diagram(r#"""
-flowchart TB
-    row["51,228 条 Item 记录"] --> rule["构建数据库时按物品字段与关联表匹配"]
-    rule -->|"16,845 件无配方"| stop["物品页不创建 3D 预览"]
-    rule -->|"34,383 件有配方"| spec["item.preview → 网页选择预览目标"]
-    spec --> open["打开预览，读取当前模式所需的元数据"]
-    open -->|"20 本教材的首选动作缺程序"| missing["在构建场景前结束"]
-    open -->|"34,363 件生成默认场景"| scene["buildPreviewScene → 场景图"]
-    scene --> first["首个实体的资源标识<br/>asset.model 或 asset.sklb"]
-    first --> mdl["30,941 个 .mdl<br/>武器、装备或生物模型"]
-    first --> sgb["2,097 个 .sgb<br/>室内家具或庭具"]
-    first --> sklb["1,325 次从 .sklb 进入<br/>角色承载整套装备、动作或外观"]
-"""#)
+DB 负责从物品表选出预览配方。配方进入 renderer 后实际走到哪一步、用了哪些候选、在哪个加载器中断，见[物品装配审计](../render-inventory.md)。[DB 物品分流全表](https://db.icexiv.top/docs/renderer/routing.html#物品分流全表)
 
 ## 哪些物品以模型为入口
 
@@ -204,7 +190,7 @@ flowchart TB
     host --> frame
 """#)
 
-## 实测路径 · 群星手锯主件
+## 实例路径 · 群星手锯主件
 
 #pele.diagram(r#"""
 flowchart TB
@@ -223,5 +209,5 @@ flowchart TB
     bind --> glow
     surface --> frame["同机位渲染 656 × 473"]
     glow --> frame
-    frame --> result["开启常驻特效并推进 48 帧<br/>与关闭图相比，11,551 个像素发生变化"]
+    frame --> result["同机位开关常驻特效对照"]
 """#)
