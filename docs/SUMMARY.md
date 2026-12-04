@@ -2,7 +2,10 @@
 
 [装备模型预览](README.md)
 
-- [从物品到渲染资源](renderer.md)
+- [渲染覆盖清单](render-inventory.md)
+- [物品装配总图](assembele/README.md)
+  - [各阶段装配详图](assembele/details.md)
+- [模型加载链路：从物品到画面](renderer.md)
 - [宿主集成](integration.md)
 - [场景描述与交互](preview-scene.md)
 - [骨骼动作与动态挂点](motion.md)
