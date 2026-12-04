@@ -82,8 +82,8 @@ flowchart TB
     anim --> fx["81cedee<br/>EffectPlayer 与 effects SDK"]
     fx --> host["162c1fe<br/>统一场景宿主"]
     host --> standalone["b86a82b / 010e659<br/>独立物体与物品 VFX"]
-    standalone --> graph["b39aad5<br/>场景图"]
-    graph --> flatten["f6c8dcb<br/>去 physis、单 WASM"]
+    standalone --> scene_graph["b39aad5<br/>场景图"]
+    scene_graph --> flatten["f6c8dcb<br/>去 physis、单 WASM"]
     flatten --> expand["1dc4548<br/>AVFX 与世界效果扩展"]
     expand --> camera["6f25c12<br/>背景、灯光、相机"]
 """#)
