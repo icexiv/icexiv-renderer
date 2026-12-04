@@ -12,5 +12,6 @@
 - [特效](effects.md)
   - [AVFX 能力与诊断](avfx-capabilities.md)
   - [AVFX 资源扫描](avfx-audit.md)
-- [技术债审计与冻结前重构方案](_logs/2026-12-04-renderer-tech-debt-audit.md)
 - [文档归档](archive/README.md)
+- [Logs](_logs/README.md)
+  - [技术债审计与冻结前重构方案](_logs/2026-12-04-renderer-tech-debt-audit.md)
