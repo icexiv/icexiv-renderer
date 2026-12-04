@@ -40,6 +40,7 @@ icexiv-data = { git = "https://github.com/icexiv/icexiv-data.git", rev = "eeffb9
 self_cell = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 thiserror = "2"
 wgpu = "29.0.3"
 
@@ -57,7 +58,6 @@ tokio = { version = "1", features = ["rt"], optional = true }
 futures-executor = "0.3"
 png = "0.17"
 pollster = "0.4"
-sha2 = "0.10"
 tempfile = "3"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

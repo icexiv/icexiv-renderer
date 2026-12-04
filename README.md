@@ -70,12 +70,40 @@ PR 和 `main` 构建执行锁定的 `nix flake check`（native、WASM SDK、Noti
 
 ## Native 接入
 
-`EquipmentModel::from_mdl(&bytes)?` 解析模型；`Renderer::new(device, queue, format)` 接收宿主的 wgpu 设备。调用 `renderer.upload(&model)` 得到可复用的 `GpuModel`。`renderer.draw(&target_view, [width, height], &gpu_model, yaw, pitch)?` 清屏并提交，宿主负责呈现。目标为同一设备、同一格式的单采样颜色附件。
+新的原生边界分为三层：
 
-完整的离屏示例会校验输出有可见像素并写入透明 PNG：
+- `assets::Assets`：内容寻址的 CPU 模型、骨架和动画表；不依赖 `wgpu`。
+- `scene::Scene`：实体、变换、骨骼姿势和固定步长时钟；构造与推进不需要 Renderer。
+- `render::Renderer`：宿主的 wgpu device/queue、管线、深度目标和按 `AssetId` 复用的 GPU 模型缓存。
 
-```sh
-cargo run --locked -j4 --example snapshot -- equipment.mdl preview.png
+```rust
+use icexiv_renderer::{assets::Assets, render::{Renderer, RendererOptions, RenderFrame}, scene::{EntitySpec, Scene}};
+
+let mut assets = Assets::default();
+let model_id = assets.insert_model(model); // WeaponModelData，可由现有加载器取得
+
+let mut scene = Scene::new();
+scene.add_entity(EntitySpec {
+    model: model_id,
+    ..Default::default()
+})?;
+
+let mut renderer = Renderer::new(
+    device,
+    queue,
+    wgpu::TextureFormat::Rgba8UnormSrgb,
+    RendererOptions::default(),
+)?;
+
+scene.advance(&assets, delta)?;
+renderer.render(&target_view, &scene, &assets, RenderFrame {
+    viewport: [width, height],
+    ..Default::default()
+})?;
 ```
 
-可在最后追加一个资源目录，其中放置该变体的 MTRL 和 TEX（按唯一文件名匹配）。网页示例支持一次选择 MDL 与配套文件。正式集成应按完整逻辑路径定位纹理，避免不同目录下的同名文件混用。
+同一个 Renderer 再次渲染同一 Scene，或切换到引用相同 `AssetId` 的另一个 Scene 时，会命中 GPU 模型缓存，不重复上传顶点、索引与纹理。`Renderer::stats()` 报告命中、未命中、淘汰和上传字节数。动态变换与关节矩阵仍按实体更新。默认缓存预算为 2 GiB；`examples/measure_assets.rs` 可输出单件物品的几何字节和纹理估算。
+
+现有 `EffectPlayer` 与 Web SDK 保留，继续承担动作、常驻 AVFX、附件和旧场景协议；新 API 是后续统一这些功能的 CPU/GPU 主边界。
+
+新宿主推荐从 `icexiv_renderer::prelude` 导入稳定边界；旧类型和入口同时保留在原路径，并可在 `icexiv_renderer::legacy` 中找到。此次整理只增加入口，不删除或修改现有公共路径。

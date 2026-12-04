@@ -349,7 +349,7 @@ impl EffectPlayer {
         let clip = PartialClip::load(r, pap, name)?;
         let duration = clip.duration();
         r.pose(&clip.sample(&r.skeleton, 0.)?)?;
-        r.playback = Some((clip, self.host_tick, looping));
+        r.playback = Some((clip, self.clock.host_tick, looping));
         self.upload_partial_pose()?;
         Ok(duration)
     }
@@ -362,7 +362,7 @@ impl EffectPlayer {
             let Some((clip, start, looping)) = &r.playback else {
                 continue;
             };
-            let t = self.host_tick.saturating_sub(*start) as f64 / 60.;
+            let t = self.clock.host_tick.saturating_sub(*start) as f64 / 60.;
             let d = f64::from(clip.duration());
             let pose = clip.sample(&r.skeleton, if *looping { t % d } else { t.min(d) } as f32)?;
             r.pose(&pose)?;

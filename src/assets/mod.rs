@@ -5,12 +5,14 @@ pub mod furniture;
 pub mod loaders;
 pub mod model;
 pub mod storage;
+pub mod store;
 pub mod vfx;
 
 pub use icexiv_avfx as avfx;
 pub use icexiv_avfx::sim as avfx_sim;
 
 pub use storage::{resource, sqpack};
+pub use store::*;
 
 pub use formats::eqp as equipment_params;
 pub use formats::havok::{animation, skeleton};

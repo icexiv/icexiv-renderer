@@ -924,7 +924,7 @@ pub struct PreparedModelRuntimeGeometryRequirements {
     pub race_deformer: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreparedModelOptions {
     /// 显式启用的 submesh attribute 位；`None` 按游戏默认（全部未启用，= 0）处理，

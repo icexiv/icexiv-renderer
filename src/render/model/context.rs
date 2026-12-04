@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::Arc;
 
 #[path = "dissolve.rs"]
 mod dissolve;
@@ -628,27 +629,72 @@ pub struct ModelRenderContext {
     msaa_samples: u32,
 }
 
-/// 单个模型的 GPU 实例：顶点/索引缓冲、透明索引缓冲、绘制批次、材质 bind
-/// group（含按批次去重的纹理缓存，随实例生命周期）与模型包围盒。由
-/// [`ModelRenderContext::create_model`] 同步创建，切换模型时整体替换。
-/// 蒙皮 joint 矩阵在实例级 group(2) storage buffer（`update_joint_matrices`
-/// 增量更新，材质重建不影响）。
+/// Identity of immutable GPU model content. The renderer cache owns these
+/// entries; `ModelInstance` only references one and keeps per-entity state.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ModelCacheKey {
+    pub asset: crate::assets::AssetId,
+    pub prepared: PreparedModelOptions,
+    pub skeleton: Option<crate::assets::AssetId>,
+}
+
+/// Static GPU resources shared by every instance of the same prepared model.
+pub(crate) struct GpuModelAsset {
+    pub vertex_buffer: wgpu::Buffer,
+    pub index_buffer: wgpu::Buffer,
+    pub draw_batches: Vec<DrawBatch>,
+    pub material_bind_groups: Vec<MaterialBindings>,
+    pub surface_overlay_bind_groups: Vec<wgpu::BindGroup>,
+    pub joint_names: Vec<String>,
+    pub mdl_preview_offsets: HashMap<String, [f32; 3]>,
+    pub bounds_center: [f32; 3],
+    pub bounds_radius: f32,
+    pub texture_bytes: u64,
+}
+
+impl GpuModelAsset {
+    pub(crate) fn estimated_gpu_bytes(&self) -> u64 {
+        self.vertex_buffer.size() + self.index_buffer.size() + self.texture_bytes
+    }
+}
+
+fn estimate_texture_bytes<M: ModelRenderData + ?Sized>(model: &M) -> u64 {
+    model
+        .textures()
+        .iter()
+        .map(|texture| {
+            let layers = u64::from(texture.array_size.max(1));
+            if let Some(bc) = &texture.bc {
+                return bc
+                    .mips
+                    .iter()
+                    .map(|mip| mip.data.len() as u64)
+                    .sum::<u64>()
+                    * layers;
+            }
+            let base = u64::from(texture.width)
+                * u64::from(texture.height)
+                * layers
+                * if texture.rgba_f32.is_some() { 16 } else { 4 };
+            base + base / 3
+        })
+        .sum()
+}
+
+
+/// Per-entity GPU state. Static geometry and materials are shared through
+/// `asset`; transform, skinning, visibility and transparent sorting remain
+/// instance-local because they change every frame.
 pub struct ModelInstance {
-    world:glam::Mat4,
+    asset: Arc<GpuModelAsset>,
+    world: glam::Mat4,
     surfaces_visible: bool,
-    vertex_buffer: wgpu::Buffer,
-    index_buffer: wgpu::Buffer,
     transparent_index_buffer: wgpu::Buffer,
-    draw_batches: Vec<DrawBatch>,
-    material_bind_groups: Vec<MaterialBindings>,
-    surface_overlay_bind_groups: Vec<wgpu::BindGroup>,
     bounds_center: [f32; 3],
     bounds_radius: f32,
     joint_buffer: wgpu::Buffer,
     joint_bind_group: wgpu::BindGroup,
     joint_count: usize,
-    joint_names: Vec<String>,
-    mdl_preview_offsets: HashMap<String, [f32; 3]>,
 }
 
 pub struct ModelRenderer {
@@ -2102,6 +2148,18 @@ impl ModelRenderContext {
         prepared_options: PreparedModelOptions,
         skeleton: Option<&crate::assets::ModelSkeleton>,
     ) -> ModelInstance {
+        let asset = self.create_model_asset(model, prepared_options, skeleton);
+        ModelInstance::from_asset(self, asset, skeleton)
+    }
+
+    /// Create only the immutable GPU model content. Renderer asset caches keep
+    /// the returned handle and create cheap per-entity instances from it.
+    pub(crate) fn create_model_asset<M: ModelRenderData + ?Sized>(
+        &self,
+        model: &M,
+        prepared_options: PreparedModelOptions,
+        skeleton: Option<&crate::assets::ModelSkeleton>,
+    ) -> Arc<GpuModelAsset> {
         let FlattenedModel {
             vertices,
             indices,
@@ -2125,17 +2183,6 @@ impl ModelRenderContext {
                 contents: bytemuck::cast_slice(&indices),
                 usage: wgpu::BufferUsages::INDEX,
             });
-        let transparent_index_count = draw_batches
-            .iter()
-            .map(|batch| batch.transparent_triangles.len() * 3)
-            .sum::<usize>();
-        let transparent_index_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("weapon transparent index buffer"),
-            size: (transparent_index_count.max(1) * std::mem::size_of::<u32>())
-                as wgpu::BufferAddress,
-            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         let (material_bind_groups, surface_overlay_bind_groups) = create_material_bind_groups(
             &self.device,
             &self.queue,
@@ -2144,25 +2191,19 @@ impl ModelRenderContext {
             model,
             &draw_batches,
         );
-        let (joint_buffer, joint_bind_group, joint_count) =
-            self.create_joint_binding(skeleton, &joint_names);
-        ModelInstance {
-            world:glam::Mat4::IDENTITY,
-            surfaces_visible: true,
+        let texture_bytes = estimate_texture_bytes(model);
+        Arc::new(GpuModelAsset {
             vertex_buffer,
             index_buffer,
-            transparent_index_buffer,
             draw_batches,
             material_bind_groups,
             surface_overlay_bind_groups,
-            bounds_center,
-            bounds_radius,
-            joint_buffer,
-            joint_bind_group,
-            joint_count,
             joint_names,
             mdl_preview_offsets,
-        }
+            bounds_center,
+            bounds_radius,
+            texture_bytes,
+        })
     }
 
     /// 预分配 joint storage buffer（STORAGE|COPY_DST，头 + 256×64B）并构建
@@ -2803,7 +2844,7 @@ impl ModelRenderContext {
             draws.clear();
         }
         let has_water_decals = batches.iter().any(|b| b.decal_draw_ranges.iter().any(|r| matches!(r.depth_type, 1 | 2)))
-            && instances.iter().any(|m| m.surfaces_visible && m.draw_batches.iter().any(receives_water_decals));
+            && instances.iter().any(|m| m.surfaces_visible && m.asset.draw_batches.iter().any(receives_water_decals));
         let draws = ordered_vfx_batches(batches, camera_depth_row, has_water_decals);
         self.queue
             .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
@@ -2865,7 +2906,7 @@ impl ModelRenderContext {
         }
         let mut material_draws = Vec::new();
         if batches.iter().any(|b| b.decal_draw_ranges.iter().any(VfxDecalDrawRange::draws_into_main_gbuffer))
-            && instances.iter().any(|m| m.surfaces_visible && m.draw_batches.iter().any(receives_material_decals)) {
+            && instances.iter().any(|m| m.surfaces_visible && m.asset.draw_batches.iter().any(receives_material_decals)) {
             for (i, b) in batches.iter().enumerate() {
                 material_draws.extend(b.decal_draw_ranges.iter()
                     .filter(|r| r.draws_into_main_gbuffer())
@@ -3082,14 +3123,14 @@ impl ModelRenderContext {
 
             render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
             for (index, &instance) in instances.iter().enumerate() {
-                if !instance.surfaces_visible || instance.index_buffer.size() == 0 || instance.vertex_buffer.size() == 0 {
+                if !instance.surfaces_visible || instance.asset.index_buffer.size() == 0 || instance.asset.vertex_buffer.size() == 0 {
                     continue;
                 }
-                render_pass.set_vertex_buffer(0, instance.vertex_buffer.slice(..));
+                render_pass.set_vertex_buffer(0, instance.asset.vertex_buffer.slice(..));
                 render_pass
-                    .set_index_buffer(instance.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    .set_index_buffer(instance.asset.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
 
-                for batch in instance
+                for batch in instance.asset
                     .draw_batches
                     .iter()
                     .filter(|batch| batch.pass() == PreparedRenderPass::Opaque)
@@ -3114,7 +3155,7 @@ impl ModelRenderContext {
                     );
                 }
 
-                for batch in instance
+                for batch in instance.asset
                     .draw_batches
                     .iter()
                     .filter(|batch| batch.pass() == PreparedRenderPass::Cutout)
@@ -3140,7 +3181,7 @@ impl ModelRenderContext {
                 }
 
                 render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                for batch in instance
+                for batch in instance.asset
                     .draw_batches
                     .iter()
                     .filter(|batch| batch.uses_dither_depth_prepass())
@@ -3161,7 +3202,7 @@ impl ModelRenderContext {
                     );
                 }
 
-                for batch in instance
+                for batch in instance.asset
                     .draw_batches
                     .iter()
                     .filter(|batch| batch.uses_outline_pass())
@@ -3186,11 +3227,11 @@ impl ModelRenderContext {
                     continue;
                 };
                 if !instance.surfaces_visible { continue; }
-                let Some(batch) = instance.draw_batches.get(draw.batch_index) else {
+                let Some(batch) = instance.asset.draw_batches.get(draw.batch_index) else {
                     continue;
                 };
                 if bound_instance != Some(draw.instance_index) {
-                    render_pass.set_vertex_buffer(0, instance.vertex_buffer.slice(..));
+                    render_pass.set_vertex_buffer(0, instance.asset.vertex_buffer.slice(..));
                     render_pass.set_index_buffer(
                         instance.transparent_index_buffer.slice(..),
                         wgpu::IndexFormat::Uint32,
@@ -3234,13 +3275,13 @@ impl ModelRenderContext {
             }
 
             for (index, &instance) in instances.iter().enumerate() {
-                if !instance.surfaces_visible || instance.index_buffer.size() == 0 || instance.vertex_buffer.size() == 0 {
+                if !instance.surfaces_visible || instance.asset.index_buffer.size() == 0 || instance.asset.vertex_buffer.size() == 0 {
                     continue;
                 }
-                render_pass.set_vertex_buffer(0, instance.vertex_buffer.slice(..));
+                render_pass.set_vertex_buffer(0, instance.asset.vertex_buffer.slice(..));
                 render_pass
-                    .set_index_buffer(instance.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                for batch in instance
+                    .set_index_buffer(instance.asset.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                for batch in instance.asset
                     .draw_batches
                     .iter()
                     .filter(|batch| batch.pass().uses_additive_pipeline())
@@ -3681,6 +3722,40 @@ impl ModelRenderContext {
 }
 
 impl ModelInstance {
+    pub(crate) fn from_asset(
+        context: &ModelRenderContext,
+        asset: Arc<GpuModelAsset>,
+        skeleton: Option<&crate::assets::ModelSkeleton>,
+    ) -> Self {
+        let transparent_index_count = asset
+            .draw_batches
+            .iter()
+            .map(|batch| batch.transparent_triangles.len() * 3)
+            .sum::<usize>();
+        let transparent_index_buffer = context.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("weapon transparent index buffer"),
+            size: (transparent_index_count.max(1) * std::mem::size_of::<u32>())
+                as wgpu::BufferAddress,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let (joint_buffer, joint_bind_group, joint_count) =
+            context.create_joint_binding(skeleton, &asset.joint_names);
+        let bounds_center = asset.bounds_center;
+        let bounds_radius = asset.bounds_radius;
+        Self {
+            asset,
+            world: glam::Mat4::IDENTITY,
+            surfaces_visible: true,
+            transparent_index_buffer,
+            bounds_center,
+            bounds_radius,
+            joint_buffer,
+            joint_bind_group,
+            joint_count,
+        }
+    }
+
     /// Object-to-scene transform, independent of the local skin palette.
     pub fn set_world(&mut self, ctx:&ModelRenderContext, world:&[f32;16]) {
         self.world=glam::Mat4::from_cols_array(world);
@@ -3702,43 +3777,53 @@ impl ModelInstance {
     /// The exact layout translation applied to this MDL's preview vertices.
     /// Missing paths identify attachments belonging to a different model.
     pub fn mdl_preview_offset(&self, path: &str) -> Option<[f32; 3]> {
-        self.mdl_preview_offsets.get(path).copied()
+        self.asset.mdl_preview_offsets.get(path).copied()
     }
 
     /// All logical MDL paths and their preview layout translations. A unified
     /// effect batch can merge these from every draw instance in the scene.
     pub fn mdl_preview_offsets(&self) -> impl Iterator<Item = (&str, [f32; 3])> {
-        self.mdl_preview_offsets
+        self.asset
+            .mdl_preview_offsets
             .iter()
             .map(|(path, offset)| (path.as_str(), *offset))
     }
 
     pub(crate) fn accepts_dissolve_target(&self, path: &str) -> bool {
-        self.draw_batches.iter().any(|batch| batch.accepts_dissolve_target(path))
+        self.asset
+            .draw_batches
+            .iter()
+            .any(|batch| batch.accepts_dissolve_target(path))
     }
 
     pub(crate) fn accepts_separate_aura(&self, path: &str, parts: u32) -> bool {
-        self.draw_batches.iter().any(|batch| {
-            batch.accepts_aura_target(path) && batch.matches_aura_parts(parts)
-                && self.material_bind_groups.get(batch.material_bind_group_index).is_some_and(|m| m.separate_aura)
+        self.asset.draw_batches.iter().any(|batch| {
+            batch.accepts_aura_target(path)
+                && batch.matches_aura_parts(parts)
+                && self
+                    .asset
+                    .material_bind_groups
+                    .get(batch.material_bind_group_index)
+                    .is_some_and(|m| m.separate_aura)
         })
     }
 
     pub(crate) fn accepts_aura_target(&self, path: &str) -> bool {
-        self.draw_batches
+        self.asset
+            .draw_batches
             .iter()
             .any(|batch| batch.accepts_aura_target(path))
     }
 
-    /// 按当前模型数据重建材质 bind group（染色等材质增量更新路径）。
-    /// 纹理去重缓存随本次重建重新填充，批次共享语义与创建时一致。
-    /// joint 绑定在 group(2)，本操作不触碰。
+    /// Rebuild material bindings for a changed appearance while retaining the
+    /// shared geometry buffers. Other instances of the old asset are unaffected.
     pub fn update_materials<M: ModelRenderData + ?Sized>(
         &mut self,
         context: &ModelRenderContext,
         model: &M,
     ) {
-        for batch in &mut self.draw_batches {
+        let mut draw_batches = self.asset.draw_batches.clone();
+        for batch in &mut draw_batches {
             batch.dissolve_surface_compatible = model.materials().get(batch.material_slot).is_some_and(material_accepts_dissolve);
             batch.face_decal_overlay = model.materials().get(batch.material_slot).is_some_and(material_uses_face_decal_overlay);
             batch.aura_surface_compatible = model
@@ -3746,19 +3831,31 @@ impl ModelInstance {
                 .get(batch.material_slot)
                 .is_some_and(material_accepts_aura);
         }
-        (self.material_bind_groups, self.surface_overlay_bind_groups) = create_material_bind_groups(
+        let (material_bind_groups, surface_overlay_bind_groups) = create_material_bind_groups(
             &context.device,
             &context.queue,
             &context.material_bind_group_layout,
             &context.surface_overlay_bind_group_layout,
             model,
-            &self.draw_batches,
+            &draw_batches,
         );
+        self.asset = Arc::new(GpuModelAsset {
+            vertex_buffer: self.asset.vertex_buffer.clone(),
+            index_buffer: self.asset.index_buffer.clone(),
+            draw_batches,
+            material_bind_groups,
+            surface_overlay_bind_groups,
+            joint_names: self.asset.joint_names.clone(),
+            mdl_preview_offsets: self.asset.mdl_preview_offsets.clone(),
+            bounds_center: self.asset.bounds_center,
+            bounds_radius: self.asset.bounds_radius,
+            texture_bytes: self.asset.texture_bytes,
+        });
     }
 
     /// 蒙皮实例的 joint 名表（与顶点 joints 槽位一一对应）；无骨架实例为空。
     pub fn joint_names(&self) -> &[String] {
-        &self.joint_names
+        &self.asset.joint_names
     }
 
     /// 当前生效的 joint 数（≤256；无骨架为 0）。
@@ -3994,7 +4091,7 @@ pub(crate) fn sorted_scene_transparent_triangles(
 ) -> SortedSceneTransparentDraws {
     let batches = instances
         .iter()
-        .map(|instance| &instance.draw_batches[..])
+        .map(|instance| &instance.asset.draw_batches[..])
         .collect::<Vec<_>>();
     sorted_scene_transformed_batches(&batches, yaw, pitch, |i,c|instances[i].world.transform_point3(c))
 }

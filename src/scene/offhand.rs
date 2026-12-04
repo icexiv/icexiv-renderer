@@ -158,7 +158,7 @@ impl EffectPlayer {
             grip: options.grip,
             mounts: Self::forward_depth_mounts(data.mounts),
             playback: None,
-            origin: self.tick,
+            origin: self.clock.tick,
             last_hand: None,
             owner,
         };

@@ -20,6 +20,7 @@ use crate::render::{
 
 mod context;
 mod instance;
+pub(crate) use context::{GpuModelAsset, ModelCacheKey};
 mod material;
 mod options;
 mod pipelines;

@@ -1,26 +1,29 @@
 //! Optional weapon-effect player. Assets are supplied by the host; no game installation needed.
-use anyhow::{Result, bail};
+pub use crate::assets::resource;
 use crate::assets::{
     WeaponModelData, WeaponModelLoadRequest, WeaponVfxAttachments,
     load_weapon_model_from_resource_request, load_weapon_vfx_attachments_from_resource,
 };
 use crate::render::{ModelRenderOptions, PreparedModelOptions, WeaponVfxParticles};
-pub use crate::assets::resource;
+use anyhow::{Result, bail};
 pub mod actor;
 use crate::render::ModelRenderer;
+pub mod clock;
 mod composite;
+pub mod cutscene;
+mod damage_circle;
 mod diagnostics;
 pub mod eid;
 pub mod entities;
+mod frame;
 pub mod item_vfx;
 pub mod offhand;
 mod particles;
-pub mod cutscene;
-mod territory;
-mod damage_circle;
 mod pose;
 pub mod prop;
+pub mod runtime;
 pub mod standalone;
+mod territory;
 pub mod timeline;
 #[cfg(target_arch = "wasm32")]
 mod web;
@@ -43,7 +46,8 @@ impl EffectAssets {
         };
         item_vfx::refine_attachments(&mut mounts);
         let weapon_bounds = pose::owner_skeleton(&mounts)
-            .map(|s| damage_circle::DamageCircleRig::load(source, &model.loaded_paths, s)).transpose()?;
+            .map(|s| damage_circle::DamageCircleRig::load(source, &model.loaded_paths, s))
+            .transpose()?;
         Ok(Self {
             model,
             options,
@@ -54,7 +58,10 @@ impl EffectAssets {
         })
     }
     /// Load the host for a hand action without requiring any IMC-resident AVFX.
-    pub fn load_owner<R: crate::assets::resource::Resource>(source: &mut R, main: u64) -> Result<Self> {
+    pub fn load_owner<R: crate::assets::resource::Resource>(
+        source: &mut R,
+        main: u64,
+    ) -> Result<Self> {
         Self::rigged(source, main, false)
     }
     fn rigged<R: crate::assets::resource::Resource>(
@@ -93,8 +100,11 @@ impl EffectAssets {
         } else {
             Vec::new()
         };
-        let weapon_bounds = standalone_rig.as_ref().or_else(|| pose::owner_skeleton(&mounts))
-            .map(|s| damage_circle::DamageCircleRig::load(source, &model.loaded_paths, s)).transpose()?;
+        let weapon_bounds = standalone_rig
+            .as_ref()
+            .or_else(|| pose::owner_skeleton(&mounts))
+            .map(|s| damage_circle::DamageCircleRig::load(source, &model.loaded_paths, s))
+            .transpose()?;
         Ok(Self {
             model,
             options,
@@ -181,6 +191,11 @@ fn scene_note(note: &str) -> String {
         "bATM=1 requests scene exposure for forward particles and projected decals; setParticleTone supplies the exposure inputs")
 }
 
+pub use clock::SceneClock;
+pub use runtime::{
+    AnimationBinding, AnimationState, Entity, EntitySpec, InstanceId, Scene, SceneId,
+};
+
 pub struct EffectPlayer {
     instances: entities::Instances,
     random: particles::ParticleEnvironment,
@@ -213,11 +228,8 @@ pub struct EffectPlayer {
     key_light_intensity: f32,
     ambient_intensity: f32,
     depth: Option<([u32; 2], wgpu::TextureView)>,
-    tick: u64,
+    clock: SceneClock,
     resident_origin: u64,
-    host_tick: u64,
-    remainder: f64,
-    material_seconds: f64,
     particle_tone: [f32; 3],
 }
 
@@ -303,7 +315,12 @@ impl EffectPlayer {
         }
         Ok(())
     }
-    pub fn set_lighting(&mut self, yaw: f32, key_intensity: f32, ambient_intensity: f32) -> Result<()> {
+    pub fn set_lighting(
+        &mut self,
+        yaw: f32,
+        key_intensity: f32,
+        ambient_intensity: f32,
+    ) -> Result<()> {
         if !yaw.is_finite() || !key_intensity.is_finite() || !ambient_intensity.is_finite() {
             bail!("invalid lighting parameters");
         }
@@ -371,11 +388,8 @@ impl EffectPlayer {
             key_light_intensity: 1.,
             ambient_intensity: 1.,
             depth: None,
-            tick: 0,
+            clock: Default::default(),
             resident_origin: 0,
-            host_tick: 0,
-            remainder: 0.,
-            material_seconds: 0.,
             particle_tone: [0., 1., 1.],
         }
     }
@@ -392,7 +406,7 @@ impl EffectPlayer {
     pub fn set_standalone_mounts(&mut self, mounts: WeaponVfxAttachments) {
         self.standalone_mounts = Self::forward_depth_mounts(mounts);
         self.particles = None;
-        self.resident_origin = self.tick;
+        self.resident_origin = self.clock.tick;
     }
     pub fn standalone_mounts(&self) -> &WeaponVfxAttachments {
         &self.standalone_mounts
@@ -400,19 +414,27 @@ impl EffectPlayer {
     fn aura_targets(&self) -> crate::assets::WeaponVfxModelTargets {
         let mut targets = self.mounts.model_skin_targets.clone();
         if !self.standalone_mounts.model_skin_targets.body.is_empty() {
-            targets.body.clone_from(&self.standalone_mounts.model_skin_targets.body);
+            targets
+                .body
+                .clone_from(&self.standalone_mounts.model_skin_targets.body);
         }
         if targets.weapon.is_none() {
-            targets.weapon.clone_from(&self.standalone_mounts.model_skin_targets.weapon);
+            targets
+                .weapon
+                .clone_from(&self.standalone_mounts.model_skin_targets.weapon);
         }
         if targets.off_hand.is_none() {
-            targets.off_hand.clone_from(&self.standalone_mounts.model_skin_targets.off_hand);
+            targets
+                .off_hand
+                .clone_from(&self.standalone_mounts.model_skin_targets.off_hand);
         }
         if let Some(offhand) = &self.offhand {
             targets.off_hand = Some(offhand.owner_path().to_owned());
         }
         if let Some(actor) = &self.actor {
-            targets.body.clone_from(&actor.vfx_mounts.model_skin_targets.body);
+            targets
+                .body
+                .clone_from(&actor.vfx_mounts.model_skin_targets.body);
         }
         targets
     }
@@ -456,14 +478,11 @@ impl EffectPlayer {
             *start = 0;
         }
         self.particles = None;
-        self.tick = 0;
         self.resident_origin = 0;
         if let Some(motion) = &mut self.standalone_motion {
-            motion.rebase_clock(self.host_tick);
+            motion.rebase_clock(self.clock.host_tick);
         }
-        self.host_tick = 0;
-        self.remainder = 0.;
-        self.material_seconds = 0.;
+        self.clock.reset();
     }
     /// Install a scene RNG snapshot and replay from its initial state.
     pub fn replay_with_random_seed(&mut self, words: [u32; 4]) {
@@ -484,9 +503,9 @@ impl EffectPlayer {
     /// occurrences keep both their local time and constructor history.
     pub fn replay_residents(&mut self) {
         self.particles = None;
-        self.resident_origin = self.tick;
+        self.resident_origin = self.clock.tick;
         if let Some(o) = &mut self.offhand {
-            o.restart_at(self.tick);
+            o.restart_at(self.clock.tick);
         }
     }
     /// Actual playback fallbacks are distinct from build-time resource diagnostics.
@@ -591,77 +610,119 @@ impl EffectPlayer {
         zoom: f32,
         delta: f64,
         enabled: bool,
-        mut host: impl FnMut(&mut Self, f64) -> Result<()>,
+        host: impl FnMut(&mut Self, f64) -> Result<()>,
     ) -> Result<()> {
-        if size.contains(&0)
-            || !delta.is_finite()
-            || !yaw.is_finite()
-            || !pitch.is_finite()
-            || !zoom.is_finite()
-        {
-            bail!("invalid effect frame")
-        }
-        // MTRL scroll is measured in seconds and runs even with AVFX hidden.
-        self.material_seconds += delta.clamp(0., 0.1);
-        let mut opts = ModelRenderOptions {
-            uv_scroll_time: self.material_seconds as f32,
+        self.frame_with_input(
+            target,
+            frame::FrameInput {
+                viewport: size,
+                yaw,
+                pitch,
+                zoom,
+                delta,
+                enabled,
+            },
+            host,
+        )
+    }
+
+    pub(crate) fn frame_with_input(
+        &mut self,
+        target: &wgpu::TextureView,
+        input: frame::FrameInput,
+        host: impl FnMut(&mut Self, f64) -> Result<()>,
+    ) -> Result<()> {
+        input.validate()?;
+        self.update_with_host(input, host)?;
+        self.render(target, input);
+        Ok(())
+    }
+
+    fn render_options(&self, input: frame::FrameInput) -> ModelRenderOptions {
+        let mut options = ModelRenderOptions {
+            uv_scroll_time: self.clock.material_seconds as f32,
             camera_roll: self.camera_roll,
             background_color: self.background_color,
             light_yaw: self.light_yaw,
             key_light_intensity: self.key_light_intensity,
             ambient_intensity: self.ambient_intensity,
-            vfx_enabled: enabled,
+            vfx_enabled: input.enabled,
+            particle_tone: self.particle_tone,
             ..Default::default()
         };
+        if input.enabled {
+            options.vfx_time = self.clock.tick as f32 / 60.;
+        }
+        options
+    }
+
+    fn update_with_host(
+        &mut self,
+        input: frame::FrameInput,
+        mut host: impl FnMut(&mut Self, f64) -> Result<()>,
+    ) -> Result<()> {
+        // MTRL scroll is measured in seconds and runs even with AVFX hidden.
+        self.clock.advance_material(input.clamped_delta());
+        let opts = self.render_options(input);
         self.sample_standalone_motion(false)?;
         self.place_attached_actor()?;
         self.entities_with_host(&mut host)?;
         let advance = |player: &mut Self| -> Result<()> {
-            let cam = player.camera_view(size, yaw, pitch, zoom, opts);
+            let cam = player.camera_view(input.viewport, input.yaw, input.pitch, input.zoom, opts);
             player.instances.advance(
                 player.renderer.context(),
                 cam,
-                (player.tick - player.resident_origin) as f32 / 60.,
-                player.host_tick,
+                (player.clock.tick - player.resident_origin) as f32 / 60.,
+                player.clock.host_tick,
                 &player.random,
             )?;
             player.prepare_playback(cam)?;
             if let Some(o) = &mut player.offhand {
-                o.advance(player.renderer.context(), cam, player.tick, &player.random, player.actor.as_ref())?;
+                o.advance(
+                    player.renderer.context(),
+                    cam,
+                    player.clock.tick,
+                    &player.random,
+                    player.actor.as_ref(),
+                )?;
             }
             player.advance_documents()
         };
-        if enabled {
+        if input.enabled {
             advance(self)?;
         }
-        self.remainder += delta.clamp(0., 0.1);
-        while self.remainder + 1e-10 >= 1. / 60. {
-            self.host_tick += 1;
-            if enabled {
-                self.tick += 1;
-            }
+        self.clock.push_delta(input.clamped_delta());
+        while self.clock.has_step() {
+            self.clock.next_step(input.enabled);
             self.sample_standalone_motion(false)?;
             self.place_attached_actor()?;
             self.entities_with_host(&mut host)?;
-            if enabled {
+            if input.enabled {
                 advance(self)?;
             }
-            self.remainder -= 1. / 60.;
         }
         self.sample_actor_partials()?;
-        // A host callback may have supplied new exposure inputs during this frame.
-        opts.particle_tone = self.particle_tone;
-        if enabled {
-            opts.vfx_time = self.tick as f32 / 60.;
-            self.upload_documents((self.tick - self.resident_origin) as f32 / 60.);
+        if input.enabled {
+            self.upload_documents((self.clock.tick - self.resident_origin) as f32 / 60.);
             self.instances.upload(
                 self.renderer.context(),
-                (self.tick - self.resident_origin) as f32 / 60.,
+                (self.clock.tick - self.resident_origin) as f32 / 60.,
             );
             if let Some(o) = &mut self.offhand {
-                o.upload(self.renderer.context(), self.tick, self.actor.as_ref());
+                o.upload(
+                    self.renderer.context(),
+                    self.clock.tick,
+                    self.actor.as_ref(),
+                );
             }
         }
+        Ok(())
+    }
+
+    fn render(&mut self, target: &wgpu::TextureView, input: frame::FrameInput) {
+        let size = input.viewport;
+        let enabled = input.enabled;
+        let opts = self.render_options(input);
         if self.depth.as_ref().map(|v| v.0) != Some(size) {
             let tex = self
                 .renderer
@@ -694,7 +755,9 @@ impl EffectPlayer {
             .and_then(|o| o.playback.as_ref())
             .filter(|_| enabled && self.resident_visible);
         let mut dissolves = Vec::new();
-        if let Some(particles) = p { dissolves.extend(particles.active_dissolves()); }
+        if let Some(particles) = p {
+            dissolves.extend(particles.active_dissolves());
+        }
         let mut auras = p
             .map(|v| v.unambiguous_active_aura_resources())
             .unwrap_or_default();
@@ -707,7 +770,6 @@ impl EffectPlayer {
                 auras.extend(p.unambiguous_active_aura_resources());
                 dissolves.extend(p.active_dissolves());
             }
-
         }
         if enabled {
             dissolves.extend(self.composite.active_dissolves());
@@ -740,16 +802,15 @@ impl EffectPlayer {
             target,
             &self.depth.as_ref().unwrap().1,
             size,
-            yaw,
-            pitch,
-            zoom,
+            input.yaw,
+            input.pitch,
+            input.zoom,
             self.pan,
             opts,
             &batches,
             &auras,
             &dissolves,
         );
-        Ok(())
     }
 }
 
