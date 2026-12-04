@@ -1,9 +1,11 @@
 //! Unified WebGPU model, material, post-process, and AVFX particle renderer.
+pub mod api;
 pub mod model;
 pub mod prepared;
 #[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
 pub mod test_support;
 
+pub use api::{Camera, RenderFrame, Renderer, RendererOptions, RendererStats};
 pub use model::{
     GpuVfxQuad, ModelDebugMode, ModelGlassBlendMode, ModelInstance, ModelRenderContext,
     ModelRenderOptions, ModelRenderer, ParticleMaterials, VfxAuraGpuTexture,

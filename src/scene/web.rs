@@ -498,7 +498,7 @@ impl WeaponEffectViewer {
     pub fn graph_seek(&mut self, t: f64) {
         self.player
             .instances
-            .seek(self.player.host_tick as f64 / 60., t);
+            .seek(self.player.clock.host_tick as f64 / 60., t);
     }
     pub fn graph_select(
         &mut self,
@@ -1106,7 +1106,7 @@ impl WeaponEffectViewer {
     }
     pub fn clear_action_hand(&mut self) -> Result<(), JsError> {
         if self.action_hand.take().is_some() {
-            let t = self.player.host_tick as f64 / 60.;
+            let t = self.player.clock.host_tick as f64 / 60.;
             if let (Some(actor), Some(sample)) = (self.player.actor_skeleton(), &self.actor_motion)
             {
                 let t = if self.actor_uses_parent_clock {
@@ -1316,7 +1316,7 @@ fn action_seconds(player: &EffectPlayer) -> f64 {
     player
         .action
         .as_ref()
-        .map_or(0., |(_, origin)| (player.tick - *origin) as f64 / 60.)
+        .map_or(0., |(_, origin)| (player.clock.tick - *origin) as f64 / 60.)
 }
 
 fn sample_grip(

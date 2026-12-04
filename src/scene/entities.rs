@@ -633,7 +633,7 @@ impl EffectPlayer {
         self.instances.nodes[i].action = Some(EntityAction {
             player,
             draw: batch,
-            origin: self.host_tick as i64,
+            origin: self.clock.host_tick as i64,
         });
         Ok(())
     }
@@ -641,7 +641,7 @@ impl EffectPlayer {
         let a = self.instances.nodes[*self.instances.ids.get(id)?]
             .action
             .as_ref()?;
-        Some(a.tick(self.host_tick) as f64 / 60.)
+        Some(a.tick(self.clock.host_tick) as f64 / 60.)
     }
     pub(crate) fn entity_program(&mut self, id: &str) -> Result<&mut timeline::ActionPlayer> {
         let i = *self.instances.ids.get(id).context("unknown entity")?;
@@ -659,7 +659,7 @@ impl EffectPlayer {
             .as_mut()
             .context("entity has no active action")?;
         let end = (t * 60.).round() as u64;
-        let old = a.tick(self.host_tick);
+        let old = a.tick(self.clock.host_tick);
         let start = if end < old {
             a.player.reset();
             0
@@ -668,7 +668,7 @@ impl EffectPlayer {
         };
         for tick in start..=end {
             self.instances.nodes[i].action.as_mut().unwrap().origin =
-                self.host_tick as i64 - tick as i64;
+                self.clock.host_tick as i64 - tick as i64;
             self.evaluate_entities()?;
             self.instances.nodes[i]
                 .action
@@ -848,10 +848,10 @@ impl EffectPlayer {
     pub fn clear_entities(&mut self) {
         self.instances = Default::default();
         self.refresh_scene_ground();
-        self.host_tick = 0;
-        self.tick = 0;
+        self.clock.host_tick = 0;
+        self.clock.tick = 0;
         self.resident_origin = 0;
-        self.remainder = 0.0;
+        self.clock.remainder = 0.0;
         self.resident_visible = true;
     }
     /// Reparent a rigid instance without touching its meshes, motion or particle
@@ -952,7 +952,7 @@ impl EffectPlayer {
         &mut self,
         mut host: impl FnMut(&mut Self, f64) -> Result<()>,
     ) -> Result<()> {
-        let t = self.host_tick as f64 / 60. - self.instances.start + self.instances.offset;
+        let t = self.clock.host_tick as f64 / 60. - self.instances.start + self.instances.offset;
         host(self, t)?;
         for i in 0..self.instances.nodes.len() {
             let n = &self.instances.nodes[i];
@@ -968,11 +968,11 @@ impl EffectPlayer {
             let age = n
                 .action
                 .as_ref()
-                .map(|a| a.tick(self.host_tick) as f64 / 60.);
+                .map(|a| a.tick(self.clock.host_tick) as f64 / 60.);
             let parent_age = n
                 .parent
                 .and_then(|p| self.instances.nodes[p].action.as_ref())
-                .map(|a| a.tick(self.host_tick) as f64 / 60.);
+                .map(|a| a.tick(self.clock.host_tick) as f64 / 60.);
             let visible = n.enabled
                 && n.parent.is_none_or(|p| self.instances.nodes[p].visible)
                 && n.spec

@@ -49,7 +49,7 @@ impl EffectPlayer {
     pub(super) fn set_mounts(&mut self, mounts: WeaponVfxAttachments) {
         self.pose = pose::OwnerPose::new(&mounts);
         self.mounts = Self::forward_depth_mounts(mounts);
-        self.resident_origin = self.tick;
+        self.resident_origin = self.clock.tick;
         self.particles = None;
     }
 
@@ -82,7 +82,7 @@ impl EffectPlayer {
             }
             owner
         });
-        self.action = Some((action, self.tick));
+        self.action = Some((action, self.clock.tick));
     }
 
     pub fn clear_action(&mut self) {
@@ -107,13 +107,13 @@ impl EffectPlayer {
             return Ok(());
         };
         let target_tick = (seconds * 60.).round() as u64;
-        let current_tick = self.tick.saturating_sub(origin);
+        let current_tick = self.clock.tick.saturating_sub(origin);
         let start_step = if target_tick < current_tick {
             self.random.reset();
             if let Some((action, orig)) = &mut self.action {
                 action.environment = self.random.borrowed();
                 action.reset();
-                *orig = self.tick;
+                *orig = self.clock.tick;
             }
             0
         } else {
@@ -121,13 +121,13 @@ impl EffectPlayer {
         };
         let origin = self.action.as_ref().unwrap().1;
         for step in start_step..=target_tick {
-            self.tick = origin + step;
+            self.clock.tick = origin + step;
             let t = step as f64 / 60.;
-            self.instances.seek(self.host_tick as f64 / 60., t);
+            self.instances.seek(self.clock.host_tick as f64 / 60., t);
             self.entities_with_host(|p, _| host(p, t))?;
             self.advance_action_to(t)?;
         }
-        self.remainder = 0.;
+        self.clock.remainder = 0.;
         Ok(())
     }
     pub fn trigger_resident(
@@ -225,10 +225,10 @@ impl EffectPlayer {
 
     pub(super) fn advance_documents(&mut self) -> Result<()> {
         if let Some(p) = &mut self.particles {
-            p.advance_to((self.tick - self.resident_origin) as f32 / 60.);
+            p.advance_to((self.clock.tick - self.resident_origin) as f32 / 60.);
         }
         if let Some((_, origin)) = &self.action {
-            self.advance_action_to((self.tick - *origin) as f64 / 60.)?;
+            self.advance_action_to((self.clock.tick - *origin) as f64 / 60.)?;
         }
         Ok(())
     }

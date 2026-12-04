@@ -335,12 +335,12 @@ impl MaterialDecalPass {
         });
         seed.set_bind_group(0, &ctx.camera_bind_group, &[]);
         for (i, &model) in instances.iter().enumerate().filter(|(_, m)| {
-            m.surfaces_visible && m.vertex_buffer.size() > 0 && m.index_buffer.size() > 0
+            m.surfaces_visible && m.asset.vertex_buffer.size() > 0 && m.asset.index_buffer.size() > 0
         }) {
-            seed.set_vertex_buffer(0, model.vertex_buffer.slice(..));
-            seed.set_index_buffer(model.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            seed.set_vertex_buffer(0, model.asset.vertex_buffer.slice(..));
+            seed.set_index_buffer(model.asset.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             for phase in [PreparedRenderPass::Opaque, PreparedRenderPass::Cutout] {
-                for batch in model
+                for batch in model.asset
                     .draw_batches
                     .iter()
                     .filter(|b| b.pass() == phase && receives_material_decals(b))

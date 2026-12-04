@@ -115,7 +115,7 @@ impl PointShadowPass {
     }
 
     pub(super) fn draw(&self, encoder: &mut wgpu::CommandEncoder, buffer: &wgpu::Buffer, models: &[&ModelInstance], lights: &[Option<VfxPointShadow>; 2]) {
-        if std::env::var_os("ICEXIV_POINT_INSPECT").is_some() { for m in models {eprintln!("casters {:?}",m.draw_batches.iter().map(|b| (&b.model_path,b.pass())).collect::<Vec<_>>());} }
+        if std::env::var_os("ICEXIV_POINT_INSPECT").is_some() { for m in models {eprintln!("casters {:?}",m.asset.draw_batches.iter().map(|b| (&b.model_path,b.pass())).collect::<Vec<_>>());} }
         for (slot, light) in lights.iter().enumerate() {
             let Some(light) = light else { continue };
             for (class, enabled) in [light.map, light.character].into_iter().enumerate() {
@@ -138,14 +138,14 @@ impl PointShadowPass {
                     pass.set_bind_group(0, &self.faces[slot * 4 + face].1, &[]);
                     for model in models.iter().filter(|model| model.surfaces_visible) {
                         pass.set_bind_group(2, &model.joint_bind_group, &[]);
-                        pass.set_vertex_buffer(0, model.vertex_buffer.slice(..));
-                        pass.set_index_buffer(model.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                        for batch in &model.draw_batches {
+                        pass.set_vertex_buffer(0, model.asset.vertex_buffer.slice(..));
+                        pass.set_index_buffer(model.asset.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                        for batch in &model.asset.draw_batches {
                             let is_character = batch.model_path.starts_with("chara/");
                             let is_map = batch.model_path.starts_with("bg/") || batch.model_path.starts_with("bgcommon/");
                             if !(if class == 0 { is_map } else { is_character }) || batch.index_count < 3 { continue; }
                             if batch.draw_role != ModelMeshDrawRole::ShadowOnly && !(batch.draw_role.renders_in_main_pass() && batch.pass() == PreparedRenderPass::Opaque) { continue; }
-                            pass.set_bind_group(1, &model.material_bind_groups[batch.material_bind_group_index].group, &[]);
+                            pass.set_bind_group(1, &model.asset.material_bind_groups[batch.material_bind_group_index].group, &[]);
                             pass.draw_indexed(batch.index_start..batch.index_start + batch.index_count, 0, 0..1);
                         }
                     }

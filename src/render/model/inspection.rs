@@ -29,8 +29,8 @@ impl SurfacePipeline {
         if draw_model_batch_range(
             pass,
             &instance.joint_bind_group,
-            &instance.material_bind_groups,
-            &instance.surface_overlay_bind_groups,
+            &instance.asset.material_bind_groups,
+            &instance.asset.surface_overlay_bind_groups,
             auras,
             dissolves,
             batch,
@@ -91,7 +91,7 @@ pub struct BatchInspection<'a> {
 
 impl ModelInstance {
     pub fn batches(&self) -> impl ExactSizeIterator<Item = BatchInspection<'_>> {
-        self.draw_batches.iter().map(|b| BatchInspection {
+        self.asset.draw_batches.iter().map(|b| BatchInspection {
             indices: b.index_start..b.index_start + b.index_count,
             material_slot: b.material_slot,
             material: &b.prepared_material,
@@ -103,8 +103,8 @@ impl ModelInstance {
     /// Allocated vertex, index, sorted transparent index and joint buffer sizes.
     pub fn buffer_sizes(&self) -> [u64; 4] {
         [
-            self.vertex_buffer.size(),
-            self.index_buffer.size(),
+            self.asset.vertex_buffer.size(),
+            self.asset.index_buffer.size(),
             self.transparent_index_buffer.size(),
             self.joint_buffer.size(),
         ]

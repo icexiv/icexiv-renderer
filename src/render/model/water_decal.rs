@@ -126,7 +126,7 @@ impl WaterDecalReceiver {
             if !model.surfaces_visible {
                 continue;
             }
-            for batch in model
+            for batch in model.asset
                 .draw_batches
                 .iter()
                 .filter(|batch| receives_water_decals(batch))
@@ -134,12 +134,12 @@ impl WaterDecalReceiver {
                 pass.set_pipeline(&self.pipelines[usize::from(!batch.render_backfaces())]);
                 pass.set_bind_group(
                     1,
-                    &model.material_bind_groups[batch.material_bind_group_index].group,
+                    &model.asset.material_bind_groups[batch.material_bind_group_index].group,
                     &[],
                 );
                 pass.set_bind_group(2, &model.joint_bind_group, &[]);
-                pass.set_vertex_buffer(0, model.vertex_buffer.slice(..));
-                pass.set_index_buffer(model.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_vertex_buffer(0, model.asset.vertex_buffer.slice(..));
+                pass.set_index_buffer(model.asset.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(
                     batch.index_start..batch.index_start + batch.index_count,
                     0,

@@ -434,7 +434,7 @@ impl EffectPlayer {
         let ctx = self.renderer.context();
         let mut anchors = HashMap::new();
         let PreparedObject { instances, mounts, motion, collision, damage_circle } =
-            Self::prepare_object(source, spec, animation, self.host_tick, |data, opts, sk| {
+            Self::prepare_object(source, spec, animation, self.clock.host_tick, |data, opts, sk| {
                 if let Some(sk) = sk {
                     let pose = SkeletonPose::rest_pose(sk);
                     for (name, matrix) in
@@ -787,7 +787,7 @@ impl EffectPlayer {
     pub fn standalone_seconds(&self) -> Option<f64> {
         self.standalone_motion
             .as_ref()
-            .map(|motion| motion.time_at(self.host_tick))
+            .map(|motion| motion.time_at(self.clock.host_tick))
     }
     pub fn set_object_motion(&mut self, time: f64, paused: bool) -> Result<()> {
         self.standalone_motion
@@ -813,7 +813,7 @@ impl EffectPlayer {
             .as_mut()
             .context("no animated standalone model")?;
         motion.offset = seconds.clamp(0., motion.duration());
-        motion.origin_tick = self.host_tick;
+        motion.origin_tick = self.clock.host_tick;
         self.sample_standalone_motion(true)
     }
 
@@ -821,13 +821,13 @@ impl EffectPlayer {
         let Some(motion) = self.standalone_motion.as_mut() else {
             return Ok(());
         };
-        if !force && motion.last_tick == Some(self.host_tick) {
+        if !force && motion.last_tick == Some(self.clock.host_tick) {
             return Ok(());
         }
         motion.pose = sample_animation_pose(
             &motion.animations,
             motion.record,
-            (motion.time_at(self.host_tick) * 1000.) as f32,
+            (motion.time_at(self.clock.host_tick) * 1000.) as f32,
             &motion.skeleton,
         );
         let model = &mut self.standalone[0];
@@ -846,7 +846,7 @@ impl EffectPlayer {
             }
         }
         if let Some(circle) = &mut self.standalone_damage_circle { circle.pose.clone_from(&motion.pose); }
-        motion.last_tick = Some(self.host_tick);
+        motion.last_tick = Some(self.clock.host_tick);
         Ok(())
     }
 
