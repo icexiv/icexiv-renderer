@@ -2,7 +2,7 @@
 use super::SceneViewportEngine;
 use super::assembly::{ActionMeta, ViewportScene};
 use super::resource::GroupResource;
-use crate::assets::{AssetId, AsyncResource, VfxBinderMatrix, VfxBinderTargetSnapshot};
+use crate::assets::{AssetId, VfxBinderMatrix, VfxBinderTargetSnapshot};
 use crate::render::{Camera, RenderFrame, RenderSettingValue};
 use crate::scene::prop::PropAssets;
 use crate::scene::timeline::{
@@ -27,19 +27,18 @@ pub(super) enum Command {
     Rig {
         entity: String,
     },
-    GraphResidents,
-    GraphResidentEnabled {
+    SetResidentEnabled {
         entity: String,
         enabled: bool,
     },
-    GraphResidentReplay {
+    ReplayResident {
         entity: Option<String>,
     },
-    GraphEnabled {
+    SetEntityVisible {
         entity: String,
         enabled: bool,
     },
-    GraphReparent {
+    Reparent {
         entity: String,
         parent: Option<String>,
         anchor: Option<String>,
@@ -74,53 +73,30 @@ pub(super) enum Command {
         occurrence: usize,
         enabled: bool,
     },
-    #[serde(rename = "action-target")]
     ActionTarget {
         entity: String,
         binding: Binding,
     },
-    #[serde(rename = "action-elements")]
     ActionElements {
         entity: String,
         selector: BindTarget,
         elements: Vec<Element>,
     },
-    #[serde(rename = "directional-goal")]
     DirectionalGoal {
         entity: String,
         frame: DirectionalGoalFrame,
     },
-    #[serde(rename = "action-controller")]
-    Controller {
+    ActionController {
         entity: String,
         input: crate::scene::timeline::ControllerInput,
     },
-    #[serde(rename = "controller-status")]
     ControllerStatus {
         entity: String,
         occurrence: usize,
     },
-    #[serde(rename = "end-action-commands")]
-    EndCommands {
+    EndActionCommands {
         entity: String,
     },
-    #[serde(rename = "action-trigger")]
-    Trigger {
-        entity: String,
-        occurrence: usize,
-        scheduler: i32,
-        trigger: i32,
-    },
-    #[serde(rename = "action-fade")]
-    Fade {
-        entity: String,
-        occurrence: usize,
-        scheduler: i32,
-        frames: i32,
-        mode: u32,
-        keep: bool,
-    },
-    #[serde(rename = "random-state")]
     RandomState,
     Reset {
         seed: Option<[u32; 4]>,
@@ -140,7 +116,6 @@ pub(super) enum Command {
     SetActorPartialClip {
         entity: String,
         path: String,
-        pap: String,
         name: String,
         looping: bool,
     },
@@ -262,17 +237,17 @@ impl SceneViewportEngine {
         command: Command,
         read: Option<Function>,
         sample: Option<Function>,
+        bytes: Option<Vec<u8>>,
     ) -> Result<Value> {
         let world = &mut self.world;
         match command {
             Command::Rig { entity } => return world.rig(&entity),
-            Command::GraphResidents => return Ok(world.residents()),
-            Command::GraphResidentEnabled { entity, enabled } => {
+            Command::SetResidentEnabled { entity, enabled } => {
                 world
                     .scene
                     .set_resident_enabled(world.id(&entity)?, enabled)?;
             }
-            Command::GraphResidentReplay { entity } => {
+            Command::ReplayResident { entity } => {
                 let ids = match entity {
                     Some(name) => vec![world.id(&name)?],
                     None => world
@@ -287,10 +262,10 @@ impl SceneViewportEngine {
                     world.scene.replay_resident(id)?;
                 }
             }
-            Command::GraphEnabled { entity, enabled } => {
+            Command::SetEntityVisible { entity, enabled } => {
                 world.scene.set_visible(world.id(&entity)?, enabled)?
             }
-            Command::GraphReparent {
+            Command::Reparent {
                 entity,
                 parent,
                 anchor,
@@ -379,7 +354,7 @@ impl SceneViewportEngine {
             Command::DirectionalGoal { entity, frame } => {
                 self.player_mut(&entity)?.set_directional_goal(frame)?
             }
-            Command::Controller { entity, input } => {
+            Command::ActionController { entity, input } => {
                 self.player_mut(&entity)?.set_controller_input(input)?
             }
             Command::ControllerStatus { entity, occurrence } => {
@@ -387,31 +362,7 @@ impl SceneViewportEngine {
                     self.player_mut(&entity)?.controller_status(occurrence)
                 ));
             }
-            Command::EndCommands { entity } => self.player_mut(&entity)?.end_commands(),
-            Command::Trigger {
-                entity,
-                occurrence,
-                scheduler,
-                trigger,
-            } => {
-                return Ok(json!(
-                    self.player_mut(&entity)?
-                        .trigger(occurrence, scheduler, trigger)?
-                ));
-            }
-            Command::Fade {
-                entity,
-                occurrence,
-                scheduler,
-                frames,
-                mode,
-                keep,
-            } => {
-                return Ok(json!(
-                    self.player_mut(&entity)?
-                        .fade(occurrence, scheduler, frames, mode, keep)?
-                ));
-            }
+            Command::EndActionCommands { entity } => self.player_mut(&entity)?.end_commands(),
             Command::Reset { seed } => match seed {
                 Some(words) => world.scene.replay_with_random_seed(words),
                 None => world.scene.reset(),
@@ -447,15 +398,10 @@ impl SceneViewportEngine {
             Command::SetActorPartialClip {
                 entity,
                 path,
-                pap,
                 name,
                 looping,
             } => {
-                let resource = GroupResource::new(
-                    &entity,
-                    read.as_ref().context("partial PAP requires a reader")?,
-                );
-                let pap = resource.read(&pap).await?;
+                let pap = bytes.context("setActorPartialClip requires PAP bytes")?;
                 return Ok(json!(world.scene.set_actor_partial_clip(
                     world.id(&entity)?,
                     &path,

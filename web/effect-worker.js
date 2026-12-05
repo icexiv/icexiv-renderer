@@ -65,9 +65,19 @@ function metadata(value) {
   return JSON.stringify(value, (_key, field) => ArrayBuffer.isView(field) ? Array.from(field) : field);
 }
 
-async function command(payload, read, sample) {
-  return JSON.parse(await viewer.dispatch(metadata(payload), read, sample));
+async function command(payload, read, sample, bytes) {
+  return JSON.parse(await viewer.dispatch(metadata(payload), read, sample, bytes));
 }
+
+const ACTION_COMMANDS = new Set([
+  "actionController", "controllerStatus", "endActionCommands", "seekAction",
+  "setActionOccurrenceEnabled", "actionElements", "directionalGoal", "actionTarget",
+]);
+const DIRECT_COMMANDS = new Set([
+  "setResidentEnabled", "replayResident", "reparent", "setEntityVisible", "entityWorld",
+  "randomState", "actorPartialRigs", "actorPartialSkeleton", "setActorPartialPose",
+  "clearActorPartial", "selectAnimation", "seekMotion", "setRenderSetting", "sceneEnvironment",
+]);
 
 let nextBatch = 0;
 const pendingBatches = new Map();
@@ -247,8 +257,6 @@ async function playAction(m) {
 
 function draw(m, background) {
   const {w, h, yaw, pitch, roll, distance, pan, dt, enabled} = m;
-  if (canvas.width !== w) canvas.width = w;
-  if (canvas.height !== h) canvas.height = h;
   const entity = m.entity ?? focus;
   const sequence = sequences.get(entity);
   return JSON.parse(viewer.step_and_render(metadata({
@@ -291,7 +299,13 @@ async function dispatch(m) {
     }
     if (deviceLoss) throw Error(deviceLoss);
     let value;
-    switch (m.type) {
+    if (ACTION_COMMANDS.has(m.type)) {
+      const {id, ...payload} = m;
+      value = await command({...payload, entity: m.entity ?? focus});
+    } else if (DIRECT_COMMANDS.has(m.type)) {
+      const {id, ...payload} = m;
+      value = await command(payload);
+    } else switch (m.type) {
       case "renderCapabilities":
         await initWasm();
         value = JSON.parse(render_capabilities());
@@ -310,13 +324,13 @@ async function dispatch(m) {
       case "applyScene":
         value = await applyScene(m);
         break;
-      case "graphTransport":
+      case "setTransport":
         transport = m.entity;
         break;
       case "actionFocus":
         focus = m.entity;
         break;
-      case "play-action":
+      case "playAction":
         value = await playAction(m);
         break;
       case "stopEntityAction":
@@ -337,42 +351,11 @@ async function dispatch(m) {
         for (const sequence of sequences.values()) sequence.warned = 0;
         break;
       case "setActorPartialClip":
-        value = await command({type: m.type, entity: m.entity, path: m.path, pap: "clip.pap", name: m.name, looping: m.looping ?? true},
-          (_group, requests) => requests.map(req => req.path === "clip.pap" ? m.pap : null));
+        value = await command(
+          {type: m.type, entity: m.entity, path: m.path, name: m.name, looping: m.looping ?? true},
+          undefined, undefined, m.pap,
+        );
         break;
-      case "action-controller":
-      case "controller-status":
-      case "end-action-commands":
-      case "action-trigger":
-      case "action-fade":
-      case "seekAction":
-      case "setActionOccurrenceEnabled":
-      case "action-elements":
-      case "directional-goal":
-      case "action-target": {
-        const {id, ...payload} = m;
-        value = await command({...payload, entity: m.entity ?? focus});
-        break;
-      }
-      case "graphResidents":
-      case "graphResidentEnabled":
-      case "graphResidentReplay":
-      case "graphReparent":
-      case "graphEnabled":
-      case "entityWorld":
-      case "random-state":
-      case "actorPartialRigs":
-      case "actorPartialSkeleton":
-      case "setActorPartialPose":
-      case "clearActorPartial":
-      case "selectAnimation":
-      case "seekMotion":
-      case "setRenderSetting":
-      case "sceneEnvironment": {
-        const {id, ...payload} = m;
-        value = await command(payload);
-        break;
-      }
       case "frame": {
         value = draw(m);
         const sequence = sequences.get(m.entity ?? focus);

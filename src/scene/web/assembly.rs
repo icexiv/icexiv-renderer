@@ -237,7 +237,7 @@ impl ViewportScene {
                 animation,
                 ..
             } => {
-                let object: StandaloneSpec = serde_json::from_value(serde_json::to_value(object)?)?;
+                let object = StandaloneSpec::try_from(object)?;
                 let clip = motion_clip.or_else(|| {
                     animation.map(|a| StandaloneAnimation {
                         pap: a.pap,
@@ -342,8 +342,9 @@ impl ViewportScene {
     }
 
     pub(super) fn select_animation(&mut self, entity: &str, record: &str) -> Result<Value> {
+        let root = self.id(entity)?;
         let mut changes = Vec::new();
-        let mut chosen = HashMap::from([(self.id(entity)?, record.to_owned())]);
+        let mut chosen = HashMap::from([(root, record.to_owned())]);
         // A mount's record and the rider's corresponding PAP must agree at the same tick.
         for e in self.scene.entities() {
             if let Some(follow) = self.follow.get(&e.id)
@@ -380,7 +381,7 @@ impl ViewportScene {
                 *id,
                 name,
                 *duration,
-                *id != self.id(entity)?,
+                *id != root,
             )?;
             if let Some(actor) = self.actor_clips.get(id) {
                 actor.borrow_mut().record = name.clone();

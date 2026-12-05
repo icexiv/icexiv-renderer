@@ -896,6 +896,7 @@ impl WeaponVfxParticles {
         &self.particles
     }
 
+    #[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
     pub(crate) fn active_dissolves(&self) -> impl Iterator<Item=&super::VfxDissolveResource> {
         self.active_dissolves.iter().map(|&index| &self.dissolve_resources[index].gpu)
     }

@@ -7,7 +7,9 @@
 
 use super::*;
 use bytemuck::Zeroable;
-use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
+use glam::{Mat3, Quat, Vec3};
+#[cfg(test)]
+use glam::{Mat4, Vec4};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -364,18 +366,6 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 impl VfxBlendMode {
-    pub const ALL: [Self; 9] = [
-        Self::Blend,
-        Self::Multiply,
-        Self::Add,
-        Self::Subtract,
-        Self::Screen,
-        Self::Reverse,
-        Self::Min,
-        Self::Max,
-        Self::Opacity,
-    ];
-
     fn from_draw_mode(draw_mode: i32) -> Self {
         use crate::assets::avfx::*;
         match draw_mode {
@@ -575,6 +565,7 @@ pub(crate) const VFX_DECAL_CUBE_INDICES: [u16; 36] = [
 ];
 
 impl GpuVfxDecalInstance {
+    #[cfg(test)]
     fn from_quad(quad: &crate::assets::VfxQuad) -> Option<Self> {
         Self::from_quad_with_clip(quad, 1.0)
     }
@@ -1839,6 +1830,7 @@ fn draw_orders_share_run(previous: Option<u64>, next: Option<u64>) -> bool {
 /// it with the particle position, and applies `min(distance / SPFR, 1)^2` to
 /// alpha. Keeping this as a pure function makes the formula testable before a
 /// separate sampleable depth pass is connected to the ordinary VFX pass.
+#[cfg(test)]
 pub(crate) fn soft_particle_alpha(
     screen_uv: [f32; 2],
     scene_depth: f32,

@@ -398,6 +398,7 @@ pub(crate) fn transparent_triangles(
         .collect()
 }
 
+#[cfg(test)]
 pub(crate) fn sorted_transparent_triangles(
     draw_batches: &[DrawBatch],
     yaw: f32,
@@ -453,6 +454,7 @@ pub(crate) fn sorted_transparent_triangles(
 /// 的），`draws` 记录全局绘制顺序，渲染时按需切换实例缓冲逐段绘制。实例间
 /// 坐标同源（角色拼装：全部件按游戏坐标原位重叠），模型空间深度可直接比
 /// 较，与单实例排序同为静态 bind pose 中心的近似。
+#[cfg(test)]
 pub(crate) fn sorted_scene_transparent_batches(
     instance_batches: &[&[DrawBatch]],
     yaw: f32,
@@ -637,12 +639,14 @@ pub(crate) struct TransparentTriangle {
     pub(crate) center: [f32; 3],
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SortedTransparentDraws {
     pub(crate) indices: Vec<u32>,
     pub(crate) draws: Vec<SortedTransparentDraw>,
 }
 
+#[cfg(test)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SortedTransparentDraw {
     pub(crate) batch_index: usize,

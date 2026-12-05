@@ -314,7 +314,7 @@ export class IcexivViewport extends HTMLElement {
         ? await this.#send("renderCapabilities")
         : await readRenderCapabilities();
     }
-    return JSON.parse(JSON.stringify(this.#renderCapabilities));
+    return structuredClone(this.#renderCapabilities);
   }
 
   /** Read a setting advertised by getRenderCapabilities(); null means renderer default not resolved yet. */
@@ -639,8 +639,7 @@ export class IcexivViewport extends HTMLElement {
       }
       if (data.log) { this.#pushLog(data.log); return; }
       if (data.gpuDiagnostics) { this.#lastGpuDiagnostics = data.gpuDiagnostics; return; }
-      const { id, value, error, phase, deviceLost } = data;
-      if (phase) { if (this.#pending.has(id)) this.#progress(phase); return; }
+      const { id, value, error, deviceLost } = data;
       const call = this.#pending.get(id); this.#pending.delete(id);
       if (deviceLost) {
         this.#deviceLoss = error || "WebGPU device lost";
@@ -715,7 +714,7 @@ export class IcexivViewport extends HTMLElement {
     const next={...scene,entities,attachments};
     const plan = await this.#send("compileScene", {scene: next, selection: this.#selection});
     const {link}=plan.instances.find(n=>n.id===child);
-    await this.#send("graphReparent",{entity:child,parent:link.parent,anchor:link.anchor,offset:link.transform,rigid:link.rigidAnchor});
+    await this.#send("reparent",{entity:child,parent:link.parent,anchor:link.anchor,offset:link.transform,rigid:link.rigidAnchor});
     if(this.#scene===scene){this.#scene=next;this.#compiled=plan;this.frame();}
   }
   #select(change, options) {
@@ -866,7 +865,7 @@ export class IcexivViewport extends HTMLElement {
         this.#transport = this.#animations.keys().next().value;
         this.#playback = this.#animations.get(this.#transport);
         this.#duration = this.#playback?.clips.find(c => c.name === this.#playback.record)?.duration ?? 0;
-        if (this.#transport) await this.#send("graphTransport", {entity: this.#transport});
+        if (this.#transport) await this.#send("setTransport", {entity: this.#transport});
         this.#scene = scene;
         this.#source = source;
         if (scene.environment) {
@@ -909,7 +908,7 @@ export class IcexivViewport extends HTMLElement {
   async setEntityResidentEnabled(entity, enabled) {
     const entry = this.#residents.find(r => r.entity === entity);
     if (!entry) throw Error(`No resident effect on ${entity}`);
-    await this.#send("graphResidentEnabled", {entity, enabled: Boolean(enabled)});
+    await this.#send("setResidentEnabled", {entity, enabled: Boolean(enabled)});
     entry.enabled = Boolean(enabled);
     this.#residentPlaying = this.#residents.some(r => r.enabled);
     if (this.#residentPlaying && this.#paused && !this.#actionActive && !this.#actorPlaying && !this.#playback) {
@@ -922,19 +921,12 @@ export class IcexivViewport extends HTMLElement {
 
   async replayEntityResident(entity = null) {
     if (!this.#hasResidents) throw Error("No resident effect loaded");
-    await this.#send("graphResidentReplay", {entity: entity ?? undefined});
-    if (entity) {
-      const entry = this.#residents.find(r => r.entity === entity);
-      if (entry && !entry.enabled) {
-        await this.#send("graphResidentEnabled", {entity, enabled: true});
+    await this.#send("replayResident", {entity: entity ?? undefined});
+    const targets = entity ? this.#residents.filter(r => r.entity === entity) : this.#residents;
+    for (const entry of targets) {
+      if (!entry.enabled) {
+        await this.#send("setResidentEnabled", {entity: entry.entity, enabled: true});
         entry.enabled = true;
-      }
-    } else {
-      for (const entry of this.#residents) {
-        if (!entry.enabled) {
-          await this.#send("graphResidentEnabled", {entity: entry.entity, enabled: true});
-          entry.enabled = true;
-        }
       }
     }
     this.#residentPlaying = this.#residents.some(r => r.enabled);
@@ -960,7 +952,7 @@ export class IcexivViewport extends HTMLElement {
   async setTransportEntity(entity){
     const playback=this.#animations.get(entity);
     if(!playback)throw Error(`Entity has no motion: ${entity}`);
-    await this.#send("graphTransport",{entity});
+    await this.#send("setTransport",{entity});
     this.#transport=entity;this.#playback=playback;
     if(!this.#actionActive){
       this.#duration=playback.clips.find(c=>c.name===playback.record)?.duration ?? 0;
@@ -982,17 +974,17 @@ export class IcexivViewport extends HTMLElement {
     this.frame();
   }
   async randomState() {
-    return Array.from(await this.#send("random-state"));
+    return Array.from(await this.#send("randomState"));
   }
   async entityActionControllerStatus(entity, occurrence) {
-    return this.#send("controller-status", {entity, occurrence});
+    return this.#send("controllerStatus", {entity, occurrence});
   }
   async setEntityActionController(entity, input) {
-    await this.#send("action-controller", {entity, input});
+    await this.#send("actionController", {entity, input});
     this.frame();
   }
   async endEntityActionCommands(entity) {
-    await this.#send("end-action-commands", {entity});
+    await this.#send("endActionCommands", {entity});
     this.frame();
   }
   async actorPartialRigs(entity) {
@@ -1017,15 +1009,15 @@ export class IcexivViewport extends HTMLElement {
   }
 
   async setActionTarget(binding, entity) {
-    await this.#send("action-target", {binding, entity});
+    await this.#send("actionTarget", {binding, entity});
     this.frame();
   }
   async setActionElements(selector, elements, entity) {
-    await this.#send("action-elements", {selector, elements, entity});
+    await this.#send("actionElements", {selector, elements, entity});
     this.frame();
   }
   async setDirectionalGoal(frame, entity) {
-    await this.#send("directional-goal", {frame, entity});
+    await this.#send("directionalGoal", {frame, entity});
     this.frame();
   }
 
@@ -1073,7 +1065,6 @@ export class IcexivViewport extends HTMLElement {
   }
 
   #adoptAction({entity,actionId}, tl) {
-
     this.#actionTimelines.set(entity, {id: actionId, timeline: tl});
     this.#focus = entity;
     this.#actionTimeline = tl;
@@ -1089,7 +1080,7 @@ export class IcexivViewport extends HTMLElement {
     const epoch = this.#epoch;
     const {payload, timeline} = await this.#prepareAction(action, instance, this.#compiled);
     const groups = new Map([["action/" + payload.entity, {root:action.program.entry,kind:"action"}]]);
-    const warnings = await this.#withResources("play-action", payload, groups, source, signal);
+    const warnings = await this.#withResources("playAction", payload, groups, source, signal);
     if (epoch !== this.#epoch) return warnings;
     this.#adoptAction(payload, timeline);
     this.#rebuildTimeline();
@@ -1179,7 +1170,7 @@ export class IcexivViewport extends HTMLElement {
     if (meta.type === "vfx") {
       await this.#send("setActionOccurrenceEnabled", { occurrence: meta.occurrence, enabled });
     } else if (meta.type === "prop") {
-      await this.#send("graphEnabled", {entity: `@timeline/${encodeURIComponent(this.#focus)}/${meta.propId}`, enabled});
+      await this.#send("setEntityVisible", {entity: `@timeline/${encodeURIComponent(this.#focus)}/${meta.propId}`, enabled});
     }
     this.frame();
   }

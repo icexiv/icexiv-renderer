@@ -274,6 +274,7 @@ impl Scene {
     }
 
     /// Give a staged, anonymous instance its final unique scene name.
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(in crate::scene) fn name_entity(&mut self, id: InstanceId, name: String) -> Result<(), SceneError> {
         if name.is_empty() || self.names.contains_key(&name) {
             return Err(SceneError::InvalidEntityId { id: name });

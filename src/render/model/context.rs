@@ -619,7 +619,6 @@ pub struct ModelRenderContext {
     vfx_decal_bind_group_layout: wgpu::BindGroupLayout,
     vfx_decal_vertex_buffer: wgpu::Buffer,
     vfx_decal_index_buffer: wgpu::Buffer,
-    vfx_sampler: wgpu::Sampler,
     vfx_reflection_cube_view: wgpu::TextureView,
     vfx_reflection_sampler: wgpu::Sampler,
     vfx_portrait_view: wgpu::TextureView,
@@ -1924,17 +1923,6 @@ impl ModelRenderContext {
             contents: bytemuck::cast_slice(&VFX_DECAL_CUBE_INDICES),
             usage: wgpu::BufferUsages::INDEX,
         });
-        let vfx_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("weapon vfx particle sampler"),
-            // UVSet scroll 环绕采样。
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            address_mode_w: wgpu::AddressMode::Repeat,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
         // Keep a deterministic cube for TR draws without a valid file cube or
         // an application-supplied scene reflection provider.
         let reflection_cube_texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -2140,7 +2128,6 @@ impl ModelRenderContext {
             vfx_decal_bind_group_layout,
             vfx_decal_vertex_buffer,
             vfx_decal_index_buffer,
-            vfx_sampler,
             vfx_reflection_cube_view,
             vfx_reflection_sampler,
             vfx_portrait_view,
@@ -3953,10 +3940,6 @@ impl ModelRenderContext {
 
     pub(crate) fn vfx_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
         &self.vfx_bind_group_layout
-    }
-
-    pub(crate) fn vfx_sampler(&self) -> &wgpu::Sampler {
-        &self.vfx_sampler
     }
 
     /// 创建 VFX 粒子批次：固定容量实例缓冲 + 贴图视图表（0 号固定为内置

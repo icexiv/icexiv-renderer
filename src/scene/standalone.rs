@@ -341,6 +341,75 @@ fn default_one() -> u16 {
     1
 }
 
+impl TryFrom<crate::scene::protocol::ObjectAssetSpec> for StandaloneSpec {
+    type Error = anyhow::Error;
+
+    fn try_from(spec: crate::scene::protocol::ObjectAssetSpec) -> anyhow::Result<Self> {
+        use crate::scene::protocol::{FurnitureKindSpec, ObjectAssetSpec};
+        Ok(match spec {
+            ObjectAssetSpec::Equipment { race_id, piece } => Self::Equipment {
+                model_main: piece.model_main,
+                model_sub: piece.model_sub,
+                equip_slot_category: piece.equip_slot_category,
+                race_id: race_id.unwrap_or_else(default_race_id),
+                stain_ids: piece.stain_ids.unwrap_or_default(),
+                item_id: piece.item_id.unwrap_or(0),
+            },
+            ObjectAssetSpec::Weapon {
+                model_main,
+                model_sub,
+                stain_ids,
+                item_id,
+            } => Self::Weapon {
+                model_main,
+                model_sub,
+                stain_ids: stain_ids.unwrap_or_default(),
+                item_id: item_id.unwrap_or(0),
+            },
+            ObjectAssetSpec::Chara {
+                model_id,
+                base_id,
+                variant_id,
+                chara_kind,
+                is_demihuman,
+            } => Self::Chara {
+                chara_kind: chara_kind.unwrap_or_default(),
+                model_id,
+                base_id,
+                variant_id: variant_id.unwrap_or_else(default_one),
+                is_demihuman: is_demihuman.unwrap_or(false),
+            },
+            ObjectAssetSpec::Furniture {
+                model_key,
+                furniture_kind,
+            } => Self::Furniture {
+                furniture_kind: match furniture_kind {
+                    Some(FurnitureKindSpec::Indoor) => "indoor".to_owned(),
+                    Some(FurnitureKindSpec::Outdoor) => "outdoor".to_owned(),
+                    None => String::new(),
+                },
+                model_key: u16::try_from(model_key)
+                    .map_err(|_| anyhow::anyhow!("furniture modelKey out of u16 range: {model_key}"))?,
+            },
+            ObjectAssetSpec::Chocobo {
+                head_id,
+                body_id,
+                feet_id,
+                head_variant,
+                body_variant,
+                feet_variant,
+            } => Self::Chocobo {
+                head_id: head_id.unwrap_or_else(default_one),
+                body_id: body_id.unwrap_or_else(default_one),
+                feet_id: feet_id.unwrap_or_else(default_one),
+                head_variant: head_variant.unwrap_or_else(default_one),
+                body_variant: body_variant.unwrap_or_else(default_one),
+                feet_variant: feet_variant.unwrap_or_else(default_one),
+            },
+        })
+    }
+}
+
 /// Restrict a demihuman slot to matching MDLs while preserving batched I/O for shared resources.
 struct SlotFilter<'a, R> {
     inner: &'a R,

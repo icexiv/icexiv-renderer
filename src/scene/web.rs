@@ -1,7 +1,7 @@
 use crate::render::{RenderFrame, Renderer, RendererOptions};
 use crate::scene::protocol::CameraState;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 mod assembly;
 mod commands;
 use assembly::ViewportScene;
@@ -68,15 +68,9 @@ pub fn compile_scene_document(
     scene_json: &str,
     selection_json: Option<String>,
 ) -> Result<String, JsError> {
-    if scene_json.len() > 8 << 20 {
-        return Err(err("scene document too large"));
-    }
-    let scene: crate::scene::SceneDocument = serde_json::from_str(scene_json).map_err(err)?;
-    let selection: Option<crate::scene::SceneSelection> = selection_json
-        .as_deref()
-        .map(serde_json::from_str)
-        .transpose()
-        .map_err(err)?;
+    let scene: crate::scene::SceneDocument = parse(scene_json)?;
+    let selection: Option<crate::scene::SceneSelection> =
+        selection_json.as_deref().map(parse).transpose()?;
     let compiled = crate::scene::compile_scene_document(&scene, selection.as_ref()).map_err(err)?;
     serde_json::to_string(&compiled).map_err(err)
 }
@@ -136,9 +130,7 @@ async fn open_webgpu(canvas: &OffscreenCanvas) -> Result<OpenedWebGpu, JsError> 
     let (device, queue) = adapter
         .request_device(&w::DeviceDescriptor {
             required_features,
-            required_limits: crate::render::ModelRenderContext::required_limits(
-                adapter_limits.clone(),
-            ),
+            required_limits: Renderer::required_limits(adapter_limits.clone()),
             ..Default::default()
         })
         .await
@@ -196,6 +188,14 @@ pub struct SceneViewportEngine {
     frame: RenderFrame,
 }
 
+fn deserialize_some<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 #[derive(Deserialize)]
 struct FrameInput {
     w: u32,
@@ -215,6 +215,8 @@ struct FrameInput {
     transport: Option<String>,
     #[serde(default)]
     since: usize,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    background: Option<Option<[f32; 4]>>,
 }
 
 #[wasm_bindgen]
@@ -328,18 +330,17 @@ impl SceneViewportEngine {
         command: &str,
         read: Option<js_sys::Function>,
         sample: Option<js_sys::Function>,
+        bytes: Option<Vec<u8>>,
     ) -> Result<String, JsError> {
         let result = self
-            .run_command(parse(command)?, read, sample)
+            .run_command(parse(command)?, read, sample, bytes)
             .await
             .map_err(err)?;
         Ok(result.to_string())
     }
 
     pub fn step_and_render(&mut self, frame: &str) -> Result<String, JsError> {
-        let payload: Value = parse(frame)?;
-        let background = payload.get("background").cloned();
-        let input: FrameInput = serde_json::from_value(payload).map_err(err)?;
+        let input: FrameInput = parse(frame)?;
         let viewport = [input.w.max(1), input.h.max(1)];
         if viewport != [self.config.width, self.config.height] {
             self.canvas.set_width(viewport[0]);
@@ -359,16 +360,15 @@ impl SceneViewportEngine {
         self.frame.options.vfx_enabled = input.enabled;
         let mut frame = self.frame;
         let mut saved_environment = None;
-        if let Some(override_color) = background {
-            if override_color.is_null() {
+        match input.background {
+            Some(None) => {
                 let mut env = self.world.scene.environment().clone();
                 saved_environment = Some(env.clone());
                 env.background = Default::default();
                 self.world.scene.set_environment(env);
-            } else {
-                frame.options.background_color =
-                    Some(serde_json::from_value(override_color).map_err(err)?);
             }
+            Some(Some(color)) => frame.options.background_color = Some(color),
+            None => {}
         }
         let result = self.draw(frame, input.dt);
         if let Some(env) = saved_environment {

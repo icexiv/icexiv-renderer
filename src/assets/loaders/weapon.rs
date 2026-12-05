@@ -10,7 +10,6 @@ use crate::assets::resource::{AsyncResource, SyncResource, block_on_ready};
 use std::collections::HashMap;
 
 #[cfg(not(target_arch = "wasm32"))]
-#[cfg(not(target_arch = "wasm32"))]
 pub fn normalize_game_dir(path: &std::path::Path) -> anyhow::Result<std::path::PathBuf> {
     if path.join("sqpack").is_dir() {
         return Ok(path.to_path_buf());
