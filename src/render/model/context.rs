@@ -576,6 +576,8 @@ pub struct ModelRenderContext {
     outline_pipeline: SurfacePipeline,
     transparent_pipeline: SurfacePipeline,
     transparent_culled_pipeline: SurfacePipeline,
+    dither_transparent_pipeline: SurfacePipeline,
+    dither_transparent_culled_pipeline: SurfacePipeline,
     glass_pipeline: SurfacePipeline,
     glass_culled_pipeline: SurfacePipeline,
     additive_pipeline: SurfacePipeline,
@@ -1570,6 +1572,24 @@ impl ModelRenderContext {
             true,
             msaa_samples,
         );
+        let dither_transparent_pipeline = create_model_pipeline(
+            &device,
+            &shader,
+            &pipeline_layout,
+            "weapon dithered transparent model pipeline",
+            ModelPipelineBlend::DitherAlpha,
+            false,
+            msaa_samples,
+        );
+        let dither_transparent_culled_pipeline = create_model_pipeline(
+            &device,
+            &shader,
+            &pipeline_layout,
+            "weapon dithered transparent culled model pipeline",
+            ModelPipelineBlend::DitherAlpha,
+            true,
+            msaa_samples,
+        );
         let glass_pipeline = create_model_pipeline(
             &device,
             &shader,
@@ -2069,6 +2089,8 @@ impl ModelRenderContext {
             outline_pipeline,
             transparent_pipeline,
             transparent_culled_pipeline,
+            dither_transparent_pipeline,
+            dither_transparent_culled_pipeline,
             glass_pipeline,
             glass_culled_pipeline,
             additive_pipeline,
@@ -3184,7 +3206,9 @@ impl ModelRenderContext {
                 for batch in instance.asset
                     .draw_batches
                     .iter()
-                    .filter(|batch| batch.uses_dither_depth_prepass())
+                    .filter(|batch| {
+                        options.dither_depth_prepass && batch.uses_dither_depth_prepass()
+                    })
                 {
                     let pipeline = if batch.render_backfaces() {
                         &self.dither_depth_pipeline
@@ -3245,6 +3269,7 @@ impl ModelRenderContext {
                     );
                     bound_transparent = true;
                 }
+                let dithered = options.dither_depth_prepass && batch.uses_dither_depth_prepass();
                 let pipeline = if batch.pass() == PreparedRenderPass::Glass {
                     if batch.uses_additive_glass_pipeline(options.glass_blend_mode) {
                         if batch.render_backfaces() {
@@ -3252,10 +3277,22 @@ impl ModelRenderContext {
                         } else {
                             &self.additive_culled_pipeline
                         }
+                    } else if dithered {
+                        if batch.render_backfaces() {
+                            &self.dither_transparent_pipeline
+                        } else {
+                            &self.dither_transparent_culled_pipeline
+                        }
                     } else if batch.render_backfaces() {
                         &self.glass_pipeline
                     } else {
                         &self.glass_culled_pipeline
+                    }
+                } else if dithered {
+                    if batch.render_backfaces() {
+                        &self.dither_transparent_pipeline
+                    } else {
+                        &self.dither_transparent_culled_pipeline
                     }
                 } else if batch.render_backfaces() {
                     &self.transparent_pipeline

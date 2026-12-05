@@ -46,6 +46,8 @@ fn player() -> Result<ActionPlayer> {
     let cfg = Preview {
         controllers: vec![],
         units_per_second: 30.,
+        action_end: None,
+        loop_range: None,
         crossfade_clips: false,
         bindings: vec![binding(CASTER, 0., 1.), binding(TARGET, 2., 3.)],
         enabled_tracks: vec![],
@@ -1261,4 +1263,40 @@ fn retail_degenerate_draws_preserve_finite_siblings_in_c012() -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[test]
+fn preview_accepts_host_action_end_and_loop_range() {
+    let preview: Preview = serde_json::from_value(serde_json::json!({
+        "units_per_second": 30,
+        "bindings": [],
+        "enabled_tracks": [],
+        "actionEnd": 2.8667,
+        "loopRange": [0.0, 2.8667]
+    }))
+    .unwrap();
+    assert_eq!(preview.action_end, Some(2.8667));
+    assert_eq!(preview.loop_range, Some([0.0, 2.8667]));
+}
+
+#[test]
+fn infinite_avfx_timeline_is_detected_for_action_lifetime() {
+    let mut file = AvfxFile::default();
+    assert!(!super::avfx_has_infinite_timeline(&file));
+    file.timelines.push(AvfxTimeline {
+        items: vec![AvfxTimelineItem {
+            enabled: true,
+            start_time: 0,
+            end_time: -1,
+            binder_index: 0,
+            effector_index: -1,
+            emitter_index: 0,
+            platform: 0,
+            clip_index: -1,
+        }],
+        ..Default::default()
+    });
+    assert!(super::avfx_has_infinite_timeline(&file));
+    file.timelines[0].items[0].end_time = 30;
+    assert!(!super::avfx_has_infinite_timeline(&file));
 }

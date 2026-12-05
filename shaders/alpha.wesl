@@ -66,3 +66,17 @@ fn ordered_dither_threshold(position: vec2<f32>) -> f32 {
     let index = (pixel.y & 3u) * 4u + (pixel.x & 3u);
     return (BAYER_4X4[index] + 0.5) / 16.0;
 }
+
+fn game_dither_threshold(position: vec2<f32>) -> f32 {
+    // Installed common/graphics/texture/-dither.tex (4x4 R8). The game samples
+    // this texture at floor(pixel) * 0.25 in its dither depth shader.
+    const DITHER_4X4 = array<f32, 16>(
+        0.03137255, 0.42745098, 0.09803922, 0.57254902,
+        0.73333333, 0.18823529, 0.90588235, 0.30196078,
+        0.14117647, 0.65098039, 0.06274510, 0.49803922,
+        0.99215686, 0.36470588, 0.81960784, 0.24313725,
+    );
+    let pixel = vec2<u32>(max(position, vec2<f32>(0.0)));
+    let index = (pixel.y & 3u) * 4u + (pixel.x & 3u);
+    return DITHER_4X4[index];
+}

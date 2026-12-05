@@ -130,6 +130,9 @@ pub struct ModelRenderOptions {
     /// 场景 HDR 目标的 MSAA 采样数：1 = 关闭，4 = 4x 多重采样（resolve 后进
     /// bloom/compose）。属于渲染上下文创建参数，切换需要重建管线与场景纹理。
     pub msaa_samples: u32,
+    /// 透明材质的 Dither 深度预通道。游戏使用它做深度覆盖，但在没有 MSAA
+    /// 的离线预览中会产生 screen-door 黑洞，因此默认关闭；需要审计时可显式开启。
+    pub dither_depth_prepass: bool,
 }
 
 impl Default for ModelRenderOptions {
@@ -155,6 +158,7 @@ impl Default for ModelRenderOptions {
             debug_mode: ModelDebugMode::Final,
             glass_blend_mode: ModelGlassBlendMode::Alpha,
             msaa_samples: 1,
+            dither_depth_prepass: false,
         }
     }
 }
@@ -218,6 +222,7 @@ impl ModelRenderOptions {
             debug_mode: self.debug_mode,
             glass_blend_mode: self.glass_blend_mode,
             msaa_samples: self.msaa_samples,
+            dither_depth_prepass: self.dither_depth_prepass,
         }
     }
 

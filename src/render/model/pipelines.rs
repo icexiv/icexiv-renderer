@@ -103,7 +103,7 @@ pub(crate) fn create_model_pipeline_with_fragment_entry(
         depth_stencil: Some(wgpu::DepthStencilState {
             format: wgpu::TextureFormat::Depth24Plus,
             depth_write_enabled: Some(blend_mode.writes_depth()),
-            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            depth_compare: Some(blend_mode.depth_compare()),
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
         }),
@@ -174,6 +174,7 @@ pub(crate) enum ModelPipelineBlend {
     Opaque,
     DitherDepth,
     Alpha,
+    DitherAlpha,
     Additive,
 }
 
@@ -181,7 +182,9 @@ impl ModelPipelineBlend {
     pub(crate) fn blend_state(self) -> Option<wgpu::BlendState> {
         match self {
             ModelPipelineBlend::Opaque | ModelPipelineBlend::DitherDepth => None,
-            ModelPipelineBlend::Alpha => Some(wgpu::BlendState::ALPHA_BLENDING),
+            ModelPipelineBlend::Alpha | ModelPipelineBlend::DitherAlpha => {
+                Some(wgpu::BlendState::ALPHA_BLENDING)
+            }
             ModelPipelineBlend::Additive => Some(wgpu::BlendState {
                 color: wgpu::BlendComponent {
                     src_factor: wgpu::BlendFactor::One,
@@ -202,6 +205,13 @@ impl ModelPipelineBlend {
             self,
             ModelPipelineBlend::Opaque | ModelPipelineBlend::DitherDepth
         )
+    }
+
+    pub(crate) fn depth_compare(self) -> wgpu::CompareFunction {
+        match self {
+            ModelPipelineBlend::DitherAlpha => wgpu::CompareFunction::Equal,
+            _ => wgpu::CompareFunction::LessEqual,
+        }
     }
 
     pub(crate) fn fragment_entry(self) -> &'static str {

@@ -1246,7 +1246,7 @@ export class IcexivViewport extends HTMLElement {
       events: { effects: bundle.effects ?? [], clips: bundle.clips ?? [] },
       preview: preview ?? { units_per_second: 30, bindings: [], enabled_tracks: [] },
       entries: entries.filter(([p]) => !isMotion(p)),
-      motion,entity,loopRange:tl.loopRange,pan:this.#pan,roll:this.#roll,camera:[w,h,this.#yaw,this.#pitch,orbitDistance(this.#zoom,w,h)],
+      motion,entity,loopRange:tl.loopRange,actionEnd:tl.duration,pan:this.#pan,roll:this.#roll,camera:[w,h,this.#yaw,this.#pitch,orbitDistance(this.#zoom,w,h)],
     });
     if (epoch !== this.#epoch) return warnings;
 

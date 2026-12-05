@@ -1,4 +1,4 @@
-import package::alpha::{ordered_dither_threshold, resolve_material_alpha};
+import package::alpha::{game_dither_threshold, ordered_dither_threshold, resolve_material_alpha};
 import package::arrays::{resolve_detail_array, resolve_tile_array};
 import package::bindings::{FragmentOutput, VertexInput, VertexOutput, base_color_sampler, base_color_texture, camera, material, normal_sampler, normal_texture, tile_properties_texture, tile_sampler};
 import package::color_table::{sample_color_table_base};
@@ -137,7 +137,7 @@ fn fs_dither_depth(input: VertexOutput) -> FragmentOutput {
         false,
         false,
     );
-    if material.alpha_policy_params.z < 0.5 || alpha <= ordered_dither_threshold(input.clip_position.xy) {
+    if material.alpha_policy_params.z < 0.5 || alpha < game_dither_threshold(input.clip_position.xy) {
         discard;
     }
 

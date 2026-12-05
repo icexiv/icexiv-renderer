@@ -269,7 +269,7 @@ fn resolve_surface_state(
         pass_flags.is_crest_fallback,
     );
     out.alpha = select(surface_alpha, out.lightshaft.a, pass_flags.is_lightshaft);
-    out.emissive = resolve_emissive(samples.emissive);
+    out.emissive = resolve_emissive(samples.emissive, out.base, samples.normal.a);
     out.emissive_texture_term = samples.emissive * material.emissive_color.a;
     out.color_table_emissive =
         out.emissive_texture_term * camera.dynamic_emissive_color.rgb;

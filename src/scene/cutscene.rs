@@ -214,6 +214,8 @@ impl Effect {
         };
         let config = Preview {
             units_per_second: 30.,
+            action_end: None,
+            loop_range: None,
             bindings: [caster, absent]
                 .into_iter()
                 .map(|target| Binding {

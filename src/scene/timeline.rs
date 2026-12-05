@@ -275,6 +275,14 @@ pub struct Preview {
     pub controllers: Vec<ControllerInput>,
     /// Preview policy, not an inferred client clock.
     pub units_per_second: f64,
+    /// Total action duration supplied by the host. Persistent AVFX documents
+    /// live until this boundary instead of the shorter C012 command window.
+    #[serde(default, rename = "actionEnd")]
+    pub action_end: Option<f64>,
+    /// Half-open loop phase `[start, end]` in seconds. Infinite AVFX commands
+    /// inside this range are retriggered at their authored command interval.
+    #[serde(default, rename = "loopRange")]
+    pub loop_range: Option<[f64; 2]>,
     /// Host-selected normal-pose transition across the intersection of two
     /// consecutive C010 windows. Nested and triple overlaps remain ambiguous.
     #[serde(default)]
@@ -317,6 +325,8 @@ struct Cue {
     directional_goal: Option<(usize, Option<VfxBinderMatrix>)>,
     start: f64,
     end: f64,
+    repeat_interval: Option<f64>,
+    repeat_until: f64,
     asset: usize,
     hosts: [usize; 2],
     event: usize,
@@ -369,6 +379,15 @@ impl Cue {
     }
 }
 
+fn avfx_has_infinite_timeline(file: &AvfxFile) -> bool {
+    file.timelines.iter().any(|timeline| {
+        timeline
+            .items
+            .iter()
+            .any(|item| item.enabled && item.end_time < 0)
+    })
+}
+
 struct Asset {
     uses_weapon_trails: bool,
     aura_textures: Option<Vec<Option<crate::assets::VfxTextureRgba>>>,
@@ -388,6 +407,8 @@ struct Live {
     caster_object: VfxBinderObjectSnapshot,
     target: Arc<VfxBinderTargetObjectSnapshot>,
     age: f32,
+    next_repeat: f64,
+    repeat_offset: f64,
 }
 pub struct ActionPlayer {
     summon_transitions: Vec<f64>,
@@ -434,6 +455,12 @@ impl ActionPlayer {
             config.units_per_second.is_finite() && (1.0..=1000.).contains(&config.units_per_second),
             "preview clock must be 1..=1000 units/s"
         );
+        if let Some([start, end]) = config.loop_range {
+            ensure!(
+                start.is_finite() && end.is_finite() && start >= 0.0 && end > start,
+                "invalid preview loop range"
+            );
+        }
         ensure!(events.len() <= 1024, "timeline event budget");
         let mut captures = config.simple_slot_captures;
         ensure!(
@@ -640,6 +667,31 @@ impl ActionPlayer {
                 document_color.into_iter().all(f32::is_finite),
                 "occurrence {event}: nonfinite Document color"
             );
+            let command_start = lower as f64 / config.units_per_second;
+            let command_end = upper as f64 / config.units_per_second;
+            let infinite = avfx_has_infinite_timeline(&asset_ref.file);
+            let end = if infinite {
+                config
+                    .action_end
+                    .filter(|end| end.is_finite() && *end > command_end)
+                    .unwrap_or(command_end)
+            } else {
+                command_end
+            };
+            let (repeat_interval, repeat_until) = if infinite {
+                if let Some([loop_start, loop_end]) = config.loop_range {
+                    let interval = command_end - command_start;
+                    if command_start >= loop_start && command_start < loop_end && interval > 0.0 {
+                        (Some(interval), loop_end)
+                    } else {
+                        (None, loop_end)
+                    }
+                } else {
+                    (None, command_end)
+                }
+            } else {
+                (None, command_end)
+            };
             cues.push(Cue {
                 target_count: 1,
                 simple_slot_captures,
@@ -650,8 +702,10 @@ impl ActionPlayer {
                 directional_goal: goal,
                 asset,
                 hosts: [a, b],
-                start: lower as f64 / config.units_per_second,
-                end: upper as f64 / config.units_per_second,
+                start: command_start,
+                end,
+                repeat_interval,
+                repeat_until,
                 event,
                 document,
                 document_scale: frames.get(&event).map(|f| f.1),
@@ -1029,11 +1083,23 @@ impl ActionPlayer {
                 caster_object: first.object,
                 target: Arc::clone(target),
                 age: 0.,
+                next_repeat: c
+                    .repeat_interval
+                    .map_or(f64::INFINITY, |interval| c.start + interval),
+                repeat_offset: 0.,
             });
         }
         for l in &mut self.live {
             let cue = &self.cues[l.cue];
-            let age = (seconds - cue.start) as f32;
+            if let Some(interval) = cue.repeat_interval {
+                while seconds >= l.next_repeat && l.next_repeat < cue.repeat_until {
+                    l.playback.reset();
+                    l.repeat_offset = l.next_repeat - cue.start;
+                    l.next_repeat += interval;
+                    l.age = 0.;
+                }
+            }
+            let age = (seconds - cue.start - l.repeat_offset) as f32;
             let [first, second] = cue.hosts.map(|i| &self.hosts[i]);
             if !cue.aura_particles.is_empty() && cue.summons.iter().any(|s| !s.is_empty()) {
                 l.playback.set_model_skin_character_list(cue.surface_input(0, seconds), cue.targets(&cue.surface_input(1, seconds)))

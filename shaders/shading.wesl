@@ -271,9 +271,18 @@ fn resolve_surface_output(
     return out;
 }
 
-fn resolve_emissive(emissive_tex: vec3<f32>) -> vec3<f32> {
+fn resolve_emissive(
+    emissive_tex: vec3<f32>,
+    base_color: vec3<f32>,
+    normal_alpha: f32,
+) -> vec3<f32> {
     let material_emissive = material.emissive_color.rgb;
-    let shader_emissive = material.shader_emissive_color.rgb * material.shader_emissive_color.a;
+    let is_bg = material.feature_params.w > 0.5;
+    let shader_emissive = select(
+        material.shader_emissive_color.rgb * material.shader_emissive_color.a,
+        vec3<f32>(0.0),
+        is_bg,
+    );
     let texture_presence = material.emissive_color.a;
     // Installed Character/Legacy Final DXBC proves that ColorTable texel 2.5
     // emissive is multiplied by g_MaterialParameterDynamic.m_EmissiveColor,
@@ -282,7 +291,15 @@ fn resolve_emissive(emissive_tex: vec3<f32>) -> vec3<f32> {
     // texture_emissive uses that multiplier's identity here. The verified
     // luminance shape is applied later to this ColorTable term using preview lit.
     let texture_emissive = emissive_tex * texture_presence;
-    let fallback_emissive = material_emissive * (1.0 - texture_presence);
+    // bg.shpk writes GBuffer4 as sqrt(base^2 * emissive * instanceWeight *
+    // normalAlpha); bg_composite squares it before adding emission. The direct
+    // preview therefore uses the squared-base form, not raw g_EmissiveColor.
+    let bg_emissive = base_color * base_color * material_emissive * normal_alpha;
+    let fallback_emissive = select(
+        material_emissive,
+        bg_emissive,
+        is_bg,
+    ) * (1.0 - texture_presence);
     return texture_emissive + fallback_emissive + shader_emissive;
 }
 

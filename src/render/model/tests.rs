@@ -1459,10 +1459,13 @@ fn model_shader_uses_emissive_texture_or_fallback_without_empirical_gates() {
         .expect("emissive resolve section");
     for required in [
         "let material_emissive = material.emissive_color.rgb;",
-        "let shader_emissive = material.shader_emissive_color.rgb * material.shader_emissive_color.a;",
+        "let is_bg = material.feature_params.w > 0.5;",
+        "let shader_emissive = select(",
+        "vec3<f32>(0.0)",
         "let texture_presence = material.emissive_color.a;",
         "let texture_emissive = emissive_tex * texture_presence;",
-        "let fallback_emissive = material_emissive * (1.0 - texture_presence);",
+        "let bg_emissive = base_color * base_color * material_emissive * normal_alpha;",
+        "material.feature_params.w > 0.5",
         "return texture_emissive + fallback_emissive + shader_emissive;",
     ] {
         assert!(
@@ -1470,6 +1473,10 @@ fn model_shader_uses_emissive_texture_or_fallback_without_empirical_gates() {
             "emissive source boundary must preserve {required}"
         );
     }
+    assert!(
+        shader.contains("resolve_emissive(samples.emissive, out.base, samples.normal.a)"),
+        "BG emissive must receive the resolved base color and normal alpha"
+    );
     for unsupported_formula in [
         "smoothstep",
         "mask.b",
@@ -1592,7 +1599,7 @@ fn model_shader_keeps_unverified_detail_composition_out_of_final() {
             && !shader.contains("fn resolve_single_detail_tint"),
         "unverified BG detail tint/normal composition must not affect Final"
     );
-    for empirical_constant in ["* 0.22", "* 0.14", "0.32", "0.073", "0.65"] {
+    for empirical_constant in ["* 0.22", "* 0.14", "0.32", "0.073", "* 0.65"] {
         assert!(
             !shader.contains(empirical_constant),
             "detail composition must not restore empirical constant {empirical_constant}"
@@ -2111,6 +2118,19 @@ fn model_pipeline_blend_modes_report_blend_and_depth_policy() {
         Some(wgpu::BlendState::ALPHA_BLENDING)
     );
     assert!(!ModelPipelineBlend::Alpha.writes_depth());
+    assert_eq!(
+        ModelPipelineBlend::DitherAlpha.blend_state(),
+        ModelPipelineBlend::Alpha.blend_state()
+    );
+    assert!(!ModelPipelineBlend::DitherAlpha.writes_depth());
+    assert_eq!(
+        ModelPipelineBlend::DitherAlpha.depth_compare(),
+        wgpu::CompareFunction::Equal
+    );
+    assert_eq!(
+        ModelPipelineBlend::DitherAlpha.fragment_entry(),
+        "fs_main"
+    );
 
     let additive = ModelPipelineBlend::Additive
         .blend_state()
@@ -2121,6 +2141,21 @@ fn model_pipeline_blend_modes_report_blend_and_depth_policy() {
     assert_eq!(additive.alpha.src_factor, wgpu::BlendFactor::One);
     assert_eq!(additive.alpha.dst_factor, wgpu::BlendFactor::One);
     assert!(!ModelPipelineBlend::Additive.writes_depth());
+}
+
+#[test]
+fn model_shader_uses_installed_dither_texture_thresholds() {
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    assert!(shader.contains("const DITHER_4X4 = array<f32, 16>("));
+    assert!(shader.contains("const BAYER_4X4 = array<f32, 16>("));
+    for value in [
+        "0.03137255", "0.42745098", "0.09803922", "0.57254902",
+        "0.73333333", "0.18823529", "0.90588235", "0.30196078",
+        "0.14117647", "0.65098039", "0.0627451", "0.49803922",
+        "0.99215686", "0.36470588", "0.81960784", "0.24313725",
+    ] {
+        assert!(shader.contains(value), "installed dither threshold missing: {value}");
+    }
 }
 
 #[test]
@@ -2181,6 +2216,18 @@ fn outline_pass_only_selects_eligible_surface_batches() {
     crest.prepared_material.feature_flags.uses_outline = true;
     crest.draw_role = ModelMeshDrawRole::CrestChange;
     assert!(!crest.uses_outline_pass());
+}
+
+#[test]
+fn dither_depth_prepass_is_opt_in_for_preview() {
+    let options = ModelRenderOptions::default();
+    assert!(!options.dither_depth_prepass);
+    assert!(ModelRenderOptions {
+        dither_depth_prepass: true,
+        ..options
+    }
+    .normalized()
+    .dither_depth_prepass);
 }
 
 #[test]

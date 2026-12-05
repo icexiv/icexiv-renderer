@@ -105,7 +105,7 @@ async function prepareSequence(clips, previewJson, options) {
   const [windows, warnings] = JSON.parse(c010_windows(JSON.stringify(clips), previewJson));
   if (!windows.length) return {warnings};
   if (!options) throw Error("Active C010 requires a motion resource mapping");
-  const {sklb, paps, bone, gapHand, grip} = options;
+  const {sklb, paps, bone, gapHand, grip, loopRange} = options;
   const actor = options.target==="actor";
   if(options.target!==undefined && !actor && options.target!=="hand")throw Error("Unknown C010 pose target");
   const names=actor?(options.entity?entityRigs.get(options.entity)?.names:viewer.actor_bone_names()):undefined;
@@ -138,15 +138,19 @@ async function prepareSequence(clips, previewJson, options) {
       ? decoded.values().next().value.restBoneWorld(bone) : Float32Array.from(gapHand);
     const indexAt=t=>windows.findIndex(w => w.start<=t && t<w.end);
     const windowAt=t=>windows[indexAt(t)];
+    const loopsInPhase=w=>Boolean(loopRange && w.end>loopRange[0] && w.start<loopRange[1]);
+    const clipTime=(clip,age,loop)=>{
+      const duration=clip.durationSeconds();
+      return loop && duration>0 ? age%duration : Math.min(age,duration);
+    };
     const sample = t => {
       const i=indexAt(t),w=windows[i],next=windows[i+1];
       if (!w) return gap;
       const c = decoded.get(w.name);
-      const age=Math.min(t-w.start,c.durationSeconds());
-      c.sample(age);
+      c.sample(clipTime(c,t-w.start,loopsInPhase(w)));
       if(next && t>=next.start){
         const incoming=decoded.get(w.name===next.name?next.occurrence:next.name);
-        incoming.sample(Math.min(t-next.start,incoming.durationSeconds()));
+        incoming.sample(clipTime(incoming,t-next.start,loopsInPhase(next)));
         c.blendCurrent(incoming,(t-next.start)/(w.end-next.start));
       }
       return actor?c.currentRetargetedLocalPose(names,restLocals):c.currentBoneWorld(bone);
@@ -437,8 +441,11 @@ async function dispatch(m) {
       case "play-action": {
         const manifest = Array.isArray(m.events)?{effects:m.events,clips:[]}:m.events;
         // Both admissions use the same host variable/override snapshot.
-        const previewJson = JSON.stringify(m.preview);
-        const next = await prepareSequence(manifest.clips,previewJson,m.motion);
+        const preview = Number.isFinite(m.actionEnd)
+          ? {...m.preview, actionEnd:m.actionEnd, loopRange:m.loopRange}
+          : m.preview;
+        const previewJson = JSON.stringify(preview);
+        const next = await prepareSequence(manifest.clips,previewJson,{...m.motion,loopRange:m.loopRange});
         viewer.set_pan(m.pan[0],m.pan[1]);
         if (Number.isFinite(m.roll)) viewer.set_camera_roll(m.roll);
         if(m.entity){
