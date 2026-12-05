@@ -525,7 +525,7 @@ impl SceneViewportEngine {
                 let id = self
                     .world
                     .scene
-                    .add_weapon(&mut self.world.assets, spec, model)?;
+                    .spawn(&mut self.world.assets, spec, model)?;
                 staged.push((name, id));
             }
             let props: HashMap<_, _> = staged

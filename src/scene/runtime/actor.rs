@@ -2,10 +2,10 @@
 use super::{Entity, EntitySpec, InstanceId, Scene, SceneError};
 use crate::assets::{Assets, ModelSkeleton, SkeletonPose, world_matrices};
 use crate::scene::actor::{
-    ActorAssets, decode_actor_locals,
+    decode_actor_locals,
     partial::{self, PartialRig},
 };
-use crate::scene::prop::PropAssets;
+use crate::scene::bundle::{ActionPoseMode, EntityBundle};
 use glam::Mat4;
 use std::collections::HashMap;
 
@@ -139,55 +139,102 @@ impl Entity {
 }
 
 impl Scene {
-    /// Insert a dressed model and its base and partial rigs. The spec supplies
-    /// placement, attachment, name and optional base animation.
-    pub fn add_actor(
+    /// Install any assembled [`EntityBundle`] (actor, weapon, equipment, monster,
+    /// furniture, chocobo, or mesh) into the scene graph.
+    ///
+    /// `spec` describes scene placement and relationships (`name`, `parent`,
+    /// `anchor_bone`, `transform`, `motion`, `window`); `bundle` supplies the
+    /// loaded visual, skeletal, collision, and resident-VFX content.
+    pub fn spawn(
         &mut self,
         assets: &mut Assets,
         mut spec: EntitySpec,
-        data: ActorAssets,
+        bundle: impl Into<EntityBundle>,
     ) -> Result<InstanceId, SceneError> {
-        let pose = data.skeleton.scaled_rest_pose();
-        let actor = ActorRig::new(&data.skeleton, data.partials, &pose)?;
-        spec.skeleton = Some(assets.intern_skeleton(data.skeleton));
-        let (model, diagnostics) = assets.insert_loaded_model(data.model);
+        let bundle = bundle.into();
+        if let (Some(parent), Some(anchor)) = (spec.parent, &spec.anchor_bone) {
+            self.entity(parent)
+                .ok_or(SceneError::InvalidParentOrder)?
+                .bone_frame(assets, Some(anchor), spec.rigid_anchor)?;
+        }
+        let mut initial_pose = None;
+        let mut actor = None;
+        if let Some(skeleton) = bundle.skeleton {
+            if !bundle.partials.is_empty()
+                || bundle.action_pose_mode == ActionPoseMode::SkeletonLocals
+            {
+                let pose = skeleton.scaled_rest_pose();
+                actor = Some(ActorRig::new(&skeleton, bundle.partials, &pose)?);
+                initial_pose = Some(pose);
+            }
+            let sk_id = assets.intern_skeleton(skeleton);
+            spec.skeleton = Some(sk_id);
+            if spec.animation.is_none()
+                && let Some(motion) = bundle.default_motion
+            {
+                spec.animation = Some(motion.into_binding(assets, sk_id));
+            }
+        }
+        let (model, mut diagnostics) = assets.insert_loaded_model(bundle.model);
         spec.model = model;
-        spec.prepared_options = data.options.with_component_preview_layout(false);
-        let id = self.add_entity(spec)?;
-        let entity = self.entity_mut(id).unwrap();
-        entity.actor = Some(actor);
-        entity.center_on_target_ring = true;
-        entity.pose = Some(pose);
-        entity.pose_revision += 1;
-        entity.bind_points = data.bind_points.into();
-        entity.damage_bounds = Some(std::sync::Arc::new(data.damage_bounds));
+        spec.prepared_options = bundle.options.with_component_preview_layout(false);
+        let root = self.add_entity(spec)?;
+        {
+            let entity = self.entity_mut(root).unwrap();
+            entity.actor = actor;
+            entity.action_pose_mode = bundle.action_pose_mode;
+            entity.center_on_target_ring = bundle.center_on_target_ring;
+            if let Some(pose) = initial_pose {
+                entity.pose = Some(pose);
+                entity.pose_revision += 1;
+            }
+            entity.bind_points = bundle.bind_points.into();
+            entity.damage_bounds = bundle.damage_bounds.map(std::sync::Arc::new);
+        }
+        for piece in bundle.sub_pieces {
+            let (piece_model, notes) = assets.insert_loaded_model(piece.model);
+            let piece_skeleton = piece.skeleton.map(|sk| assets.intern_skeleton(sk));
+            let piece_id = self.add_entity(EntitySpec {
+                model: piece_model,
+                prepared_options: piece.options.with_component_preview_layout(false),
+                skeleton: piece_skeleton,
+                parent: Some(root),
+                ..Default::default()
+            })?;
+            let e = self.entity_mut(piece_id).unwrap();
+            e.center_on_target_ring = bundle.center_on_target_ring;
+            e.assembly_piece = true;
+            diagnostics.extend(notes);
+        }
         self.diagnostics.extend(diagnostics);
-        self.set_resident_mounts(id, data.vfx_mounts)?;
-        Ok(id)
+        self.set_collision(root, bundle.collision)?;
+        self.set_resident_mounts(root, bundle.mounts)?;
+        Ok(root)
     }
 
-    /// Replace equipment or appearance on an existing actor without detaching its children.
-    pub fn update_actor(
+    /// Replace an existing entity's assembled content in place without detaching
+    /// its children. Compatible skeleton state (pose override and matching partial
+    /// rigs) is preserved across the swap.
+    pub fn replace(
         &mut self,
         assets: &mut Assets,
         id: InstanceId,
-        data: ActorAssets,
+        bundle: impl Into<EntityBundle>,
     ) -> Result<(), SceneError> {
+        let bundle = bundle.into();
         let entity = self.entity(id).ok_or_else(|| SceneError::UnknownEntity {
             id: id.0.to_string(),
         })?;
-        let previous_actor = entity
-            .actor
-            .as_ref()
-            .ok_or_else(|| actor_error("entity is not an actor"))?;
-        let skeleton = assets.skeleton(
-            entity
-                .skeleton
-                .ok_or_else(|| actor_error("actor has no base skeleton"))?,
-        )?;
-        for child in self.entities().iter().filter(|e| e.parent == Some(id)) {
+        for child in self
+            .entities()
+            .iter()
+            .filter(|e| e.parent == Some(id) && !e.assembly_piece)
+        {
             if let Some(bone) = &child.anchor_bone
-                && data.skeleton.bone_index(bone).is_none()
+                && bundle
+                    .skeleton
+                    .as_ref()
+                    .is_none_or(|sk| sk.bone_index(bone).is_none())
             {
                 return Err(SceneError::MissingAnchorBone {
                     entity: entity.name.clone().unwrap_or_else(|| id.0.to_string()),
@@ -195,72 +242,105 @@ impl Scene {
                 });
             }
         }
-        let same_skeleton = skeleton == &data.skeleton;
-        let pose = entity
-            .pose
-            .as_ref()
-            .filter(|_| same_skeleton)
-            .cloned()
-            .unwrap_or_else(|| data.skeleton.scaled_rest_pose());
-        let mut actor = ActorRig::new(&data.skeleton, data.partials, &pose)?;
-        if same_skeleton {
-            actor
-                .pose_override
-                .clone_from(&previous_actor.pose_override);
-            for rig in &mut actor.partials {
-                if let Some(prev) = previous_actor
-                    .partials
-                    .iter()
-                    .find(|r| r.path == rig.path && r.skeleton == rig.skeleton)
-                {
-                    *rig = prev.clone();
+        let old_skeleton = entity.skeleton.and_then(|sk| assets.skeleton(sk).ok());
+        let same_skeleton = old_skeleton.is_some() && old_skeleton == bundle.skeleton.as_ref();
+        let compatible_clip = matches!(
+            (old_skeleton, bundle.skeleton.as_ref()),
+            (Some(a), Some(b))
+                if a.bone_names == b.bone_names && a.parent_indices == b.parent_indices
+        );
+        let mut next_pose = None;
+        let mut next_actor = None;
+        if let Some(skeleton) = &bundle.skeleton
+            && (!bundle.partials.is_empty()
+                || bundle.action_pose_mode == ActionPoseMode::SkeletonLocals)
+        {
+            let pose = entity
+                .pose
+                .as_ref()
+                .filter(|_| same_skeleton)
+                .cloned()
+                .unwrap_or_else(|| skeleton.scaled_rest_pose());
+            let mut actor = ActorRig::new(skeleton, bundle.partials, &pose)?;
+            if same_skeleton
+                && let Some(previous_actor) = &entity.actor
+            {
+                actor
+                    .pose_override
+                    .clone_from(&previous_actor.pose_override);
+                for rig in &mut actor.partials {
+                    if let Some(prev) = previous_actor
+                        .partials
+                        .iter()
+                        .find(|r| r.path == rig.path && r.skeleton == rig.skeleton)
+                    {
+                        *rig = prev.clone();
+                    }
                 }
             }
+            next_pose = Some(pose);
+            next_actor = Some(actor);
         }
-        let compatible_clip = skeleton.bone_names == data.skeleton.bone_names
-            && skeleton.parent_indices == data.skeleton.parent_indices;
-        let skeleton = assets.intern_skeleton(data.skeleton);
-        let (model, diagnostics) = assets.insert_loaded_model(data.model);
-        let entity = self.entity_mut(id).unwrap();
-        entity.model = model;
-        entity.skeleton = Some(skeleton);
-        entity.pose = Some(pose);
-        entity.pose_revision += 1;
-        entity.actor = Some(actor);
-        if !compatible_clip {
-            entity.animation = None;
-        }
-        entity.prepared_options = data.options.with_component_preview_layout(false);
-        entity.bind_points = data.bind_points.into();
-        entity.damage_bounds = Some(std::sync::Arc::new(data.damage_bounds));
-        self.diagnostics.extend(diagnostics);
-        self.set_resident_mounts(id, data.vfx_mounts)
-    }
 
-    /// Add a rigged weapon or prop. Set the spec's parent, anchor bone (such
-    /// as n_buki_l) and grip transform to equip either hand independently.
-    pub fn add_weapon(
-        &mut self,
-        assets: &mut Assets,
-        mut spec: EntitySpec,
-        data: PropAssets,
-    ) -> Result<InstanceId, SceneError> {
-        if let (Some(parent), Some(anchor)) = (spec.parent, &spec.anchor_bone) {
-            self.entity(parent)
-                .ok_or(SceneError::InvalidParentOrder)?
-                .bone_frame(assets, Some(anchor), spec.rigid_anchor)?;
+        let old_pieces: Vec<_> = self
+            .entities()
+            .iter()
+            .filter(|e| e.parent == Some(id) && e.assembly_piece)
+            .map(|e| e.id)
+            .collect();
+        for piece in old_pieces {
+            self.remove_entity(piece)?;
         }
-        spec.skeleton = data.skeleton.map(|sk| assets.intern_skeleton(sk));
-        let (model, diagnostics) = assets.insert_loaded_model(data.model);
-        spec.model = model;
-        spec.prepared_options = data.options.with_component_preview_layout(false);
-        let id = self.add_entity(spec)?;
-        let entity = self.entity_mut(id).unwrap();
-        entity.bind_points = data.points.into();
-        entity.damage_bounds = data.bounds.map(std::sync::Arc::new);
+
+        let skeleton_id = bundle.skeleton.map(|sk| assets.intern_skeleton(sk));
+        let (model, mut diagnostics) = assets.insert_loaded_model(bundle.model);
+        let default_animation = bundle.default_motion.and_then(|motion| {
+            skeleton_id.map(|sk_id| super::AnimationState {
+                binding: motion.into_binding(assets, sk_id),
+                time: 0.,
+            })
+        });
+        {
+            let entity = self.entity_mut(id).unwrap();
+            entity.model = model;
+            entity.skeleton = skeleton_id;
+            if let Some(pose) = next_pose {
+                entity.pose = Some(pose);
+                entity.pose_revision += 1;
+            } else if !same_skeleton {
+                entity.pose = None;
+                entity.pose_revision += 1;
+            }
+            entity.actor = next_actor;
+            entity.action_pose_mode = bundle.action_pose_mode;
+            entity.center_on_target_ring = bundle.center_on_target_ring;
+            if let Some(anim) = default_animation {
+                entity.animation = Some(anim);
+            } else if !compatible_clip {
+                entity.animation = None;
+            }
+            entity.prepared_options = bundle.options.with_component_preview_layout(false);
+            entity.bind_points = bundle.bind_points.into();
+            entity.damage_bounds = bundle.damage_bounds.map(std::sync::Arc::new);
+        }
+        for piece in bundle.sub_pieces {
+            let (piece_model, notes) = assets.insert_loaded_model(piece.model);
+            let piece_skeleton = piece.skeleton.map(|sk| assets.intern_skeleton(sk));
+            let piece_id = self.add_entity(EntitySpec {
+                model: piece_model,
+                prepared_options: piece.options.with_component_preview_layout(false),
+                skeleton: piece_skeleton,
+                parent: Some(id),
+                ..Default::default()
+            })?;
+            let e = self.entity_mut(piece_id).unwrap();
+            e.center_on_target_ring = bundle.center_on_target_ring;
+            e.assembly_piece = true;
+            diagnostics.extend(notes);
+        }
         self.diagnostics.extend(diagnostics);
-        self.set_resident_mounts(id, data.mounts)?;
-        Ok(id)
+        self.set_collision(id, bundle.collision)?;
+        self.set_resident_mounts(id, bundle.mounts)
     }
 
     fn actor_entity_mut(&mut self, id: InstanceId) -> Result<&mut Entity, SceneError> {
@@ -393,20 +473,6 @@ mod tests {
         }
     }
 
-    fn outfit(base: ModelSkeleton) -> ActorAssets {
-        let partial =
-            PartialRig::new("hair".into(), bones(&["root", "strand"]), &base, None).unwrap();
-        ActorAssets {
-            model: crate::scene::empty_model_data(),
-            options: Default::default(),
-            skeleton: base,
-            partials: vec![partial],
-            bind_points: vec![],
-            damage_bounds: Default::default(),
-            vfx_mounts: Default::default(),
-        }
-    }
-
     fn locals(skeleton: &ModelSkeleton) -> Vec<f32> {
         skeleton
             .rest_pose
@@ -417,11 +483,25 @@ mod tests {
 
     #[test]
     fn changing_outfit_preserves_grip_pose_and_partial_layers() {
+        use crate::scene::{actor::ActorAssets, prop::PropAssets};
+        let outfit = |base: ModelSkeleton| {
+            let partial =
+                PartialRig::new("hair".into(), bones(&["root", "strand"]), &base, None).unwrap();
+            ActorAssets {
+                model: crate::scene::empty_model_data(),
+                options: Default::default(),
+                skeleton: base,
+                partials: vec![partial],
+                bind_points: vec![],
+                damage_bounds: Default::default(),
+                vfx_mounts: Default::default(),
+            }
+        };
         let mut assets = Assets::new();
         let mut scene = Scene::new();
         let base = bones(&["root", "n_buki_r", "n_buki_l"]);
         let actor = scene
-            .add_actor(&mut assets, EntitySpec::default(), outfit(base.clone()))
+            .spawn(&mut assets, EntitySpec::default(), outfit(base.clone()))
             .unwrap();
         let mut hand = locals(&base);
         hand[20] = 2.;
@@ -450,7 +530,7 @@ mod tests {
                 bounds: None,
             };
             scene
-                .add_weapon(
+                .spawn(
                     &mut assets,
                     EntitySpec {
                         parent: Some(actor),
@@ -465,7 +545,7 @@ mod tests {
         let left = equip("n_buki_l");
 
         scene
-            .update_actor(&mut assets, actor, outfit(base))
+            .replace(&mut assets, actor, outfit(base))
             .unwrap();
         scene.step_ticks(&assets, 3).unwrap();
         assert_eq!(scene.entity(left).unwrap().world_transform.w_axis.x, 2.);
@@ -481,7 +561,7 @@ mod tests {
             Vec3::Y * 0.75
         );
 
-        let result = scene.update_actor(&mut assets, actor, outfit(bones(&["root", "n_buki_r"])));
+        let result = scene.replace(&mut assets, actor, outfit(bones(&["root", "n_buki_r"])));
         assert!(matches!(result, Err(SceneError::MissingAnchorBone { .. })));
         scene.advance(&assets, 0.).unwrap();
         assert_eq!(scene.entity(left).unwrap().world_transform.w_axis.x, 2.);
@@ -494,5 +574,71 @@ mod tests {
                 .unwrap()[0],
             crate::assets::IDENTITY_MAT4
         );
+    }
+
+    #[test]
+    fn replace_swaps_assembly_sub_pieces_while_preserving_user_children() {
+        use crate::scene::bundle::{ActionPoseMode, EntityBundle, EntityPiece};
+        let make_bundle = |skeleton: ModelSkeleton, sub_count: usize| EntityBundle {
+            model: crate::scene::empty_model_data(),
+            options: Default::default(),
+            skeleton: Some(skeleton),
+            sub_pieces: (0..sub_count)
+                .map(|_| EntityPiece {
+                    model: crate::scene::empty_model_data(),
+                    options: Default::default(),
+                    skeleton: None,
+                })
+                .collect(),
+            default_motion: None,
+            partials: Vec::new(),
+            mounts: Default::default(),
+            bind_points: Vec::new(),
+            damage_bounds: None,
+            collision: None,
+            center_on_target_ring: true,
+            action_pose_mode: ActionPoseMode::RootTransform,
+        };
+        let mut assets = Assets::new();
+        let mut scene = Scene::new();
+        let mount = scene
+            .spawn(
+                &mut assets,
+                EntitySpec {
+                    name: Some("mount".into()),
+                    ..Default::default()
+                },
+                make_bundle(bones(&["root", "n_mount"]), 2),
+            )
+            .unwrap();
+        let rider = scene
+            .spawn(
+                &mut assets,
+                EntitySpec {
+                    name: Some("rider".into()),
+                    parent: Some(mount),
+                    anchor_bone: Some("n_mount".into()),
+                    ..Default::default()
+                },
+                make_bundle(bones(&["root"]), 0),
+            )
+            .unwrap();
+        assert_eq!(
+            scene.entities().iter().filter(|e| e.assembly_piece).count(),
+            2
+        );
+
+        scene
+            .replace(&mut assets, mount, make_bundle(bones(&["root", "n_mount"]), 1))
+            .unwrap();
+        assert_eq!(
+            scene.entities().iter().filter(|e| e.assembly_piece).count(),
+            1
+        );
+        assert_eq!(scene.entity(rider).unwrap().parent, Some(mount));
+        assert!(matches!(
+            scene.replace(&mut assets, mount, make_bundle(bones(&["root"]), 0)),
+            Err(SceneError::MissingAnchorBone { .. })
+        ));
     }
 }

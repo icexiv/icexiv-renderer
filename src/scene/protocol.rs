@@ -149,55 +149,6 @@ pub enum FurnitureKindSpec {
     Outdoor,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
-pub enum ObjectAssetSpec {
-    Equipment {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        race_id: Option<u16>,
-        #[serde(flatten)]
-        piece: EquipmentPieceSpec,
-    },
-    Weapon {
-        model_main: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        model_sub: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        stain_ids: Option<[u8; 2]>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        item_id: Option<u32>,
-    },
-    Chara {
-        model_id: u16,
-        base_id: u16,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        variant_id: Option<u16>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        chara_kind: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        is_demihuman: Option<bool>,
-    },
-    Furniture {
-        model_key: u32,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        furniture_kind: Option<FurnitureKindSpec>,
-    },
-    Chocobo {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        head_id: Option<u16>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        body_id: Option<u16>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        feet_id: Option<u16>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        head_variant: Option<u16>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        body_variant: Option<u16>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        feet_variant: Option<u16>,
-    },
-}
-
 fn resident_enabled() -> bool {
     true
 }
@@ -221,10 +172,64 @@ pub enum EntityAssetSpec {
         appearance: Option<ActorAppearanceSpec>,
     },
     Weapon {
-        main: String,
-        model: String,
+        model_main: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_sub: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stain_ids: Option<[u8; 2]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item_id: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
         #[serde(default = "resident_enabled")]
         resident: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        animation: Option<StandaloneAnimationSpec>,
+    },
+    Equipment {
+        #[serde(flatten)]
+        piece: EquipmentPieceSpec,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        race_id: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+    },
+    Chara {
+        model_id: u16,
+        base_id: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        variant_id: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chara_kind: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        is_demihuman: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        animation: Option<StandaloneAnimationSpec>,
+    },
+    Furniture {
+        model_key: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        furniture_kind: Option<FurnitureKindSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+    },
+    Chocobo {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        head_id: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body_id: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feet_id: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        head_variant: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body_variant: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        feet_variant: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
     Mesh {
         model: String,
@@ -236,23 +241,6 @@ pub enum EntityAssetSpec {
         sklb: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         animation: Option<MeshAnimationSpec>,
-    },
-    Object {
-        model: String,
-        spec: ObjectAssetSpec,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        animation: Option<StandaloneAnimationSpec>,
-    },
-    Equipment {
-        piece: EquipmentPieceSpec,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        model: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        race_id: Option<u16>,
-    },
-    Prop {
-        model: String,
-        main: String,
     },
 }
 
@@ -639,10 +627,6 @@ pub fn compile_scene_document(
         {
             let piece = match &node.asset {
                 EntityAssetSpec::Equipment { piece, .. } => Some(piece.clone()),
-                EntityAssetSpec::Object {
-                    spec: ObjectAssetSpec::Equipment { piece, .. },
-                    ..
-                } => Some(piece.clone()),
                 _ => None,
             };
             let parent_is_actor = matches!(
@@ -677,22 +661,6 @@ pub fn compile_scene_document(
             continue;
         }
 
-        let normalized_asset = match &node.asset {
-            EntityAssetSpec::Equipment {
-                piece,
-                model,
-                race_id,
-            } => EntityAssetSpec::Object {
-                model: model.clone().unwrap_or_default(),
-                spec: ObjectAssetSpec::Equipment {
-                    race_id: *race_id,
-                    piece: piece.clone(),
-                },
-                animation: None,
-            },
-            other => other.clone(),
-        };
-
         let resolved_parent = edge.map(|edge| {
             if let Some(parent_edge) = parents.get(&edge.parent)
                 && parent_edge.kind == Some(AttachmentKind::Wear)
@@ -717,7 +685,7 @@ pub fn compile_scene_document(
         };
         instances.push(CompiledInstance {
             id: id.clone(),
-            asset: normalized_asset,
+            asset: node.asset.clone(),
             motion: node.motion.clone(),
             transform: node.transform,
             link,

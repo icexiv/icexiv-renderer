@@ -18,8 +18,8 @@ const assert=require("node:assert/strict");
         const read=async path=>(await fetch(resolveAsset(`models/${path}.json`))).json();
         const m=await read(`manifests/${item}`),part=m.parts[m.defaultPart??0],recipe=m.tryOn,keys=["1h-0","8-0","7-1","8-1","2-0","3-0","5-1","6-0"];
         const bundle = part.standalonePreview ?? part.effect;
-        const scene = part.scene?.entities ? part.scene : {entities: [{id: "item", asset: {kind: "object",
-          model: part.model, spec: bundle.standalone, animation: bundle.animation}}]};
+        const scene = part.scene?.entities ? part.scene : {entities: [{id: "item", asset: {
+          ...bundle.standalone, model: part.model, animation: bundle.animation}}]};
         const groups = new Map([[part.model, bundle.files]]), occupants = [];
         for(const s of recipe.seats){
           const key=keys[s.index],{files,...actor}=await read(`actions/actors/${key}`);

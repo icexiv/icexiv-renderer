@@ -827,7 +827,7 @@ export class IcexivViewport extends HTMLElement {
         if (action && !owner) throw Error("Action needs an unambiguous actor or weapon target ID");
 
         const groups = new Map(instances.map(({id, asset}) => ["scene/" + id, {
-          root: asset.kind === "actor" ? asset.sklb : asset.model, kind:asset.kind,
+          root: asset.kind === "actor" ? asset.sklb : (asset.model ?? asset.modelMain ?? asset.kind), kind:asset.kind,
         }]));
         if (scene.territory != null) groups.set("scene/", {root:"exd/territorytype.exh",kind:"territory"});
         const selectedActions = new Map();

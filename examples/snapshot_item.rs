@@ -53,7 +53,8 @@ fn main() -> Result<()> {
     let mut source = icexiv_renderer::assets::MemoryResource::new(files);
     let mut scene = Scene::new();
     let mut assets = Assets::new();
-    let owner = scene.add_object(&mut assets, EntitySpec::default(), &mut source, &spec, None)?;
+    let bundle = spec.load(&mut source, None)?;
+    let owner = scene.spawn(&mut assets, EntitySpec::default(), bundle)?;
     let mut renderer = Renderer::new(device.clone(), queue.clone(), format, Default::default())?;
     let mut frame = RenderFrame {
         viewport: [S; 2],

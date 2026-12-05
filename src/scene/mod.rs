@@ -1,5 +1,6 @@
 //! CPU scene runtime, declarative Native/Web scene protocol, and animation/effect scheduling.
 pub mod actor;
+pub mod bundle;
 pub mod clock;
 pub mod cutscene;
 mod damage_circle;
@@ -21,15 +22,16 @@ mod web;
 #[cfg(all(target_arch = "wasm32", feature = "assembly-audit"))]
 mod assembly_audit;
 
+pub use bundle::{ActionPoseMode, EntityBundle, EntityPiece};
 pub use clock::SceneClock;
 pub use error::SceneError;
 pub use protocol::{
     ActorAppearanceSpec, AttachmentKind, BackgroundMode, CameraState, CompiledInstance,
     CompiledLink, CompiledSceneGraph, EntityAssetSpec, EntityMotionClip, EntityMotionSpec,
     EntityVariantSpec, EquipmentPieceSpec, FurnitureKindSpec, Matrix4, MeshAnimationSpec,
-    MotionClockMode, ObjectAssetSpec, RecordSelector, SceneAttachmentDoc, SceneBackground,
-    SceneDocument, SceneEntityDoc, SceneEnvironment, SceneLighting, SceneSelection,
-    StandaloneAnimationSpec, compile_scene_document,
+    MotionClockMode, RecordSelector, SceneAttachmentDoc, SceneBackground, SceneDocument,
+    SceneEntityDoc, SceneEnvironment, SceneLighting, SceneSelection, StandaloneAnimationSpec,
+    compile_scene_document,
 };
 pub use runtime::{
     AnimationBinding, AnimationState, Entity, EntitySpec, InstanceId, Scene, SceneId,

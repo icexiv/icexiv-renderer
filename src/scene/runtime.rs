@@ -107,6 +107,7 @@ pub struct Entity {
     pub world_transform: Mat4,
     pub(crate) center_on_target_ring: bool,
     pub(crate) assembly_piece: bool,
+    pub(crate) action_pose_mode: super::ActionPoseMode,
     /// Effective visibility after applying ancestor and action-window state.
     pub visible: bool,
     pub clock: f64,
@@ -350,6 +351,7 @@ impl Scene {
             world_transform: spec.transform,
             center_on_target_ring: false,
             assembly_piece: false,
+            action_pose_mode: super::ActionPoseMode::RootTransform,
             visible,
             clock: spec.motion.time.unwrap_or_default(),
             motion: spec.motion,
@@ -546,7 +548,7 @@ impl Scene {
                 .transpose()?;
             let entity = &mut self.entities[index];
             entity.action_placement = None;
-            let action_locals = if entity.actor.is_some() {
+            let action_locals = if entity.action_pose_mode == super::ActionPoseMode::SkeletonLocals {
                 action_pose
             } else {
                 if let Some(values) = action_pose {

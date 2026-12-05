@@ -34,6 +34,7 @@ pub(super) struct PreparedObject<T> {
     pub(super) instances: Vec<T>,
     pub(super) mounts: WeaponVfxAttachments,
     pub(super) motion: Option<StandaloneMotion>,
+    pub(super) bind_points: Vec<crate::assets::avfx::VfxBindPoint>,
     pub(super) damage_circle: Option<super::damage_circle::StandaloneBindGeometry>,
     pub(super) collision: Option<crate::assets::furniture::collision::CollisionMesh>,
 }
@@ -299,6 +300,8 @@ pub enum StandaloneSpec {
         stain_ids: [u8; 2],
         #[serde(default)]
         item_id: u32,
+        #[serde(default = "default_true")]
+        resident: bool,
     },
     #[serde(rename_all = "camelCase")]
     Chara {
@@ -340,73 +343,27 @@ fn default_race_id() -> u16 {
 fn default_one() -> u16 {
     1
 }
+fn default_true() -> bool {
+    true
+}
 
-impl TryFrom<crate::scene::protocol::ObjectAssetSpec> for StandaloneSpec {
-    type Error = anyhow::Error;
+impl StandaloneSpec {
+    /// Load this standalone recipe into a unified [`EntityBundle`](super::EntityBundle).
+    pub fn load<R: Resource>(
+        &self,
+        source: &mut R,
+        animation: Option<&StandaloneAnimation>,
+    ) -> Result<super::EntityBundle> {
+        super::EntityBundle::load_standalone(source, self, animation)
+    }
 
-    fn try_from(spec: crate::scene::protocol::ObjectAssetSpec) -> anyhow::Result<Self> {
-        use crate::scene::protocol::{FurnitureKindSpec, ObjectAssetSpec};
-        Ok(match spec {
-            ObjectAssetSpec::Equipment { race_id, piece } => Self::Equipment {
-                model_main: piece.model_main,
-                model_sub: piece.model_sub,
-                equip_slot_category: piece.equip_slot_category,
-                race_id: race_id.unwrap_or_else(default_race_id),
-                stain_ids: piece.stain_ids.unwrap_or_default(),
-                item_id: piece.item_id.unwrap_or(0),
-            },
-            ObjectAssetSpec::Weapon {
-                model_main,
-                model_sub,
-                stain_ids,
-                item_id,
-            } => Self::Weapon {
-                model_main,
-                model_sub,
-                stain_ids: stain_ids.unwrap_or_default(),
-                item_id: item_id.unwrap_or(0),
-            },
-            ObjectAssetSpec::Chara {
-                model_id,
-                base_id,
-                variant_id,
-                chara_kind,
-                is_demihuman,
-            } => Self::Chara {
-                chara_kind: chara_kind.unwrap_or_default(),
-                model_id,
-                base_id,
-                variant_id: variant_id.unwrap_or_else(default_one),
-                is_demihuman: is_demihuman.unwrap_or(false),
-            },
-            ObjectAssetSpec::Furniture {
-                model_key,
-                furniture_kind,
-            } => Self::Furniture {
-                furniture_kind: match furniture_kind {
-                    Some(FurnitureKindSpec::Indoor) => "indoor".to_owned(),
-                    Some(FurnitureKindSpec::Outdoor) => "outdoor".to_owned(),
-                    None => String::new(),
-                },
-                model_key: u16::try_from(model_key)
-                    .map_err(|_| anyhow::anyhow!("furniture modelKey out of u16 range: {model_key}"))?,
-            },
-            ObjectAssetSpec::Chocobo {
-                head_id,
-                body_id,
-                feet_id,
-                head_variant,
-                body_variant,
-                feet_variant,
-            } => Self::Chocobo {
-                head_id: head_id.unwrap_or_else(default_one),
-                body_id: body_id.unwrap_or_else(default_one),
-                feet_id: feet_id.unwrap_or_else(default_one),
-                head_variant: head_variant.unwrap_or_else(default_one),
-                body_variant: body_variant.unwrap_or_else(default_one),
-                feet_variant: feet_variant.unwrap_or_else(default_one),
-            },
-        })
+    /// Asynchronously load this standalone recipe into a unified [`EntityBundle`](super::EntityBundle).
+    pub async fn load_async<R: AsyncResource>(
+        &self,
+        source: &R,
+        animation: Option<&StandaloneAnimation>,
+    ) -> Result<super::EntityBundle> {
+        super::EntityBundle::load_standalone_async(source, self, animation).await
     }
 }
 
@@ -515,6 +472,7 @@ pub(super) async fn prepare_object<R: AsyncResource, T>(
     let mut mounts = WeaponVfxAttachments::default();
     let mut motion = None;
     let mut collision = None;
+    let mut bind_points = Vec::new();
     let mut damage_circle = None;
     match spec {
         StandaloneSpec::Mesh {
@@ -588,6 +546,7 @@ pub(super) async fn prepare_object<R: AsyncResource, T>(
             model_sub,
             stain_ids,
             item_id,
+            resident,
         } => {
             let req = WeaponModelLoadRequest {
                 item_id: *item_id,
@@ -615,18 +574,27 @@ pub(super) async fn prepare_object<R: AsyncResource, T>(
                 )?);
             }
             mounts.model_skin_targets = crate::assets::loaded_weapon_aura_targets(&data)?;
-            merge_mounts(
-                &mut mounts,
-                crate::assets::load_weapon_vfx_attachments_from_async_resource(source, &data).await,
-            );
+            if *resident {
+                merge_mounts(
+                    &mut mounts,
+                    crate::assets::load_weapon_vfx_attachments_from_async_resource(source, &data)
+                        .await,
+                );
+                super::item_vfx::refine_attachments(&mut mounts);
+            }
+            for path in data.loaded_paths.iter().filter(|p| p.ends_with(".mdl")) {
+                bind_points.extend(super::pose::mdl_points(&source.read(path).await?)?);
+            }
             if let Some(skeleton) = &sk {
-                let mut points = Vec::new();
-                for path in data.loaded_paths.iter().filter(|p| p.ends_with(".mdl")) {
-                    points.extend(super::pose::mdl_points(&source.read(path).await?)?);
-                }
-                damage_circle = Some(super::damage_circle::StandaloneBindGeometry::load(
-                    source, &data.loaded_paths, skeleton, points,
-                ).await?);
+                damage_circle = Some(
+                    super::damage_circle::StandaloneBindGeometry::load(
+                        source,
+                        &data.loaded_paths,
+                        skeleton,
+                        std::mem::take(&mut bind_points),
+                    )
+                    .await?,
+                );
             }
             let weapon_opts = weapon_attribute_options(source, &data, opts).await?;
             instances.push(prepare(data, weapon_opts, sk.as_ref()));
@@ -784,62 +752,7 @@ pub(super) async fn prepare_object<R: AsyncResource, T>(
             mounts.diagnostics.extend(errors);
         }
     }
-    Ok(PreparedObject { instances, mounts, motion, collision, damage_circle })
-}
-
-impl super::Scene {
-    /// Load a preview object into CPU assets. Multi-piece objects share a root
-    /// so attachments, collision and removal follow a single scene placement.
-    pub fn add_object<R: Resource>(
-        &mut self,
-        assets: &mut crate::assets::Assets,
-        entity: super::EntitySpec,
-        source: &mut R,
-        object: &StandaloneSpec,
-        animation: Option<&StandaloneAnimation>,
-    ) -> Result<super::InstanceId, super::SceneError> {
-        crate::assets::resource::block_on_ready(self.add_object_async(assets, entity, &crate::assets::SyncResource::new(source), object, animation))
-    }
-
-    pub async fn add_object_async<R: AsyncResource>(
-        &mut self,
-        assets: &mut crate::assets::Assets,
-        mut entity: super::EntitySpec,
-        source: &R,
-        object: &StandaloneSpec,
-        animation: Option<&StandaloneAnimation>,
-    ) -> Result<super::InstanceId, super::SceneError> {
-        let prepared = prepare_object(source, object, animation, |model, options, skeleton| {
-            let (model, diagnostics) = assets.insert_loaded_model(model);
-            let skeleton = skeleton.map(|sk| assets.intern_skeleton(sk.clone()));
-            (model, options, skeleton, diagnostics)
-        }).await.map_err(|e| crate::assets::AssetError::Load { kind: "object", reason: format!("{e:#}") })?;
-        let mut pieces = prepared.instances.into_iter();
-        let (model, options, skeleton, mut diagnostics) = pieces.next().expect("object loader produced a model");
-        entity.model = model;
-        entity.prepared_options = options;
-        entity.skeleton = skeleton;
-        if let Some(motion) = prepared.motion {
-            entity.animation = Some(motion.into_binding(assets, skeleton.expect("animated object has a skeleton")));
-        }
-        let center_on_ring = matches!(object, StandaloneSpec::Chara { .. } | StandaloneSpec::Chocobo { .. });
-        let root = self.add_entity(entity)?;
-        self.entity_mut(root).unwrap().center_on_target_ring = center_on_ring;
-        for (model, prepared_options, skeleton, notes) in pieces {
-            let piece = self.add_entity(super::EntitySpec { model, prepared_options, skeleton, parent: Some(root), ..Default::default() })?;
-            let piece = self.entity_mut(piece).unwrap();
-            piece.center_on_target_ring = center_on_ring;
-            piece.assembly_piece = true;
-            diagnostics.extend(notes);
-        }
-        for note in diagnostics { self.push_diagnostic(note); }
-        self.set_collision(root, prepared.collision)?;
-        if let Some(circle) = prepared.damage_circle {
-            self.set_bind_geometry(root, circle.points, circle.rig);
-        }
-        self.set_resident_mounts(root, prepared.mounts)?;
-        Ok(root)
-    }
+    Ok(PreparedObject { instances, mounts, motion, bind_points, collision, damage_circle })
 }
 
 #[cfg(test)]

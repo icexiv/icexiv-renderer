@@ -32,9 +32,9 @@ const origin=process.env.DB_URL || "http://127.0.0.1:8000";
       const runtimeErrors=[];
       vp.addEventListener("error",e=>runtimeErrors.push(e.detail.message));
       const entities=[
-        {id:"blade",asset:{kind:"weapon",main:sword.main,model:sword.owner,resident:true}},
+        {id:"blade",asset:{kind:"weapon",modelMain:sword.main,model:sword.owner,resident:true}},
         {id:"rider",asset:{kind:"actor",...character},motion:m.tryOn.motion},
-        {id:"mount",asset:{kind:"object",model:mount.owner,spec:mount.standalone,animation:mount.animation}},
+        {id:"mount",asset:{...mount.standalone,model:mount.owner,animation:mount.animation}},
       ];
       const offset=[1,0,0,0,0,1,0,0,0,0,1,0,.11,.24,.07,1];
       const bind=(anchor)=>[{parent:"rider",anchor:"n_buki_r",child:"blade"},{parent:"mount",anchor,child:"rider",offset}];

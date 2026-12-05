@@ -46,7 +46,7 @@ const animation = {
   record:"cbnm_fmt_id0",
 };
 const {playback} = await viewport.loadScene({
-  entities: [{id: "mount", asset: {kind: "object", model, spec, animation}}],
+  entities: [{id: "mount", asset: {kind: "chara", modelId, baseId, variantId, charaKind: "mount", model, animation}}],
 }, {source});
 
 viewport.pause();
@@ -54,7 +54,7 @@ await viewport.selectEntityAnimation("mount", "cbnm_id0");
 viewport.seek(0.5);
 ```
 
-`spec.kind` 为 `chara`，`source` 提供模型、基础 SKLB、动画 PAP 和可选 AVFX。返回的 `playback` 包含当前记录和可用片段。蒙皮与常驻特效挂点共用姿态；关闭特效不会停止骨骼动画。
+`asset.kind` 为 `chara`，`source` 提供模型、基础 SKLB、动画 PAP 和可选 AVFX。返回的 `playback` 包含当前记录和可用片段。蒙皮与常驻特效挂点共用姿态；关闭特效不会停止骨骼动画。
 
 ## 不渲染，直接采样骨姿态
 

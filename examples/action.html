@@ -39,7 +39,7 @@ try{
   const actor = query.has("actor") ? await manifest("actor") : null;
   const offhand = query.has("offhand") ? await manifest("offhand") : null;
   if (offhand && !actor) throw Error("副手需要 actor 清单");
-  const weapon = (id, data) => ({id, asset: {kind: "weapon", main: data.main, model: data.owner,
+  const weapon = (id, data) => ({id, asset: {kind: "weapon", modelMain: data.main, model: data.owner,
     resident: Boolean(data.mounts?.length)}});
   const entities = [weapon("main", owner)], attachments = [];
   const groups = new Map([[owner.owner, owner.files], [action.entry, action.files]]);

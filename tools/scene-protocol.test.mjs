@@ -6,9 +6,9 @@ import init, {compile_scene_document} from "../pkg/icexiv_renderer.js";
 await init({module_or_path: await readFile(new URL("../pkg/icexiv_renderer_bg.wasm", import.meta.url))});
 const compile = (scene, selection) => JSON.parse(compile_scene_document(JSON.stringify(scene), JSON.stringify(selection)));
 
-const horse={id:"mount",asset:{kind:"object",model:"mount.mdl",spec:{kind:"chara",modelId:1,baseId:1}}};
+const horse={id:"mount",asset:{kind:"chara",model:"mount.mdl",modelId:1,baseId:1}};
 const rider={id:"rider",asset:{kind:"actor",equipment:[],customize:Array(26).fill(0),sklb:"actor.sklb"}};
-const sword={id:"blade",asset:{kind:"weapon",model:"sword.mdl",main:"123",resident:true}};
+const sword={id:"blade",asset:{kind:"weapon",model:"sword.mdl",modelMain:"123",resident:true}};
 const seat={parent:"mount",anchor:"named-seat",child:"rider"};
 const grip={parent:"rider",anchor:"right-hand",child:"blade"};
 
@@ -23,7 +23,7 @@ test("bone chains are resolved parent first, independent of entity/edge order",(
 });
 test("a wearable occupies its slot without changing the source actor",()=>{
   const piece={modelMain:"1",equipSlotCategory:4};
-  const coat={id:"coat",asset:{kind:"equipment",piece}};
+  const coat={id:"coat",asset:{kind:"equipment",...piece}};
   const p=compile({entities:[rider,coat],attachments:[{parent:rider.id,child:coat.id,kind:"wear"}]},{});
   assert.deepEqual(p.instances[0].asset.equipment,[piece]);assert.deepEqual(rider.asset.equipment,[]);
 });
@@ -33,27 +33,27 @@ test("reject dangling IDs, cycles and multiple owners; preserve independent root
   assert.ok(compile({entities:[horse,rider]},{}).instances.every(n=>!n.link.parent));
 });
 test("a variant group defaults to its first asset and instantiates the selected asset",()=>{
-  const scene={entities:[{id:"item",variants:[{id:"a",asset:sword.asset},{id:"b",asset:{...sword.asset,main:"42"}}]}]};
+  const scene={entities:[{id:"item",variants:[{id:"a",asset:sword.asset},{id:"b",asset:{...sword.asset,modelMain:"42"}}]}]};
   assert.equal(scene.entities.length,1);
   assert.deepEqual(compile(scene,{}).selectedVariants,{item:"a"});
   const selected=compile(scene,{variants:{item:"b"}});
   assert.deepEqual(selected.selectedVariants,{item:"b"});
   assert.equal(selected.instances.length,1);
-  assert.equal(selected.instances[0].asset.main,"42");
+  assert.equal(selected.instances[0].asset.modelMain,"42");
 });
 test("repeated assets keep per-instance variants and wearer slots",()=>{
-  const variants=[{id:"a",asset:sword.asset},{id:"b",asset:{...sword.asset,main:"456"}}];
+  const variants=[{id:"a",asset:sword.asset},{id:"b",asset:{...sword.asset,modelMain:"456"}}];
   const scene={entities:[{id:"left",variants},{id:"right",variants}]};
-  assert.deepEqual(compile(scene,{variants:{left:"b",right:"a"}}).instances.map(n=>n.asset.main),["456","123"]);
+  assert.deepEqual(compile(scene,{variants:{left:"b",right:"a"}}).instances.map(n=>n.asset.modelMain),["456","123"]);
 });
 
-test("the WASM wire format preserves object recipes, actor rigs, and default weapon residents", () => {
+test("the WASM wire format preserves flattened asset recipes, actor rigs, and default weapon residents", () => {
   const actor = {...rider, asset: {...rider.asset, poseSklb: "retarget.sklb"}};
-  const object = {id: "chocobo", asset: {kind: "object", model: "bird.mdl",
-    spec: {kind: "chocobo", headId: 2, bodyVariant: 7, feetId: 42}}};
+  const chocobo = {id: "chocobo", asset: {kind: "chocobo", model: "bird.mdl",
+    headId: 2, bodyVariant: 7, feetId: 42}};
   const {resident, ...asset} = sword.asset;
-  const result = compile({entities: [actor, object, {...sword, asset}]});
+  const result = compile({entities: [actor, chocobo, {...sword, asset}]});
   assert.equal(result.instances[0].asset.poseSklb, "retarget.sklb");
-  assert.deepEqual(result.instances[1].asset.spec, object.asset.spec);
+  assert.deepEqual(result.instances[1].asset, chocobo.asset);
   assert.equal(result.instances[2].asset.resident, true);
 });

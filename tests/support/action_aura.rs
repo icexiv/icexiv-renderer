@@ -227,7 +227,7 @@ pub(super) fn check(
     player.scene.set_visible(owner, false)?;
     for (id, x) in [("caster", -0.8), ("target", 0.8)] {
         let weapon = PropAssets::load(game, 17180398476, false)?;
-        let node = player.scene.add_weapon(
+        let node = player.scene.spawn(
             &mut player.assets,
             EntitySpec {
                 name: Some(id.into()),

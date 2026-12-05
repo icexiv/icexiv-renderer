@@ -38,7 +38,7 @@ export function character(actor) {
 }
 
 export function weapon(owner) {
-  return {id: "main", asset: {kind: "weapon", main: owner.main, model: owner.owner, resident: owner.mounts.length > 0}};
+  return {id: "main", asset: {kind: "weapon", modelMain: owner.main, model: owner.owner, resident: owner.mounts.length > 0}};
 }
 
 export const grip = {parent: "actor", child: "main", anchor: "n_buki_r"};

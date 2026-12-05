@@ -227,7 +227,7 @@ async function auditItem({id, name, preview}) {
     stage = "scene-graph";
     const {instances, aliases} = sceneGraph.compileScene(scene);
     row.graph = instances.map(({id, asset, link}) => ({
-      id, path: asset.model ?? asset.sklb, kind: asset.spec?.kind ?? asset.kind, parent: link.parent, anchor: link.anchor,
+      id, path: asset.model ?? asset.sklb, kind: asset.kind, parent: link.parent, anchor: link.anchor,
     }));
     row.worn = [...aliases];
     const action = scene.actions?.find(entry => entry.id === scene.initial?.action);
@@ -238,14 +238,13 @@ async function auditItem({id, name, preview}) {
           actor: {customize: Array.from(sceneGraph.sceneCustomize(asset)), equipment: asset.equipment ?? []},
           clip: clip.pap ? {pap: clip.pap, sklb: motion?.clip?.sklb ?? (motion?.clip ? asset.sklb : asset.poseSklb ?? asset.sklb),
             record: clip.record ?? 0} : null}));
-      } else if (asset.kind === "weapon" || asset.kind === "prop") {
-        entities.push(await inspect(id, {kind: "prop", main: asset.main}));
       } else {
         const animation = motion?.clip ?? asset.animation;
+        const {model, animation: _anim, ...rest} = asset;
         const object = asset.kind === "mesh" ? {
-          kind: "mesh", model: asset.model, materials: asset.materials, variant: asset.variant,
+          kind: "mesh", model, materials: asset.materials, variant: asset.variant,
           sklb: animation?.sklb ?? asset.sklb,
-        } : asset.spec;
+        } : rest;
         entities.push(await inspect(id, {kind: "object", spec: object,
           animation: animation ? {...animation, record: String(animation.record ?? 0)} : null}));
       }

@@ -17,9 +17,10 @@ pub use crate::render::{
     RendererOptions, RendererStats, default_render_capabilities,
 };
 pub use crate::scene::{
-    AnimationBinding, AnimationState, AttachmentKind, CompiledSceneGraph, Entity, EntityAssetSpec,
-    EntitySpec, InstanceId, Scene, SceneAttachmentDoc, SceneClock, SceneDocument, SceneEntityDoc,
-    SceneEnvironment, SceneError, SceneId, SceneSelection, compile_scene_document,
+    ActionPoseMode, AnimationBinding, AnimationState, AttachmentKind, CompiledSceneGraph, Entity,
+    EntityAssetSpec, EntityBundle, EntityPiece, EntitySpec, InstanceId, Scene, SceneAttachmentDoc,
+    SceneClock, SceneDocument, SceneEntityDoc, SceneEnvironment, SceneError, SceneId,
+    SceneSelection, compile_scene_document,
 };
 
 #[cfg(test)]

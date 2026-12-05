@@ -278,7 +278,7 @@ mod tests {
             glam::Quat::from_rotation_y(0.45),
             Vec3::new(2., 0., 1.),
         );
-        let id = scene.add_actor(&mut assets, EntitySpec {
+        let id = scene.spawn(&mut assets, EntitySpec {
             name: Some("actor".into()), transform: world, ..Default::default()
         }, actor)?;
         let cast = |v: [f32; 3]| world.transform_point3(v.into()).to_array();

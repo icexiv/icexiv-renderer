@@ -33,7 +33,7 @@ let mut resource = SqPackResource::from_existing(game_dir);
 let weapon = PropAssets::load(&mut resource, packed_model_id, true)?;
 let mut assets = Assets::new();
 let mut scene = Scene::new();
-let owner = scene.add_weapon(&mut assets, EntitySpec::default(), weapon)?;
+let owner = scene.spawn(&mut assets, EntitySpec::default(), weapon)?;
 
 let mut renderer = Renderer::new(device, queue, target_format, RendererOptions::default())?;
 let frame = RenderFrame { viewport: [width, height], ..Default::default() };
@@ -42,9 +42,9 @@ renderer.step_and_render(&target_view, &mut scene, &assets, frame, delta_seconds
 
 窗口每帧重复最后一行，传入实际视口尺寸和两帧间隔。只重绘当前状态可调用 `renderer.render(&target_view, &scene, &assets, frame)`。宿主可以通过 `scene.set_resident_enabled(owner, enabled)` 控制常驻特效，通过 `scene.replay_resident(owner)` 重播。CPU 侧需要独立求值时，先用 `scene.set_camera_view(...)` 提供 AVFX Camera Binder 需要的视图，再调用 `scene.advance(&assets, delta_seconds)` 或 `scene.step_ticks(&assets, ticks)`。
 
-角色试穿使用 `Scene::add_actor` 和 `Scene::update_actor`，骨骼挂点使用 `EntitySpec::parent` 和 `anchor_bone`，动作程序通过 `Scene::play_action` 绑定到实体。场景的背景与灯光从 `SceneEnvironment` 读取。单帧显式指定的背景颜色和偏离默认值的光照参数优先。
+所有实体类型（角色、武器、装备、怪物、家具、陆行鸟或裸网格）均通过 `EntityBundle` 装配，统一经由 `Scene::spawn` 挂入场景、`Scene::replace` 原地替换（自动保留子挂点与兼容骨骼姿态）；骨骼挂点使用 `EntitySpec::parent` 和 `anchor_bone`，动作程序通过 `Scene::play_action` 绑定到实体。场景的背景与灯光从 `SceneEnvironment` 读取。单帧显式指定的背景颜色和偏离默认值的光照参数优先。
 
-异步宿主可将同一个 `AsyncResource` 交给 `PropAssets::load_async`、`ActorAssets::load_async` 或 `Scene::add_object_async`。远程数据源可覆写 `read_batch` 一次读取一组文件，并保持输入顺序。`ResourceError::FileNotFound` 表示路径缺失，取消与 I/O 故障各有自己的错误类型。
+异步宿主可将同一个 `AsyncResource` 交给 `EntityBundle::load_async`（以及 `ActorAssets::load_async` / `PropAssets::load_async` / `StandaloneSpec::load_async`）。远程数据源可覆写 `read_batch` 一次读取一组文件，并保持输入顺序。`ResourceError::FileNotFound` 表示路径缺失，取消与 I/O 故障各有自己的错误类型。
 
 `Renderer::stats()` 中的 `texture_cache_hits` 和 `texture_cache_misses` 统计材质纹理的复用与上传。`live_texture_bytes` 只计算仍有引用的纹理，同一份公共贴图由多个模型持有时计一次。
 

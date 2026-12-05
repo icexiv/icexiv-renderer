@@ -51,19 +51,17 @@ pub(super) fn check(
     player: &mut Viewport,
     pixels: impl Fn() -> Result<Vec<u8>>,
 ) -> Result<()> {
-    let spec = |variant| {
-        serde_json::from_value(json!({
+    let spec = |variant| -> Result<icexiv_renderer::scene::standalone::StandaloneSpec> {
+        Ok(serde_json::from_value(json!({
             "kind":"chara", "modelId":29, "baseId":1, "variantId":variant
-        }))
+        }))?)
     };
     let frame =
         |player: &mut Viewport, ticks: u32| player.draw(0., 0.2, 3.2, f64::from(ticks) / 60., true);
-    let monster = player.scene.add_object(
+    let monster = player.scene.spawn(
         &mut player.assets,
         EntitySpec::default(),
-        game,
-        &spec(10)?,
-        None,
+        spec(10)?.load(game, None)?,
     )?;
     let [mount] = player
         .scene
@@ -149,16 +147,14 @@ pub(super) fn check(
     // no resident. The bindings below obtain ElementId 28 directly from each entity's EID.
     let nodes = [("caster", -1.7), ("target", 1.7)];
     for (id, x) in nodes {
-        player.scene.add_object(
+        player.scene.spawn(
             &mut player.assets,
             EntitySpec {
                 name: Some(id.into()),
                 transform: glam::Mat4::from_translation(glam::Vec3::X * x),
                 ..Default::default()
             },
-            game,
-            &spec(1)?,
-            None,
+            spec(1)?.load(game, None)?,
         )?;
     }
     let caster = player.scene.entity_by_name("caster").unwrap().id;
@@ -343,12 +339,12 @@ fn combined_frames(
         "targets":[target,{"origin":2,"kind":0,"id":-1}],"color":[1,1,1,1],"visibility":1,
         "scale":[1,1,1],"rotation_radians":[0,0,0],"position":[0,0,0]}]);
     let config = json!({"units_per_second":30,"bindings":[{"target":target,"position":[0,0,0]},{"target":{"origin":2,"kind":0,"id":-1},"position":[0,0,0]}]});
-    let monster = player.scene.add_object(
+    let spec: icexiv_renderer::scene::standalone::StandaloneSpec =
+        serde_json::from_value(json!({"kind":"chara","modelId":model,"baseId":1,"variantId":1}))?;
+    let monster = player.scene.spawn(
         &mut player.assets,
         EntitySpec::default(),
-        game,
-        &serde_json::from_value(json!({"kind":"chara","modelId":model,"baseId":1,"variantId":1}))?,
-        None,
+        spec.load(game, None)?,
     )?;
     player.scene.set_resident_enabled(monster, false)?;
     let mut render = |control: MaterialControl| -> Result<Vec<Vec<u8>>> {

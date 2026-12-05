@@ -83,8 +83,8 @@ rg -l 'WeaponModelData|EquipmentModelData|FurnitureModelData|CharaModelData|Char
 | 已删除的方法 | 推荐用法 |
 | --- | --- |
 | `openScene()` + `setActorBundle()` / `updateActorBundle()` | `loadScene({ entities: [{ id: "actor", asset: { kind: "actor", ... } }] }, { source })` |
-| `setStandalone()` / `clearStandalone()` | `loadScene({ entities: [{ id: "item", asset: { kind: "object", ... } }] }, { source })` / `dispose()` |
-| `addProp(id, main, bone, ...)` | 在 `SceneDocument` 中添加 `prop` 实体并在 `attachments` 中声明 `{ parent, child, kind: "bone", anchor }` |
+| `setStandalone()` / `clearStandalone()` | `loadScene({ entities: [{ id: "item", asset: { kind: "chara" \| "weapon" \| "equipment" \| "furniture" \| "chocobo", ... } }] }, { source })` / `dispose()` |
+| `addProp(id, main, bone, ...)` | 在 `SceneDocument` 中添加 `weapon` 实体并在 `attachments` 中声明 `{ parent, child, kind: "bone", anchor }` |
 | `playActionBundle()` / `selectAction()` | 在 `SceneDocument.actions` 中声明并通过 `selectEntityAction(entity, id)` 触发 |
 | `selectPart(id)` | `selectVariant(entity, id)` |
 | `setEffectEnabled()` / `replayEffect()` | `setEntityResidentEnabled(entity, enabled)` / `replayEntityResident(entity)` |

@@ -146,7 +146,7 @@ fn check_action_pixels(
     let owner = PropAssets::load(game, 17180398476, false)?;
     let owner = player
         .scene
-        .add_weapon(&mut player.assets, EntitySpec::default(), owner)?;
+        .spawn(&mut player.assets, EntitySpec::default(), owner)?;
     player.scene.set_resident_enabled(owner, false)?;
     let mut render = |colors: [[f32; 4]; 2],
                       revised: [f32; 3],

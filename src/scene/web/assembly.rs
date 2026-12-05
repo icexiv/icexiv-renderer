@@ -11,11 +11,9 @@ use serde_json::{Value, json};
 
 use crate::animation::PapPose;
 use crate::assets::{Assets, AsyncResource};
-use crate::scene::actor::{ActorAssets, ActorPiece, ActorRequest};
-use crate::scene::prop::PropAssets;
 use crate::scene::protocol::*;
-use crate::scene::standalone::{StandaloneAnimation, StandaloneMotion, StandaloneSpec};
-use crate::scene::{EntitySpec, InstanceId, Scene, SceneError};
+use crate::scene::standalone::StandaloneAnimation;
+use crate::scene::{EntityBundle, EntitySpec, InstanceId, Scene, SceneError};
 
 use super::FrameInput;
 
@@ -85,7 +83,7 @@ impl ViewportScene {
             .id)
     }
 
-    async fn add_instance(&mut self, n: CompiledInstance, read: &js_sys::Function) -> Result<()> {
+    async fn add_instance(&mut self, mut n: CompiledInstance, read: &js_sys::Function) -> Result<()> {
         let name = n.id;
         let source = GroupResource::new(&name, read);
         let parent = n.link.parent.as_deref().map(|p| self.id(p)).transpose()?;
@@ -108,198 +106,87 @@ impl ViewportScene {
             pap: c.pap.clone(),
             record: c.record.clone(),
         });
-        match n.asset {
-            EntityAssetSpec::Actor {
-                customize,
-                appearance,
-                equipment,
-                sklb,
-                pap,
-                pose_sklb,
-                record,
-            } => {
-                let mut customize: [u8; 26] = customize
-                    .try_into()
-                    .map_err(|_| anyhow::anyhow!("expected 26 ActorCustomize bytes"))?;
-                match appearance {
-                    Some(ActorAppearanceSpec::Hair {
-                        feature,
-                        color,
-                        highlight,
-                    }) => {
-                        customize[6] = feature;
-                        if let Some(color) = color {
-                            customize[10] = color;
-                        }
-                        customize[7] = if highlight.is_some() { 0x80 } else { 0 };
-                        customize[11] = highlight.unwrap_or(0);
-                    }
-                    Some(ActorAppearanceSpec::FacePaint {
-                        feature,
-                        color,
-                        flip,
-                    }) => {
-                        customize[24] = (feature & 0x7f) | if flip { 0x80 } else { 0 };
-                        customize[25] = color;
-                    }
-                    None => {}
-                }
-                let equipment = equipment
-                    .into_iter()
-                    .map(|p| ActorPiece {
-                        model_main: p.model_main,
-                        model_sub: p.model_sub,
-                        item_id: p.item_id.unwrap_or(0),
-                        equip_slot_category: p.equip_slot_category,
-                        stain_ids: p.stain_ids.unwrap_or_default(),
-                    })
-                    .collect();
-                let actor = ActorAssets::load_async(
-                    &source,
-                    &ActorRequest {
-                        customize,
-                        equipment,
-                    }
-                    .dressed()?,
+        if let EntityAssetSpec::Mesh { sklb, .. } = &mut n.asset
+            && let Some(clip_sklb) = motion.clip.as_ref().and_then(|c| c.sklb.clone())
+        {
+            *sklb = Some(clip_sklb);
+        }
+        let bundle = EntityBundle::load_async(&source, &n.asset, motion_clip.as_ref()).await?;
+        let actor_rig_info = if let EntityAssetSpec::Actor {
+            sklb,
+            pap,
+            pose_sklb,
+            record,
+            ..
+        } = n.asset
+        {
+            let skeleton = bundle.skeleton.as_ref().context("actor has no skeleton")?;
+            let names = skeleton.bone_names.clone();
+            let rest = rest_locals(skeleton);
+            Some((names, rest, sklb, pap, pose_sklb, record))
+        } else {
+            None
+        };
+        let id = self.scene.spawn(&mut self.assets, spec, bundle)?;
+        if let Some((names, rest, sklb, pap, pose_sklb, record)) = actor_rig_info {
+            let (pap, record, rig) = if let Some(clip) = motion.clip {
+                (
+                    Some(clip.pap),
+                    RecordSelector::Name(clip.record),
+                    clip.sklb.unwrap_or(sklb),
                 )
-                .await?;
-                let names = actor.skeleton.bone_names.clone();
-                let rest = rest_locals(&actor.skeleton);
-                let id = self.scene.add_actor(&mut self.assets, spec, actor)?;
-                let (pap, record, rig) = if let Some(clip) = motion.clip {
-                    (
-                        Some(clip.pap),
-                        RecordSelector::Name(clip.record),
-                        clip.sklb.unwrap_or(sklb),
-                    )
-                } else {
-                    (
-                        pap,
-                        record.unwrap_or(RecordSelector::Index(0)),
-                        pose_sklb.unwrap_or(sklb),
-                    )
+            } else {
+                (
+                    pap,
+                    record.unwrap_or(RecordSelector::Index(0)),
+                    pose_sklb.unwrap_or(sklb),
+                )
+            };
+            if let Some(pap) = pap {
+                let rig = source.read(&rig).await?;
+                let pap = source.read(&pap).await?;
+                let name = record_name(&record);
+                let base = match record {
+                    RecordSelector::Name(s) => PapPose::named(&rig, pap.clone(), s.as_bytes())?,
+                    RecordSelector::Index(i) => PapPose::new(&rig, pap.clone(), i)?,
                 };
-                if let Some(pap) = pap {
-                    let rig = source.read(&rig).await?;
-                    let pap = source.read(&pap).await?;
-                    let name = record_name(&record);
-                    let base = match record {
-                        RecordSelector::Name(s) => PapPose::named(&rig, pap.clone(), s.as_bytes())?,
-                        RecordSelector::Index(i) => PapPose::new(&rig, pap.clone(), i)?,
-                    };
-                    let duration = base.duration_seconds();
-                    let mut clips = BTreeMap::from([(name.clone(), base)]);
-                    if let Some(records) = motion.follow_records {
-                        let fallback = motion.fallback_record.unwrap_or_else(|| name.clone());
-                        for key in records.values().chain(std::iter::once(&fallback)) {
-                            if !clips.contains_key(key) {
-                                clips.insert(
-                                    key.clone(),
-                                    PapPose::named(&rig, pap.clone(), key.as_bytes())?,
-                                );
-                            }
+                let duration = base.duration_seconds();
+                let mut clips = BTreeMap::from([(name.clone(), base)]);
+                if let Some(records) = motion.follow_records {
+                    let fallback = motion.fallback_record.unwrap_or_else(|| name.clone());
+                    for key in records.values().chain(std::iter::once(&fallback)) {
+                        if !clips.contains_key(key) {
+                            clips.insert(
+                                key.clone(),
+                                PapPose::named(&rig, pap.clone(), key.as_bytes())?,
+                            );
                         }
-                        self.follow.insert(id, FollowRecords { records, fallback });
                     }
-                    let state = Rc::new(RefCell::new(ActorClips {
-                        record: name,
-                        clips,
-                    }));
-                    self.actor_clips.insert(id, state.clone());
-                    self.scene
-                        .set_actor_sampler(id, Some(duration), move |time| {
-                            let mut state = state.borrow_mut();
-                            let ActorClips { record, clips } = &mut *state;
-                            let clip = clips.get_mut(record).expect("selected actor clip");
-                            clip.sample(time.min(clip.duration_seconds()))
-                                .and_then(|_| {
-                                    clip.retargeted_local_pose(
-                                        names.iter().map(String::as_bytes),
-                                        &rest,
-                                    )
-                                })
-                                .map_err(|e| SceneError::Actor {
-                                    reason: e.to_string(),
-                                })
-                        })?;
+                    self.follow.insert(id, FollowRecords { records, fallback });
                 }
-            }
-            EntityAssetSpec::Weapon { main, resident, .. } => {
-                self.add_weapon(spec, &source, &main, resident, motion_clip.as_ref())
-                    .await?;
-            }
-            EntityAssetSpec::Prop { main, .. } => {
-                self.add_weapon(spec, &source, &main, true, motion_clip.as_ref())
-                    .await?;
-            }
-            EntityAssetSpec::Object {
-                spec: object,
-                animation,
-                ..
-            } => {
-                let object = StandaloneSpec::try_from(object)?;
-                let clip = motion_clip.or_else(|| {
-                    animation.map(|a| StandaloneAnimation {
-                        pap: a.pap,
-                        record: a.record,
-                    })
-                });
+                let state = Rc::new(RefCell::new(ActorClips {
+                    record: name,
+                    clips,
+                }));
+                self.actor_clips.insert(id, state.clone());
                 self.scene
-                    .add_object_async(&mut self.assets, spec, &source, &object, clip.as_ref())
-                    .await?;
-            }
-            EntityAssetSpec::Mesh {
-                model,
-                materials,
-                variant,
-                sklb,
-                animation,
-            } => {
-                let rig = motion
-                    .clip
-                    .and_then(|c| c.sklb)
-                    .or(sklb)
-                    .or_else(|| animation.as_ref().map(|a| a.sklb.clone()));
-                let object = StandaloneSpec::Mesh {
-                    model,
-                    materials: materials.unwrap_or_default().into_iter().collect(),
-                    variant: variant.unwrap_or(1),
-                    sklb: rig,
-                };
-                let clip = motion_clip.or_else(|| {
-                    animation.map(|a| StandaloneAnimation {
-                        pap: a.pap,
-                        record: record_name(&a.record),
-                    })
-                });
-                self.scene
-                    .add_object_async(&mut self.assets, spec, &source, &object, clip.as_ref())
-                    .await?;
-            }
-            EntityAssetSpec::Equipment { .. } => {
-                anyhow::bail!("unresolved equipment in compiled scene")
+                    .set_actor_sampler(id, Some(duration), move |time| {
+                        let mut state = state.borrow_mut();
+                        let ActorClips { record, clips } = &mut *state;
+                        let clip = clips.get_mut(record).expect("selected actor clip");
+                        clip.sample(time.min(clip.duration_seconds()))
+                            .and_then(|_| {
+                                clip.retargeted_local_pose(
+                                    names.iter().map(String::as_bytes),
+                                    &rest,
+                                )
+                            })
+                            .map_err(|e| SceneError::Actor {
+                                reason: e.to_string(),
+                            })
+                    })?;
             }
         }
-        Ok(())
-    }
-
-    async fn add_weapon(
-        &mut self,
-        mut spec: EntitySpec,
-        source: &impl AsyncResource,
-        main: &str,
-        resident: bool,
-        clip: Option<&StandaloneAnimation>,
-    ) -> Result<()> {
-        let data = PropAssets::load_async(source, main.parse()?, resident).await?;
-        if let Some(clip) = clip {
-            let skeleton = data.skeleton.as_ref().context("weapon motion needs SKLB")?;
-            let motion =
-                StandaloneMotion::load(skeleton, &source.read(&clip.pap).await?, &clip.record)?;
-            let rig = self.assets.intern_skeleton(skeleton.clone());
-            spec.animation = Some(motion.into_binding(&mut self.assets, rig));
-        }
-        self.scene.add_weapon(&mut self.assets, spec, data)?;
         Ok(())
     }
 

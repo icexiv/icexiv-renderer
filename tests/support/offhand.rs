@@ -48,7 +48,7 @@ pub fn check(
     let secondary = PropAssets::load(&mut captured, 4295037913, false)?;
     let off = player
         .scene
-        .add_weapon(&mut player.assets, left_hand(), secondary)?;
+        .spawn(&mut player.assets, left_hand(), secondary)?;
     frame(player, 0., false)?;
     let dual = pixels()?;
     player.scene.set_visible(off, false)?;
@@ -84,7 +84,7 @@ pub fn check(
     let saw = PropAssets::load(game, 17180398476, true)?;
     let off = player
         .scene
-        .add_weapon(&mut player.assets, left_hand(), saw)?;
+        .spawn(&mut player.assets, left_hand(), saw)?;
     // A left-hand-only pose change must move this hand's ElementIds, not reroute
     // them to the other w5004 instance. Compare against the actual bone world delta.
     let rig = player

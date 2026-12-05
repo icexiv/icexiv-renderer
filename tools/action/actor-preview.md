@@ -16,7 +16,7 @@ Use an actor entity for the dressed model and a weapon entity attached to its gr
 const {files, ...recipe} = actorManifest;
 const actor = {id: "actor", asset: {kind: "actor", ...recipe}};
 const main = {id: "main", asset: {
-  kind: "weapon", main: weapon.main, model: weapon.owner, resident: true,
+  kind: "weapon", modelMain: weapon.main, model: weapon.owner, resident: true,
 }};
 await viewport.loadScene({
   entities: [actor, main],

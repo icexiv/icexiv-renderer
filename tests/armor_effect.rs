@@ -84,7 +84,7 @@ fn run() -> Result<()> {
     let view = target.create_view(&Default::default());
     let mut scene = Scene::new();
     let mut assets = Assets::new();
-    let actor = scene.add_actor(&mut assets, EntitySpec::default(), actor)?;
+    let actor = scene.spawn(&mut assets, EntitySpec::default(), actor)?;
     let mut renderer = Renderer::new(device.clone(), queue.clone(), format, Default::default())?;
     let frame = RenderFrame {
         viewport: [SIDE; 2],

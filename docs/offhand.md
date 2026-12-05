@@ -24,18 +24,18 @@ await viewport.setEntityResidentEnabled("offhand", true);
 await viewport.replayEntityResident("offhand");
 ```
 
-使用 `{kind: "weapon", main, model, resident}` 描述武器资产。`resident` 决定是否加载常驻特效。每次角色姿态变化时，副武器的世界变换为 `world(n_buki_l) × grip`。
+使用 `{kind: "weapon", modelMain, model, resident}` 描述武器资产。`resident` 决定是否加载常驻特效。每次角色姿态变化时，副武器的世界变换为 `world(n_buki_l) × grip`。
 
 ## Native
 
-用 `PropAssets::load` 读取副武器，向 `Scene::add_weapon` 提供父实体 ID 和骨名。
+用 `PropAssets::load`（或 `EntityBundle::load`）读取副武器，向 `Scene::spawn` 提供父实体 ID 和骨名。
 
 ```rust
 use icexiv_renderer::prelude::EntitySpec;
 use icexiv_renderer::scene::prop::PropAssets;
 
 let weapon = PropAssets::load(&mut source, packed_id, resident)?;
-let offhand = scene.add_weapon(&mut assets, EntitySpec {
+let offhand = scene.spawn(&mut assets, EntitySpec {
     parent: Some(actor),
     anchor_bone: Some("n_buki_l".into()),
     transform: grip,

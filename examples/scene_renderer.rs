@@ -25,7 +25,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let weapon = PropAssets::load(&mut resource, pack_model_id(model_id, body_id, variant_id), true)?;
     let mut assets = Assets::new();
     let mut scene = Scene::new();
-    let owner = scene.add_weapon(&mut assets, EntitySpec {
+    let owner = scene.spawn(&mut assets, EntitySpec {
         name: Some("weapon".into()), ..Default::default()
     }, weapon)?;
     println!("Resident effects: {}", scene.resident_mounts(owner).map_or(0, |m| m.attachments.len()));

@@ -217,8 +217,8 @@ function showEffectControls(effect, tryOn = false, motion = false) {
 function previewPart(manifest, part, basic = false) {
   const bundle = !basic && (part.effect ?? part.standalonePreview);
   const asset = bundle ? bundle.standalone
-    ? {kind: "object", model: part.model, spec: bundle.standalone, animation: bundle.animation}
-    : {kind: "weapon", model: part.model, main: bundle.main, resident: Boolean(bundle.mounts?.length)}
+    ? {...bundle.standalone, model: part.model, animation: bundle.animation}
+    : {kind: "weapon", model: part.model, modelMain: bundle.main, resident: Boolean(bundle.mounts?.length)}
     : {kind: "mesh", model: part.model, materials: part.materials, animation: manifest.animation};
   const scene = !basic && part.scene?.entities ? part.scene : {entities: [{id: "item", asset}]};
   const groups = new Map(Object.entries(manifest.resourceGroups ?? {}));
@@ -305,7 +305,7 @@ async function renderTryOn(signal) {
   const merged = { ...(manifest.files ?? {}), ...effectFiles };
   if (info.host === "chocobo") {
     const actor = await fetchJson(new URL("actions/actors/chocobo.json", dataRoot), signal);
-    await stage.loadScene({entities:[{id:"chocobo",asset:{kind:"object",model:part.model,spec:info.spec}}]},
+    await stage.loadScene({entities:[{id:"chocobo",asset:{...info.spec,model:part.model}}]},
       {source:sceneSource(new Map([[part.model,{...actor.files,...merged}]]),signal),signal});
     setStatus("陆行鸟试穿已加载");
     return;
@@ -320,7 +320,7 @@ async function renderTryOn(signal) {
   const entities = [{id:"actor",asset:{kind:"actor",...character},motion:info.motion}];
   const attachments = [];
   for(const [i,piece] of (info.equipment??[]).entries()){
-    entities.push({id:`gear:${i}`,asset:{kind:"equipment",piece}});
+    entities.push({id:`gear:${i}`,asset:{kind:"equipment",...piece}});
     attachments.push({kind:"wear",parent:"actor",child:`gear:${i}`});
   }
   if(info.host==="mount"){
@@ -329,7 +329,7 @@ async function renderTryOn(signal) {
   } else if (info.prop) {
     const child = held ? part.tryOnEntity ?? "item" : "hand";
     if (held) entities.push(...scene.entities);
-    else entities.push({id:child,asset:{kind:"prop",model:part.model,main:info.prop.modelMain}});
+    else entities.push({id:child,asset:{kind:"weapon",model:part.model,modelMain:info.prop.modelMain}});
     const anchor = info.prop.anchor ?? info.prop.bone;
     const placement = anchor ? {anchor, offset: info.prop.offset ?? info.prop.grip}
       : heldAttachment(character, info.prop.modelMain);

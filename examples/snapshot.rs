@@ -62,7 +62,7 @@ fn main() -> Result<()> {
         let mut scene = Scene::new();
         let weapon = PropAssets::load(&mut source, main, true)?;
         ensure!(!weapon.mounts.attachments.is_empty(), "weapon has no resident effects");
-        let owner = scene.add_weapon(&mut assets, EntitySpec::default(), weapon)?;
+        let owner = scene.spawn(&mut assets, EntitySpec::default(), weapon)?;
         let renderer = Renderer::new(device.clone(), queue.clone(), format, Default::default())?;
         Ok((assets, scene, owner, renderer))
     };

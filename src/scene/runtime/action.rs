@@ -128,17 +128,6 @@ impl Entity {
 }
 
 impl Scene {
-    pub(in crate::scene) fn set_bind_geometry(
-        &mut self,
-        owner: InstanceId,
-        points: Vec<crate::assets::VfxBindPoint>,
-        bounds: crate::scene::damage_circle::DamageCircleRig,
-    ) {
-        let e = self.entity_mut(owner).expect("newly inserted entity");
-        e.bind_points = Arc::from(points);
-        e.damage_bounds = Some(Arc::new(bounds));
-    }
-
     pub fn set_territory(&mut self, id: u32, source: &mut impl Resource) -> Result<(), SceneError> {
         crate::assets::resource::block_on_ready(self.set_territory_async(id, &crate::assets::SyncResource::new(source)))
     }

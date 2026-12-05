@@ -96,17 +96,15 @@ fn retail_c012_surface_materials_on_the_authored_monster() -> Result<()> {
             "bindings":hosts.iter().map(|host| json!({"target":host,"position":[0,0,0]})).collect::<Vec<_>>(),
         }))?;
         scene.clear()?;
+        let spec: crate::scene::standalone::StandaloneSpec = serde_json::from_value(
+            json!({"kind":"chara","modelId":model,"baseId":1,"variantId":1}),
+        )?;
+        let bundle = spec
+            .load(&mut game, None)
+            .with_context(|| format!("load m{model:04}"))?;
         scene
             .scene
-            .add_object(
-                &mut scene.assets,
-                EntitySpec::default(),
-                &mut game,
-                &serde_json::from_value(
-                    json!({"kind":"chara","modelId":model,"baseId":1,"variantId":1}),
-                )?,
-                None,
-            )
+            .spawn(&mut scene.assets, EntitySpec::default(), bundle)
             .with_context(|| format!("load m{model:04}"))?;
         scene.scene.set_resident_enabled(scene.owner(), false)?;
         let caster_targets = event.targets;
@@ -273,7 +271,7 @@ fn character(game: &mut SqPackResource, scene: &mut Fixture, race: u8, tribe: u8
     let actor = crate::scene::actor::ActorAssets::load(game, &request)?;
     let id = scene
         .scene
-        .add_actor(&mut scene.assets, EntitySpec::default(), actor)?;
+        .spawn(&mut scene.assets, EntitySpec::default(), actor)?;
     scene.scene.set_resident_enabled(id, false)?;
     Ok(())
 }
@@ -350,7 +348,7 @@ fn retail_dragoon_c198_and_human_main_hand_use_their_respective_surface_slots() 
                 5004,
             )
         };
-        let weapon = scene.scene.add_weapon(
+        let weapon = scene.scene.spawn(
             &mut scene.assets,
             child,
             PropAssets::load(&mut game, packed, true)?,
@@ -419,7 +417,7 @@ fn retail_dragoon_dissolve_tracks_replaced_and_absent_summon_slots() -> Result<(
             window: Some([f64::from(first) / 30., f64::from(end) / 30.]),
             ..Default::default()
         };
-        let weapon = scene.scene.add_weapon(
+        let weapon = scene.scene.spawn(
             &mut scene.assets,
             spec,
             PropAssets::load(&mut game, packed, true)?,
@@ -489,15 +487,12 @@ fn radial_action_frames(
     let (mut scene, texture) = scene_target()?;
     let view = texture.create_view(&Default::default());
     if let Some(model) = model {
-        scene.scene.add_object(
-            &mut scene.assets,
-            EntitySpec::default(),
-            game,
-            &serde_json::from_value(
-                json!({"kind":"chara","modelId":model,"baseId":1,"variantId":1}),
-            )?,
-            None,
+        let spec: crate::scene::standalone::StandaloneSpec = serde_json::from_value(
+            json!({"kind":"chara","modelId":model,"baseId":1,"variantId":1}),
         )?;
+        scene
+            .scene
+            .spawn(&mut scene.assets, EntitySpec::default(), spec.load(game, None)?)?;
         scene.scene.set_resident_enabled(scene.owner(), false)?;
     } else {
         character(game, &mut scene, 1, 2)?;
@@ -670,14 +665,13 @@ fn retail_c012_zero_radius_cylinders_keep_descendant_vr_playing() -> Result<()> 
     ] {
         scene.clear()?;
         if let Some(model) = model {
-            scene.scene.add_object(
+            let spec: crate::scene::standalone::StandaloneSpec = serde_json::from_value(
+                json!({"kind":"chara","modelId":model,"baseId":1,"variantId":1}),
+            )?;
+            scene.scene.spawn(
                 &mut scene.assets,
                 EntitySpec::default(),
-                &mut game,
-                &serde_json::from_value(
-                    json!({"kind":"chara","modelId":model,"baseId":1,"variantId":1}),
-                )?,
-                None,
+                spec.load(&mut game, None)?,
             )?;
             scene.scene.set_resident_enabled(scene.owner(), false)?;
         } else {
@@ -742,14 +736,13 @@ fn retail_c012_m0101_shows_early_geometry_before_missing_smpl_inputs() -> Result
         ("chara/action/mon_sp/m0101/mon_sp003.tmb", 9),
     ] {
         scene.clear()?;
-        scene.scene.add_object(
+        let spec: crate::scene::standalone::StandaloneSpec = serde_json::from_value(
+            json!({"kind":"chara","modelId":101,"baseId":1,"variantId":1}),
+        )?;
+        scene.scene.spawn(
             &mut scene.assets,
             EntitySpec::default(),
-            &mut game,
-            &serde_json::from_value(
-                json!({"kind":"chara","modelId":101,"baseId":1,"variantId":1}),
-            )?,
-            None,
+            spec.load(&mut game, None)?,
         )?;
         scene.scene.set_resident_enabled(scene.owner(), false)?;
         scene.draw(&view, 3.2, 0.)?;
@@ -855,13 +848,14 @@ fn retail_cutscene_c049_on_authored_monsters_and_demihumans() -> Result<()> {
         }
 
         scene.clear()?;
-        scene.scene.add_object(
+        let spec: crate::scene::standalone::StandaloneSpec = serde_json::from_value(
+            json!({"kind":"chara","isDemihuman":npc.model.type_id==2,
+                "modelId":model.model_id,"baseId":model.base_id,"variantId":model.variant_id}),
+        )?;
+        scene.scene.spawn(
             &mut scene.assets,
             EntitySpec::default(),
-            &mut game,
-            &serde_json::from_value(json!({"kind":"chara","isDemihuman":npc.model.type_id==2,
-                "modelId":model.model_id,"baseId":model.base_id,"variantId":model.variant_id}))?,
-            None,
+            spec.load(&mut game, None)?,
         )?;
         scene.scene.set_resident_enabled(scene.owner(), false)?;
         effect.preview_on_owner(&path, scene.owner(), 300, &mut game, &mut scene.scene)?;

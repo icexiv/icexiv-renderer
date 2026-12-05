@@ -479,7 +479,7 @@ fn retail_furniture_provides_live_collision_to_scene_and_entity_actions() -> Res
     let mut assets = Assets::new();
     let caster = scene.add_entity(EntitySpec::default())?;
     let furniture = |model_key| StandaloneSpec::Furniture { furniture_kind: "indoor".into(), model_key };
-    let chair = scene.add_object(&mut assets, EntitySpec::default(), &mut game, &furniture(26), None)?;
+    let chair = scene.spawn(&mut assets, EntitySpec::default(), furniture(26).load(&mut game, None)?)?;
     let ray = |s: &Scene, x, z| s.ground_hit([x,2.,z],[x,-9.,z]).map(|h| h.position[1]);
     // Nonplanar surface in a child PCB node containing raw and quantized vertices.
     assert!((ray(&scene, 0.05, 0.1).unwrap() - 0.025033474).abs() < 2e-6);
@@ -487,9 +487,9 @@ fn retail_furniture_provides_live_collision_to_scene_and_entity_actions() -> Res
     scene.remove_entity(chair)?;
     assert_eq!(ray(&scene, 0.05, 0.1), None);
     let transform = |x, y| glam::Mat4::from_translation(glam::vec3(x, y, 0.));
-    let table = scene.add_object(&mut assets, EntitySpec {
+    let table = scene.spawn(&mut assets, EntitySpec {
         name: Some("table".into()), transform: transform(4.,1.), ..Default::default()
-    }, &mut game, &furniture(1), None)?;
+    }, furniture(1).load(&mut game, None)?)?;
     scene.advance(&assets, 0.)?;
     assert_eq!(ray(&scene, 0.3, 0.2), None);
     let expected = 1.80041695;

@@ -185,10 +185,10 @@ fn run_fixture() -> Result<()> {
     let base = actor.skeleton.clone();
     let actor = player
         .scene
-        .add_actor(&mut player.assets, EntitySpec::default(), actor)?;
+        .spawn(&mut player.assets, EntitySpec::default(), actor)?;
     let saw = player
         .scene
-        .add_weapon(&mut player.assets, EntitySpec::default(), saw)?;
+        .spawn(&mut player.assets, EntitySpec::default(), saw)?;
     player.scene.set_visible(actor, false)?;
     let draw = |p: &mut Viewport| p.draw(0., 0., 3.2, 0., false);
     draw(&mut player)?;
@@ -329,7 +329,7 @@ fn run_fixture() -> Result<()> {
     let mut dyed_request = req.clone();
     dyed_request.equipment[0].stain_ids = [5, 0];
     let dyed = ActorAssets::load(&mut game, &dyed_request)?;
-    player.scene.update_actor(&mut player.assets, actor, dyed)?;
+    player.scene.replace(&mut player.assets, actor, dyed)?;
     draw(&mut player)?;
     let dyed_pixels = changed(&original, &pixels()?);
     ensure!(
@@ -386,7 +386,7 @@ fn run_fixture() -> Result<()> {
     player.scene.remove_entity(saw)?;
     let plain = PropAssets::load(&mut game, 101 | (1 << 16) | (1 << 32), false)?;
     player.scene.set_visible(actor, true)?;
-    let sword = player.scene.add_weapon(
+    let sword = player.scene.spawn(
         &mut player.assets,
         EntitySpec {
             parent: Some(actor),
@@ -415,7 +415,7 @@ fn run_fixture() -> Result<()> {
     let assets = ActorAssets::load(&mut game, &equipped)?;
     player
         .scene
-        .update_actor(&mut player.assets, actor, assets)?;
+        .replace(&mut player.assets, actor, assets)?;
     player.scene.clear_actor_pose(actor)?;
     player.scene.set_visible(actor, true)?;
     player.scene.reparent(
