@@ -1,0 +1,14 @@
+{
+  "item": 52294,
+  "first": {
+    "duration": 14,
+    "loopRange": null
+  },
+  "second": {
+    "duration": 28,
+    "loopRange": [
+      14,
+      28
+    ]
+  }
+}
