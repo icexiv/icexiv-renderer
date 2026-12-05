@@ -1,6 +1,5 @@
 //! CPU-side inspection of the same model and action loaders used by the Web SDK.
 use super::{
-    EffectPlayer,
     actor::{ActorAssets, ActorRequest},
     prop::PropAssets,
     standalone::{StandaloneAnimation, StandaloneSpec},
@@ -126,7 +125,7 @@ fn audit(
     match plan {
         Request::Object { spec, animation } => {
             *stage = "object-loader";
-            let object = crate::scene::standalone::prepare_object(source, &spec, animation.as_ref(), 0, |data, opts, sk| model(&data, opts, sk))?;
+            let object = crate::scene::standalone::prepare_object(source, &spec, animation.as_ref(), |data, opts, sk| model(&data, opts, sk))?;
             steps.push(json!({
                 "stage": *stage, "models": object.instances, "resident": effects(&object.mounts),
                 "animation": object.motion.as_ref().map(|m| m.playback()),

@@ -175,18 +175,22 @@ export class IcexivControls extends HTMLElement {
     this._timelineToggle.addEventListener("click", () => { this.timelineExpanded = !this.timelineExpanded; });
     this._fxToggle.addEventListener("click", () => {
       if (!this._target) return;
-      this._target.setEffectEnabled?.(!this._target.residentEnabled).catch(() => {});
+      const enabled = !this._target.residentEnabled;
+      Promise.all(this._target.sceneControls.residents.map(({entity}) => this._target.setEntityResidentEnabled(entity, enabled))).catch(() => {});
     });
     this._fxReplay.addEventListener("click", () => {
-      this._target?.replayEffect?.().catch(() => {});
+      this._target?.replayEntityResident().catch(() => {});
     });
     this._clipSelect.addEventListener("change", () => {
       const t = this._target;
       if (!t) return;
       if (this._clipMode === "action") {
-        t.selectAction?.(this._clipSelect.value || null).catch(() => {});
+        const id = this._clipSelect.value || null;
+        const controls = t.sceneControls;
+        const entity = controls.actions.find(a => a.id === id)?.target ?? controls.actionEntity;
+        if (entity) t.selectEntityAction(entity, id).catch(() => {});
       } else if (this._clipMode === "clip") {
-        t.selectStandaloneAnimation?.(this._clipSelect.value).catch(() => {});
+        t.selectEntityAnimation(t.sceneControls.transport, this._clipSelect.value).catch(() => {});
       }
     });
   }

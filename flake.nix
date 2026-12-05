@@ -143,7 +143,7 @@
             mkdir -p $out
             wasm-bindgen --target web --out-dir $out/pkg target/wasm32-unknown-unknown/release/icexiv_renderer.wasm
             cp package.json README.md $out/
-            cp web/icexiv-viewport.js web/icexiv-viewport.d.ts web/scene-protocol.d.ts web/scene-graph.js web/icexiv-controls.js web/icexiv-timeline.js web/effect-worker.js $out/pkg/
+            cp web/icexiv-viewport.js web/icexiv-viewport.d.ts web/scene-protocol.d.ts web/scene-recipes.js web/icexiv-controls.js web/icexiv-timeline.js web/effect-worker.js $out/pkg/
           '';
         };
         site =

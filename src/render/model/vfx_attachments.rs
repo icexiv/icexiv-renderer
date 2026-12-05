@@ -754,17 +754,6 @@ impl ModelRenderContext {
             .collect()
     }
 
-    pub(crate) fn prepare_action_aura(
-        &self, uploaded: &mut AuraTextureCache, asset: usize, path: &str, file: &crate::assets::AvfxFile,
-        textures: &[Option<crate::assets::VfxTextureRgba>],
-        host: ModelSkinHost<'_>,
-    ) -> (Vec<WeaponVfxAuraResource>, Vec<String>) {
-        let target = |bit: u8, path: &str| host.models[bit.trailing_zeros() as usize].iter().copied().find(|m| m.accepts_aura_target(path));
-        let (inputs, mut notes) = prepare_file_aura_inputs(asset, path, file, textures, host.targets, |bit,p| target(bit,p).is_some());
-        let resources = self.upload_aura_inputs(uploaded, inputs, target, |_| path, &mut notes);
-        (resources, notes)
-    }
-
 }
 
 impl WeaponVfxParticles {
@@ -905,10 +894,6 @@ impl WeaponVfxParticles {
 
     pub fn particles(&self) -> &VfxParticles {
         &self.particles
-    }
-
-    pub(crate) fn has_surface_resources(&self) -> bool {
-        !self.aura_resources.is_empty() || !self.dissolve_resources.is_empty()
     }
 
     pub(crate) fn active_dissolves(&self) -> impl Iterator<Item=&super::VfxDissolveResource> {

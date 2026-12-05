@@ -82,11 +82,9 @@ fn async_resource_and_sync_wrapper_work_from_prelude() {
 #[allow(deprecated)]
 fn legacy_module_remains_compilable_during_migration_window() {
     use icexiv_renderer::legacy::{
-        CharaModelData, CharacterAssemblyData, EffectAssets, EffectPlayer, EquipmentModelData,
+        CharaModelData, CharacterAssemblyData, EquipmentModelData,
         FurnitureModelData, ModelRenderer, WeaponModelData, WeaponRenderOptions, WeaponRenderer,
     };
-    let _: Option<EffectPlayer> = None;
-    let _: Option<EffectAssets> = None;
     let _: Option<WeaponModelData> = None::<LoadedModel>;
     let _: Option<EquipmentModelData> = None::<LoadedModel>;
     let _: Option<FurnitureModelData> = None::<LoadedModel>;

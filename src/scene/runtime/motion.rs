@@ -90,6 +90,7 @@ impl Scene {
     pub fn set_actor_sampler(
         &mut self,
         owner: InstanceId,
+        duration: Option<f64>,
         sampler: impl FnMut(f64) -> Result<Vec<f32>, SceneError> + 'static,
     ) -> Result<(), SceneError> {
         let entity = self.entity(owner).ok_or_else(|| unknown(owner))?;
@@ -98,6 +99,10 @@ impl Scene {
                 reason: "pose sampler requires an actor".to_owned(),
             });
         }
+        if duration.is_some_and(|t| !t.is_finite() || t <= 0.) {
+            return Err(SceneError::InvalidMotion { entity: owner.0.to_string(), reason: "invalid actor motion duration".into() });
+        }
+        self.entity_mut(owner).unwrap().duration = duration;
         self.actor_samplers.insert(owner, Box::new(sampler));
         self.revision += 1;
         Ok(())

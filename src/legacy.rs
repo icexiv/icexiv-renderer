@@ -52,12 +52,6 @@ pub use crate::render::model::ModelRenderContext;
 #[deprecated(since = "0.1.0-alpha.1", note = "use `icexiv_renderer::render::ModelRenderOptions`")]
 pub use crate::render::ModelRenderOptions;
 
-#[deprecated(since = "0.1.0-alpha.1", note = "use `icexiv_renderer::scene::Scene` and `icexiv_renderer::render::Renderer`")]
-pub use crate::scene::EffectPlayer;
-
-#[deprecated(since = "0.1.0-alpha.1", note = "use `icexiv_renderer::assets::Assets` and `icexiv_renderer::scene::Scene`")]
-pub use crate::scene::EffectAssets;
-
 #[cfg(test)]
 #[allow(deprecated)]
 mod tests {
@@ -80,8 +74,6 @@ mod tests {
 
     #[test]
     fn legacy_entry_points_remain_public() {
-        let _: Option<EffectPlayer> = None;
-        let _: Option<EffectAssets> = None;
         let _: Option<ModelInstance> = None;
         let _: Option<ModelRenderContext> = None;
         let _: Option<PapPose> = None;

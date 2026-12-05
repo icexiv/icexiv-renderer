@@ -9,7 +9,7 @@ import {once} from "node:events";
 import {createInterface} from "node:readline";
 import {parseArgs} from "node:util";
 import {gunzipSync} from "node:zlib";
-import * as sceneGraph from "../web/scene-graph.js";
+import * as sceneGraph from "../web/scene-recipes.js";
 
 const {values: options} = parseArgs({options: {
   db: {type: "string", default: "../icexiv-db"},
@@ -86,7 +86,7 @@ const dbModule = name => import(pathToFileURL(join(db, "src/client", name + ".js
 const {buildPreviewScene, previewChoices, describeCapabilities, availableGenders, loadEmoteProgram, usesActor}
   = await dbModule("preview-scene-builder");
 const {upperBound, normalizeVfsPath} = await dbModule("vfs-source");
-const {default: init, inspect_scene_assembly, c010_windows, wasm_panics}
+const {default: init, inspect_scene_assembly, compile_scene_document, c010_windows, wasm_panics}
   = await import(pathToFileURL(join(wasm, "icexiv_renderer.js")));
 const wasmBytes = readFileSync(join(wasm, "icexiv_renderer_bg.wasm"));
 await init({module_or_path: wasmBytes});
@@ -217,11 +217,11 @@ async function auditItem({id, name, preview}) {
     stage = "db-scene";
     const {scene} = await buildPreviewScene(spec, state, {actors, mountMeta, actionMeta, source: meta.source, sdk: sceneGraph});
     stage = "scene-graph";
-    const {instances, aliases} = sceneGraph.compileScene(scene);
+    const {instances, aliases} = JSON.parse(compile_scene_document(JSON.stringify(scene, (_, v) => ArrayBuffer.isView(v) ? Array.from(v) : v)));
     row.graph = instances.map(({id, asset, link}) => ({
       id, path: asset.model ?? asset.sklb, kind: asset.spec?.kind ?? asset.kind, parent: link.parent, anchor: link.anchor,
     }));
-    row.worn = [...aliases];
+    row.worn = Object.entries(aliases);
     const action = scene.actions?.find(entry => entry.id === scene.initial?.action);
     for (const {id, asset, motion} of instances) {
       const clip = motion?.clip ?? asset;

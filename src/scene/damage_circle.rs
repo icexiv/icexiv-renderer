@@ -115,15 +115,13 @@ impl DamageCircleRig {
     }
 }
 
-/// Standalone previews keep their own rig when there is no scene entity.
-pub(super) struct PosedDamageCircle {
+/// CPU geometry transferred to the root entity of a standalone object.
+pub(super) struct StandaloneBindGeometry {
     pub(super) rig: DamageCircleRig,
-    pub(super) skeleton: ModelSkeleton,
-    pub(super) pose: crate::assets::SkeletonPose,
     pub(super) points: Vec<crate::assets::avfx::VfxBindPoint>,
 }
 
-impl PosedDamageCircle {
+impl StandaloneBindGeometry {
     pub(super) fn load<R: Resource>(
         source: &mut R,
         paths: &[String],
@@ -132,21 +130,8 @@ impl PosedDamageCircle {
     ) -> Result<Self> {
         Ok(Self {
             rig: DamageCircleRig::load(source, paths, skeleton)?,
-            pose: crate::assets::SkeletonPose::rest_pose(skeleton),
-            skeleton: skeleton.clone(),
             points,
         })
-    }
-    pub(super) fn model(&self) -> Result<Option<VfxDamageCircleModel>> {
-        let elements =
-            crate::assets::bind_point_pose_targets(&self.points, &self.skeleton, &self.pose)
-                .map_err(anyhow::Error::msg)?;
-        Ok(self.rig.posed(
-            &self.skeleton,
-            &crate::assets::world_matrices(&self.skeleton, &self.pose),
-            Mat4::IDENTITY,
-            &elements,
-        ))
     }
 }
 
@@ -336,8 +321,10 @@ mod tests {
         let spec = serde_json::from_value(
             json!({"kind":"chara", "modelId":29, "baseId":1,"variantId":1}),
         )?;
-        let object = crate::scene::standalone::prepare_object(&mut game, &spec, None, 0, |_, _, _| ())?;
-        let mut owner = object
+        let object = crate::scene::standalone::prepare_object(&mut game, &spec, None, |_, _, skeleton| skeleton.cloned())?;
+        let skeleton = object.instances.into_iter().flatten().next().context("m0029 skeleton")?;
+        let mut pose = crate::assets::SkeletonPose::rest_pose(&skeleton);
+        let owner = object
             .damage_circle
             .context("m0029 base skeleton and MDL")?;
         let raw = game.read("chara/monster/m0029/obj/body/b0001/model/m0029b0001.mdl")?;
@@ -345,26 +332,30 @@ mod tests {
         let (slot, bone, raw_bounds) = (0..mdl.bone_count())
             .find_map(|i| {
                 let name = std::str::from_utf8(mdl.bone_name(i).ok()?).ok()?;
-                let bone = owner.skeleton.bone_index(name)?;
+                let bone = skeleton.bone_index(name)?;
                 let bounds = mdl.bounding_box(4 + i).ok()?;
                 (bounds.min[1] < bounds.max[1]).then_some((i, bone, bounds))
             })
             .context("m0029 needs a mapped bone with nonempty raw MDL bounds")?;
-        let sample = |owner: &PosedDamageCircle| -> Result<_> {
-            let model = owner.model()?.context("missing center")?;
+        let sample = |pose: &crate::assets::SkeletonPose| -> Result<_> {
+            let elements = crate::assets::bind_point_pose_targets(&owner.points, &skeleton, pose)
+                .map_err(anyhow::Error::msg)?;
+            let bones = crate::assets::world_matrices(&skeleton, pose);
+            let model = owner.rig.posed(&skeleton, &bones, Mat4::IDENTITY, &elements)
+                .context("missing center")?;
             let VfxDamageCircleGeometry::BoneBoxes(bounds) = model.bounds else {
                 anyhow::bail!("monster requires bone bounds")
             };
             Ok(bounds[slot].clone())
         };
-        let first = sample(&owner)?;
+        let first = sample(&pose)?;
         assert_eq!(first.min, raw_bounds.min[..3]);
         assert_eq!(first.max, raw_bounds.max[..3]);
-        let mut pose = owner.pose.transform(bone).context("joint pose")?;
-        pose.translation[0] += 0.75;
-        owner.pose.set_transform(bone, pose)?;
-        let posed = sample(&owner)?;
-        let bones = crate::assets::world_matrices(&owner.skeleton, &owner.pose);
+        let mut local = pose.transform(bone).context("joint pose")?;
+        local.translation[0] += 0.75;
+        pose.set_transform(bone, local)?;
+        let posed = sample(&pose)?;
+        let bones = crate::assets::world_matrices(&skeleton, &pose);
         let expected = Mat4::from_cols_array(&bones[bone]).w_axis.truncate();
         assert!((Vec3::from(posed.transform.position) - expected).length() < 1e-5);
         assert!((Vec3::from(first.transform.position) - expected).length() > 0.2);

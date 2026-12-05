@@ -1,4 +1,4 @@
-import { modelPartScene,heldAttachment,mountedScene } from "../../pkg/icexiv-viewport.js";
+import { heldAttachment, mountedScene } from "../../pkg/icexiv-viewport.js";
 
 const SLOT_CATEGORY = { met: 3, top: 4, glv: 5, dwn: 7, sho: 8, ear: 9, nek: 10, wrs: 11, rir: 12, ril: 12 };
 const KIND_LABEL = {
@@ -214,6 +214,28 @@ function showEffectControls(effect, tryOn = false, motion = false) {
   effectToggle.checked = effectEnabled;
 }
 
+function previewPart(manifest, part, basic = false) {
+  const bundle = !basic && (part.effect ?? part.standalonePreview);
+  const asset = bundle ? bundle.standalone
+    ? {kind: "object", model: part.model, spec: bundle.standalone, animation: bundle.animation}
+    : {kind: "weapon", model: part.model, main: bundle.main, resident: Boolean(bundle.mounts?.length)}
+    : {kind: "mesh", model: part.model, materials: part.materials, animation: manifest.animation};
+  const scene = !basic && part.scene?.entities ? part.scene : {entities: [{id: "item", asset}]};
+  const groups = new Map(Object.entries(manifest.resourceGroups ?? {}));
+  for (const p of manifest.parts ?? []) {
+    const group = p.effect ?? p.standalonePreview;
+    if (group && !groups.has(p.model)) groups.set(p.model, group.files);
+  }
+  groups.set(part.model, bundle ? bundle.files : manifest.files);
+  return {scene, groups};
+}
+
+async function setResidents(viewport, enabled) {
+  for (const {entity} of viewport.sceneControls.residents) {
+    await viewport.setEntityResidentEnabled(entity, enabled);
+  }
+}
+
 function sceneSource(groups, signal) {
   const read = makeReader(manifest, {}, signal);
   const indices = new Map(Array.from(groups,([root,files])=>[root,
@@ -234,14 +256,14 @@ async function renderSingle(signal) {
   showAnimation(false);
   const bundle = part.effect ?? part.standalonePreview;
   {
-    let {scene,groups} = modelPartScene(manifest,part);
+    let {scene,groups} = previewPart(manifest,part);
     let caps;
     try {caps = await stage.loadScene(scene,{source:sceneSource(groups,signal),signal});}
     catch (e) {
       signal.throwIfAborted();
       if (!bundle) throw e;
       notes.push(`基础模型回退：${e.message}`);
-      ({scene,groups} = modelPartScene(manifest,part,true));
+      ({scene,groups} = previewPart(manifest,part,true));
       caps = await stage.loadScene(scene,{source:sceneSource(groups,signal),signal});
     }
     paused = stage.paused;
@@ -250,7 +272,7 @@ async function renderSingle(signal) {
     signal.throwIfAborted();
     const mounts = bundle?.mounts ?? [];
     showEffectControls(caps.resident, false, Boolean(playback));
-    if (!effectEnabled && caps.resident) await current.setEffectEnabled(false);
+    if (!effectEnabled && caps.resident) await setResidents(current, false);
     if (playback) {
       standalonePlayback = playback;
       showAnimation(true, playback.clips.find(clip => clip.name === playback.record).duration);
@@ -292,7 +314,7 @@ async function renderTryOn(signal) {
   const actor = await fetchJson(new URL(`actions/actors/${riderKey}.json`, dataRoot), signal);
   await stage.setCameraPreset(info.preset || "full");
   const {files,...character} = actor;
-  const {scene,groups} = modelPartScene(manifest,part);
+  const {scene,groups} = previewPart(manifest,part);
   groups.set(actor.sklb,{...files,...merged,...groups.get(part.model)});
   const held = info.prop && (part.effect?.kind === "weapon" || part.effect && !part.effect.kind);
   const entities = [{id:"actor",asset:{kind:"actor",...character},motion:info.motion}];
@@ -304,12 +326,14 @@ async function renderTryOn(signal) {
   if(info.host==="mount"){
     const mounted=mountedScene(scene,info,[{id:"actor",seat:0,key:riderKey,actor:character}]);
     entities.splice(0,entities.length,...mounted.entities);attachments.push(...mounted.attachments);
-  }else if (held) {
-    entities.push(...scene.entities);
-    attachments.push({parent:"actor",child:part.tryOnEntity ?? "item",...heldAttachment(character,info.prop.modelMain,info.prop)});
   } else if (info.prop) {
-    entities.push({id:"hand",asset:{kind:"prop",model:part.model,main:info.prop.modelMain}});
-    attachments.push({parent:"actor",child:"hand",...heldAttachment(character,info.prop.modelMain,info.prop)});
+    const child = held ? part.tryOnEntity ?? "item" : "hand";
+    if (held) entities.push(...scene.entities);
+    else entities.push({id:child,asset:{kind:"prop",model:part.model,main:info.prop.modelMain}});
+    const anchor = info.prop.anchor ?? info.prop.bone;
+    const placement = anchor ? {anchor, offset: info.prop.offset ?? info.prop.grip}
+      : heldAttachment(character, info.prop.modelMain);
+    attachments.push({parent:"actor",child,...placement});
   }
   await stage.loadScene({entities,attachments},
     {source:sceneSource(groups,signal),signal});
@@ -568,9 +592,9 @@ function bindEvents() {
   partSelect.onchange = () => { partIndex = Number(partSelect.value); renderCurrent().catch(() => {}); };
   effectToggle.onchange = () => {
     effectEnabled = effectToggle.checked;
-    if (stage?.setEffectEnabled) stage.setEffectEnabled(effectEnabled).catch(error => setStatus(error.message, true));
+    if (stage) setResidents(stage, effectEnabled).catch(error => setStatus(error.message, true));
   };
-  replay.onclick = () => stage?.replayEffect?.().catch(error => setStatus(error.message, true));
+  replay.onclick = () => stage?.replayEntityResident().catch(error => setStatus(error.message, true));
   pause.onclick = () => {
     if (!stage) return;
     paused = !paused;
@@ -613,7 +637,7 @@ function bindEvents() {
     const name = animRecord.value;
     animSeek.max = standalonePlayback.clips.find(clip => clip.name === name).duration;
     animSeek.value = "0";
-    stage.selectStandaloneAnimation(name).catch(error => setStatus(error.message, true));
+    stage.selectEntityAnimation(stage.sceneControls.transport, name).catch(error => setStatus(error.message, true));
   };
   for (const button of modeButtons) {
     button.onclick = () => {

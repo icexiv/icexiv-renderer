@@ -4,28 +4,6 @@ use crate::render::model::VfxParticleStyle;
 use crate::scene::timeline::ActionPlayer;
 
 #[derive(Default)]
-pub(crate) struct ActionAuraHost<'a> {
-    pub targets: crate::assets::WeaponVfxModelTargets,
-    pub models: [Vec<&'a crate::render::ModelInstance>; 4],
-    pub summons: Vec<ActionSummon<'a>>,
-}
-
-pub(crate) struct ActionSummon<'a> {
-    pub window: [f64; 2],
-    pub path: &'a str,
-    pub meshes: Vec<&'a crate::render::ModelInstance>,
-}
-
-impl ActionAuraHost<'_> {
-    pub(crate) fn surfaces(&self) -> crate::render::model::ModelSkinHost<'_> {
-        crate::render::model::ModelSkinHost {
-            targets: &self.targets,
-            models: self.models.each_ref().map(Vec::as_slice),
-        }
-    }
-}
-
-#[derive(Default)]
 pub(crate) struct ActionGpuBatch {
     pub(crate) diagnostics: Vec<crate::diagnostics::DiagnosticEvent>,
     pub(crate) batch: Option<crate::render::VfxParticles>,

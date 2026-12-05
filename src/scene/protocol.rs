@@ -126,7 +126,7 @@ pub struct EquipmentPieceSpec {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ActorAppearanceSpec {
     Hair {
         feature: u8,
@@ -150,7 +150,7 @@ pub enum FurnitureKindSpec {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ObjectAssetSpec {
     Equipment {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -198,9 +198,13 @@ pub enum ObjectAssetSpec {
     },
 }
 
+fn resident_enabled() -> bool {
+    true
+}
+
 /// Declarative recipe for one entity's visual asset.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum EntityAssetSpec {
     Actor {
         customize: Vec<u8>,
@@ -219,7 +223,7 @@ pub enum EntityAssetSpec {
     Weapon {
         main: String,
         model: String,
-        #[serde(default)]
+        #[serde(default = "resident_enabled")]
         resident: bool,
     },
     Mesh {
@@ -339,8 +343,6 @@ pub struct SceneAttachmentDoc {
 #[serde(rename_all = "camelCase")]
 pub struct SceneSelection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub part: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variants: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<Option<String>>,
@@ -403,6 +405,8 @@ pub struct CompiledInstance {
 pub struct CompiledSceneGraph {
     pub instances: Vec<CompiledInstance>,
     pub variants: BTreeMap<String, Vec<EntityVariantSpec>>,
+    /// The resolved variant ID for each group, including its default.
+    pub selected_variants: BTreeMap<String, String>,
     pub aliases: BTreeMap<String, String>,
 }
 
@@ -438,6 +442,7 @@ pub fn compile_scene_document(
     let mut nodes: HashMap<String, ResolvedNode> = HashMap::with_capacity(scene.entities.len());
     let mut variants: BTreeMap<String, Vec<EntityVariantSpec>> = BTreeMap::new();
 
+    let mut selected_variants = BTreeMap::new();
     for entity in &scene.entities {
         if entity.id.is_empty()
             || entity.id.starts_with("@timeline/")
@@ -472,8 +477,8 @@ pub fn compile_scene_document(
                     .as_ref()
                     .and_then(|map| map.get(&entity.id))
                     .map(String::as_str)
-                    .or(selection.part.as_deref())
                     .unwrap_or(alts[0].id.as_str());
+                selected_variants.insert(entity.id.clone(), selected_id.to_owned());
                 alts.iter()
                     .find(|v| v.id == selected_id)
                     .map(|v| v.asset.clone())
@@ -501,9 +506,6 @@ pub fn compile_scene_document(
         );
     }
 
-    if selection.part.is_some() && variants.len() != 1 {
-        return Err(SceneError::AmbiguousPartSelection);
-    }
     if let Some(selected_variants) = &selection.variants {
         for id in selected_variants.keys() {
             if !variants.contains_key(id) {
@@ -734,6 +736,7 @@ pub fn compile_scene_document(
     Ok(CompiledSceneGraph {
         instances,
         variants,
+        selected_variants,
         aliases,
     })
 }

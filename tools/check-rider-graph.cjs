@@ -51,7 +51,7 @@ const origin=process.env.DB_URL || "http://127.0.0.1:8000";
           const rendered=new Promise(resolve=>vp.addEventListener("standalonetimeupdate",resolve,{once:true}));
           vp.seek(time);
           await rendered;
-          const {parent,child,hand,weaponRoot}=await vp.attachmentFrames();
+          const [parent,child,hand,weaponRoot] = await Promise.all([vp.entityWorld("mount", anchor), vp.entityWorld("rider"), vp.entityWorld("rider", "n_buki_r"), vp.entityWorld("blade")]);
           maximumError=Math.max(maximumError,...Array.from(weaponRoot,(v,i)=>Math.abs(v-hand[i])));
           const product=new DOMMatrix(parent).multiply(new DOMMatrix(offset)).toFloat64Array();
           maximumError=Math.max(maximumError,...Array.from(child,(v,i)=>Math.abs(v-product[i])));

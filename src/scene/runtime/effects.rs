@@ -98,6 +98,10 @@ impl Scene {
         Ok(())
     }
 
+    pub fn resident_enabled(&self, id: InstanceId) -> bool {
+        self.residents.get(&id).is_some_and(|r| r.enabled)
+    }
+
     pub fn set_resident_enabled(
         &mut self,
         id: InstanceId,

@@ -766,14 +766,6 @@ impl ActionPlayer {
         self.hosts.iter().map(|host| host.selector)
     }
 
-    pub(super) fn update_equipped_caster_trails(&mut self, hands: VfxWeaponTrailPoints) {
-        for host in &mut self.hosts {
-            if host.selector.origin == 1 {
-                host.weapon_trails = hands;
-            }
-        }
-    }
-
     /// Publish the main- and off-hand ElementId cross-sections of this C012
     /// endpoint's character. Positions use the same world space as its binders.
     pub fn set_weapon_trail_points(&mut self, target: BindTarget, points: VfxWeaponTrailPoints) -> Result<()> {
@@ -1181,64 +1173,6 @@ impl ActionPlayer {
         });
         (quads, meshes)
     }
-    pub(super) fn prepare_surfaces<'a>(
-        &mut self,
-        ctx: &crate::render::ModelRenderContext,
-        mut host: impl FnMut(BindTarget) -> crate::render::action::ActionAuraHost<'a>,
-    ) -> (Vec<Vec<crate::render::WeaponVfxAuraResource>>, Vec<Vec<crate::render::model::PreparedDissolve>>) {
-        // Scene binding replaces the parser’s generic missing-host warning with
-        // concrete per-occurrence target, sampler and upload diagnostics.
-        self.diagnostics.retain(|note| !note.contains("ModelSkin targets client model-surface"));
-        let mut uploaded = Default::default();
-        let resources = self.cues.iter_mut().map(|c| {
-            let asset = &self.assets[c.asset];
-            let Some(textures) = &asset.aura_textures else { return (Vec::new(),Vec::new()) };
-            let mut dissolves = Vec::new();
-            let mut resources = Vec::new();
-            c.aura_slots = [0; 2];
-            c.summons = Default::default();
-            c.aura_particles.clear();
-            for (endpoint, host_index) in c.hosts.into_iter().take(1 + c.target_count).enumerate() {
-                if !asset.supports_surface_endpoint(endpoint) { continue }
-                let mut owner = host(self.hosts[host_index].selector);
-                if !asset.uses_summon_surface() { owner.summons.clear(); }
-                let mut summons = std::mem::take(&mut owner.summons);
-                summons.sort_by(|a, b| a.window[0].total_cmp(&b.window[0]));
-                let count = summons.len();
-                let mut summons = summons.into_iter();
-                for index in 0..count.max(1) {
-                    let summon_index = summons.next().map(|summon| {
-                        owner.targets.summon = Some(summon.path.to_owned());
-                        owner.models[3] = summon.meshes;
-                        c.summons[endpoint].push(SummonWindow { interval: summon.window, compatible: false });
-                        index
-                    });
-                    let mut notes = Vec::new();
-                    let path = &self.events[c.event].avfx;
-                    let prepared_dissolves = ctx.prepare_dissolves(c.asset, path, &asset.file, textures, &owner.surfaces(), &mut notes);
-                    let (prepared_auras, aura_notes) = ctx.prepare_action_aura(&mut uploaded, c.asset, path, &asset.file, textures, owner.surfaces());
-                    for note in notes.into_iter().chain(aura_notes) {
-                        let note = format!("occurrence {} endpoint {endpoint}: {note}", c.event);
-                        if !self.diagnostics.contains(&note) { self.diagnostics.push(note); }
-                    }
-                    for mut r in prepared_dissolves.into_iter().filter(|r| index == 0 || r.slot_bit == 8) {
-                        r.target_list_index = endpoint.checked_sub(1);
-                        r.summon_index = c.register_surface(endpoint, r.slot_bit, r.particle_index, summon_index);
-                        dissolves.push(r);
-                    }
-                    for mut r in prepared_auras.into_iter().filter(|r| index == 0 || r.slot_bit == 8) {
-                        r.target_list_index = endpoint.checked_sub(1);
-                        r.summon_index = c.register_surface(endpoint, r.slot_bit, r.particle_index, summon_index);
-                        resources.push(r);
-                    }
-                }
-            }
-            (resources,dissolves)
-        }).unzip();
-        self.update_summon_transitions();
-        resources
-    }
-
     pub(crate) fn summon_matches(&self, cue: usize, target_list_index: Option<usize>, summon: Option<usize>) -> bool {
         summon.is_none() || self.cues[cue].active_summon(target_list_index.map_or(0, |i| i + 1), self.time) == summon
     }

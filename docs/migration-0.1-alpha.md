@@ -21,7 +21,7 @@ icexiv-renderer = { git = "...", default-features = false }
 
 | 旧写法 | `0.1.0-alpha.1+` 新写法 |
 | --- | --- |
-| `use icexiv_renderer::{EffectPlayer, EffectAssets};` | 推荐改用 `use icexiv_renderer::prelude::*;`（`Assets` / `Scene` / `Renderer`）；过渡期可在 `icexiv_renderer::legacy::{EffectPlayer, EffectAssets}` 找到 |
+| `use icexiv_renderer::{EffectPlayer, EffectAssets};` | 使用 `icexiv_renderer::prelude::{Assets, Scene, Renderer}`；`0.1.0-beta.1` 已删除旧播放器 |
 | `use icexiv_renderer::resource::{Resource, MemoryResource, SqPackResource};` | `use icexiv_renderer::prelude::*;` 或 `use icexiv_renderer::assets::{Resource, AsyncResource, SyncResource, MemoryResource, SqPackResource};` |
 | `use icexiv_renderer::{PapPose, AnimationError, material_paths};` | `use icexiv_renderer::animation::{PapPose, AnimationError};`、`use icexiv_renderer::paths::material_paths;` |
 | `use icexiv_renderer::timeline::*;` / `actor::*` / `standalone::*` | `use icexiv_renderer::scene::{timeline, actor, standalone};` |

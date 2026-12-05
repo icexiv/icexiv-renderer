@@ -1,73 +1,53 @@
 <!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><title>装备模型预览</title>
-<style>body{max-width:48rem;margin:2rem auto;font:1rem system-ui}canvas{display:block;width:100%;height:auto;background:#252a30;touch-action:none}output{display:block;margin:.75rem 0}</style>
+<style>body{max-width:48rem;margin:2rem auto;font:1rem system-ui}icexiv-viewport{display:block;height:26rem}output{display:block;margin:.75rem 0}</style>
 <h1>装备模型预览</h1>
-<label>选择一个 MDL；可同时选择材质（MTRL、TEX）和动作（SKLB、PAP）。
-<input type="file" multiple accept=".mdl,.mtrl,.tex,.sklb,.pap" disabled></label>
-<output>正在初始化 WebGPU…</output>
-<icexiv-equipment-canvas><span slot="playback" hidden id="motion">
-  <label>动作 <select></select></label> <button id="play">播放</button> <button id="pause">暂停</button>
-  <label>定位（秒）<input id="time" type="number" min="0" step="0.1" value="0"></label>
-</span></icexiv-equipment-canvas>
+<label>选择一个 MDL，可同时选择同一模型的 MTRL、TEX、SKLB 和 PAP。
+<input id="files" type="file" multiple accept=".mdl,.mtrl,.tex,.sklb,.pap"></label>
+<output>文件只在本机读取。</output>
+<icexiv-viewport></icexiv-viewport>
+<p id="motion" hidden><label>动作 <select></select></label>
+<button id="play">播放</button> <button id="pause">暂停</button>
+<label>定位（秒）<input id="time" type="number" min="0" step="0.1" value="0"></label></p>
 <script type="module">
-import "../pkg/component.js";
-import {animationRecords,baseColorTexture, diffuseOverlay} from "../pkg/icexiv_renderer.js";
-const stage = document.querySelector("icexiv-equipment-canvas"), input = document.querySelector("input");
-const status = document.querySelector("output");
-const controls=document.querySelector("#motion"), record=controls.querySelector("select"), time=document.querySelector("#time");
-document.querySelector("#play").onclick=()=>stage.playAnimation();
-document.querySelector("#pause").onclick=()=>stage.pauseAnimation();
-time.onchange=()=>{stage.pauseAnimation();stage.seekAnimation(time.valueAsNumber || 0);};
-try {
-  const viewer = await stage.open();
-  input.disabled = false;
-  status.textContent = "文件只在本机读取。";
-  const load = async (newFiles) => {
-    const files = Array.from(input.files);
-    if (!files.length) return;
-    input.disabled = true;
-    record.disabled=true;
-    stage.pauseAnimation();
-    try {
-      const models = files.filter(f => f.name.endsWith(".mdl"));
-      if(models.length !== 1) throw Error("请选择一个 MDL");
-      const file = models[0], byName = new Map(files.map(f => [f.name,f]));
-      if(byName.size !== files.length) throw Error("文件名重复，请只选择同一材质变体的资源");
-      const read = async f => new Uint8Array(await f.arrayBuffer());
-      const sk = files.filter(f=>f.name.endsWith(".sklb")), pap = files.filter(f=>f.name.endsWith(".pap"));
-      if(sk.length!==pap.length || sk.length>1)throw Error("动作预览需要一份匹配的 SKLB 和一份 PAP");
-      controls.hidden=!sk.length;
-      if(sk.length){
-        const bytes=await read(pap[0]);
-        if(newFiles){
-          const options=animationRecords(bytes).map((name,i)=>new Option(`${i} · ${name}`,String(i)));
-          record.replaceChildren(...options);
-        }
-        time.max=stage.setAnimatedModel(await read(file),await read(sk[0]),bytes,Number(record.value));
-        time.value=0;
-      }else viewer.setModel(await read(file));
-      const notes = [];
-      for(const [slot,name] of viewer.materialNames().entries()){
-        const material = byName.get(name.split("/").pop());
-        if(!material){notes.push(`缺少 ${name}`);continue;}
-        try {
-          const bytes = await read(material);
-          const readTex = async path => {
-            if(!path) return new Uint8Array();
-            const texture = byName.get(path.split("/").pop());
-            if(!texture) throw Error(`缺少 ${path}`);
-            return read(texture);
-          };
-          viewer.setMaterialWithDiffuse(slot,bytes,await readTex(baseColorTexture(bytes)),await readTex(diffuseOverlay(bytes)));
-        } catch(e){notes.push(`${name}: ${e.message}`);}
-      }
-      stage.show();
-      if(sk.length)stage.playAnimation();
-      status.textContent = `${file.name} · 拖动旋转${notes.length ? " · 中性材质：" + notes.join("；") : ""}`;
-    } catch (e) { status.textContent = e.message; }
-    finally { input.disabled = record.disabled = false; }
-  };
-  input.onchange=()=>load(true);
-  record.onchange=()=>load(false);
-} catch (e) { status.textContent = e.message; }
+import "../pkg/icexiv-viewport.js";
+const viewport = document.querySelector("icexiv-viewport"), files = document.querySelector("#files");
+const status = document.querySelector("output"), motion = document.querySelector("#motion");
+const select = motion.querySelector("select"), time = motion.querySelector("#time");
+document.querySelector("#play").onclick = () => viewport.play();
+document.querySelector("#pause").onclick = () => viewport.pause();
+time.onchange = () => {viewport.pause(); viewport.seek(time.valueAsNumber || 0);};
+viewport.addEventListener("timeupdate", ({detail}) => {time.value = detail.currentTime.toFixed(2);});
+viewport.addEventListener("renderwarning", ({detail}) => {status.textContent = detail.join("\n");});
+viewport.addEventListener("error", ({detail}) => {status.textContent = detail.message;});
+select.onchange = () => viewport.selectEntityAnimation("model", select.value).catch(e => {status.textContent = e.message;});
+files.onchange = async () => {
+  try {
+    const selected = Array.from(files.files);
+    if (!selected.length) return;
+    files.disabled = true;
+    const withExtension = ext => selected.filter(f => f.name.toLowerCase().endsWith(ext));
+    const models = withExtension(".mdl"), rigs = withExtension(".sklb"), paps = withExtension(".pap");
+    if (models.length !== 1) throw Error("请选择一个 MDL");
+    if (rigs.length !== paps.length || rigs.length > 1) throw Error("动作预览需要一份匹配的 SKLB 和一份 PAP");
+    const byName = new Map(selected.map(f => [f.name.toLowerCase(), f]));
+    if (byName.size !== selected.length) throw Error("文件名重复，请选择同一材质变体的资源");
+    const asset = {kind: "mesh", model: models[0].name,
+      materials: Object.fromEntries(withExtension(".mtrl").map(f => [f.name, f.name]))};
+    if (rigs.length) asset.animation = {sklb: rigs[0].name, pap: paps[0].name, record: "auto"};
+    const source = {async read(path) {
+      const file = byName.get(path.split("/").at(-1).toLowerCase());
+      if (!file) throw new DOMException(path, "NotFoundError");
+      return new Uint8Array(await file.arrayBuffer());
+    }};
+    const {playback, warnings} = await viewport.loadScene({entities: [{id: "model", asset}]}, {source});
+    motion.hidden = !playback;
+    if (playback) {
+      select.replaceChildren(...playback.clips.map(clip => new Option(clip.name, clip.name)));
+      select.value = playback.record;
+    }
+    status.textContent = [models[0].name, ...warnings].join("\n");
+  } catch (error) {status.textContent = error.message;}
+  finally {files.disabled = false;}
+};
 </script></html>

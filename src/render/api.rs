@@ -74,7 +74,7 @@ impl Default for RenderFrame {
 
 impl RenderFrame {
     /// Frame-level background and non-default lighting values override the scene.
-    fn scene_options(&self, environment: &crate::scene::SceneEnvironment) -> Result<ModelRenderOptions, RenderError> {
+    pub(crate) fn scene_options(&self, environment: &crate::scene::SceneEnvironment) -> Result<ModelRenderOptions, RenderError> {
         use crate::scene::BackgroundMode;
 
         let mut options = self.options;

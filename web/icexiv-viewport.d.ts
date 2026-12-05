@@ -6,28 +6,19 @@ import type {
   CameraState,
   DiagnosticEvent,
   EntityMotion,
-  EquipmentPiece,
   Matrix,
-  MeshAsset,
-  ObjectAsset,
   RenderCapabilities,
   RenderSettingValue,
   SceneActor,
-  SceneAttachment,
-  SceneBackground,
   SceneDocument,
+  SceneBackground,
   SceneEnvironment,
   SceneLighting,
   SceneSelection,
-  StandaloneAnimation,
-  WeaponAsset,
   XYZ,
 } from "./scene-protocol.js";
 
-/** Canonical declarative scene type (alias for Rust-owned `SceneDocument`). */
-export type PreviewScene = SceneDocument;
 
-export type ResourceReader = (path: string, sha256: string) => Uint8Array | Promise<Uint8Array>;
 export type Files = Record<string, string>;
 export interface StandalonePlayback { record: string; clips: { name: string; duration: number }[] }
 export interface Target { origin: number; kind: number; id: number }
@@ -197,8 +188,7 @@ export interface ViewportDiagnostics {
 }
 
 export interface SceneControls {
-  parts: { id: string; label: string }[];
-  actions: { id: string; label: string }[];
+  actions: { id: string; label: string; target?: string }[];
   variants: Record<string, { id: string; label: string }[]>;
   animations: Record<string, StandalonePlayback>;
   transport?: string;
@@ -226,9 +216,8 @@ export interface RidingRecipe {
 }
 
 export function heldAttachment(
-  actor: { weaponBindings?: { ranges: [number, string][]; drawn: Record<string, { anchor: string; offset: Matrix }> } },
+  actor: { weaponBindings: { ranges: [number, string][]; drawn: Record<string, { anchor: string; offset: Matrix }> } },
   main: string,
-  legacy?: { anchor?: string; bone?: string; offset?: Matrix; grip?: Matrix },
 ): { anchor: string; offset?: Matrix };
 
 export function mountedScene(
@@ -236,57 +225,6 @@ export function mountedScene(
   recipe: RidingRecipe,
   occupants: { id: string; seat: number; key: string; actor: SceneActor }[],
 ): SceneDocument;
-
-// ---- Deprecated pre-alpha scene schema & helper types (scheduled for removal before 0.1.0) ----
-
-/** @deprecated Use `SceneActor` with `loadScene()` instead of `setActorBundle()`. */
-export interface ActorManifest {
-  customize: number[];
-  equipment: EquipmentPiece[];
-  sklb: string;
-  pap: string;
-  record: number;
-  files: Files;
-}
-
-/** @deprecated Use `WeaponAsset` inside `SceneEntity`. */
-export interface WeaponPart extends WeaponAsset { id: string; label?: string }
-/** @deprecated Use `MeshAsset` inside `SceneEntity`. */
-export interface MeshPart extends MeshAsset { id: string; label?: string }
-/** @deprecated Use `ObjectAsset` inside `SceneEntity`. */
-export interface ObjectPart extends ObjectAsset { id: string; label?: string }
-
-/** @deprecated Construct `SceneDocument` with `entities` and `attachments` directly. */
-export interface LegacyPreviewScene {
-  territory?: number;
-  parts?: (WeaponPart | MeshPart | ObjectPart)[];
-  actor?: SceneActor;
-  attachment?: { bone: string; grip?: Matrix };
-  actions?: SceneAction[];
-  props?: { id: string; model: string; main: string; bone: string; grip?: Matrix }[];
-  initial?: SceneSelection;
-}
-
-/** @deprecated Construct `SceneDocument` directly. */
-export function entityScene(input: LegacyPreviewScene | SceneDocument): SceneDocument;
-
-/** @deprecated Adapter for legacy model exports; prefer constructing `SceneDocument` directly. */
-export function modelPartScene(
-  manifest: {
-    files: Files;
-    parts?: object[];
-    animation?: MeshAsset["animation"];
-    resourceGroups?: Record<string, Files>;
-  },
-  part: {
-    model: string;
-    materials?: Files;
-    effect?: object;
-    standalonePreview?: object;
-    scene?: SceneDocument;
-  },
-  basic?: boolean,
-): { scene: SceneDocument; groups: Map<string, Files> };
 
 export class IcexivViewport extends HTMLElement {
   // ---- Primary Scene API ----
@@ -314,7 +252,7 @@ export class IcexivViewport extends HTMLElement {
 
   /** Primary entry point: load a declarative `SceneDocument`. */
   loadScene(
-    scene: SceneDocument | LegacyPreviewScene,
+    scene: SceneDocument,
     options: { source: SceneSource; signal?: AbortSignal; selection?: SceneSelection },
   ): Promise<SceneControls>;
   dispose(): void;
@@ -324,7 +262,7 @@ export class IcexivViewport extends HTMLElement {
   selectEntityAnimation(entity: string, record: string): Promise<void>;
   setTransportEntity(entity: string): Promise<void>;
   entityWorld(entity: string, bone?: string): Promise<Float32Array>;
-  entityState(entity: string): Promise<{ world: Float32Array; visible: boolean; time: number; actionTime?: number }>;
+  entityState(entity: string): Promise<{ world: Float32Array; visible: boolean; time: number; actionTime: number | null; actionId: string | null; actionClip: {name: string; start: number; end: number; occurrence: number} | null; finished: boolean | null }>;
   selectEntityAction(entity: string, id: string | null, options?: { signal?: AbortSignal }): Promise<SceneControls>;
   seekEntityAction(entity: string, seconds: number): Promise<void>;
   setActionTransport(entity: string): Promise<void>;
@@ -338,6 +276,23 @@ export class IcexivViewport extends HTMLElement {
   ): Promise<void>;
   setEntityResidentEnabled(entity: string, enabled: boolean): Promise<void>;
   replayEntityResident(entity?: string | null): Promise<void>;
+  replayScene(seed?: [number, number, number, number] | Uint32Array): Promise<void>;
+  randomState(): Promise<[number, number, number, number]>;
+  entityActionControllerStatus(entity: string, occurrence: number): Promise<{
+    phase: "waiting" | "allocation_failed" | "ineligible" | "state_blocked" | "attached" | "detached" | "released" | "skipped";
+    external: boolean;
+    trigger_requests: number;
+    trigger_attached: boolean;
+    state_32_stop: boolean;
+  } | null>;
+  setEntityActionController(entity: string, input: ControllerInput): Promise<void>;
+  endEntityActionCommands(entity: string): Promise<void>;
+  actorPartialRigs(entity: string): Promise<string[]>;
+  actorPartialSkeleton(entity: string, path: string): Promise<{names: string[]; rest: Float32Array}>;
+  setActorPartialPose(entity: string, path: string, locals: Float32Array): Promise<void>;
+  setActorPartialClip(entity: string, path: string, pap: Uint8Array, name: string, looping?: boolean): Promise<number>;
+  clearActorPartial(entity: string, path: string): Promise<void>;
+
   setActionTarget(binding: Binding, entity?: string): Promise<void>;
   setActionElements(selector: Target, elements: ElementFrame[], entity?: string): Promise<void>;
   setDirectionalGoal(frame: DirectionalGoal, entity?: string): Promise<void>;
@@ -371,41 +326,6 @@ export class IcexivViewport extends HTMLElement {
   /** Convenience MSAA accessor backed by `getRenderCapabilities()` / `setRenderSetting("msaa", ...)`. */
   msaaSamples: 1 | 4 | null;
   setMsaaSamples(samples: 1 | 4): Promise<void>;
-
-  // ---- Deprecated Legacy API (scheduled for removal before 0.1.0) ----
-
-  /** @deprecated Use `selectVariant(entity, id)` instead. */
-  selectPart(id: string, options?: { signal?: AbortSignal }): Promise<SceneControls>;
-  /** @deprecated Use `selectEntityAction(entity, id)` instead. */
-  selectAction(id: string | null, options?: { signal?: AbortSignal }): Promise<SceneControls>;
-  /** @deprecated Use `setEntityResidentEnabled(entity, enabled)` instead. */
-  setEffectEnabled(enabled: boolean): Promise<void>;
-  /** @deprecated Use `replayEntityResident(entity)` instead. */
-  replayEffect(): Promise<void>;
-  /** @deprecated Use `entityWorld(id, bone)` instead. */
-  attachmentFrames(): Promise<{ parent: Float32Array; child: Float32Array; hand?: Float32Array; weaponRoot?: Float32Array }>;
-  /** @deprecated Use `loadScene()` instead. */
-  openScene(): Promise<void>;
-  /** @deprecated Use `loadScene()` with an `actor` entity instead. */
-  setActorBundle(
-    actor: ActorManifest,
-    read: ResourceReader,
-    overrides?: { files?: Files; customize?: number[]; equipment?: EquipmentPiece[] },
-  ): Promise<void>;
-  /** @deprecated Use `loadScene()` with updated `actor` equipment instead. */
-  updateActorBundle(...args: Parameters<IcexivViewport["setActorBundle"]>): Promise<void>;
-  /** @deprecated Use `loadScene()` with a `prop` entity and `attachments` instead. */
-  addProp(id: string, main: string, bone: string, files: Files, read: ResourceReader): Promise<void>;
-  /** @deprecated Use `loadScene()` with `actions` and `selectEntityAction()` instead. */
-  playActionBundle(bundle: ActionBundle, preview: ActionPreview, read: ResourceReader): Promise<string[] | undefined>;
-  /** @deprecated Use `loadScene()` with an `object` entity instead. */
-  setStandalone(spec: object, files: Files, read: ResourceReader, animation?: StandaloneAnimation): Promise<StandalonePlayback | null>;
-  /** @deprecated Use `selectEntityAnimation(entity, record)` instead. */
-  selectStandaloneAnimation(record: string): Promise<void>;
-  /** @deprecated Use `seek(seconds)` instead. */
-  seekStandaloneAnimation(seconds: number): Promise<void>;
-  /** @deprecated Use `loadScene()` or `dispose()` instead. */
-  clearStandalone(): Promise<void>;
 }
 
 declare global {

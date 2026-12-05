@@ -138,7 +138,7 @@ export interface WeaponAsset {
   kind: "weapon";
   main: string;
   model: string;
-  resident: boolean;
+  resident?: boolean;
 }
 
 export interface MeshAsset {
@@ -247,7 +247,6 @@ export type SceneAttachment = { parent: string; child: string } & (
 );
 
 export interface SceneSelection {
-  part?: string;
   variants?: Record<string, string>;
   action?: string | null;
   entityActions?: Record<string, string | null>;
@@ -285,5 +284,6 @@ export interface CompiledInstance {
 export interface CompiledSceneGraph {
   instances: CompiledInstance[];
   variants: Record<string, EntityVariant[]>;
+  selectedVariants: Record<string, string>;
   aliases: Record<string, string>;
 }

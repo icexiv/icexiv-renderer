@@ -1,6 +1,5 @@
 //! Per-SKLB joint namespaces and partial animation layers. No partial layer can
 //! change the base skeleton, weapon grip or offhand clock.
-use super::{Actor, EffectPlayer};
 use anyhow::{Context, Result, ensure};
 use crate::assets::{BoneTransform, ModelSkeleton, SkeletonPose};
 use glam::{Mat4, Quat, Vec3};
@@ -304,110 +303,5 @@ impl PartialClip {
             )?;
         }
         Ok(pose)
-    }
-}
-
-impl Actor {
-    pub(super) fn skin(&self, worlds: &[[f32; 16]]) -> Result<Vec<[f32; 16]>> {
-        let m = self
-            .palette
-            .iter()
-            .map(|&(i, inv, partial)| {
-                let skin = Mat4::from_cols_array(&worlds[i]) * inv;
-                // Partial rest cancels exactly: baseSkin(anchor) * partialSkin(joint).
-                partial
-                    .map_or(skin, |(r, b)| skin * self.partials[r].delta[b])
-                    .to_cols_array()
-            })
-            .collect::<Vec<_>>();
-        ensure!(
-            m.iter().flatten().all(|v| v.is_finite()),
-            "actor joint overflow"
-        );
-        Ok(m)
-    }
-    fn rig(&mut self, path: &str) -> Result<&mut PartialRig> {
-        self.partials
-            .iter_mut()
-            .find(|r| r.path == path)
-            .context("partial SKLB is not attached to this actor")
-    }
-}
-
-impl EffectPlayer {
-    pub fn actor_partial_rigs(&self) -> Vec<String> {
-        self.actor
-            .iter()
-            .flat_map(|a| a.partials.iter().map(|r| r.path.clone()))
-            .collect()
-    }
-    pub fn actor_partial_skeleton(&self, path: &str) -> Option<&ModelSkeleton> {
-        self.actor
-            .as_ref()?
-            .partials
-            .iter()
-            .find(|r| r.path == path)
-            .map(|r| &r.skeleton)
-    }
-    fn upload_partial_pose(&mut self) -> Result<()> {
-        let a = self.actor.as_mut().context("no actor attached")?;
-        a.mesh
-            .update_joint_matrices(self.renderer.context(), &a.skin(&a.worlds)?);
-        Ok(())
-    }
-    /// Full parent-local T3/Q4/S3 rows in this partial SKLB's own order.
-    pub fn set_actor_partial_locals(&mut self, path: &str, trs: &[f32]) -> Result<()> {
-        let r = self
-            .actor
-            .as_mut()
-            .context("no actor attached")?
-            .rig(path)?;
-        r.set_locals(trs)?;
-        self.upload_partial_pose()
-    }
-    pub fn clear_actor_partial(&mut self, path: &str) -> Result<()> {
-        let r = self
-            .actor
-            .as_mut()
-            .context("no actor attached")?
-            .rig(path)?;
-        r.clear();
-        self.upload_partial_pose()
-    }
-    pub fn set_actor_partial_clip(
-        &mut self,
-        path: &str,
-        pap: &[u8],
-        name: &str,
-        looping: bool,
-    ) -> Result<f32> {
-        let r = self
-            .actor
-            .as_mut()
-            .context("no actor attached")?
-            .rig(path)?;
-        let duration = r.play(pap, name, looping, self.clock.host_tick)?;
-        self.upload_partial_pose()?;
-        Ok(duration)
-    }
-    pub(crate) fn sample_actor_partials(&mut self) -> Result<()> {
-        let Some(a) = self.actor.as_mut() else {
-            return Ok(());
-        };
-        let mut changed = false;
-        for r in &mut a.partials {
-            changed |= r.sample_at(self.clock.host_tick)?;
-        }
-        if changed {
-            self.upload_partial_pose()?;
-        }
-        Ok(())
-    }
-    pub(crate) fn rewind_actor_partials(&mut self) {
-        if let Some(a) = &mut self.actor {
-            for (_, start, _) in a.partials.iter_mut().filter_map(|r| r.playback.as_mut()) {
-                *start = 0;
-            }
-        }
     }
 }

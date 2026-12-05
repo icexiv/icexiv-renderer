@@ -21,7 +21,7 @@ const origin = process.env.DB_URL || "http://127.0.0.1:8000";
         await page.waitForFunction(() => {
           const vp=document.querySelector("icexiv-viewport");
           return vp && !document.querySelector(".preview-progress")?.checkVisibility() &&
-            (vp.sceneControls.selected.part || Object.hasOwn(vp.sceneControls.selected,"action"));
+            Object.hasOwn(vp.sceneControls.selected,"variants");
         },null,{timeout:45000});
         const vp=page.locator("icexiv-viewport");
         if (mode==="tryon") {
@@ -36,7 +36,7 @@ const origin = process.env.DB_URL || "http://127.0.0.1:8000";
           assert.ok(await vp.evaluate(v=>v===window.initialPreview));
           if (item===2963 || item===51778) {
             assert.ok(await vp.evaluate(v=>v.sceneControls.resident));
-            await vp.evaluate(v=>v.setEffectEnabled(false));
+            await vp.evaluate(v=>Promise.all(v.sceneControls.residents.map(({entity})=>v.setEntityResidentEnabled(entity,false))));
             assert.equal(await vp.evaluate(v=>v.residentEnabled),false);
           }
         } else if(mode==="passengers"){
@@ -48,13 +48,13 @@ const origin = process.env.DB_URL || "http://127.0.0.1:8000";
         } else if (mode==="animation" || mode==="clip") {
           const playback=await vp.evaluate(v=>v.sceneControls.playback);
           assert.ok(playback?.clips.length);
-          if (playback.clips.length>1) await vp.evaluate((v,clip)=>v.selectStandaloneAnimation(clip),playback.clips[1].name);
+          if (playback.clips.length>1) await vp.evaluate((v,clip)=>v.selectEntityAnimation(v.sceneControls.transport,clip),playback.clips[1].name);
           await vp.evaluate(v=>{v.pause();v.seek(v.duration/2)});
           assert.ok(await vp.evaluate(v=>v.currentTime>0 && v.paused));
           if (item===52259) {
             await page.getByRole("button",{name:"骑乘",exact:true}).click();
             await page.waitForFunction(()=>[...document.querySelectorAll("[role=status]")].some(n=>n.textContent==="骑乘预览"));
-            const frames=await vp.evaluate(v=>v.attachmentFrames());
+            const frames=await vp.evaluate(async v=>({parent:await v.entityWorld("item","n_mount"),child:await v.entityWorld("rider:0")}));
             // The rider retains its own size when MountCustomize scales the mount.
             assert.ok(Math.abs(frames.parent[12]-frames.child[12])<1e-5);
             assert.ok(Math.abs(frames.parent[13]-frames.child[13])<1e-5);

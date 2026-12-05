@@ -273,7 +273,24 @@ impl Scene {
         self.entities.get_mut(index)
     }
 
-    pub fn add_entity(&mut self, spec: EntitySpec) -> Result<InstanceId, SceneError> {
+    /// Give a staged, anonymous instance its final unique scene name.
+    pub(in crate::scene) fn name_entity(&mut self, id: InstanceId, name: String) -> Result<(), SceneError> {
+        if name.is_empty() || self.names.contains_key(&name) {
+            return Err(SceneError::InvalidEntityId { id: name });
+        }
+        let index = *self.indices.get(&id).ok_or_else(|| SceneError::UnknownEntity { id: id.0.to_string() })?;
+        let entity = &mut self.entities[index];
+        if entity.name.is_some() {
+            return Err(SceneError::InvalidEntityId { id: name });
+        }
+        entity.name = Some(name.clone());
+        self.names.insert(name, id);
+        self.revision += 1;
+        self.surface_revision += 1;
+        Ok(())
+    }
+
+    pub(in crate::scene) fn validate_entity_spec(&self, spec: &EntitySpec) -> Result<(), SceneError> {
         if !motion::valid_transform(spec.transform) {
             return Err(SceneError::InvalidTransform);
         }
@@ -307,6 +324,11 @@ impl Scene {
                 reason: "invalid entity clock or action window".to_owned(),
             });
         }
+        Ok(())
+    }
+
+    pub fn add_entity(&mut self, spec: EntitySpec) -> Result<InstanceId, SceneError> {
+        self.validate_entity_spec(&spec)?;
         let visible = spec.window.is_none() && spec.parent.is_none_or(|id| self.entity(id).unwrap().visible);
         let id = InstanceId(self.next_instance);
         self.next_instance += 1;
@@ -626,6 +648,25 @@ mod tests {
     #[test]
     fn scene_ids_are_unique_without_a_renderer() {
         assert_ne!(Scene::new().id(), Scene::new().id());
+    }
+
+    #[test]
+    fn staged_action_props_acquire_unique_names_after_replacement() {
+        let mut scene = Scene::new();
+        let owner = scene.add_entity(EntitySpec::default()).unwrap();
+        let name = "@timeline/owner/c198-0".to_string();
+        let old = scene.add_entity(EntitySpec {
+            parent: Some(owner), name: Some(name.clone()), ..Default::default()
+        }).unwrap();
+        let new = scene.add_entity(EntitySpec { parent: Some(owner), ..Default::default() }).unwrap();
+        assert!(scene.name_entity(new, name.clone()).is_err());
+        assert_eq!(scene.entity_by_name(&name).unwrap().id, old);
+        scene.stop_action(owner);
+        scene.name_entity(new, name.clone()).unwrap();
+        assert_eq!(scene.entity_by_name(&name).unwrap().id, new);
+        assert!(scene.entity(old).is_none());
+        assert!(scene.name_entity(new, "second".into()).is_err());
+        assert!(scene.entity_by_name("second").is_none());
     }
 
     #[test]

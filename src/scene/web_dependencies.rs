@@ -1,7 +1,6 @@
 //! Discover dependency paths with the same CPU loaders used to build the scene.
 //! The worker's callback returns bytes already available *this round*. Unresolved
 //! reads are fetched asynchronously between rounds, never from a draw callback.
-use crate::scene::{EffectAssets, EffectPlayer};
 use super::err;
 use crate::assets::resource::Resource;
 use serde::Deserialize;
@@ -78,12 +77,9 @@ fn probe(plan: Request, source: &mut Probe) -> anyhow::Result<()> {
             rig,
         } => {
             let main = main.parse()?;
-            if rig {
-                EffectAssets::load_owner(source, main)?;
-            }
-            if resident {
-                EffectAssets::load(source, main)?;
-            } else if !rig {
+            if rig || resident {
+                crate::scene::prop::PropAssets::load(source, main, resident)?;
+            } else {
                 crate::scene::prop::load_weapon_geometry(source, main)?;
             }
         }
@@ -105,7 +101,7 @@ fn probe(plan: Request, source: &mut Probe) -> anyhow::Result<()> {
             if let Some(a) = animation {
                 let _ = source.read(&a.pap);
             }
-            crate::scene::standalone::prepare_object(source, &spec, None, 0, |_, _, _| ())?;
+            crate::scene::standalone::prepare_object(source, &spec, None, |_, _, _| ())?;
         }
         Request::Action {
             effects,

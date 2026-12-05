@@ -1358,7 +1358,7 @@ dependencies = [
 
 [[package]]
 name = "icexiv-renderer"
-version = "0.1.0-alpha.2"
+version = "0.1.0-beta.1"
 dependencies = [
  "anyhow",
  "bytemuck",

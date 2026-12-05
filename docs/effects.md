@@ -23,9 +23,8 @@ IMC 记录按物品 variant 和部位选择。角色骨架的 `.eid` 与 MDL Ele
 ```js
 const controls = await viewport.loadScene(scene, {source});
 
-if (controls.resident) {
-  await viewport.setEffectEnabled(false);
-  await viewport.setEffectEnabled(true);
+for (const {entity} of controls.residents) {
+  await viewport.setEntityResidentEnabled(entity, false);
 }
 ```
 
@@ -36,14 +35,14 @@ await viewport.setEntityResidentEnabled("sword", false);
 await viewport.replayEntityResident("sword");
 ```
 
-`setEffectEnabled` 控制整场常驻特效；实体接口只影响指定实体。重播不会改变当前骨骼姿势。
+实体接口只更改指定实体的常驻特效。重播不会改变当前骨骼姿势。
 
 ## 动作特效
 
 动作资源中的 C012 命令按时间轴触发 AVFX。先加载动作程序，再提供两端对象和场景输入：
 
 ```js
-const warnings = await element.playActionBundle(actionBundle, preview, read);
+const {warnings} = await element.selectEntityAction("caster", "stone");
 ```
 
 `preview.bindings` 描述施法者和目标的位置、旋转、缩放与 ElementId。需要贴地、方向目标或外部控制器时，再提供对应字段。完整接口见 [Action 播放](action.md)。
@@ -53,7 +52,7 @@ const warnings = await element.playActionBundle(actionBundle, preview, read);
 - 场景按 60 Hz 固定步长推进。
 - `pause()` 冻结骨骼、常驻特效和动作时钟。
 - `stepScene(1)` 前进一个模拟步。
-- `replayEffect()` 从初始状态重播。
+- `replayEntityResident(entity)` 从初始状态重播。
 - `renderwarning` 和 `getDiagnostics()` 提供绑定、回退和资源读取信息。
 
 常驻特效与动作特效可以独立开关。关闭常驻特效不会停止角色骨骼或正在播放的 C012。

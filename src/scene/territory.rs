@@ -372,19 +372,6 @@ impl Plan {
     }
 }
 
-impl super::EffectPlayer {
-    /// Use a real TerritoryType row to supply world collision to C012 and AVFX.
-    pub fn set_territory(&mut self, id: u32, source: &mut impl Resource) -> Result<()> {
-        let region = Plan::read(source, id)?.load(source)?;
-        self.scene_ground.set_territory(Some(region));
-        Ok(())
-    }
-
-    pub fn clear_territory(&mut self) {
-        self.scene_ground.set_territory(None);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

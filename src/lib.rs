@@ -3,7 +3,7 @@
 //! New hosts should import from [`prelude`] or use the explicit [`assets`],
 //! [`scene`], [`render`], and [`diagnostics`] modules.
 //!
-//! Pre-`0.1.0-alpha.1` compatibility types (`EffectPlayer`, `WeaponModelData`, `WeaponRenderer`,
+//! Pre-`0.1.0-alpha.1` compatibility types (`WeaponModelData`, `WeaponRenderer`,
 //! etc.) live under [`legacy`] when the default `legacy` feature is enabled.
 
 pub mod animation;

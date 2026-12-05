@@ -32,8 +32,6 @@ pub enum SceneError {
     InvalidVariantGroup { entity: String, reason: String },
     #[error("unknown variant group: {id}")]
     UnknownVariantGroup { id: String },
-    #[error("part selection requires a single variant group")]
-    AmbiguousPartSelection,
     #[error("invalid attachment ({parent} -> {child}): {reason}")]
     InvalidAttachment {
         parent: String,

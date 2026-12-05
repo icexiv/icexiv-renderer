@@ -64,6 +64,8 @@ await viewport.setRenderSetting("msaa", 4);
 
 `getRenderCapabilities()` 在打开场景前后都可调用；新增渲染设置时，只需扩展 renderer 的 schema 和对应 setter，DB 的通用设置面板无需修改。MSAA 只平滑几何边缘，不改善贴图本身在低分辨率下的模糊或闪烁；后者需要提高渲染分辨率（DPR）或使用超采样。原生 `Renderer` 可通过 `RendererOptions { msaa_samples: 4, ..Default::default() }` 启用同样的 4× MSAA。
 
+使用真实游戏资源验证时，角色验收会检查换装、局部骨架和持握位置，动作验收会检查 C010、C012 与确定性重放。[角色验收](tools/action/actor-preview.md) · [动作验收](tools/action/action-preview.md)
+
 ## CI 与发行
 
 PR 和 `main` 构建执行锁定的 `nix flake check`（native、WASM SDK、Notist），并保存 Web SDK 工件。推送到 `main` 会更新滚动预发布 `dev-build`；推送 `v*` 标签发布对应版本。Release 提供 `icexiv-renderer-web.tgz` 和 `SHA256SUMS`；部署方固定标签及 SDK 摘要，native 宿主可固定同一 Git 修订。SDK 不包含游戏资源。

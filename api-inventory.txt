@@ -69,10 +69,8 @@ pub mod actor;
 pub mod clock;
 pub mod cutscene;
 pub mod eid;
-pub mod entities;
 pub mod error;
 pub mod item_vfx;
-pub mod offhand;
 pub mod prop;
 pub mod protocol;
 pub mod protocol_ts;
@@ -83,34 +81,6 @@ pub use clock::SceneClock;
 pub use error::SceneError;
 pub use protocol::{ ActorAppearanceSpec, AttachmentKind, BackgroundMode, CameraState, CompiledInstance, CompiledLink, CompiledSceneGraph, EntityAssetSpec, EntityMotionClip, EntityMotionSpec, EntityVariantSpec, EquipmentPieceSpec, FurnitureKindSpec, Matrix4, MeshAnimationSpec, MotionClockMode, ObjectAssetSpec, RecordSelector, SceneAttachmentDoc, SceneBackground, SceneDocument, SceneEntityDoc, SceneEnvironment, SceneLighting, SceneSelection, StandaloneAnimationSpec, compile_scene_document, };
 pub use runtime::{ AnimationBinding, AnimationState, Entity, EntitySpec, InstanceId, Scene, SceneId, };
-pub struct EffectAssets
-pub fn load<R: crate::assets::resource::Resource>(source: &mut R, main: u64) -> Result<Self>
-pub fn load_owner<R: crate::assets::resource::Resource>(
-pub fn owner_path(&self) -> Option<&str>
-pub fn mounts(&self) -> &WeaponVfxAttachments
-pub fn diagnostics(&self) -> Vec<String>
-pub fn diagnostic_events(&self) -> Vec<crate::diagnostics::DiagnosticEvent>
-pub struct EffectPlayer
-pub fn new_empty(
-pub fn new_empty_with_msaa(
-pub fn set_pan(&mut self, pan: [f32; 2]) -> Result<()>
-pub fn set_camera_roll(&mut self, roll: f32) -> Result<()>
-pub fn set_background_color(&mut self, srgb_rgba: Option<[f32; 4]>) -> Result<()>
-pub fn set_lighting(
-pub fn new(
-pub fn new_with_msaa(
-pub fn set_owner_visible(&mut self, visible: bool)
-pub fn set_standalone_mounts(&mut self, mounts: WeaponVfxAttachments)
-pub fn standalone_mounts(&self) -> &WeaponVfxAttachments
-pub fn reset(&mut self)
-pub fn replay_with_random_seed(&mut self, words: [u32; 4])
-pub fn random_state(&self) -> [u32; 4]
-pub fn set_resident_visible(&mut self, visible: bool)
-pub fn replay_residents(&mut self)
-pub fn diagnostics(&self) -> Vec<String>
-pub fn set_particle_tone(&mut self, t_x: f32, t_w: f32, center_red: f32) -> Result<()>
-pub fn frame(
-pub fn frame_with_host(
 
 [src/legacy.rs]
 pub use crate::animation::AnimationError;
@@ -128,5 +98,3 @@ pub use crate::render::model::ModelRenderer;
 pub use crate::render::model::ModelInstance;
 pub use crate::render::model::ModelRenderContext;
 pub use crate::render::ModelRenderOptions;
-pub use crate::scene::EffectPlayer;
-pub use crate::scene::EffectAssets;

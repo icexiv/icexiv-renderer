@@ -1,12 +1,10 @@
-//! Standalone and Chocobo-host models rendered inside the unified EffectPlayer scene.
-use super::EffectPlayer;
+//! CPU loading and scene assembly for standalone models and dressed chocobos.
 use anyhow::{Context, Result};
 use crate::assets::{
     CharaModelKind, CharaModelLoadRequest, CharaModelType, EquipmentModelLoadRequest,
     FurnitureModelKind, FurnitureModelLoadRequest, ModelAnimationSet, ModelSkeleton,
-    PackedCharaModelId, PackedEquipmentModelId, SkeletonInverseBindCache, SkeletonPose,
+    PackedCharaModelId, PackedEquipmentModelId,
     WeaponModelLoadRequest, WeaponVfxAttachments, load_animation_set_from_pap_bytes,
-    sample_animation_pose,
 };
 use crate::assets::resource::Resource;
 use crate::render::PreparedModelOptions;
@@ -36,21 +34,14 @@ pub(super) struct PreparedObject<T> {
     pub(super) instances: Vec<T>,
     pub(super) mounts: WeaponVfxAttachments,
     pub(super) motion: Option<StandaloneMotion>,
-    pub(super) damage_circle: Option<super::damage_circle::PosedDamageCircle>,
+    pub(super) damage_circle: Option<super::damage_circle::StandaloneBindGeometry>,
     pub(super) collision: Option<crate::assets::furniture::collision::CollisionMesh>,
 }
 
 pub(super) struct StandaloneMotion {
-    skeleton: ModelSkeleton,
     animations: ModelAnimationSet,
     pap_id: crate::assets::AssetId,
-    inverse: SkeletonInverseBindCache,
     record: usize,
-    origin_tick: u64,
-    offset: f64,
-    fixed: bool,
-    last_tick: Option<u64>,
-    pub(super) pose: SkeletonPose,
 }
 
 fn playable_duration(ms: f32) -> Option<f64> {
@@ -58,18 +49,11 @@ fn playable_duration(ms: f32) -> Option<f64> {
 }
 
 impl StandaloneMotion {
-    pub(crate) fn load(sk: &ModelSkeleton, pap: &[u8], record: &str, tick: u64) -> Result<Self> {
+    pub(crate) fn load(sk: &ModelSkeleton, pap: &[u8], record: &str) -> Result<Self> {
         let mut m = Self {
-            skeleton: sk.clone(),
             animations: load_animation_set_from_pap_bytes(pap, sk)?,
             pap_id: crate::assets::AssetId::from_content(pap),
-            inverse: Default::default(),
             record: 0,
-            origin_tick: tick,
-            offset: 0.,
-            fixed: false,
-            last_tick: None,
-            pose: SkeletonPose::rest_pose(sk),
         };
         m.record = if record.is_empty() || record == "auto" {
             m.find_record("cbnm_id0")
@@ -94,25 +78,7 @@ impl StandaloneMotion {
         };
         Ok(m)
     }
-    pub(super) fn sample_entity(
-        &mut self,
-        t: f64,
-        model: &mut crate::render::ModelInstance,
-        ctx: &crate::render::ModelRenderContext,
-    ) {
-        self.pose = sample_animation_pose(
-            &self.animations,
-            self.record,
-            (t * 1000.) as f32,
-            &self.skeleton,
-        );
-        model.update_joint_matrices(
-            ctx,
-            &self
-                .inverse
-                .joint_matrices(&self.skeleton, &self.pose, model.joint_names()),
-        );
-    }
+    #[cfg(all(target_arch = "wasm32", feature = "assembly-audit"))]
     pub(super) fn playback(&self) -> StandalonePlayback<'_> {
         StandalonePlayback {
             record: &self.animations.animations[self.record].name,
@@ -129,10 +95,6 @@ impl StandaloneMotion {
                 .collect(),
         }
     }
-    pub(super) fn select(&mut self, name: &str) -> Result<()> {
-        self.record = self.find_record(name)?;
-        Ok(())
-    }
     fn find_record(&self, name: &str) -> Result<usize> {
         self.animations
             .animations
@@ -141,35 +103,18 @@ impl StandaloneMotion {
             .with_context(|| format!("standalone PAP has no playable record {name}"))
     }
 
-    pub(super) fn duration(&self) -> f64 {
-        playable_duration(self.animations.animations[self.record].duration_ms).unwrap()
-    }
-
-    fn time_at(&self, tick: u64) -> f64 {
-        loop_time(
-            self.offset,
-            if self.fixed {
-                0
-            } else {
-                tick - self.origin_tick
-            },
-            self.duration(),
-        )
-    }
-
-    pub(super) fn rebase_clock(&mut self, old_tick: u64) {
-        self.offset = self.time_at(old_tick);
-        self.origin_tick = 0;
-        self.last_tick = None;
-    }
-}
-
-fn loop_time(offset: f64, elapsed_ticks: u64, duration: f64) -> f64 {
-    // Seeking to the end must actually show the final pose while paused.
-    if elapsed_ticks == 0 {
-        offset
-    } else {
-        (offset + elapsed_ticks as f64 / 60.).rem_euclid(duration)
+    pub(in crate::scene) fn into_binding(
+        self,
+        assets: &mut crate::assets::Assets,
+        skeleton: crate::assets::AssetId,
+    ) -> super::AnimationBinding {
+        let mut key = Vec::from(self.pap_id.0);
+        key.extend(skeleton.0);
+        let animations = assets.insert_animations(
+            crate::assets::AssetId::from_content(&key),
+            self.animations,
+        );
+        super::AnimationBinding { animations, record: self.record, offset: 0., looping: true }
     }
 }
 
@@ -426,7 +371,6 @@ pub(super) fn prepare_object<R: Resource + Clone, T>(
     source: &mut R,
     spec: &StandaloneSpec,
     animation: Option<&StandaloneAnimation>,
-    host_tick: u64,
     mut prepare: impl FnMut(
         crate::assets::LoadedModel,
         PreparedModelOptions,
@@ -469,7 +413,6 @@ pub(super) fn prepare_object<R: Resource + Clone, T>(
                     sk.as_ref().context("animated mesh needs sklb")?,
                     &source.read(&a.pap)?,
                     &a.record,
-                    host_tick,
                 )?);
             }
             instances.push(prepare(data, opts, sk.as_ref()));
@@ -549,7 +492,6 @@ pub(super) fn prepare_object<R: Resource + Clone, T>(
                     sk.as_ref().context("weapon animation needs SKLB")?,
                     &source.read(&a.pap)?,
                     &a.record,
-                    host_tick,
                 )?);
             }
             mounts.model_skin_targets = crate::assets::loaded_weapon_aura_targets(&data)?;
@@ -562,7 +504,7 @@ pub(super) fn prepare_object<R: Resource + Clone, T>(
                 for path in data.loaded_paths.iter().filter(|p| p.ends_with(".mdl")) {
                     points.extend(super::pose::mdl_points(&source.read(path)?)?);
                 }
-                damage_circle = Some(super::damage_circle::PosedDamageCircle::load(
+                damage_circle = Some(super::damage_circle::StandaloneBindGeometry::load(
                     source, &data.loaded_paths, skeleton, points,
                 )?);
             }
@@ -610,7 +552,6 @@ pub(super) fn prepare_object<R: Resource + Clone, T>(
                     skeleton,
                     &pap,
                     &animation.record,
-                    host_tick,
                 )?);
             }
             mounts.model_skin_targets.body.extend(data.loaded_paths.iter().filter(|path| path.ends_with(".mdl")).cloned());
@@ -625,7 +566,7 @@ pub(super) fn prepare_object<R: Resource + Clone, T>(
             );
             if let Some(skeleton) = &skeleton {
                 let points = super::item_vfx::chara_action_bind_points(source, &mut mounts, req.model.variant_id);
-                damage_circle = Some(super::damage_circle::PosedDamageCircle::load(
+                damage_circle = Some(super::damage_circle::StandaloneBindGeometry::load(
                     source, &data.loaded_paths, skeleton, points,
                 )?);
             }
@@ -737,7 +678,7 @@ impl super::Scene {
         object: &StandaloneSpec,
         animation: Option<&StandaloneAnimation>,
     ) -> Result<super::InstanceId, super::SceneError> {
-        let prepared = prepare_object(source, object, animation, 0, |model, options, skeleton| {
+        let prepared = prepare_object(source, object, animation, |model, options, skeleton| {
             let (model, diagnostics) = assets.insert_loaded_model(model);
             let skeleton = skeleton.map(|sk| assets.intern_skeleton(sk.clone()));
             (model, options, skeleton, diagnostics)
@@ -748,10 +689,7 @@ impl super::Scene {
         entity.prepared_options = options;
         entity.skeleton = skeleton;
         if let Some(motion) = prepared.motion {
-            let mut key = Vec::from(motion.pap_id.0);
-            key.extend(skeleton.expect("animated object has a skeleton").0);
-            let id = assets.insert_animations(crate::assets::AssetId::from_content(&key), motion.animations);
-            entity.animation = Some(super::AnimationBinding { animations: id, record: motion.record, offset: 0., looping: true });
+            entity.animation = Some(motion.into_binding(assets, skeleton.expect("animated object has a skeleton")));
         }
         let center_on_ring = matches!(object, StandaloneSpec::Chara { .. } | StandaloneSpec::Chocobo { .. });
         let root = self.add_entity(entity)?;
@@ -773,202 +711,9 @@ impl super::Scene {
     }
 }
 
-impl EffectPlayer {
-    /// Load a standalone model (equipment, weapon, mount, minion, furniture, or dressed chocobo)
-    /// into the unified PBR + VFX scene.
-    pub fn set_standalone<R: Resource + Clone>(
-        &mut self,
-        source: &mut R,
-        spec: &StandaloneSpec,
-    ) -> Result<()> {
-        self.set_standalone_animated(source, spec, None)
-    }
-
-    /// Animated standalone previews currently use the Chara model's base skeleton.
-    pub fn set_standalone_animated<R: Resource + Clone>(
-        &mut self,
-        source: &mut R,
-        spec: &StandaloneSpec,
-        animation: Option<&StandaloneAnimation>,
-    ) -> Result<()> {
-        let ctx = self.renderer.context();
-        let mut anchors = HashMap::new();
-        let PreparedObject { instances, mounts, motion, collision, damage_circle } =
-            prepare_object(source, spec, animation, self.clock.host_tick, |data, opts, sk| {
-                if let Some(sk) = sk {
-                    let pose = SkeletonPose::rest_pose(sk);
-                    for (name, matrix) in
-                        sk.bone_names.iter().zip(crate::assets::world_matrices(sk, &pose))
-                    {
-                        anchors
-                            .entry(name.clone())
-                            .and_modify(|v| {
-                                if *v != Some(matrix) {
-                                    *v = None;
-                                }
-                            })
-                            .or_insert(Some(matrix));
-                    }
-                }
-                ctx.create_model_with_skeleton(&data, opts, sk)
-            })?;
-        self.actor_anchor = None;
-        self.standalone_anchors = anchors;
-        self.standalone = instances;
-        self.standalone_damage_circle = damage_circle;
-        self.standalone_collision = collision;
-        self.refresh_scene_ground();
-        self.standalone_motion = motion;
-        self.set_standalone_mounts(mounts);
-        self.sample_standalone_motion(true)
-    }
-
-    pub fn standalone_playback(&self) -> Option<StandalonePlayback<'_>> {
-        let motion = self.standalone_motion.as_ref()?;
-        Some(StandalonePlayback {
-            record: &motion.animations.animations[motion.record].name,
-            clips: motion
-                .animations
-                .animations
-                .iter()
-                .filter_map(|clip| {
-                    Some(StandaloneClip {
-                        name: &clip.name,
-                        duration: playable_duration(clip.duration_ms)?,
-                    })
-                })
-                .collect(),
-        })
-    }
-
-    pub fn standalone_seconds(&self) -> Option<f64> {
-        self.standalone_motion
-            .as_ref()
-            .map(|motion| motion.time_at(self.clock.host_tick))
-    }
-    pub fn set_object_motion(&mut self, time: f64, paused: bool) -> Result<()> {
-        self.standalone_motion
-            .as_mut()
-            .context("parent has no animation clip")?
-            .fixed = paused;
-        self.seek_standalone_animation(time)
-    }
-
-    pub fn select_standalone_animation(&mut self, record: &str) -> Result<()> {
-        let motion = self
-            .standalone_motion
-            .as_mut()
-            .context("no animated standalone model")?;
-        motion.record = motion.find_record(record)?;
-        self.seek_standalone_animation(0.)
-    }
-
-    pub fn seek_standalone_animation(&mut self, seconds: f64) -> Result<()> {
-        anyhow::ensure!(seconds.is_finite(), "invalid standalone animation time");
-        let motion = self
-            .standalone_motion
-            .as_mut()
-            .context("no animated standalone model")?;
-        motion.offset = seconds.clamp(0., motion.duration());
-        motion.origin_tick = self.clock.host_tick;
-        self.sample_standalone_motion(true)
-    }
-
-    pub(super) fn sample_standalone_motion(&mut self, force: bool) -> Result<()> {
-        let Some(motion) = self.standalone_motion.as_mut() else {
-            return Ok(());
-        };
-        if !force && motion.last_tick == Some(self.clock.host_tick) {
-            return Ok(());
-        }
-        motion.pose = sample_animation_pose(
-            &motion.animations,
-            motion.record,
-            (motion.time_at(self.clock.host_tick) * 1000.) as f32,
-            &motion.skeleton,
-        );
-        let model = &mut self.standalone[0];
-        let joints =
-            motion
-                .inverse
-                .joint_matrices(&motion.skeleton, &motion.pose, model.joint_names());
-        model.update_joint_matrices(self.renderer.context(), &joints);
-        if let Some(particles) = &mut self.particles {
-            for attachment in &self.standalone_mounts.attachments {
-                if attachment.data.skeleton.is_some() {
-                    particles
-                        .set_attachment_pose(&attachment.model_path, &motion.pose)
-                        .map_err(anyhow::Error::msg)?;
-                }
-            }
-        }
-        if let Some(circle) = &mut self.standalone_damage_circle { circle.pose.clone_from(&motion.pose); }
-        motion.last_tick = Some(self.clock.host_tick);
-        Ok(())
-    }
-
-    pub fn clear_standalone(&mut self) {
-        self.actor_anchor = None;
-        self.standalone_anchors.clear();
-        self.standalone.clear();
-        self.standalone_damage_circle = None;
-        self.standalone_collision = None;
-        self.refresh_scene_ground();
-        self.standalone_motion = None;
-        self.set_standalone_mounts(Default::default());
-    }
-
-    pub(super) fn object_anchor_world(&self, name: &str) -> Result<glam::Mat4> {
-        let rest = self
-            .standalone_anchors
-            .get(name)
-            .copied()
-            .flatten()
-            .with_context(|| format!("unknown or ambiguous parent bone: {name}"))?;
-        if let Some(motion) = &self.standalone_motion {
-            let i = motion
-                .skeleton
-                .bone_index(name)
-                .context("animation skeleton lacks attachment bone")?;
-            return Ok(glam::Mat4::from_cols_array(
-                &crate::assets::world_matrices(&motion.skeleton, &motion.pose)[i],
-            ));
-        }
-        Ok(glam::Mat4::from_cols_array(&rest))
-    }
-
-    /// Link the actor's origin to an explicit bone, independently of its local pose.
-    pub fn bind_actor_to_object(&mut self, anchor: &str, offset: [f32; 16]) -> Result<()> {
-        let offset = glam::Mat4::from_cols_array(&offset);
-        anyhow::ensure!(
-            offset.is_finite() && offset.determinant().abs() > 1e-8,
-            "invalid attachment offset"
-        );
-        let placement = self.object_anchor_world(anchor)? * offset;
-        self.place_actor_matrix(placement)?;
-        self.actor_anchor = Some((anchor.to_owned(), offset));
-        Ok(())
-    }
-
-    pub(super) fn place_attached_actor(&mut self) -> Result<()> {
-        if let Some((name, offset)) = &self.actor_anchor {
-            let placement = self.object_anchor_world(name)? * *offset;
-            self.place_actor_matrix(placement)?;
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn standalone_seek_end_holds_until_the_next_tick() {
-        assert_eq!(loop_time(2., 0, 2.), 2.);
-        assert!((loop_time(2., 1, 2.) - 1. / 60.).abs() < 1e-10);
-        assert_eq!(loop_time(0.5, 120, 2.), 0.5);
-    }
 
     #[test]
     fn standalone_equipment_visibility_applies_imc_and_strips_embedded_skin() {
