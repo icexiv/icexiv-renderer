@@ -3790,6 +3790,10 @@ impl ModelRenderContext {
 }
 
 impl ModelInstance {
+    pub(crate) fn shared_asset(&self) -> &Arc<GpuModelAsset> {
+        &self.asset
+    }
+
     pub(crate) fn from_asset(
         context: &ModelRenderContext,
         asset: Arc<GpuModelAsset>,
@@ -3829,6 +3833,21 @@ impl ModelInstance {
         self.world=glam::Mat4::from_cols_array(world);
         ctx.queue.write_buffer(&self.joint_buffer,16,bytemuck::bytes_of(world));
     }
+    pub(crate) fn set_scene_world(&mut self, ctx: &ModelRenderContext, world: glam::Mat4, center_on_ring: bool) {
+        self.set_world(ctx, &world.to_cols_array());
+        let (center, radius) = self.world_bounds(world, center_on_ring);
+        self.set_bounds_sphere(center, radius);
+    }
+
+    pub(crate) fn world_bounds(&self, world: glam::Mat4, center_on_ring: bool) -> ([f32; 3], f32) {
+        let scale = world.x_axis.length().max(world.y_axis.length()).max(world.z_axis.length());
+        let mut center = self.asset.bounds_center;
+        if center_on_ring {
+            center = [0., center[1], 0.];
+        }
+        (world.transform_point3(center.into()).into(), self.asset.bounds_radius * scale)
+    }
+
     /// Hide surface draws while keeping camera framing and pose resources.
     pub fn set_surfaces_visible(&mut self, visible: bool) { self.surfaces_visible = visible; }
     pub(super) fn palette_identity(&self) -> &wgpu::BindGroup {

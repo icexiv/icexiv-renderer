@@ -1,9 +1,11 @@
 //! ModelSkin-only AVFX on a real C012 owner. No billboard can contribute to these comparisons.
+use crate::viewport::Viewport;
 use anyhow::{Result, ensure};
+use icexiv_renderer::prelude::{EntitySpec, InstanceId};
 use icexiv_renderer::{
     assets::SqPackResource,
     scene::{
-        EffectPlayer,
+        prop::PropAssets,
         timeline::{ActionPlayer, DrawAssets},
     },
 };
@@ -92,7 +94,10 @@ fn document(mode: Emission) -> Vec<u8> {
     block(
         "AVFX",
         &[
-            block("Schd", &block("Item", &[field("bEna", 1), field("TlNo", 0)].concat())),
+            block(
+                "Schd",
+                &block("Item", &[field("bEna", 1), field("TlNo", 0)].concat()),
+            ),
             block("TmLn", &item),
             if matches!(mode, Emission::Current) {
                 Vec::new()
@@ -143,23 +148,23 @@ fn action(origin: usize, mode: Emission) -> Result<(ActionPlayer, DrawAssets)> {
 
 pub(super) fn check(
     game: &mut SqPackResource,
-    player: &mut EffectPlayer,
-    view: &wgpu::TextureView,
+    player: &mut Viewport,
+    owner: InstanceId,
     pixels: impl Fn() -> Result<Vec<u8>>,
 ) -> Result<()> {
     let mut draw = |origin: usize| -> Result<()> {
         let (action, assets) = action(origin, Emission::Current)?;
-        player.reset();
-        player.set_resident_visible(false);
-        player.play_action(action, assets);
-        let frame =
-            |p: &mut EffectPlayer, delta| p.frame(view, [128; 2], 0.65, 0.35, 3.2, delta, true);
+        player.scene.reset();
+        player.scene.set_resident_enabled(owner, false)?;
+        player.scene.play_action(owner, action, assets)?;
+        let frame = |p: &mut Viewport, delta| p.draw(0.65, 0.35, 3.2, delta, true);
         frame(player, 0.)?;
         frame(player, 0.1)?;
         let live = pixels()?;
-        let status = player.diagnostics();
+        let status = player.scene.action(owner).unwrap().diagnostics.clone();
         player
-            .action_player_mut()
+            .scene
+            .action_mut(owner)
             .unwrap()
             .set_occurrence_enabled(0, false);
         frame(player, 0.)?;
@@ -181,7 +186,8 @@ pub(super) fn check(
             "C012 ModelSkin changed {changed} pixels: {status:?}"
         );
         player
-            .action_player_mut()
+            .scene
+            .action_mut(owner)
             .unwrap()
             .set_occurrence_enabled(0, true);
         frame(player, 0.)?;
@@ -189,21 +195,22 @@ pub(super) fn check(
             pixels()? == live,
             "reenabling the occurrence must restore its surface"
         );
-        player.action_player_mut().unwrap().end_commands();
+        player.scene.action_mut(owner).unwrap().end_commands();
         frame(player, 0.)?;
         ensure!(pixels()? == live, "detached manager still owns the Aura");
         let ready = serde_json::from_value(json!({"occurrence":0,"manager_ready":true}))?;
         player
-            .action_player_mut()
+            .scene
+            .action_mut(owner)
             .unwrap()
             .set_controller_input(ready)?;
         frame(player, 1. / 60.)?;
         ensure!(
-            player.action_player_mut().unwrap().finished(),
+            player.scene.action_mut(owner).unwrap().finished(),
             "manager retained released Document"
         );
         let released = pixels()?;
-        player.clear_action();
+        player.scene.stop_action(owner);
         frame(player, 0.)?;
         ensure!(
             pixels()? == released,
@@ -216,18 +223,23 @@ pub(super) fn check(
 
     // Both instances load the same MDL. The target endpoint must only affect the
     // selected instance even when the caster has an identical surface path.
-    player.clear_action();
-    player.set_owner_visible(false);
+    player.scene.stop_action(owner);
+    player.scene.set_visible(owner, false)?;
     for (id, x) in [("caster", -0.8), ("target", 0.8)] {
-        let transform = glam::Mat4::from_translation(glam::Vec3::X * x).to_cols_array();
-        player.add_scene_weapon(
-            serde_json::from_value(json!({"id":id, "transform":transform}))?,
-            game,
-            17180398476,
-            false,
-            None,
+        let weapon = PropAssets::load(game, 17180398476, false)?;
+        let node = player.scene.add_weapon(
+            &mut player.assets,
+            EntitySpec {
+                name: Some(id.into()),
+                transform: glam::Mat4::from_translation(glam::Vec3::X * x),
+                ..Default::default()
+            },
+            weapon,
         )?;
+        player.scene.set_resident_enabled(node, false)?;
     }
+    let caster = player.scene.entity_by_name("caster").unwrap().id;
+    let target = player.scene.entity_by_name("target").unwrap().id;
     let mut masks = Vec::new();
     for (origin, mode) in [
         (1, Emission::Current),
@@ -235,22 +247,22 @@ pub(super) fn check(
         (1, Emission::Target),
         (1, Emission::Both),
     ] {
+        let (action, assets) = action(origin, mode)?;
+        player.scene.play_action(caster, action, assets)?;
         if origin == 2 || !matches!(mode, Emission::Current) {
-            player.bind_entity_endpoint(
-                "target",
-                serde_json::from_value(json!({
-                    "owner":"caster","target":{"origin":2,"kind":0,"id":-1}
-                }))?,
+            player.scene.bind_action_endpoint(
+                caster,
+                serde_json::from_value(json!({"origin":2,"kind":0,"id":-1}))?,
+                target,
+                None,
             )?;
         }
-        let (action, assets) = action(origin, mode)?;
-        player.play_entity_action("caster", action, assets)?;
-        let frame = |p: &mut EffectPlayer, dt| p.frame(view, [128; 2], 0., 0.35, 3.2, dt, true);
+        let frame = |p: &mut Viewport, dt| p.draw(0., 0.35, 3.2, dt, true);
         frame(player, 0.)?;
         frame(player, 0.1)?;
         let active = pixels()?;
-        let diagnostics = player.diagnostics();
-        player.stop_entity_action("caster")?;
+        let diagnostics = player.scene.diagnostics().to_vec();
+        player.scene.stop_action(caster);
         frame(player, 0.)?;
         let baseline = pixels()?;
         let mask: Vec<bool> = active
@@ -279,5 +291,7 @@ pub(super) fn check(
             .all(|(i, b)| *b == (masks[0][i] || masks[1][i])),
         "one definition must retain independent Aura uniforms for the caster and target on the same frame"
     );
+    player.scene.remove_entity(caster)?;
+    player.scene.remove_entity(target)?;
     Ok(())
 }

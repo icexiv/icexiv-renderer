@@ -2,8 +2,8 @@
 #[allow(unused_imports)]
 pub(crate) use crate::assets::resource;
 use crate::assets::{
-    WeaponModelData, WeaponModelLoadRequest, WeaponVfxAttachments,
-    load_weapon_model_from_resource_request, load_weapon_vfx_attachments_from_resource,
+    WeaponModelData, WeaponVfxAttachments,
+    load_weapon_vfx_attachments_from_resource,
 };
 use crate::render::{ModelRenderOptions, PreparedModelOptions, WeaponVfxParticles};
 use anyhow::{Result, bail};
@@ -60,7 +60,7 @@ pub struct EffectAssets {
 impl EffectAssets {
     /// Load in original owner coordinates (ElementId and skeleton transforms use that space).
     pub fn load<R: crate::assets::resource::Resource>(source: &mut R, main: u64) -> Result<Self> {
-        let (model, options) = Self::owner(source, main)?;
+        let (model, options) = prop::load_weapon_geometry(source, main)?;
         let Some(mut mounts) = load_weapon_vfx_attachments_from_resource(source, &model)? else {
             bail!("no mounted VFX on this weapon variant")
         };
@@ -89,7 +89,7 @@ impl EffectAssets {
         main: u64,
         include_mounts: bool,
     ) -> Result<Self> {
-        let (model, options) = Self::owner(source, main)?;
+        let (model, options) = prop::load_weapon_geometry(source, main)?;
         let mut mounts = if include_mounts {
             load_weapon_vfx_attachments_from_resource(source, &model)?.unwrap_or_default()
         } else {
@@ -141,58 +141,6 @@ impl EffectAssets {
             .find(|p| p.ends_with(".mdl"))
             .map(String::as_str)
     }
-    fn owner<R: crate::assets::resource::Resource>(
-        source: &mut R,
-        main: u64,
-    ) -> Result<(WeaponModelData, PreparedModelOptions)> {
-        let model = load_weapon_model_from_resource_request(
-            source,
-            &WeaponModelLoadRequest {
-                item_id: 0,
-                item_name: String::new(),
-                model_main: main,
-                model_sub: 0,
-                stain_ids: [0; 2],
-            },
-        )?;
-        let mut options = PreparedModelOptions::default().with_component_preview_layout(false);
-        if model.meshes.iter().any(|m| {
-            m.submesh
-                .as_ref()
-                .is_some_and(|s| s.attribute_index_mask != 0)
-        }) {
-            // The loaded MDL may be a fallback body. Use its actual b#### directory.
-            let body = model
-                .loaded_paths
-                .iter()
-                .filter(|p| p.ends_with(".mdl"))
-                .find_map(|p| {
-                    p.split_once("/obj/body/b")?
-                        .1
-                        .split('/')
-                        .next()?
-                        .parse::<u16>()
-                        .ok()
-                });
-            if let Some(body) = body {
-                let path = crate::assets::weapon_vfx_imc_path(model.model_main.model_id, body);
-                match source.read(&path) {
-                    Ok(bytes) => {
-                        let imc = crate::assets::ImcFile::parse(&bytes)?;
-                        if let Some(entry) =
-                            imc.subset_for_variant(model.model_main.variant_id).first()
-                        {
-                            options = options
-                                .with_enabled_attribute_mask(u32::from(entry.attribute_mask()));
-                        }
-                    }
-                    Err(crate::assets::resource::Error::FileNotFound { .. }) => (),
-                    Err(e) => return Err(e.into()),
-                }
-            }
-        }
-        Ok((model, options))
-    }
     pub fn mounts(&self) -> &WeaponVfxAttachments {
         &self.mounts
     }
@@ -241,7 +189,7 @@ pub struct EffectPlayer {
     mounts: WeaponVfxAttachments,
     standalone_mounts: WeaponVfxAttachments,
     particles: Option<WeaponVfxParticles>,
-    composite: composite::Composite,
+    composite: crate::render::action::ActionGpuBatch,
     resident_visible: bool,
     owner_visible: bool,
     pan: [f32; 2],

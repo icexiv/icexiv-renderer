@@ -10,7 +10,7 @@ use crate::assets::{
 use anyhow::{Context, Result};
 use glam::{Mat4, Vec3};
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct DamageCircleRig {
     boxes: Vec<(Option<usize>, [f32; 3], [f32; 3])>,
     local_bounds: Option<(Vec3, Vec3)>,
@@ -158,9 +158,8 @@ mod tests {
         resource::SqPackResource,
     };
     use crate::scene::{
-        EffectPlayer,
+        Scene, EntitySpec,
         actor::ActorAssets,
-        entities::{Endpoint, NodeSpec},
         timeline::{ActionPlayer, BindTarget, DrawAssets},
     };
     use serde_json::json;
@@ -241,7 +240,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires XIV_GAME_DIR and native wgpu"]
+    #[ignore = "requires XIV_GAME_DIR"]
     fn dressed_actor_supplies_posed_mdl_bounds_to_c012() -> Result<()> {
         std::thread::Builder::new()
             .stack_size(16 << 20)
@@ -288,75 +287,32 @@ mod tests {
                 t.translation.into_iter().chain(t.rotation).chain(t.scale)
             })
             .collect();
-        let device_instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = pollster::block_on(device_instance.request_adapter(&Default::default()))?;
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-                required_limits: crate::render::ModelRenderContext::required_limits(
-                    adapter.limits(),
-                ),
-                ..Default::default()
-            }))?;
-        let format = wgpu::TextureFormat::Rgba8Unorm;
-        let output = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: None,
-                size: wgpu::Extent3d {
-                    width: 64,
-                    height: 64,
-                    depth_or_array_layers: 1,
-                },
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                mip_level_count: 1,
-                sample_count: 1,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                view_formats: &[],
-            })
-            .create_view(&Default::default());
-        let mut scene = EffectPlayer::new_empty(device, queue, format);
+        let mut scene = Scene::new();
+        let mut assets = crate::assets::Assets::new();
         let world = Mat4::from_rotation_translation(
             glam::Quat::from_rotation_y(0.45),
             Vec3::new(2., 0., 1.),
         );
-        let mut spec = NodeSpec {
-            id: "actor".into(),
-            transform: Some(world.to_cols_array()),
-            ..Default::default()
-        };
-        spec.endpoints.push(Endpoint {
-            target: BindTarget {
-                origin: 2,
-                kind: 0,
-                id: -1,
-            },
-            anchor: None,
-            owner: Some("actor".into()),
-        });
-        let lifted = std::rc::Rc::new(std::cell::Cell::new(false));
-        let sample_lifted = lifted.clone();
-        scene.add_scene_actor(spec, actor, move |_| {
-            let mut sampled = locals.clone();
-            if sample_lifted.get() {
-                for &root in &roots {
-                    sampled[root * 10 + 1] += 0.35;
-                }
-            }
-            Ok(sampled)
-        })?;
+        let id = scene.add_actor(&mut assets, EntitySpec {
+            name: Some("actor".into()), transform: world, ..Default::default()
+        }, actor)?;
         let cast = |v: [f32; 3]| world.transform_point3(v.into()).to_array();
         let mut hits = vec![];
         for (from, z) in [(false, 4.), (false, -4.), (true, 4.)] {
-            lifted.set(from);
-            scene.frame(&output, [64, 64], 0., 0., 3.2, 1. / 30., true)?;
+            let mut sample = locals.clone();
+            if from {
+                for &root in &roots { sample[root * 10 + 1] += 0.35; }
+            }
+            scene.set_actor_locals(&assets, id, &sample)?;
+            scene.advance(&assets, 1. / 30.)?;
             let reference = cast([0., if from { 1.35 } else { 1. }, z]);
             let (action, draw) = damage_action(reference)?;
             assert!(action.uses_damage_circle());
-            scene.play_entity_action("actor", action, draw)?;
-            scene.frame(&output, [64, 64], 0., 0., 3.2, 0., true)?;
-            scene.frame(&output, [64, 64], 0., 0., 3.2, 1. / 30., true)?;
-            let (quads, _) = scene.entity_program("actor")?.sample();
+            scene.play_action(id, action, draw)?;
+            scene.bind_action_endpoint(id, BindTarget { origin: 2, kind: 0, id: -1 }, id, None)?;
+            scene.advance(&assets, 0.)?;
+            scene.advance(&assets, 1. / 30.)?;
+            let (quads, _) = scene.action(id).unwrap().sample();
             assert!(!quads.is_empty(), "C012 target produced no quad");
             hits.push(world.inverse().transform_point3(quads[0].position.into()));
         }
@@ -380,7 +336,7 @@ mod tests {
         let spec = serde_json::from_value(
             json!({"kind":"chara", "modelId":29, "baseId":1,"variantId":1}),
         )?;
-        let object = EffectPlayer::prepare_object(&mut game, &spec, None, 0, |_, _, _| ())?;
+        let object = crate::scene::standalone::prepare_object(&mut game, &spec, None, 0, |_, _, _| ())?;
         let mut owner = object
             .damage_circle
             .context("m0029 base skeleton and MDL")?;

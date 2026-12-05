@@ -166,10 +166,10 @@ impl Effect {
     pub fn preview_on_owner(
         &self,
         cut_path: &str,
-        owner_entity: &str,
+        owner_entity: super::InstanceId,
         frames: u16,
         source: &mut impl Resource,
-        scene: &mut super::EffectPlayer,
+        scene: &mut super::Scene,
     ) -> Result<()> {
         ensure!(frames != 0, "empty C049 preview interval");
         ensure!(
@@ -239,7 +239,9 @@ impl Effect {
         let (mut player, assets) =
             ActionPlayer::load(vec![event], config, |p| Ok(source.read(p)?))?;
         player.omit_secondary_target();
-        scene.play_entity_action(owner_entity, player, assets)
+        scene.play_action(owner_entity, player, assets)?;
+        scene.bind_action_endpoint(owner_entity, caster, owner_entity, None)?;
+        Ok(())
     }
 }
 

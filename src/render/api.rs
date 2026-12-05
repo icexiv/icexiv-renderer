@@ -11,7 +11,7 @@ use crate::scene::{InstanceId, Scene, SceneId};
 
 use super::capabilities::{RenderCapabilities, RenderSettingValue, default_render_capabilities};
 use super::model::{
-    GpuModelAsset, ModelCacheKey, ModelInstance, ModelRenderContext, ModelRenderOptions,
+    GpuModelAsset, ModelCacheKey, ModelInstance, ModelRenderContext, ModelRenderOptions, ResidentGpuBatch,
 };
 
 pub use crate::scene::protocol::CameraState as Camera;
@@ -25,12 +25,16 @@ pub enum RenderError {
     InvalidCacheBudget,
     #[error("invalid render frame (zero viewport or non-finite camera parameter)")]
     InvalidFrame,
+    #[error("invalid solid scene background color: {0}")]
+    InvalidBackgroundColor(String),
     #[error("unknown render setting: {0}")]
     UnknownSetting(String),
     #[error("invalid value for render setting `{id}`: {reason}")]
     InvalidSettingValue { id: String, reason: String },
     #[error(transparent)]
     Asset(#[from] AssetError),
+    #[error(transparent)]
+    Scene(#[from] crate::scene::SceneError),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +72,48 @@ impl Default for RenderFrame {
     }
 }
 
+impl RenderFrame {
+    /// Frame-level background and non-default lighting values override the scene.
+    fn scene_options(&self, environment: &crate::scene::SceneEnvironment) -> Result<ModelRenderOptions, RenderError> {
+        use crate::scene::BackgroundMode;
+
+        let mut options = self.options;
+        options.camera_roll = self.camera.roll;
+        if options.background_color.is_none() {
+            options.background_color = match environment.background.mode {
+                BackgroundMode::Studio => None,
+                BackgroundMode::Transparent => Some([0.; 4]),
+                BackgroundMode::Solid => {
+                    let color = environment.background.color.trim();
+                    let hex = color.strip_prefix('#').unwrap_or(color);
+                    let invalid = || RenderError::InvalidBackgroundColor(color.to_owned());
+                    if !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+                        return Err(invalid());
+                    }
+                    let value = u32::from_str_radix(hex, 16).map_err(|_| invalid())?;
+                    let rgb = match hex.len() {
+                        3 => [8, 4, 0].map(|shift| (((value >> shift) & 15u32) * 17) as u8),
+                        6 => [16, 8, 0].map(|shift| ((value >> shift) & 255u32) as u8),
+                        _ => return Err(invalid()),
+                    }.map(super::model::srgb_to_linear);
+                    Some([rgb[0], rgb[1], rgb[2], 1.])
+                }
+            };
+        }
+        let defaults = ModelRenderOptions::default();
+        if options.light_yaw == defaults.light_yaw {
+            options.light_yaw = environment.lighting.yaw;
+        }
+        if options.key_light_intensity == defaults.key_light_intensity {
+            options.key_light_intensity = environment.lighting.key;
+        }
+        if options.ambient_intensity == defaults.ambient_intensity {
+            options.ambient_intensity = environment.lighting.ambient;
+        }
+        Ok(options)
+    }
+}
+
 /// Cache and upload counters. Byte counts include uploaded vertex/index
 /// buffers and a conservative texture estimate (BC mips when available,
 /// otherwise RGBA/F32 plus the mip chain).
@@ -90,8 +136,9 @@ struct InstanceState {
     key: ModelCacheKey,
     instance: ModelInstance,
     inverse: SkeletonInverseBindCache,
-    world: Mat4,
+    world: Option<Mat4>,
     pose_revision: u64,
+    resident: Option<ResidentGpuBatch>,
 }
 
 /// Long-lived GPU renderer. It borrows a CPU scene for each frame and caches
@@ -105,9 +152,23 @@ pub struct Renderer {
     asset_cache: HashMap<ModelCacheKey, CacheEntry>,
     lru: VecDeque<ModelCacheKey>,
     instances: HashMap<(SceneId, InstanceId), InstanceState>,
+    action_batches: HashMap<InstanceId, (u64, Option<u64>, super::action::ActionGpuBatch)>,
     active_scene: Option<SceneId>,
     depth: Option<([u32; 2], wgpu::TextureView)>,
     stats: RendererStats,
+}
+
+pub(super) fn surface_diagnostics(
+    entity: &crate::scene::Entity,
+    notes: Vec<String>,
+) -> Vec<crate::diagnostics::DiagnosticEvent> {
+    use crate::diagnostics::{DiagnosticCode, DiagnosticDomain, DiagnosticEvent};
+    let mut reported = HashSet::new();
+    notes.into_iter().filter_map(|message| {
+        if !reported.insert(message.clone()) { return None }
+        Some(DiagnosticEvent::warning(DiagnosticDomain::Render, DiagnosticCode::RenderFallback, message)
+            .with_entity(entity.name.clone().unwrap_or_else(|| entity.id.0.to_string())))
+    }).collect()
 }
 
 impl Renderer {
@@ -144,6 +205,7 @@ impl Renderer {
             lru: VecDeque::new(),
             instances: HashMap::new(),
             active_scene: None,
+            action_batches: HashMap::new(),
             depth: None,
             stats: RendererStats::default(),
         })
@@ -207,6 +269,15 @@ impl Renderer {
         &self.context
     }
 
+    /// Device-side surface preparation warnings for currently cached scene instances.
+    /// Rebuilding or dropping a batch replaces its warnings along with its GPU bindings.
+    pub fn diagnostics(&self) -> impl Iterator<Item = &crate::diagnostics::DiagnosticEvent> {
+        self.instances.values()
+            .filter_map(|state| state.resident.as_ref())
+            .flat_map(|batch| &batch.diagnostics)
+            .chain(self.action_batches.values().flat_map(|(_, _, batch)| &batch.diagnostics))
+    }
+
     pub fn stats(&self) -> RendererStats {
         self.stats
     }
@@ -216,13 +287,34 @@ impl Renderer {
         self.lru.clear();
         self.instances.clear();
         self.active_scene = None;
+        self.action_batches.clear();
         self.stats.cached_gpu_bytes = 0;
         self.stats.live_instances = 0;
     }
 
-    pub fn render(
+    /// Fit the AVFX camera to the visible, prepared instances using the same
+    /// orbit, roll and viewport as drawing. Call this after setting up the
+    /// entities and before advancing camera-dependent documents.
+    pub fn camera_view(
         &mut self,
-        target: &wgpu::TextureView,
+        scene: &Scene,
+        assets: &Assets,
+        frame: RenderFrame,
+    ) -> Result<crate::assets::avfx::VfxCameraViewSnapshot, RenderError> {
+        self.prepare_scene(scene, assets, frame)?;
+        let instances: Vec<_> = scene.entities().iter()
+            .filter(|entity| entity.visible)
+            .map(|entity| &self.instances[&(scene.id(), entity.id)].instance)
+            .collect();
+        let options = frame.scene_options(scene.environment())?;
+        Ok(self.context.scene_camera_snapshot(
+            &instances, frame.viewport, frame.camera.yaw, frame.camera.pitch,
+            frame.camera.zoom, frame.camera.pan, options,
+        ))
+    }
+
+    fn prepare_scene(
+        &mut self,
         scene: &Scene,
         assets: &Assets,
         frame: RenderFrame,
@@ -240,20 +332,116 @@ impl Renderer {
         if self.active_scene != Some(scene.id()) {
             self.instances.clear();
             self.active_scene = Some(scene.id());
+            self.action_batches.clear();
         }
         self.sync_scene(scene, assets)?;
         self.stats.live_instances = self.instances.len() as u64;
+        Ok(())
+    }
+
+    /// Sample camera-dependent Documents before drawing the evaluated scene.
+    pub fn step_and_render(
+        &mut self, target: &wgpu::TextureView, scene: &mut Scene, assets: &Assets,
+        frame: RenderFrame, delta: f64,
+    ) -> Result<(), RenderError> {
+        self.prepare_scene(scene, assets, frame)?;
+        let options = frame.scene_options(scene.environment())?;
+        let mut spheres = Vec::with_capacity(scene.entities().len());
+        scene.advance_with_view(assets, delta, options.vfx_enabled, |world| {
+            spheres.clear();
+            for entity in world.entities().iter().filter(|e| e.visible) {
+                let gpu = &self.instances[&(world.id(), entity.id)].instance;
+                spheres.push(gpu.world_bounds(entity.world_transform, entity.center_on_target_ring));
+            }
+            let (center, radius) = super::model::scene_bounds_from_spheres(&spheres);
+            super::model::camera_uniform_and_vfx_view(center, radius, frame.viewport,
+                frame.camera.yaw, frame.camera.pitch, frame.camera.zoom, frame.camera.pan, options).1
+        })?;
+        self.render(target, scene, assets, frame)
+    }
+
+    pub fn render(
+        &mut self,
+        target: &wgpu::TextureView,
+        scene: &Scene,
+        assets: &Assets,
+        frame: RenderFrame,
+    ) -> Result<(), RenderError> {
+        self.prepare_scene(scene, assets, frame)?;
         self.ensure_depth(frame.viewport);
 
+        let mut resident_ids = HashSet::new();
+        if frame.options.vfx_enabled {
+            for (id, frame) in scene.resident_frames() {
+                let key = (scene.id(), id);
+                if self.instances[&key].resident.as_ref().is_none_or(|gpu| gpu.surface_version != frame.surface_version) {
+                    self.instances.get_mut(&key).unwrap().resident = None;
+                    let slots = frame.models.each_ref().map(|ids|
+                        ids.iter().map(|id| &self.instances[&(scene.id(), *id)].instance).collect::<Vec<_>>());
+                    let host = super::model::ModelSkinHost {
+                        targets: &frame.targets, models: slots.each_ref().map(Vec::as_slice),
+                    };
+                    let batch = ResidentGpuBatch::new(
+                        &self.context, host, frame.surface_version, frame.mounts.clone(), &frame.playback, scene.entity(id).unwrap(),
+                    );
+                    self.instances.get_mut(&key).unwrap().resident = Some(batch);
+                }
+                self.instances.get_mut(&key).unwrap().resident.as_mut().unwrap()
+                    .upload(&self.context, &frame.playback, frame.time, &frame.offsets);
+                resident_ids.insert(id);
+            }
+            for ((_, id), state) in &mut self.instances {
+                if !resident_ids.contains(id) {
+                    state.resident = None;
+                }
+            }
+        }
+        if frame.options.vfx_enabled {
+            self.action_batches.retain(|owner, _| scene.action(*owner).is_some());
+            for (ordinal, (owner, action)) in scene.actions().enumerate() {
+                let surface_generation = action.surfaces.as_ref().map(|p| p.generation);
+                let cached = self.action_batches.get_mut(&owner);
+                let batch = match cached {
+                    Some((generation, surfaces, batch)) if *generation == action.generation
+                        && *surfaces == surface_generation => batch,
+                    _ => {
+                        self.action_batches.remove(&owner);
+                        let mut gpu = super::action::ActionGpuBatch::default();
+                        gpu.batch = Some(self.context.create_vfx_particles(&action.draw.textures, &action.draw.models));
+                        if let Some(plan) = &action.surfaces {
+                            let mut notes = Vec::new();
+                            (gpu.aura_resources, gpu.dissolve_resources) = action.player.upload_scene_surfaces(plan, &self.context, &mut notes, |id| {
+                                self.instances.get(&(scene.id(), id)).map(|state| &state.instance)
+                            });
+                            gpu.diagnostics = surface_diagnostics(scene.entity(owner).unwrap(), notes);
+                        }
+                        &mut self.action_batches.entry(owner).insert_entry((action.generation, surface_generation, gpu)).into_mut().2
+                    }
+                };
+                batch.upload(&self.context, &action.player, (ordinal + 1) * 2048);
+            }
+        }
+        let mut batches = Vec::new();
+        let mut auras = Vec::new();
+        let mut dissolves = Vec::new();
         let mut instances = Vec::with_capacity(scene.entities().len());
         for entity in scene.entities().iter().filter(|entity| entity.visible) {
             if let Some(state) = self.instances.get(&(scene.id(), entity.id)) {
                 instances.push(&state.instance);
+                if frame.options.vfx_enabled && let Some(resident) = &state.resident {
+                    batches.push(&resident.particles);
+                    auras.extend(resident.auras());
+                    dissolves.extend(resident.dissolves());
+                }
+                if frame.options.vfx_enabled && let Some((_, _, action)) = self.action_batches.get(&entity.id) {
+                    batches.extend(action.batch.as_ref());
+                    auras.extend(action.active_auras());
+                    dissolves.extend(action.active_dissolves());
+                }
             }
         }
 
-        let mut options = frame.options;
-        options.camera_roll = frame.camera.roll;
+        let mut options = frame.scene_options(scene.environment())?;
         options.uv_scroll_time = scene.clock().material_seconds as f32;
         options.vfx_time = scene.clock().tick as f32 / 60.;
         options.msaa_samples = self.options.msaa_samples;
@@ -267,9 +455,9 @@ impl Renderer {
             frame.camera.zoom,
             frame.camera.pan,
             options,
-            &[],
-            &[],
-            &[],
+            &batches,
+            &auras,
+            &dissolves,
         );
         Ok(())
     }
@@ -286,64 +474,55 @@ impl Renderer {
                 skeleton: entity.skeleton,
             };
             let skeleton = entity.skeleton.map(|id| assets.skeleton(id)).transpose()?;
-            if !self.asset_cache.contains_key(&key) {
-                let model = assets.model(entity.model)?;
-                let asset = self.context.create_model_asset(
-                    model,
-                    entity.prepared_options.clone(),
-                    skeleton,
-                );
-                let bytes = asset.estimated_gpu_bytes();
-                self.stats.asset_cache_misses += 1;
-                self.stats.uploaded_bytes += bytes;
-                self.stats.cached_gpu_bytes += bytes;
-                self.asset_cache
-                    .insert(key.clone(), CacheEntry { asset, bytes });
-                self.lru.push_back(key.clone());
-                self.evict_overflow();
-            } else {
+            let state_key = (scene.id(), entity.id);
+            if self.instances.get(&state_key).is_some_and(|state| state.key == key) {
                 self.stats.asset_cache_hits += 1;
                 self.touch(&key);
+            } else {
+                // An evicted entry may still be in use by another live entity.
+                let asset = self.asset_cache.get(&key).map(|entry| entry.asset.clone())
+                    .or_else(|| self.instances.values().find(|state| state.key == key)
+                        .map(|state| state.instance.shared_asset().clone()));
+                let asset = if let Some(asset) = asset {
+                    self.stats.asset_cache_hits += 1;
+                    self.touch(&key);
+                    asset
+                } else {
+                    let asset = self.context.create_model_asset(
+                        assets.model(key.asset)?, key.prepared.clone(), skeleton,
+                    );
+                    let bytes = asset.estimated_gpu_bytes();
+                    self.stats.asset_cache_misses += 1;
+                    self.stats.uploaded_bytes += bytes;
+                    self.stats.cached_gpu_bytes += bytes;
+                    self.asset_cache.insert(key.clone(), CacheEntry { asset: asset.clone(), bytes });
+                    self.lru.push_back(key.clone());
+                    self.evict_overflow();
+                    asset
+                };
+                self.instances.insert(state_key, InstanceState {
+                    key,
+                    instance: ModelInstance::from_asset(&self.context, asset, skeleton),
+                    inverse: Default::default(),
+                    world: None,
+                    resident: None,
+                    pose_revision: u64::MAX,
+                });
             }
-
-            let state_key = (scene.id(), entity.id);
-            if !self.instances.contains_key(&state_key) {
-                let asset = self.asset_cache.get(&key).unwrap().asset.clone();
-                let instance = ModelInstance::from_asset(&self.context, asset, skeleton);
-                self.instances.insert(
-                    state_key,
-                    InstanceState {
-                        key: key.clone(),
-                        instance,
-                        inverse: SkeletonInverseBindCache::default(),
-                        world: entity.world_transform,
-                        pose_revision: u64::MAX,
-                    },
-                );
-                self.stats.live_instances += 1;
-            }
-
             let state = self.instances.get_mut(&state_key).unwrap();
-            if state.key != key {
-                let asset = self.asset_cache.get(&key).unwrap().asset.clone();
-                state.instance = ModelInstance::from_asset(&self.context, asset, skeleton);
-                state.key = key;
-                state.pose_revision = u64::MAX;
-            }
             state.instance.set_surfaces_visible(entity.visible);
-            if state.world != entity.world_transform {
-                state.world = entity.world_transform;
+            if state.world != Some(entity.world_transform) {
+                state.world = Some(entity.world_transform);
                 state
                     .instance
-                    .set_world(&self.context, &entity.world_transform.to_cols_array());
+                    .set_scene_world(&self.context, entity.world_transform, entity.center_on_target_ring);
             }
             if let (Some(skeleton), Some(pose)) = (skeleton, entity.pose.as_ref())
                 && state.pose_revision != entity.pose_revision
             {
-                let matrices =
-                    state
-                        .inverse
-                        .joint_matrices(skeleton, pose, state.instance.joint_names());
+                let joints = state.instance.joint_names();
+                let matrices = entity.actor_joint_matrices(joints)
+                    .unwrap_or_else(|| state.inverse.joint_matrices(skeleton, pose, joints));
                 state
                     .instance
                     .update_joint_matrices(&self.context, &matrices);
@@ -401,6 +580,44 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scene_background_and_lighting_supply_frame_defaults() {
+        use crate::scene::{BackgroundMode, SceneBackground, SceneEnvironment, SceneLighting};
+
+        let mut environment = SceneEnvironment {
+            background: SceneBackground { mode: BackgroundMode::Solid, color: "#89a".into() },
+            lighting: SceneLighting { yaw: 0.5, key: 1.5, ambient: 0.25 },
+        };
+        let mut frame = RenderFrame::default();
+        let options = frame.scene_options(&environment).unwrap();
+        let [r, g, b, a] = options.background_color.unwrap();
+        assert!((r - 0.2462).abs() < 0.001 && (g - 0.3185).abs() < 0.001 && (b - 0.4020).abs() < 0.001);
+        assert_eq!((a, options.light_yaw, options.key_light_intensity, options.ambient_intensity), (1., 0.5, 1.5, 0.25));
+        environment.background.mode = BackgroundMode::Transparent;
+        assert_eq!(frame.scene_options(&environment).unwrap().background_color, Some([0.; 4]));
+        frame.options.background_color = Some([1.; 4]);
+        frame.options.key_light_intensity = 2.;
+        let options = frame.scene_options(&environment).unwrap();
+        assert_eq!(options.background_color, Some([1.; 4]));
+        assert_eq!(options.key_light_intensity, 2.);
+    }
+
+    #[test]
+    fn surface_warnings_keep_the_owner_and_deduplicate_within_one_batch() {
+        let mut scene = Scene::new();
+        let id = scene.add_entity(crate::scene::EntitySpec {
+            name: Some("offhand".into()),
+            ..Default::default()
+        }).unwrap();
+        let events = surface_diagnostics(scene.entity(id).unwrap(), vec![
+            "missing binding".into(), "texture upload".into(), "missing binding".into(),
+        ]);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].entity.as_deref(), Some("offhand"));
+        assert_eq!(events[0].code, crate::diagnostics::DiagnosticCode::RenderFallback);
+        assert_eq!(events[1].message, "texture upload");
+    }
 
     #[test]
     fn default_camera_and_options_are_valid() {
@@ -467,7 +684,8 @@ mod gpu_tests {
             );
             let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let mut assets = Assets::default();
-            let model = ModelAsset::default();
+            let mut model = ModelAsset::default();
+            model.bounds.center = [4., 2., -6.];
             let model_id = assets.insert_model(model);
             let mut first = Scene::new();
             first
@@ -476,13 +694,14 @@ mod gpu_tests {
                     ..Default::default()
                 })
                 .unwrap();
-            first
+            let ring = first
                 .add_entity(EntitySpec {
                     model: model_id,
                     transform: glam::Mat4::from_translation(glam::Vec3::X),
                     ..Default::default()
                 })
                 .unwrap();
+            first.entity_mut(ring).unwrap().center_on_target_ring = true;
             let frame = RenderFrame {
                 viewport: [64, 64],
                 ..Default::default()
@@ -491,6 +710,8 @@ mod gpu_tests {
             renderer
                 .render(&target_view, &first, &assets, frame)
                 .unwrap();
+            let centered = &renderer.instances[&(first.id(), ring)].instance;
+            assert_eq!(centered.bounds_sphere().0, [1., 2., 0.]);
             let after_first = renderer.stats();
             assert_eq!(after_first.asset_cache_misses, 1);
             assert_eq!(after_first.asset_cache_hits, 1);
@@ -518,8 +739,31 @@ mod gpu_tests {
             assert_eq!(after_switch.asset_cache_misses, 1);
             assert_eq!(after_switch.asset_cache_hits, 4);
             assert_eq!(after_switch.uploaded_bytes, after_first.uploaded_bytes);
-            pollster::block_on(validation.pop())
-                .expect("4x MSAA scene and depth attachments must have matching sample counts");
+            // Live entities keep using their model when the LRU can only hold one entry.
+            renderer.options.asset_cache_budget_bytes = 1;
+            let mesh = serde_json::from_value(serde_json::json!({
+                "path":"triangle.mdl#0", "partIndex":0, "materialIndex":0,
+                "materialName":"", "color":[1,1,1], "indices":[0,1,2],
+                "vertices":[
+                    {"position":[0,0,0],"normal":[0,0,1]},
+                    {"position":[0,1,0],"normal":[0,0,1]},
+                    {"position":[1,0,0],"normal":[0,0,1]}
+                ]
+            })).unwrap();
+            let other = assets.insert_model(ModelAsset { meshes: vec![mesh], ..Default::default() });
+            second.add_entity(EntitySpec { model: other, ..Default::default() }).unwrap();
+            renderer.render(&target_view, &second, &assets, frame).unwrap();
+            assert_eq!(renderer.stats().asset_cache_evictions, 1);
+            let before = renderer.stats();
+            second.add_entity(EntitySpec { model: model_id, ..Default::default() }).unwrap();
+            renderer.render(&target_view, &second, &assets, frame).unwrap();
+            assert_eq!(renderer.stats().uploaded_bytes, before.uploaded_bytes);
+            assert_eq!(renderer.stats().asset_cache_misses, before.asset_cache_misses);
+            let error = validation.pop().await;
+            assert!(error.is_none(), "renderer GPU validation failed: {error:?}");
         });
     }
 }
+
+#[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+mod retail_effects;

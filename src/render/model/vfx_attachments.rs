@@ -109,6 +109,73 @@ pub struct WeaponVfxParticles {
     aura_diagnostics: Vec<String>,
 }
 
+/// GPU objects tied to one model instance palette. The simulation and its
+/// retained surface selections are owned by the Scene.
+pub(crate) struct ResidentGpuBatch {
+    pub diagnostics: Vec<crate::diagnostics::DiagnosticEvent>,
+    pub surface_version: u64,
+    pub particles: VfxParticles,
+    auras: Vec<Option<WeaponVfxAuraResource>>,
+    active_auras: Vec<usize>,
+    dissolves: Vec<PreparedDissolve>,
+    active_dissolves: Vec<usize>,
+}
+
+impl ResidentGpuBatch {
+    pub(crate) fn new(
+        ctx: &ModelRenderContext,
+        host: ModelSkinHost<'_>,
+        surface_version: u64,
+        mounts: std::sync::Arc<WeaponVfxAttachments>,
+        playback: &WeaponVfxPlayback,
+        entity: &crate::scene::Entity,
+    ) -> Self {
+        let (textures, models) = attachment_resources(&mounts);
+        let mut uploaded = AuraTextureCache::new();
+        let mut diagnostics = Vec::new();
+        let inputs = playback.scene_surfaces.as_ref().map(|plan| plan.inputs.as_slice()).unwrap_or_default();
+        // Preserve CPU indices when a device rejects an individual overlay.
+        let auras = inputs.iter().map(|input| {
+            ctx.upload_aura_inputs(&mut uploaded, vec![input.clone()], |bit, path| host.models[bit.trailing_zeros() as usize].iter().copied().find(|model| model.accepts_aura_target(path)),
+                |index| &mounts.attachments[index].data.avfx_path, &mut diagnostics).pop()
+        }).collect();
+        let dissolves = mounts.attachments.iter().enumerate().flat_map(|(index, mount)| {
+            ctx.prepare_dissolves(index, &mount.data.avfx_path, &mount.data.file, &mount.data.textures, &host, &mut diagnostics)
+        }).collect();
+        Self {
+            particles: ctx.create_vfx_particles(&textures, &models),
+            diagnostics: crate::render::api::surface_diagnostics(entity, diagnostics),
+            surface_version, auras, dissolves,
+            active_auras: Vec::new(), active_dissolves: Vec::new(),
+        }
+    }
+
+    pub(crate) fn upload(
+        &mut self, ctx: &ModelRenderContext, playback: &WeaponVfxPlayback,
+        time: f32, offsets: &HashMap<String, [f32; 3]>,
+    ) {
+        playback.upload_frame(ctx, &mut self.particles, &self.dissolves,
+            &mut self.active_dissolves, time, |path| offsets.get(path).copied());
+        self.active_auras.clear();
+        if let Some(plan) = &playback.scene_surfaces {
+            for selected in plan.bindings.selected_instances() {
+                if let Some(resource) = &self.auras[selected.resource_index] {
+                    resource.upload_instance(ctx, &selected.instance);
+                    self.active_auras.push(selected.resource_index);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn auras(&self) -> impl Iterator<Item = &WeaponVfxAuraResource> {
+        self.active_auras.iter().filter_map(|&index| self.auras[index].as_ref())
+    }
+
+    pub(crate) fn dissolves(&self) -> impl Iterator<Item = &super::VfxDissolveResource> {
+        self.active_dissolves.iter().map(|&index| &self.dissolves[index].gpu)
+    }
+}
+
 /// A prepared per-definition Aura target.
 pub struct WeaponVfxAuraResource {
     // Logical MDL paths can repeat between hands (or between actors).
@@ -597,7 +664,7 @@ impl ModelRenderContext {
             aura_diagnostics,
         }
     }
-    fn upload_aura_inputs<'m, 'p>(
+    pub(crate) fn upload_aura_inputs<'m, 'p>(
         &self, uploaded: &mut AuraTextureCache, aura_inputs: Vec<WeaponVfxAuraInput>,
         target: impl Fn(u8, &str) -> Option<&'m ModelInstance>,
         source_name: impl Fn(usize) -> &'p str,
@@ -703,23 +770,8 @@ impl ModelRenderContext {
 impl WeaponVfxParticles {
     /// Publish the instance and its local joint pose together; model paths only
     /// identify resources inside this instance's playback.
-    pub fn set_instance_pose(&mut self, pose:Option<&SkeletonPose>, world:glam::Mat4)->Result<(),String>{
-        let (s,r,t)=world.to_scale_rotation_translation();
-        let object=crate::assets::VfxBinderObjectSnapshot{logical_position:None,position:t.into(),quaternion:r.to_array(),scale:s.into()};
-        object.validate()?;
-        for a in &mut self.samples.attachments{
-            if a.object_source {a.instance=Some(object);}
-            if let Some(sk)=&a.skeleton{
-                let rest;
-                let pose=match pose.filter(|p|p.bone_count()==sk.bone_count()){Some(p)=>p,None=>{rest=SkeletonPose::rest_pose(sk);&rest}};
-                let mut targets=crate::assets::bind_point_pose_targets(&a.bind_points,sk,pose)?;
-                for e in &mut targets{
-                    e.matrix.position=world.transform_point3(e.matrix.position.into()).into();
-                    for v in &mut e.matrix.basis{*v=world.transform_vector3((*v).into()).into();}
-                }
-                a.targets=Some(targets);
-            }
-        }Ok(())
+    pub fn set_instance_pose(&mut self, pose: Option<&SkeletonPose>, world: glam::Mat4) -> Result<(), String> {
+        self.samples.set_instance_pose(pose, world)
     }
     #[cfg(feature = "gpu-tests")]
     pub(crate) fn sampled_quads(&self) -> &[VfxQuad] {
@@ -821,32 +873,20 @@ impl WeaponVfxParticles {
         offset: impl Fn(&str) -> Option<[f32; 3]>,
     ) {
         if time.is_finite() && time >= 0.0 {
-            self.samples
-                .refresh_model_skin_targets(|path| models.iter().any(|model| model.accepts_aura_target(path) || model.accepts_dissolve_target(path)));
+            self.samples.refresh_model_skin_targets(|path| models.iter().any(|model| {
+                let palette = model.palette_identity();
+                (model.accepts_aura_target(path) && self.aura_resources.iter()
+                    .any(|r| r.target_model_path == path && &r.owner_palette == palette))
+                    || (model.accepts_dissolve_target(path) && self.dissolve_resources.iter()
+                        .any(|r| r.gpu.target_model_path == path && &r.gpu.owner_palette == palette))
+            }));
         }
         self.observe_initial_aura(time);
         self.note_aura_time(time);
         self.samples.sample(time, self.particles.capacity(), &offset);
-        self.particles.scene_effects.clear();
-        self.active_dissolves.clear();
-        if time.is_finite() && time >= 0. {
-            for (index, resource) in self.dissolve_resources.iter().enumerate() {
-                let attachment = &self.samples.attachments[resource.attachment_index];
-                let Some(offset) = offset(&attachment.model_path) else { continue };
-                if attachment.playback.observed_dissolve_instances().any(|p| resource.upload(context, p, offset)) {
-                    self.active_dissolves.push(index);
-                }
-            }
-            for attachment in &self.samples.attachments {
-                if let Some(offset) = offset(&attachment.model_path) {
-                    self.particles.append_scene_effects(attachment.registration_serial, &attachment.document, &attachment.playback, offset);
-                }
-            }
-        }
+        self.samples.upload_frame(context, &mut self.particles, &self.dissolve_resources,
+            &mut self.active_dissolves, time, offset);
         self.sync_aura_slots();
-        self.particles
-            .document_sort_ranges
-            .clone_from(&self.samples.document_sort_ranges);
         for slot in &self.aura_bindings.slots {
             let (Some(binding), Some(uniform)) = (slot.binding, slot.last_uniform) else {
                 continue;
@@ -859,20 +899,7 @@ impl WeaponVfxParticles {
                 .queue()
                 .write_buffer(&resource.uniform_buffer, 0, bytemuck::bytes_of(&uniform));
         }
-        self.particles.update_documents_with_styles(
-            context,
-            &self.samples.quads,
-            &self.samples.quad_tone,
-            &[],
-            &self.samples.quad_styles,
-        );
-        self.particles.update_mesh_documents_with_styles(
-            context,
-            &self.samples.meshes,
-            &self.samples.mesh_tone,
-            &[],
-            &self.samples.mesh_styles,
-        );
+
     }
 
 
@@ -935,6 +962,7 @@ impl WeaponVfxParticles {
 /// CPU-prepared Aura resource: a real target MDL, compatible rendered surface,
 /// validated texture-array layers/mips and the authored sampler. Preparing
 /// this resource does not assert GPU upload or client pixel equivalence.
+#[derive(Clone)]
 pub struct WeaponVfxAuraInput {
     pub attachment_index: usize,
     pub particle_index: usize,
@@ -1013,7 +1041,7 @@ fn model_skin_aura_inputs_for_surfaces(
     (inputs, diagnostics)
 }
 
-fn prepare_file_aura_inputs(
+pub(crate) fn prepare_file_aura_inputs(
     attachment_index: usize,
     avfx_path: &str,
     file: &crate::assets::AvfxFile,
@@ -1233,7 +1261,13 @@ fn preview_model_skin_input(
 /// CPU playback used by mounted GPU effects. Prepared Aura inputs retain
 /// their list indexes as output resource indexes; actual GPU creation uses
 /// the same constructor and updates. This does not create/upload GPU resources.
+struct SceneSurfacePlan {
+    inputs: Vec<WeaponVfxAuraInput>,
+    bindings: WeaponVfxAuraBindings,
+}
+
 pub struct WeaponVfxPlayback {
+    scene_surfaces: Option<SceneSurfacePlan>,
     quad_tone: Vec<bool>,
     mesh_tone: Vec<bool>,
     quad_styles: Vec<VfxParticleStyle>,
@@ -1254,6 +1288,147 @@ pub struct WeaponVfxPlayback {
 }
 
 impl WeaponVfxPlayback {
+    pub(crate) fn set_instance_pose(
+        &mut self,
+        pose: Option<&SkeletonPose>,
+        world: glam::Mat4,
+    ) -> Result<(), String> {
+        let (scale, rotation, translation) = world.to_scale_rotation_translation();
+        let object = crate::assets::VfxBinderObjectSnapshot {
+            logical_position: None,
+            position: translation.into(),
+            quaternion: rotation.to_array(),
+            scale: scale.into(),
+        };
+        object.validate()?;
+        for attachment in &mut self.attachments {
+            if attachment.object_source {
+                attachment.instance = Some(object);
+            }
+            if let Some(skeleton) = &attachment.skeleton {
+                let rest;
+                let pose = match pose.filter(|p| p.bone_count() == skeleton.bone_count()) {
+                    Some(pose) => pose,
+                    None => {
+                        rest = SkeletonPose::rest_pose(skeleton);
+                        &rest
+                    }
+                };
+                let mut targets = crate::assets::bind_point_pose_targets(&attachment.bind_points, skeleton, pose)?;
+                for target in &mut targets {
+                    target.matrix.position = world.transform_point3(target.matrix.position.into()).into();
+                    for axis in &mut target.matrix.basis {
+                        *axis = world.transform_vector3((*axis).into()).into();
+                    }
+                }
+                attachment.targets = Some(targets);
+            }
+        }
+        Ok(())
+    }
+
+    /// Prepare the same surface identities and per-MDL layout used for drawing,
+    /// without creating a GPU device or an instance palette.
+    pub(crate) fn for_scene(
+        mounts: &WeaponVfxAttachments,
+        offsets: &HashMap<String, [f32; 3]>,
+        view: VfxCameraViewSnapshot,
+        streams: std::sync::Arc<super::document::ParticleStreams>,
+    ) -> Result<Self, String> {
+        view.validate()?;
+        for mount in &mounts.attachments {
+            local_camera_view(view, offsets.get(&mount.model_path).copied()).validate()?;
+        }
+        Ok(Self::new_with_resource_indexes(mounts, true, [], None, Some(view), Some(streams),
+            |path| offsets.get(path).copied()))
+    }
+
+    /// Rebind draw targets without rewinding any resident Document or its RNG.
+    pub(crate) fn bind_scene_surfaces(
+        &mut self,
+        mounts: &WeaponVfxAttachments,
+        targets: &crate::assets::WeaponVfxModelTargets,
+        accepts: impl Fn(u8, &str, bool) -> bool,
+        generation: u32,
+    ) -> Result<Vec<String>, String> {
+        let (inputs, diagnostics) = model_skin_aura_inputs_for_surfaces(mounts, targets,
+            |slot, path| accepts(slot, path, true));
+        let mut resources: Vec<_> = inputs.iter().map(|input| {
+            (input.attachment_index, input.particle_index, input.target_model_path.as_str(), input.slot_bit)
+        }).collect();
+        for (attachment, mount) in mounts.attachments.iter().enumerate() {
+            for (particle, definition) in mount.data.file.particles.iter().enumerate() {
+                let AvfxParticleData::Dissolve(data) = &definition.data else { continue };
+                for (slot, path) in targets.model_skin_target_paths(data.dissolve_target) {
+                    if accepts(slot, path, false) {
+                        resources.push((attachment, particle, path, slot));
+                    }
+                }
+            }
+        }
+        self.model_skin_paths = Default::default();
+        for attachment in &mut self.attachments {
+            attachment.aura_resource_indexes.clear();
+            attachment.aura_resource_target_slots.clear();
+        }
+        for (i, (attachment, particle, path, slot)) in resources.into_iter().enumerate() {
+            let runtime = &mut self.attachments[attachment];
+            runtime.aura_resource_indexes.entry(particle).or_default().push(i);
+            runtime.aura_resource_target_slots.insert(i, slot);
+            let paths = &mut self.model_skin_paths[slot.trailing_zeros() as usize];
+            if !paths.iter().any(|p| p == path) { paths.push(path.to_owned()); }
+        }
+        let mut input = preview_model_skin_input(&self.model_skin_paths, |_| true);
+        if let Some(character) = &mut input.character { character.generation = generation; }
+        for (runtime, mount) in self.attachments.iter_mut().zip(&mounts.attachments) {
+            if mount.data.file.particles.iter().any(|p| matches!(p.data, AvfxParticleData::ModelSkin(_) | AvfxParticleData::Dissolve(_))) {
+                runtime.playback.set_model_skin_target_input(input)?;
+            }
+        }
+        self.scene_surfaces = Some(SceneSurfacePlan {
+            bindings: WeaponVfxAuraBindings::from_prepared_inputs(&inputs),
+            inputs,
+        });
+        Ok(diagnostics)
+    }
+
+    fn upload_frame(
+        &self,
+        context: &ModelRenderContext,
+        particles: &mut VfxParticles,
+        dissolves: &[PreparedDissolve],
+        active_dissolves: &mut Vec<usize>,
+        time: f32,
+        offset: impl Fn(&str) -> Option<[f32; 3]>,
+    ) {
+        particles.scene_effects.clear();
+        active_dissolves.clear();
+        if time.is_finite() && time >= 0. {
+            for (index, resource) in dissolves.iter().enumerate() {
+                let attachment = &self.attachments[resource.attachment_index];
+                let Some(offset) = offset(&attachment.model_path) else { continue };
+                if attachment.playback.observed_dissolve_instances().any(|p| resource.upload(context, p, offset)) {
+                    active_dissolves.push(index);
+                }
+            }
+            for attachment in &self.attachments {
+                if let Some(offset) = offset(&attachment.model_path) {
+                    particles.append_scene_effects(attachment.registration_serial, &attachment.document, &attachment.playback, offset);
+                }
+            }
+        }
+        particles.document_sort_ranges.clone_from(&self.document_sort_ranges);
+        particles.update_documents_with_styles(context, &self.quads, &self.quad_tone, &[], &self.quad_styles);
+        particles.update_mesh_documents_with_styles(context, &self.meshes, &self.mesh_tone, &[], &self.mesh_styles);
+    }
+
+    pub(crate) fn retain_scene_auras(&mut self, time: f32) {
+        if let Some(mut surfaces) = self.scene_surfaces.take() {
+            surfaces.bindings.update(time, self);
+            self.scene_surfaces = Some(surfaces);
+        }
+    }
+
     pub fn from_prepared_aura_inputs(
         data: &WeaponVfxAttachments,
         inputs: &[WeaponVfxAuraInput],
@@ -1263,6 +1438,7 @@ impl WeaponVfxPlayback {
     ) -> Self {
         Self::new_with_resource_indexes(
             data,
+            false,
             inputs.iter().enumerate().map(|(index, input)| {
                 (
                     input.attachment_index,
@@ -1352,6 +1528,7 @@ impl WeaponVfxPlayback {
     ) -> Self {
         Self::new_with_resource_indexes(
             data,
+            false,
             aura_resources.iter().enumerate().map(|(index, resource)| {
                 (
                     resource.attachment_index,
@@ -1374,6 +1551,7 @@ impl WeaponVfxPlayback {
     // of preparation -> retained playback -> every surface's output packet.
     fn new_with_resource_indexes<'a>(
         data: &WeaponVfxAttachments,
+        dynamic_targets: bool,
         resources: impl IntoIterator<Item = (usize, usize, usize, &'a str, u8)>,
         camera: Option<VfxBinderCameraSnapshot>,
         camera_view: Option<VfxCameraViewSnapshot>,
@@ -1418,7 +1596,9 @@ impl WeaponVfxPlayback {
                 let texture_count = attachment.data.file.texture_paths.len();
                 let model_count = attachment.data.file.models.len();
                 let aura_resource_indexes = indexes.remove(&attachment_index).unwrap_or_default();
-                let model_skin_indexes = aura_resource_indexes.keys().copied().collect::<Vec<_>>();
+                let model_skin_indexes = if dynamic_targets { attachment.data.file.particles.iter().enumerate()
+                    .filter_map(|(i, p)| matches!(p.data, AvfxParticleData::ModelSkin(_) | AvfxParticleData::Dissolve(_)).then_some(i))
+                    .collect::<Vec<_>>() } else { aura_resource_indexes.keys().copied().collect() };
                 let (targets, target_error) = match &attachment.data.skeleton {
                     Some(skeleton) => match attachment
                         .data
@@ -1561,6 +1741,7 @@ impl WeaponVfxPlayback {
             })
             .collect();
         Self {
+            scene_surfaces: None,
             random_stream,
             owns_stream,
             quad_tone: Vec::new(),
@@ -3063,6 +3244,8 @@ mod tests {
             file.emitters[0].position = Default::default();
             file.emitters[0].create_interval = constant(1000.0);
             file.emitters[0].particle_items[0].create_time = 0;
+            file.emitters[0].particle_items[0].parent_influence_coord =
+                case["axis"].as_i64().unwrap() as i32;
             file.emitters[0].emitter_type = Some(EmitterType::SphereModel);
             file.emitters[0].data = Some(AvfxEmitterData::SphereModel(SphereModelEmitterData {
                 generate_method: 3,
@@ -5779,6 +5962,7 @@ mod tests {
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         let mut samples = WeaponVfxPlayback::new_with_resource_indexes(
             &mounts,
+            false,
             inputs.iter().enumerate().map(|(r, i)| {
                 (
                     i.attachment_index,
@@ -5879,6 +6063,7 @@ mod tests {
         assert_eq!(inputs.len(), 4);
         let mut samples = WeaponVfxPlayback::new_with_resource_indexes(
             &mounts,
+            false,
             inputs.iter().enumerate().map(|(r, i)| {
                 (
                     i.attachment_index,
@@ -6132,6 +6317,7 @@ mod tests {
         assert!(diagnostics.is_empty());
         let mut samples = WeaponVfxPlayback::new_with_resource_indexes(
             &mounts,
+            false,
             inputs.iter().enumerate().map(|(r, i)| {
                 (
                     i.attachment_index,
@@ -6209,10 +6395,28 @@ mod tests {
     #[test]
     #[ignore = "requires a native GPU adapter"]
     fn mounted_documents_sort_by_sko_in_final_pixels() {
-        use crate::render::test_support::{
-            WeaponModelSnapshotOptions, render_weapon_model_snapshot_with_options,
-        };
+        use crate::assets::Assets;
+        use crate::render::{Camera, RenderFrame, Renderer, RendererOptions, test_support};
+        use crate::scene::{EntitySpec, Scene};
 
+        test_support::require_gpu_test_opt_in().unwrap();
+        let (device, queue) = pollster::block_on(async {
+            let gpu = wgpu::Instance::default();
+            let adapter = gpu.request_adapter(&Default::default()).await.unwrap();
+            adapter.request_device(&wgpu::DeviceDescriptor {
+                required_limits: Renderer::required_limits(adapter.limits()),
+                ..Default::default()
+            }).await.unwrap()
+        });
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let target = test_support::create_target_texture(&device, 64, 64, format);
+        let view = target.create_view(&Default::default());
+        let mut renderer = Renderer::new(device, queue, format, RendererOptions::default()).unwrap();
+        let frame = RenderFrame {
+            viewport: [64, 64],
+            camera: Camera { zoom: 3., ..Default::default() },
+            ..Default::default()
+        };
         let make_mount = |rgba: [u8; 4], soft_key_offset: f32| {
             let mut mount = attachment("main.mdl", [0.5, 0.5, 0.0]);
             let file = &mut mount.data.file;
@@ -6250,8 +6454,13 @@ mod tests {
             textures: Vec::new(),
             meshes: vec![mesh],
         };
+        let mut assets = Assets::new();
+        let model = assets.insert_model(model);
+        let mut scene = Scene::new();
+        let owner = scene.add_entity(EntitySpec { model, ..Default::default() }).unwrap();
         for msaa_samples in [1, 4] {
-            let render = |red_sko, green_sko, label| {
+            renderer.set_msaa_samples(msaa_samples).unwrap();
+            let mut render = |red_sko, green_sko| {
                 let mounts = WeaponVfxAttachments {
                     attachments: vec![
                         make_mount([255, 0, 0, 255], red_sko),
@@ -6259,24 +6468,16 @@ mod tests {
                     ],
                     ..Default::default()
                 };
-                let options = WeaponModelSnapshotOptions::new(format!(
-                    "vfx-document-sko-{label}-{msaa_samples}x"
-                ))
-                .with_viewport(64, 64)
-                .with_camera(0.0, 0.0, 3.0, [0.0; 2])
-                .with_render_options(super::super::ModelRenderOptions {
-                    msaa_samples,
-                    ..Default::default()
-                })
-                .with_weapon_vfx(mounts, 0.0)
-                .with_hdr_scene_capture();
-                render_weapon_model_snapshot_with_options(options, &model)
-                    .expect("render mounted documents")
-                    .hdr_scene_rgba
-                    .expect("capture HDR scene")[32 * 64 + 32]
+                scene.set_resident_mounts(owner, mounts).unwrap();
+                scene.set_camera_view(renderer.camera_view(&scene, &assets, frame).unwrap()).unwrap();
+                scene.advance(&assets, 0.).unwrap();
+                renderer.render(&view, &scene, &assets, frame).unwrap();
+                let ctx = renderer.context();
+                test_support::read_texture_rgba16f(ctx, ctx.hdr_scene_texture().unwrap(), 64, 64)
+                    .unwrap()[32 * 64 + 32]
             };
-            let red_last = render(1.0, -1.0, "red-last");
-            let green_last = render(-1.0, 1.0, "green-last");
+            let red_last = render(1.0, -1.0);
+            let green_last = render(-1.0, 1.0);
             assert!(
                 red_last[0] > red_last[1] + 0.1,
                 "MSAA={msaa_samples}: {red_last:?}"
@@ -6625,7 +6826,9 @@ mod tests {
             // Simulate a fallback without removing the host which the real
             // GPU wrapper continues to refresh even when no Aura is drawn.
             let fallback_playback = |mount: &WeaponVfxAttachment| {
-                VfxPlayback::new(mount.data.runtime().with_model_skin_target_snapshot(
+                let mut data = mount.data.clone();
+                data.file.timelines[0].items[0].start_time = -1;
+                VfxPlayback::new(data.runtime().with_model_skin_target_snapshot(
                     VfxModelSkinTargetSnapshot {
                         selector: -1,
                         input: preview_model_skin_input(&[vec![], vec!["main.mdl".into()], vec![], vec![]], |_| true),

@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, ensure};
 use icexiv_renderer::assets::{BoneTransform, SkeletonPose};
 use glam::{Mat4, Quat, Vec3};
-use icexiv_renderer::scene::EffectAssets;
+use icexiv_renderer::scene::prop::PropAssets;
 use icexiv_renderer::render::low_level::WeaponVfxPlayback;
 use std::{collections::HashMap, fs, path::PathBuf};
 
@@ -25,11 +25,10 @@ fn main() -> Result<()> {
             fs::read(root.join(&hash[..2]).join(&hash[2..]))?,
         );
     }
-    let assets = EffectAssets::load(
+    let assets = PropAssets::load(
         &mut icexiv_renderer::assets::MemoryResource::new(files),
-        17180398476,
-    )?;
-    let mounts = assets.mounts();
+        17180398476, true)?;
+    let mounts = &assets.mounts;
     let [mount] = mounts.attachments.as_slice() else {
         anyhow::bail!("expected one mount")
     };

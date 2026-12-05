@@ -830,7 +830,7 @@ async fn render_model_snapshot_async<M: ModelRenderData + ?Sized>(
             .hdr_scene_texture()
             .expect("post-process scene texture is initialized after render");
         Some(read_texture_rgba16f(
-            &renderer,
+            renderer.context(),
             scene_texture,
             options.width,
             options.height,
@@ -838,7 +838,7 @@ async fn render_model_snapshot_async<M: ModelRenderData + ?Sized>(
     } else {
         None
     };
-    let rgba = read_texture_rgba(&renderer, &target, options.width, options.height)?;
+    let rgba = read_texture_rgba(renderer.context(), &target, options.width, options.height)?;
     write_png(&png_path, options.width, options.height, &rgba)?;
     eprintln!(
         "render snapshot {}: complete; adapter/device={:.3}s total={:.3}s",
@@ -1030,7 +1030,7 @@ pub(crate) fn create_depth_texture(
 }
 
 pub(crate) fn read_texture_rgba(
-    renderer: &ModelRenderer,
+    renderer: &crate::render::ModelRenderContext,
     texture: &wgpu::Texture,
     width: u32,
     height: u32,
@@ -1046,7 +1046,7 @@ pub(crate) fn read_texture_rgba(
 }
 
 pub(crate) fn read_texture_rgba16f(
-    renderer: &ModelRenderer,
+    renderer: &crate::render::ModelRenderContext,
     texture: &wgpu::Texture,
     width: u32,
     height: u32,

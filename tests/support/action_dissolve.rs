@@ -1,14 +1,13 @@
 //! Variant 10 of m0029 has a single sphere Dissolve on ElementId 28.
+use crate::viewport::Viewport;
 use anyhow::{Result, ensure};
+use icexiv_renderer::prelude::EntitySpec;
 use icexiv_renderer::{
     assets::{
         Resource, SkeletonPose, SqPackResource,
         avfx::{ParticleType, VfxBinderMatrix},
     },
-    scene::{
-        EffectPlayer,
-        timeline::{ActionPlayer, DrawAssets},
-    },
+    scene::timeline::{ActionPlayer, DrawAssets},
 };
 use serde_json::json;
 
@@ -49,8 +48,7 @@ fn mask(active: &[u8], baseline: &[u8]) -> Vec<bool> {
 
 pub(super) fn check(
     game: &mut SqPackResource,
-    player: &mut EffectPlayer,
-    view: &wgpu::TextureView,
+    player: &mut Viewport,
     pixels: impl Fn() -> Result<Vec<u8>>,
 ) -> Result<()> {
     let spec = |variant| {
@@ -58,14 +56,22 @@ pub(super) fn check(
             "kind":"chara", "modelId":29, "baseId":1, "variantId":variant
         }))
     };
-    let frame = |player: &mut EffectPlayer, ticks: u32| {
-        player.frame(view, [128; 2], 0., 0.2, 3.2, f64::from(ticks) / 60., true)
-    };
-    player.clear_action();
-    player.clear_entities();
-    player.set_owner_visible(false);
-    player.set_standalone(game, &spec(10)?)?;
-    let [mount] = player.standalone_mounts().attachments.as_slice() else {
+    let frame =
+        |player: &mut Viewport, ticks: u32| player.draw(0., 0.2, 3.2, f64::from(ticks) / 60., true);
+    let monster = player.scene.add_object(
+        &mut player.assets,
+        EntitySpec::default(),
+        game,
+        &spec(10)?,
+        None,
+    )?;
+    let [mount] = player
+        .scene
+        .resident_mounts(monster)
+        .unwrap()
+        .attachments
+        .as_slice()
+    else {
         anyhow::bail!("m0029 variant 10 must load one resident");
     };
     let data = &mount.data;
@@ -84,11 +90,11 @@ pub(super) fn check(
         .find(|p| p.id == 28)
         .expect("Dissolve ElementId 28")
         .matrix;
-    player.reset();
-    player.set_resident_visible(false);
+    player.scene.reset();
+    player.scene.set_resident_enabled(monster, false)?;
     frame(player, 0)?;
     let baseline = pixels()?;
-    player.set_resident_visible(true);
+    player.scene.set_resident_enabled(monster, true)?;
     let mut resident = Vec::new();
     for tick in (0..=60).step_by(6) {
         frame(player, if tick == 0 { 0 } else { 6 })?;
@@ -100,14 +106,14 @@ pub(super) fn check(
             && changed(&resident[8], &baseline) > 16
             && resident[10] == baseline,
         "m0029 resident must shrink and expire: {:?}",
-        player.diagnostics()
+        player.scene.diagnostics().to_vec()
     );
-    player.set_resident_visible(false);
+    player.scene.set_resident_enabled(monster, false)?;
 
     // Use identical camera, pose, original AVFX and model-space ElementId at both entry points.
     let (program, assets) = action(game, 1, [0.; 3], Some(center))?;
-    player.reset();
-    player.play_action(program, assets);
+    player.scene.reset();
+    player.scene.play_action(monster, program, assets)?;
     for (index, expected) in resident.iter().take(9).enumerate() {
         frame(player, if index == 0 { 0 } else { 6 })?;
         ensure!(
@@ -118,55 +124,61 @@ pub(super) fn check(
     }
     // At tick 48 the surface is visibly affected. End the command while the external manager
     // holds the Document, then release it while the natural timeline is still active.
-    player.action_player_mut().unwrap().end_commands();
+    player.scene.action_mut(monster).unwrap().end_commands();
     frame(player, 0)?;
     ensure!(
         pixels()? == resident[8],
         "detaching the C012 released its Dissolve early"
     );
     player
-        .action_player_mut()
+        .scene
+        .action_mut(monster)
         .unwrap()
         .set_controller_input(serde_json::from_value(json!({
             "occurrence":0,"manager_ready":true
         }))?)?;
     frame(player, 1)?;
-    ensure!(player.action_player_mut().unwrap().finished());
+    ensure!(player.scene.action_mut(monster).unwrap().finished());
     ensure!(
         pixels()? == baseline,
         "released Dissolve affected the next frame"
     );
-    player.clear_action();
-    player.clear_standalone();
+    player.scene.remove_entity(monster)?;
 
     // Two copies of the same mesh and material. Variant 1 has identical mesh attributes but
     // no resident. The bindings below obtain ElementId 28 directly from each entity's EID.
     let nodes = [("caster", -1.7), ("target", 1.7)];
     for (id, x) in nodes {
-        let transform = glam::Mat4::from_translation(glam::Vec3::X * x).to_cols_array();
-        player.add_scene_object(
-            serde_json::from_value(json!({"id":id,"transform":transform}))?,
+        player.scene.add_object(
+            &mut player.assets,
+            EntitySpec {
+                name: Some(id.into()),
+                transform: glam::Mat4::from_translation(glam::Vec3::X * x),
+                ..Default::default()
+            },
             game,
             &spec(1)?,
             None,
         )?;
     }
+    let caster = player.scene.entity_by_name("caster").unwrap().id;
+    let target = player.scene.entity_by_name("target").unwrap().id;
     let mut masks = Vec::new();
     for origin in [1, 2] {
-        for (id, endpoint) in [("caster", 1), ("target", 2)] {
-            player.bind_entity_endpoint(
-                id,
-                serde_json::from_value(json!({
-                    "owner":"caster","target":{"origin":endpoint,"kind":0,"id":-1}
-                }))?,
+        let (program, assets) = action(game, origin, [0.; 3], None)?;
+        player.scene.play_action(caster, program, assets)?;
+        for (node, endpoint) in [(caster, 1), (target, 2)] {
+            player.scene.bind_action_endpoint(
+                caster,
+                serde_json::from_value(json!({"origin":endpoint,"kind":0,"id":-1}))?,
+                node,
+                None,
             )?;
         }
-        let (program, assets) = action(game, origin, [0.; 3], None)?;
-        player.play_entity_action("caster", program, assets)?;
         frame(player, 0)?;
         let on = pixels()?;
-        let status = player.diagnostics();
-        player.stop_entity_action("caster")?;
+        let status = player.scene.diagnostics().to_vec();
+        player.scene.stop_action(caster);
         frame(player, 0)?;
         let selected = mask(&on, &pixels()?);
         let n = selected.iter().filter(|&&p| p).count();
@@ -177,21 +189,22 @@ pub(super) fn check(
         let mut world_point = center;
         world_point.position[0] += x;
         let (program, assets) = action(game, 1, [x, 0., 0.], Some(world_point))?;
-        player.play_entity_action(id, program, assets)?;
+        let selected_id = player.scene.entity_by_name(id).unwrap().id;
+        player.scene.play_action(selected_id, program, assets)?;
         frame(player, 0)?;
         ensure!(
             pixels()? == on,
             "scene endpoint and explicit EID differ for {id}"
         );
-        player.stop_entity_action(id)?;
+        player.scene.stop_action(selected_id);
         masks.push(selected);
     }
     ensure!(
         masks[0].iter().zip(&masks[1]).all(|(a, b)| !(*a && *b)),
         "Dissolve leaked between two instances of the same model"
     );
-    player.clear_entities();
-    player.set_owner_visible(true);
+    player.scene.remove_entity(caster)?;
+    player.scene.remove_entity(target)?;
     Ok(())
 }
 
@@ -273,14 +286,25 @@ fn control_material(
 /// authored extents. Each control changes only one material effect's parameters.
 pub(super) fn combined(
     game: &mut SqPackResource,
-    player: &mut EffectPlayer,
-    view: &wgpu::TextureView,
+    player: &mut Viewport,
     pixels: &dyn Fn() -> Result<Vec<u8>>,
 ) -> Result<Vec<Vec<u8>>> {
     let mut frames = Vec::new();
     for (model, path, aura, dissolve, ticks) in [
-        (969, "vfx/monster/m0969/eff/m0969hide_sp01_c0k2.avfx", 0, 1, &[12, 18, 24][..]),
-        (1003, "vfx/monster/m1003/eff/m1003_show_sp01c0k1.avfx", 14, 0, &[0, 6, 12, 18, 24][..]),
+        (
+            969,
+            "vfx/monster/m0969/eff/m0969hide_sp01_c0k2.avfx",
+            0,
+            1,
+            &[12, 18, 24][..],
+        ),
+        (
+            1003,
+            "vfx/monster/m1003/eff/m1003_show_sp01c0k1.avfx",
+            14,
+            0,
+            &[0, 6, 12, 18, 24][..],
+        ),
         (
             386,
             "vfx/monster/m0386/eff/m0386_hide_sp02c0k1.avfx",
@@ -297,7 +321,7 @@ pub(super) fn combined(
         ),
     ] {
         frames.extend(combined_frames(
-            game, player, view, pixels, model, path, aura, dissolve, ticks,
+            game, player, pixels, model, path, aura, dissolve, ticks,
         )?);
     }
     Ok(frames)
@@ -305,8 +329,7 @@ pub(super) fn combined(
 
 fn combined_frames(
     game: &mut SqPackResource,
-    player: &mut EffectPlayer,
-    view: &wgpu::TextureView,
+    player: &mut Viewport,
     pixels: &dyn Fn() -> Result<Vec<u8>>,
     model: u32,
     path: &str,
@@ -320,26 +343,18 @@ fn combined_frames(
         "targets":[target,{"origin":2,"kind":0,"id":-1}],"color":[1,1,1,1],"visibility":1,
         "scale":[1,1,1],"rotation_radians":[0,0,0],"position":[0,0,0]}]);
     let config = json!({"units_per_second":30,"bindings":[{"target":target,"position":[0,0,0]},{"target":{"origin":2,"kind":0,"id":-1},"position":[0,0,0]}]});
+    let monster = player.scene.add_object(
+        &mut player.assets,
+        EntitySpec::default(),
+        game,
+        &serde_json::from_value(json!({"kind":"chara","modelId":model,"baseId":1,"variantId":1}))?,
+        None,
+    )?;
+    player.scene.set_resident_enabled(monster, false)?;
     let mut render = |control: MaterialControl| -> Result<Vec<Vec<u8>>> {
-        player.clear_action();
-        player.clear_standalone();
-        player.clear_entities();
-        player.replay_with_random_seed([123456789, 362436069, 521288629, 88675123]);
-        player.set_owner_visible(false);
-        player.set_resident_visible(false);
-        player.add_scene_object(
-            serde_json::from_value(json!({"id":"monster"}))?,
-            game,
-            &serde_json::from_value(
-                json!({"kind":"chara","modelId":model,"baseId":1,"variantId":1}),
-            )?,
-            None,
-        )?;
-        player.bind_entity_endpoint(
-            "monster",
-            serde_json::from_value(json!({"owner":"monster","target":target}))?,
-        )?;
-
+        player
+            .scene
+            .replay_with_random_seed([123456789, 362436069, 521288629, 88675123]);
         let (program, assets) = ActionPlayer::load(
             serde_json::from_value(events.clone())?,
             serde_json::from_value(config.clone())?,
@@ -351,20 +366,19 @@ fn combined_frames(
                 Ok(data)
             },
         )?;
-        player.play_entity_action("monster", program, assets)?;
+        player.scene.play_action(monster, program, assets)?;
+        player.scene.bind_action_endpoint(
+            monster,
+            serde_json::from_value(target.clone())?,
+            monster,
+            None,
+        )?;
         let mut frames = Vec::new();
         for tick in (0..=*ticks.last().unwrap()).step_by(6) {
-            player.frame(
-                view,
-                [128; 2],
-                0.,
-                0.2,
-                3.2,
-                if tick == 0 { 0. } else { 6. / 60. },
-                true,
-            )?;
+            player.draw(0., 0.2, 3.2, if tick == 0 { 0. } else { 6. / 60. }, true)?;
             if tick == ticks[0] && matches!(control, MaterialControl::Original) {
-                let notes = player.diagnostics();
+                let notes: Vec<_> = player.scene.action(monster).unwrap().diagnostics.iter()
+                    .map(String::as_str).chain(player.renderer.diagnostics().map(|e| e.message.as_str())).collect();
                 ensure!(
                     !notes.iter().any(|s| s.contains("Aura texture array:")
                         || s.contains("no compatible Aura surface")
@@ -376,7 +390,7 @@ fn combined_frames(
                 frames.push(pixels()?);
             }
         }
-        player.stop_entity_action("monster")?;
+        player.scene.stop_action(monster);
         Ok(frames)
     };
     let both = render(MaterialControl::Original)?;
@@ -408,5 +422,8 @@ fn combined_frames(
         overlap.iter().any(|v| *v),
         "m{model:04} must exhibit both material effects in the same frame"
     );
+    player.scene.remove_entity(monster)?;
+    player.renderer.clear_asset_cache();
+    player.assets.clear();
     Ok(both)
 }

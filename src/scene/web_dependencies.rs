@@ -84,7 +84,7 @@ fn probe(plan: Request, source: &mut Probe) -> anyhow::Result<()> {
             if resident {
                 EffectAssets::load(source, main)?;
             } else if !rig {
-                EffectAssets::owner(source, main)?;
+                crate::scene::prop::load_weapon_geometry(source, main)?;
             }
         }
         Request::Actor { actor } => {
@@ -99,13 +99,13 @@ fn probe(plan: Request, source: &mut Probe) -> anyhow::Result<()> {
             if let Some(path) = missing { anyhow::bail!("missing territory collision resource {path}"); }
         }
         Request::Prop { main } => {
-            crate::scene::prop::PropAssets::load(source, main.parse()?)?;
+            crate::scene::prop::PropAssets::load(source, main.parse()?, true)?;
         }
         Request::Object { spec, animation } => {
             if let Some(a) = animation {
                 let _ = source.read(&a.pap);
             }
-            EffectPlayer::prepare_object(source, &spec, None, 0, |_, _, _| ())?;
+            crate::scene::standalone::prepare_object(source, &spec, None, 0, |_, _, _| ())?;
         }
         Request::Action {
             effects,
@@ -113,7 +113,7 @@ fn probe(plan: Request, source: &mut Probe) -> anyhow::Result<()> {
             props,
         } => {
             for main in props {
-                crate::scene::prop::PropAssets::load(source, main.parse()?)?;
+                crate::scene::prop::PropAssets::load(source, main.parse()?, true)?;
             }
             crate::scene::timeline::ActionPlayer::load(effects, preview, |path| Ok(source.read(path)?))?;
         }

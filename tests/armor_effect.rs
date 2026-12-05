@@ -4,7 +4,8 @@ use anyhow::{Context, Result, ensure};
 use icexiv_renderer::assets::chara::assemble::CharacterCustomize;
 use icexiv_renderer::assets::loaders::{DressedCharacterLoadRequest, DressedEquipmentPiece};
 use icexiv_renderer::assets::SqPackResource;
-use icexiv_renderer::scene::{EffectPlayer, actor::ActorAssets};
+use icexiv_renderer::prelude::{Assets, EntitySpec, RenderFrame, Renderer, Scene};
+use icexiv_renderer::scene::actor::ActorAssets;
 use std::path::PathBuf;
 
 #[test]
@@ -81,8 +82,15 @@ fn run() -> Result<()> {
         view_formats: &[],
     });
     let view = target.create_view(&Default::default());
-    let mut player = EffectPlayer::new_empty(device.clone(), queue.clone(), format);
-    player.set_actor(actor, "n_buki_r", glam::Mat4::IDENTITY.to_cols_array())?;
+    let mut scene = Scene::new();
+    let mut assets = Assets::new();
+    let actor = scene.add_actor(&mut assets, EntitySpec::default(), actor)?;
+    let mut renderer = Renderer::new(device.clone(), queue.clone(), format, Default::default())?;
+    let frame = RenderFrame {
+        viewport: [SIDE; 2],
+        camera: icexiv_renderer::render::Camera { zoom: 2.2, ..Default::default() },
+        ..Default::default()
+    };
 
     let pixels = || -> Result<Vec<u8>> {
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -116,19 +124,11 @@ fn run() -> Result<()> {
         rx.recv()??;
         Ok(buffer.slice(..).get_mapped_range().to_vec())
     };
-    for tick in 0..=48 {
-        player.frame(
-            &view,
-            [SIDE; 2],
-            0.,
-            0.,
-            2.2,
-            if tick == 0 { 0. } else { 1. / 60. },
-            true,
-        )?;
-    }
+    scene.step_ticks(&assets, 48)?;
+    renderer.render(&view, &scene, &assets, frame)?;
     let with_effect = pixels()?;
-    player.frame(&view, [SIDE; 2], 0., 0., 2.2, 0., false)?;
+    scene.set_resident_enabled(actor, false)?;
+    renderer.render(&view, &scene, &assets, frame)?;
     let without_effect = pixels()?;
     let changed = with_effect
         .chunks_exact(4)

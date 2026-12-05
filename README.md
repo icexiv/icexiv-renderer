@@ -70,40 +70,12 @@ PR 和 `main` 构建执行锁定的 `nix flake check`（native、WASM SDK、Noti
 
 ## Native 接入
 
-`0.1.0-alpha.1` 公共边界分为四层（均可通过 `icexiv_renderer::prelude::*` 一站式导入）：
+`Assets` 保存可共享的 CPU 模型、骨架和动画。`Scene` 按 60 Hz 推进实体、骨骼挂点、动作与常驻特效。`Renderer` 持有 GPU 设备和缓存，可用于连续渲染多个场景。
 
-- `assets`：`Assets`（内容寻址的 `ModelAsset` / 骨架 / 动画表）、`LoadedModel`、`AsyncResource`（主接口）与 `Resource` / `SyncResource`；不依赖 `wgpu`。
-- `scene`：`Scene`（实体、骨骼/原点挂点、动画姿势、环境与固定步长时钟）与声明式协议 `SceneDocument` / `compile_scene_document`。
-- `render`：`Renderer`（`wgpu` 设备/管线、深度目标、按 `AssetId` 复用的 GPU 模型缓存与 `RenderCapabilities` 运行时设置）。
-- `diagnostics`：结构化 `DiagnosticEvent` 与各域类型化错误（`AssetError` / `SceneError` / `RenderError` / `ResourceError`）。
+在开发环境中运行武器预览示例。参数依次为游戏目录、模型编号、部件编号和变体编号。
 
-```rust
-use icexiv_renderer::prelude::*;
-
-let mut assets = Assets::new();
-let model_id = assets.insert_model(model); // 接受 ModelAsset 或 LoadedModel
-
-let mut scene = Scene::new();
-scene.add_entity(EntitySpec {
-    name: Some("weapon".into()),
-    model: model_id,
-    ..Default::default()
-})?;
-
-let mut renderer = Renderer::new(
-    device,
-    queue,
-    wgpu::TextureFormat::Rgba8UnormSrgb,
-    RendererOptions::default(),
-)?;
-
-scene.advance(&assets, delta)?;
-renderer.render(&target_view, &scene, &assets, RenderFrame {
-    viewport: [width, height],
-    ..Default::default()
-})?;
+```sh
+cargo run --locked --no-default-features --example scene_renderer -- "/path/to/FINAL FANTASY XIV" 5004 8 4
 ```
 
-同一个 Renderer 再次渲染同一 Scene，或切换到引用相同 `AssetId` 的另一个 Scene 时，会命中 GPU 模型缓存，不重复上传顶点、索引与纹理。`Renderer::stats()` 报告命中、未命中、淘汰和上传字节数。默认缓存预算为 2 GiB；端到端示例见 [`examples/scene_renderer.rs`](examples/scene_renderer.rs) 与 [`examples/measure_assets.rs`](examples/measure_assets.rs)。
-
-旧入口（`EffectPlayer`、`WeaponModelData`、`WeaponRenderer` 等）已移入 `icexiv_renderer::legacy` 并标记 `#[deprecated(since = "0.1.0-alpha.1")]`（默认开启 `legacy` feature，编译时加 `--no-default-features` 可验证零旧依赖）。迁移对照见 [`0.1.0-alpha.1` 迁移指南](docs/migration-0.1-alpha.md)。
+示例从 SqPack 加载武器、骨架和挂载特效，向离屏纹理绘制一帧，切换 MSAA 后重绘，并打印特效数量与 GPU 缓存统计。宿主每帧调用 `Renderer::step_and_render` 即可保持相机、特效模拟和画面同步。[完整示例](examples/scene_renderer.rs) · [Native 宿主集成](docs/integration.md) · [alpha.1 公共 API 迁移对照](docs/migration-0.1-alpha.md)

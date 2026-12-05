@@ -5011,7 +5011,7 @@ fn retail_point_light_character_shadow_changes_receiver_hdr() -> anyhow::Result<
             }
         }
         renderer.render_to(&target, &depth, [192,192], 0.,0.,2.8,[0.;2],Default::default(), Some(&batch));
-        Ok(test_support::read_texture_rgba16f(&renderer, renderer.hdr_scene_texture().unwrap(), 192, 192)?)
+        Ok(test_support::read_texture_rgba16f(renderer.context(), renderer.hdr_scene_texture().unwrap(), 192, 192)?)
     };
     let character = "chara/test/shadow_caster.mdl";
     let map = "bgcommon/test/shadow_caster.mdl";

@@ -209,10 +209,19 @@ pub(super) fn screen_filters(
         if filter.params[0] != 4. && filter.filter[0] * filter.params[1] < 0. {
             continue;
         }
+        filter.params[1] = filter.params[1].clamp(0., 1.);
         if filter.params[0] == 3. {
             selected_parallel_document = Some(document);
+            if batches.iter().all(|batch| batch.parallel_mask_ranges.is_empty()) {
+                // With no writer this frame, only the authored coverage outside the
+                // mask contributes. The reusable mask texture can contain an older frame.
+                filter.params[1] *= filter.mask[0].clamp(0., 1.);
+                if filter.params[1] == 0. {
+                    continue;
+                }
+                filter.mask[0] = 1.;
+            }
         }
-        filter.params[1] = filter.params[1].clamp(0., 1.);
         filters.push(filter);
     }
     (filters, selected_parallel_document)

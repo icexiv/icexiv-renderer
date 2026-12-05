@@ -10,7 +10,7 @@ use crate::render::{ModelInstance, PreparedModelOptions};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 mod est;
-mod partial;
+pub(super) mod partial;
 use partial::PartialRig;
 
 #[derive(Serialize, Deserialize)]
@@ -72,10 +72,10 @@ pub struct ActorAssets {
     pub model: WeaponModelData,
     pub skeleton: ModelSkeleton,
     pub options: PreparedModelOptions,
-    partials: Vec<PartialRig>,
-    damage_bounds: super::damage_circle::DamageCircleRig,
-    bind_points: Vec<crate::assets::avfx::VfxBindPoint>,
-    vfx_mounts: WeaponVfxAttachments,
+    pub(super) partials: Vec<PartialRig>,
+    pub(super) damage_bounds: super::damage_circle::DamageCircleRig,
+    pub(super) bind_points: Vec<crate::assets::avfx::VfxBindPoint>,
+    pub(super) vfx_mounts: WeaponVfxAttachments,
 }
 
 #[inline(never)]
@@ -226,9 +226,6 @@ impl ActorAssets {
                 Ok(None) => {}
                 Err(error) => vfx_mounts.diagnostics.push(format!("{error:#}")),
             }
-        }
-        for attachment in &mut vfx_mounts.attachments {
-            super::particles::prepare_forward_depth(&mut attachment.data.file);
         }
         Ok(Self {
             model: data.model,
@@ -440,7 +437,7 @@ impl Actor {
         ctx: &crate::render::ModelRenderContext,
         trs: &[f32],
     ) -> Result<()> {
-        self.last_pose = EffectPlayer::decode_actor_locals(&self.skeleton, trs)?;
+        self.last_pose = decode_actor_locals(&self.skeleton, trs)?;
         self.worlds = crate::assets::world_matrices(&self.skeleton, &self.last_pose);
         self.mesh
             .update_joint_matrices(ctx, &self.skin(&self.worlds)?);
@@ -641,7 +638,7 @@ impl Actor {
             partials: data.partials,
             damage_bounds: data.damage_bounds,
             bind_points: data.bind_points,
-            vfx_mounts: data.vfx_mounts,
+            vfx_mounts: EffectPlayer::forward_depth_mounts(data.vfx_mounts),
             model_worlds: bind.clone(),
             worlds: bind,
             placement: Mat4::IDENTITY,
@@ -707,7 +704,7 @@ impl EffectPlayer {
     /// order, not mesh-palette order. Per-character body scaling is applied once.
     pub fn set_actor_locals(&mut self, trs: &[f32]) -> Result<()> {
         let sk = self.actor_skeleton().context("no actor attached")?;
-        self.apply_actor_pose(&Self::decode_actor_locals(sk, trs)?)
+        self.apply_actor_pose(&decode_actor_locals(sk, trs)?)
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -718,35 +715,10 @@ impl EffectPlayer {
         grip: [f32; 16],
         trs: &[f32],
     ) -> Result<()> {
-        let pose = Self::decode_actor_locals(&data.skeleton, trs)?;
+        let pose = decode_actor_locals(&data.skeleton, trs)?;
         self.install_actor(data, hand, grip, &pose)
     }
 
-    fn decode_actor_locals(sk: &ModelSkeleton, trs: &[f32]) -> Result<SkeletonPose> {
-        ensure!(trs.len() == 10 * sk.bone_count(), "wrong actor pose length");
-        let mut pose = SkeletonPose::new(sk.bone_count());
-        for (i, row) in trs.chunks_exact(10).enumerate() {
-            let q = Quat::from_slice(&row[3..]);
-            ensure!(
-                row.iter().all(|v| v.is_finite())
-                    && q.length_squared().is_finite()
-                    && q.length_squared() > f32::EPSILON,
-                "invalid actor transform"
-            );
-            pose.set_transform(
-                i,
-                BoneTransform {
-                    translation: row[..3].try_into()?,
-                    rotation: q.normalize().to_array(),
-                    scale: row[7..].try_into()?,
-                },
-            )?;
-        }
-        if let Some(scaling) = sk.body_scaling {
-            pose.apply_body_scaling(sk, &scaling);
-        }
-        Ok(pose)
-    }
     /// Apply a fully sampled pose (including any character body scaling).
     pub fn apply_actor_pose(&mut self, pose: &SkeletonPose) -> Result<()> {
         let a = self.actor.as_mut().context("no actor attached")?;
@@ -856,4 +828,30 @@ impl EffectPlayer {
         }
         Ok(())
     }
+}
+
+pub(super) fn decode_actor_locals(sk: &ModelSkeleton, trs: &[f32]) -> Result<SkeletonPose> {
+    ensure!(trs.len() == 10 * sk.bone_count(), "wrong actor pose length");
+    let mut pose = SkeletonPose::new(sk.bone_count());
+    for (i, row) in trs.chunks_exact(10).enumerate() {
+        let q = Quat::from_slice(&row[3..]);
+        ensure!(
+            row.iter().all(|v| v.is_finite())
+                && q.length_squared().is_finite()
+                && q.length_squared() > f32::EPSILON,
+            "invalid actor transform"
+        );
+        pose.set_transform(
+            i,
+            BoneTransform {
+                translation: row[..3].try_into()?,
+                rotation: q.normalize().to_array(),
+                scale: row[7..].try_into()?,
+            },
+        )?;
+    }
+    if let Some(scaling) = sk.body_scaling {
+        pose.apply_body_scaling(sk, &scaling);
+    }
+    Ok(pose)
 }

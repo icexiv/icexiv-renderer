@@ -378,17 +378,13 @@ fn fit_ground_refreshed_caster_and_target_follow_nearest_collision_at_their_own_
 
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
-#[ignore = "requires XIV_GAME_DIR and native wgpu"]
+#[ignore = "requires XIV_GAME_DIR"]
 fn retail_territories_feed_terrain_chunks_and_placed_lgb_meshes_to_c012() -> Result<()> {
-    use crate::{assets::{VfxGroundRaycast, resource::SqPackResource}, scene::EffectPlayer};
+    use crate::{assets::{Assets, SqPackResource}, scene::{EntitySpec, Scene}};
     let mut game = SqPackResource::from_existing(std::env::var("XIV_GAME_DIR")?);
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-    let (dev, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_limits: crate::render::ModelRenderContext::required_limits(adapter.limits()),
-        ..Default::default()
-    }))?;
-    let mut scene = EffectPlayer::new_empty(dev, queue, wgpu::TextureFormat::Rgba8UnormSrgb);
+    let assets = Assets::new();
+    let mut scene = Scene::new();
+    let owner = scene.add_entity(EntitySpec::default())?;
     // Nearest hits from the installed client's MeshPCB Intersect on the authored mesh bytes.
     let queries = [
         (132, [
@@ -437,22 +433,22 @@ fn retail_territories_feed_terrain_chunks_and_placed_lgb_meshes_to_c012() -> Res
     for (id, rays) in queries {
         scene.set_territory(id,&mut game)?;
         for (origin, expected) in rays {
-            let height = scene.scene_ground.hit_y(origin,origin[1]-11.).context("missing terrain hit")?;
+            let height = scene.ground_hit(origin,[origin[0],origin[1]-11.,origin[2]]).map(|h| h.position[1]).context("missing terrain hit")?;
             assert!((height - expected).abs() < 0.0002, "territory {id} at {origin:?}: {height} vs {expected}");
         }
-        assert!(scene.scene_ground.hit_y([9000.,100.,9000.],89.).is_none());
+        assert!(scene.ground_hit([9000.,100.,9000.],[9000.,89.,9000.]).is_none());
     }
     assert!(scene.set_territory(u32::MAX, &mut game).is_err());
     let [x,y,z] = queries[2].1[1].0;
     let height = queries[2].1[1].1;
-    let sample = |scene: &mut EffectPlayer, game: &mut SqPackResource, host_height: f32| -> Result<Vec<[f32;3]>> {
+    let sample = |scene: &mut Scene, game: &mut SqPackResource, host_height: f32| -> Result<Vec<[f32;3]>> {
         let (action, draw) = retail_scene_action(game, "vfx/monster/m0159/eff/m0159sp_03t0s.avfx",
             [x,host_height,z],vec![])?;
-        scene.play_action(action,draw);
+        scene.play_action(owner, action,draw)?;
         let mut results = Vec::new();
         for frame in 0..30 {
-            scene.seek_action_with_host(f64::from(frame)/30., |_,_| Ok(()))?;
-            let p = scene.action_player_mut().unwrap();
+            scene.seek_action(&assets, owner, f64::from(frame)/30.)?;
+            let p = scene.action(owner).unwrap();
             assert_eq!(p.live[0].playback.fallback_reason(), None);
             let (quads, models) = p.sample();
             results.extend(quads.iter().map(|q| q.position));
@@ -475,48 +471,31 @@ fn retail_territories_feed_terrain_chunks_and_placed_lgb_meshes_to_c012() -> Res
 
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
-#[ignore = "requires XIV_GAME_DIR and native wgpu"]
+#[ignore = "requires XIV_GAME_DIR"]
 fn retail_furniture_provides_live_collision_to_scene_and_entity_actions() -> Result<()> {
-    use crate::{
-        assets::{VfxGroundRaycast, resource::SqPackResource},
-        scene::{EffectPlayer, entities::NodeSpec, standalone::StandaloneSpec},
-    };
+    use crate::{assets::{Assets, SqPackResource}, scene::{Scene, EntitySpec, standalone::StandaloneSpec}};
     let mut game = SqPackResource::from_existing(std::env::var("XIV_GAME_DIR")?);
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-    let (dev, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_limits: crate::render::ModelRenderContext::required_limits(adapter.limits()),
-        ..Default::default()
-    }))?;
-    let mut scene = EffectPlayer::new_empty(dev, queue, wgpu::TextureFormat::Rgba8UnormSrgb);
-    let furniture = |model_key| StandaloneSpec::Furniture {
-        furniture_kind: "indoor".into(),
-        model_key,
-    };
-    scene.set_standalone(&mut game, &furniture(26))?;
-    let ray = |s: &EffectPlayer, x, z| s.scene_ground.hit_y([x, 2., z], -9.);
+    let mut scene = Scene::new();
+    let mut assets = Assets::new();
+    let caster = scene.add_entity(EntitySpec::default())?;
+    let furniture = |model_key| StandaloneSpec::Furniture { furniture_kind: "indoor".into(), model_key };
+    let chair = scene.add_object(&mut assets, EntitySpec::default(), &mut game, &furniture(26), None)?;
+    let ray = |s: &Scene, x, z| s.ground_hit([x,2.,z],[x,-9.,z]).map(|h| h.position[1]);
     // Nonplanar surface in a child PCB node containing raw and quantized vertices.
     assert!((ray(&scene, 0.05, 0.1).unwrap() - 0.025033474).abs() < 2e-6);
     assert!((ray(&scene, 0.3, 0.2).unwrap() - 0.022693396).abs() < 2e-6);
-    scene.clear_standalone();
+    scene.remove_entity(chair)?;
     assert_eq!(ray(&scene, 0.05, 0.1), None);
-    let transform = |x, y| glam::Mat4::from_translation(glam::vec3(x, y, 0.)).to_cols_array();
-    scene.add_scene_object(
-        NodeSpec {
-            id: "table".into(),
-            transform: Some(transform(4., 1.)),
-            ..Default::default()
-        },
-        &mut game,
-        &furniture(1),
-        None,
-    )?;
-    scene.evaluate_entities()?;
+    let transform = |x, y| glam::Mat4::from_translation(glam::vec3(x, y, 0.));
+    let table = scene.add_object(&mut assets, EntitySpec {
+        name: Some("table".into()), transform: transform(4.,1.), ..Default::default()
+    }, &mut game, &furniture(1), None)?;
+    scene.advance(&assets, 0.)?;
     assert_eq!(ray(&scene, 0.3, 0.2), None);
     let expected = 1.80041695;
     assert!((ray(&scene, 4.3, 0.2).unwrap() - expected).abs() < 2e-6);
 
-    let checkpoints = |scene: &mut EffectPlayer,
+    let checkpoints = |scene: &mut Scene,
                        game: &mut SqPackResource,
                        entity: bool,
                        y|
@@ -527,21 +506,13 @@ fn retail_furniture_provides_live_collision_to_scene_and_entity_actions() -> Res
             [4.3, y, 0.2],
             vec![],
         )?;
-        if entity {
-            scene.play_entity_action("table", action, draw)?;
-        } else {
-            scene.play_action(action, draw);
-        }
+        let owner = if entity { table } else { caster };
+        scene.play_action(owner, action, draw)?;
         let mut result = Vec::new();
         for frame in 0..30 {
             let t = f64::from(frame) / 30.;
-            let p = if entity {
-                scene.seek_entity_action("table", t)?;
-                scene.entity_program("table")?
-            } else {
-                scene.seek_action_with_host(t, |_, _| Ok(()))?;
-                scene.action_player_mut().unwrap()
-            };
+            scene.seek_action(&assets, owner, t)?;
+            let p = scene.action(owner).unwrap();
             assert_eq!(p.live[0].playback.fallback_reason(), None);
             let (quads, models) = p.sample();
             result.extend(quads.iter().map(|q| q.position));
@@ -553,7 +524,8 @@ fn retail_furniture_provides_live_collision_to_scene_and_entity_actions() -> Res
     let hit = checkpoints(&mut scene, &mut game, false, 4.)?;
     let on_entity = checkpoints(&mut scene, &mut game, true, 4.)?;
     assert_eq!(hit, on_entity);
-    scene.set_entity_attachment("table", None, None, Some(transform(-4., 1.)), false)?;
+    scene.set_transform(table, transform(-4., 1.))?;
+    scene.advance(&assets, 0.)?;
     assert_eq!(ray(&scene, 4.3, 0.2), None);
     let projected = checkpoints(&mut scene, &mut game, false, expected)?;
     for (a, b) in hit.iter().zip(&projected) {
@@ -1299,4 +1271,44 @@ fn infinite_avfx_timeline_is_detected_for_action_lifetime() {
     assert!(super::avfx_has_infinite_timeline(&file));
     file.timelines[0].items[0].end_time = 30;
     assert!(!super::avfx_has_infinite_timeline(&file));
+}
+
+#[test]
+fn scene_surface_plan_keeps_distinct_summons_and_updates_replaced_hosts() -> Result<()> {
+    use super::surfaces::{SurfaceHost, SurfaceModels};
+    use crate::assets::{AssetId, AvfxParticleData, WeaponVfxModelTargets};
+    use crate::render::model::ModelCacheKey;
+    use crate::scene::InstanceId;
+    let mut player = player()?;
+    let asset = &mut player.assets[0];
+    asset.aura_textures = Some(Vec::new());
+    asset.file.particles[0].data = AvfxParticleData::Dissolve(Default::default());
+    if let AvfxParticleData::Dissolve(data) = &mut asset.file.particles[0].data {
+        data.dissolve_target = 2 | 8;
+    }
+    let [hand, first, second] = [1, 2, 3].map(InstanceId);
+    let host = SurfaceHost {
+        models: [vec![], vec![hand], vec![], vec![]],
+        targets: WeaponVfxModelTargets { weapon: Some("hand".into()), ..Default::default() },
+        summons: vec![([0., 0.2], "first".into(), first), ([0.3, 0.4], "second".into(), second)],
+    };
+    let models = [(hand, "hand"), (first,"first"), (second,"second")].into_iter().map(|(id,path)| {
+        (id, SurfaceModels { dissolve: [path.to_owned()].into(), ..Default::default() })
+    }).collect();
+    let mut keys: HashMap<_,_> = [hand,first,second].into_iter().map(|id|(id,ModelCacheKey {
+        asset: AssetId::from_key("original"), prepared: Default::default(), skeleton: None,
+    })).collect();
+    let hosts: HashMap<_,_> = [(CASTER,host)].into();
+    let plan = player.prepare_scene_surfaces(1, hosts.clone(),keys.clone(), &models,None);
+    let cue = &player.cues[0];
+    assert_eq!(cue.aura_slots,[10,0]);
+    assert!(cue.surface_input(0,0.1).character.unwrap().surfaces[3].is_some());
+    assert!(cue.surface_input(0,0.2).character.unwrap().surfaces[3].is_none());
+    assert_ne!(cue.surface_input(0,0.1).character.unwrap().surfaces[3], cue.surface_input(0,0.3).character.unwrap().surfaces[3]);
+    let original = cue.surface_generation[0];
+    keys.get_mut(&hand).unwrap().asset = AssetId::from_key("replacement");
+    let next = player.prepare_scene_surfaces(2, hosts, keys, &models, Some(&plan));
+    assert_ne!(plan.generation, next.generation);
+    assert_ne!(original, player.cues[0].surface_generation[0]);
+    Ok(())
 }

@@ -2,6 +2,7 @@
 //! The offline importer uses `icexiv_data::tmb`; the pinned playback library is
 //! a different revision. Only decoded command records cross that boundary.
 mod condition;
+pub(crate) mod surfaces;
 pub use condition::ConditionInputs;
 mod controller;
 mod directional_goal;
@@ -320,6 +321,7 @@ struct Cue {
     simple_slot_captures: Option<Arc<crate::assets::VfxSimpleSlotCaptures>>,
     aura_particles: Vec<usize>,
     aura_slots: [u8; 2],
+    surface_generation: [u32; 2],
     summons: [Vec<SummonWindow>; 2],
     document_color: [f32; 4],
     directional_goal: Option<(usize, Option<VfxBinderMatrix>)>,
@@ -338,12 +340,12 @@ struct SummonWindow {
     compatible: bool,
 }
 
-fn model_skin_target_input(slots: u8, summon: Option<usize>) -> crate::assets::VfxModelSkinTargetInput {
+fn model_skin_target_input(slots: u8, summon: Option<usize>, generation: u32) -> crate::assets::VfxModelSkinTargetInput {
     use crate::assets::{VfxModelSkinTargetInput, VfxModelSkinCharacterTargets, VfxModelSkinSurface};
     VfxModelSkinTargetInput {
         listener_present: true,
         character: (slots != 0).then(|| VfxModelSkinCharacterTargets {
-            generation: 1,
+            generation,
             surfaces: std::array::from_fn(|i| (slots & (1 << i) != 0)
                 .then_some(VfxModelSkinSurface { identity: if i == 3 { 8 + summon.unwrap_or_default() as u64 } else { 1 << i }, type_code: 3 })),
         }),
@@ -365,7 +367,7 @@ impl Cue {
         let active = self.active_summon(endpoint, time)
             .filter(|&i| self.summons[endpoint][i].compatible);
         let slots = self.aura_slots[endpoint] & !8 | if active.is_some() { 8 } else { 0 };
-        model_skin_target_input(slots, active)
+        model_skin_target_input(slots, active, self.surface_generation[endpoint])
     }
 
 
@@ -697,6 +699,7 @@ impl ActionPlayer {
                 simple_slot_captures,
                 aura_particles: vec![],
                 aura_slots: [0; 2],
+                surface_generation: [1; 2],
                 summons: Default::default(),
                 document_color,
                 directional_goal: goal,
@@ -1101,7 +1104,7 @@ impl ActionPlayer {
             }
             let age = (seconds - cue.start - l.repeat_offset) as f32;
             let [first, second] = cue.hosts.map(|i| &self.hosts[i]);
-            if !cue.aura_particles.is_empty() && cue.summons.iter().any(|s| !s.is_empty()) {
+            if !cue.aura_particles.is_empty() {
                 l.playback.set_model_skin_character_list(cue.surface_input(0, seconds), cue.targets(&cue.surface_input(1, seconds)))
                     .map_err(anyhow::Error::msg)?;
             }
@@ -1181,7 +1184,7 @@ impl ActionPlayer {
     pub(super) fn prepare_surfaces<'a>(
         &mut self,
         ctx: &crate::render::ModelRenderContext,
-        mut host: impl FnMut(BindTarget) -> super::composite::ActionAuraHost<'a>,
+        mut host: impl FnMut(BindTarget) -> crate::render::action::ActionAuraHost<'a>,
     ) -> (Vec<Vec<crate::render::WeaponVfxAuraResource>>, Vec<Vec<crate::render::model::PreparedDissolve>>) {
         // Scene binding replaces the parser’s generic missing-host warning with
         // concrete per-occurrence target, sampler and upload diagnostics.
@@ -1196,17 +1199,9 @@ impl ActionPlayer {
             c.summons = Default::default();
             c.aura_particles.clear();
             for (endpoint, host_index) in c.hosts.into_iter().take(1 + c.target_count).enumerate() {
-                if endpoint == 1 && !asset.file.binders.iter().any(|b|
-                    matches!(b.binder_type, 0 | 1 | 2 | 4) &&
-                    b.properties_start.as_ref().is_some_and(|p| p.bind_point_type & 3 == 1)
-                ) { continue; }
+                if !asset.supports_surface_endpoint(endpoint) { continue }
                 let mut owner = host(self.hosts[host_index].selector);
-                let uses_summon = asset.file.particles.iter().any(|p| match &p.data {
-                    crate::assets::AvfxParticleData::ModelSkin(p) => p.aura_target & 8 != 0,
-                    crate::assets::AvfxParticleData::Dissolve(p) => p.dissolve_target & 8 != 0,
-                    _ => false,
-                });
-                if !uses_summon { owner.summons.clear(); }
+                if !asset.uses_summon_surface() { owner.summons.clear(); }
                 let mut summons = std::mem::take(&mut owner.summons);
                 summons.sort_by(|a, b| a.window[0].total_cmp(&b.window[0]));
                 let count = summons.len();
@@ -1226,40 +1221,25 @@ impl ActionPlayer {
                         let note = format!("occurrence {} endpoint {endpoint}: {note}", c.event);
                         if !self.diagnostics.contains(&note) { self.diagnostics.push(note); }
                     }
-                    let mut register = |bit: u8, particle| {
-                        c.aura_slots[endpoint] |= bit;
-                        if !c.aura_particles.contains(&particle) { c.aura_particles.push(particle); }
-                        if bit == 8 && let Some(index) = summon_index {
-                            c.summons[endpoint][index].compatible = true;
-                            return Some(index);
-                        }
-                        None
-                    };
                     for mut r in prepared_dissolves.into_iter().filter(|r| index == 0 || r.slot_bit == 8) {
                         r.target_list_index = endpoint.checked_sub(1);
-                        r.summon_index = register(r.slot_bit, r.particle_index);
+                        r.summon_index = c.register_surface(endpoint, r.slot_bit, r.particle_index, summon_index);
                         dissolves.push(r);
                     }
                     for mut r in prepared_auras.into_iter().filter(|r| index == 0 || r.slot_bit == 8) {
                         r.target_list_index = endpoint.checked_sub(1);
-                        r.summon_index = register(r.slot_bit, r.particle_index);
+                        r.summon_index = c.register_surface(endpoint, r.slot_bit, r.particle_index, summon_index);
                         resources.push(r);
                     }
                 }
             }
             (resources,dissolves)
         }).unzip();
-        self.summon_transitions = self.cues.iter().flat_map(|cue| {
-            cue.summons.iter().flatten().flat_map(|s| s.interval)
-                .filter(move |&t| t > cue.start)
-        }).collect();
-        self.summon_transitions.sort_by(f64::total_cmp);
-        self.summon_transitions.dedup();
-        self.initial_diagnostics = self.diagnostics.len();
+        self.update_summon_transitions();
         resources
     }
 
-    pub(super) fn summon_matches(&self, cue: usize, target_list_index: Option<usize>, summon: Option<usize>) -> bool {
+    pub(crate) fn summon_matches(&self, cue: usize, target_list_index: Option<usize>, summon: Option<usize>) -> bool {
         summon.is_none() || self.cues[cue].active_summon(target_list_index.map_or(0, |i| i + 1), self.time) == summon
     }
 

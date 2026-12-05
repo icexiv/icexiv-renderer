@@ -90,7 +90,7 @@ struct Node {
 }
 struct EntityAction {
     player: timeline::ActionPlayer,
-    draw: composite::Composite,
+    draw: crate::render::action::ActionGpuBatch,
     origin: i64,
 }
 impl EntityAction {
@@ -466,22 +466,22 @@ impl Instances {
         hands
     }
 
-    fn action_aura_host(&self, owner: usize, selector: timeline::BindTarget) -> composite::ActionAuraHost<'_> {
+    fn action_aura_host(&self, owner: usize, selector: timeline::BindTarget) -> crate::render::action::ActionAuraHost<'_> {
         self.action_host_index(owner, selector).map(|index| self.entity_aura_host(index, true)).unwrap_or_default()
     }
 
-    fn entity_aura_host(&self, index: usize, action: bool) -> composite::ActionAuraHost<'_> {
+    fn entity_aura_host(&self, index: usize, action: bool) -> crate::render::action::ActionAuraHost<'_> {
         let index = self.character_owner(index);
         let n = &self.nodes[index];
         let targets = n.mounts.model_skin_targets.clone();
         let meshes: Vec<_> = n.body.meshes().collect();
-        let mut host = composite::ActionAuraHost { targets, models: [meshes.clone(), meshes.clone(), meshes, Vec::new()], summons: Vec::new() };
+        let mut host = crate::render::action::ActionAuraHost { targets, models: [meshes.clone(), meshes.clone(), meshes, Vec::new()], summons: Vec::new() };
         if matches!(n.body, Body::Actor(..)) {
             for child in self.nodes.iter().filter(|c| c.parent == Some(index)) {
                 let Some(path) = &child.mounts.model_skin_targets.weapon else { continue };
                 if let Some(summon_id) = child.spec.summon_id {
                     if action && summon_id == 0 && let Some(window) = child.spec.window {
-                        host.summons.push(composite::ActionSummon { window, path, meshes: child.body.meshes().collect() });
+                        host.summons.push(crate::render::action::ActionSummon { window, path, meshes: child.body.meshes().collect() });
                     }
                     continue;
                 }
@@ -623,7 +623,7 @@ impl EffectPlayer {
         player.environment = self.random.borrowed();
         player.attach_scene_ground(self.scene_ground.clone());
         player.reset();
-        let mut batch = composite::Composite::default();
+        let mut batch = crate::render::action::ActionGpuBatch::default();
         batch.batch = Some(
             self.renderer
                 .context()
@@ -747,8 +747,8 @@ impl EffectPlayer {
             standalone::StandaloneSpec::Chara { .. } | standalone::StandaloneSpec::Chocobo { .. }
         );
         let standalone::PreparedObject { instances: mut pieces, mounts, motion, collision, damage_circle } =
-            Self::prepare_object(source, spec, animation, 0, |data, opts, sk| {
-                let mut mesh = ctx.create_model_with_skeleton(data, opts, sk);
+            standalone::prepare_object(source, spec, animation, 0, |data, opts, sk| {
+                let mut mesh = ctx.create_model_with_skeleton(&data, opts, sk);
                 if center_on_target_ring {
                     // Match FFXIV's in-game target ring center (local x=0, z=0) so long
                     // tails or wings don't pull the camera orbit pivot behind the creature.
@@ -776,7 +776,7 @@ impl EffectPlayer {
         resident: bool,
         anim: Option<&standalone::StandaloneAnimation>,
     ) -> Result<()> {
-        let data = prop::PropAssets::load(source, main)?;
+        let data = prop::PropAssets::load(source, main, resident)?;
         let sk = data.skeleton.as_ref();
         let mesh = self.renderer.context().create_model_with_skeleton(
             &data.model,
@@ -784,15 +784,8 @@ impl EffectPlayer {
             sk,
         );
         let mut piece = Piece::new(mesh, sk);
-        for p in data
-            .model
-            .loaded_paths
-            .iter()
-            .filter(|p| p.ends_with(".mdl"))
-        {
-            piece.points.extend(pose::mdl_points(&source.read(p)?)?);
-        }
-        piece.bounds = sk.map(|s| super::damage_circle::DamageCircleRig::load(source, &data.model.loaded_paths, s)).transpose()?;
+        piece.points = data.points;
+        piece.bounds = data.bounds;
         let motion = anim
             .map(|a| {
                 standalone::StandaloneMotion::load(
@@ -808,7 +801,7 @@ impl EffectPlayer {
             Body::Models(vec![piece], motion),
             None,
             if resident {
-                data.mounts
+                Self::forward_depth_mounts(data.mounts)
             } else {
                 WeaponVfxAttachments {
                     model_skin_targets: data.mounts.model_skin_targets,
@@ -1040,6 +1033,3 @@ impl EffectPlayer {
         Ok(())
     }
 }
-
-#[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
-mod retail_effects;

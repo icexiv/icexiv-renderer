@@ -356,7 +356,7 @@ impl SceneViewportEngine {
         msaa_samples: u32,
     ) -> Result<Self, JsError> {
         let mut source = MemoryResource::new(files.files);
-        let (owner, options) = EffectAssets::owner(&mut source, main).map_err(err)?;
+        let (owner, options) = crate::scene::prop::load_weapon_geometry(&mut source, main).map_err(err)?;
         use crate::assets::resource::Resource;
         let owner_path = owner
             .loaded_paths
@@ -700,7 +700,7 @@ impl SceneViewportEngine {
         let grip: [f32; 16] = grip
             .try_into()
             .map_err(|_| err("expected 16-element prop grip matrix"))?;
-        let data = crate::scene::prop::PropAssets::load(&mut MemoryResource::new(files.files), main)
+        let data = crate::scene::prop::PropAssets::load(&mut MemoryResource::new(files.files), main, true)
             .map_err(err)?;
         self.player.add_prop(id, data, bone, grip, timeline).map_err(err)
     }

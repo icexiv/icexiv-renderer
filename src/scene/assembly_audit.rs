@@ -126,7 +126,7 @@ fn audit(
     match plan {
         Request::Object { spec, animation } => {
             *stage = "object-loader";
-            let object = EffectPlayer::prepare_object(source, &spec, animation.as_ref(), 0, model)?;
+            let object = crate::scene::standalone::prepare_object(source, &spec, animation.as_ref(), 0, |data, opts, sk| model(&data, opts, sk))?;
             steps.push(json!({
                 "stage": *stage, "models": object.instances, "resident": effects(&object.mounts),
                 "animation": object.motion.as_ref().map(|m| m.playback()),
@@ -135,7 +135,7 @@ fn audit(
         }
         Request::Prop { main } => {
             *stage = "weapon-loader";
-            let data = PropAssets::load(source, main.parse()?)?;
+            let data = PropAssets::load(source, main.parse()?, true)?;
             steps.push(json!({"stage": *stage, "models": [model(&data.model, data.options, data.skeleton.as_ref())],
                 "resident": effects(&data.mounts)}));
             *stage = "weapon-bind-points";
@@ -163,7 +163,7 @@ fn audit(
             }
             *stage = "action-prop";
             for main in props {
-                let data = PropAssets::load(source, main.parse()?)
+                let data = PropAssets::load(source, main.parse()?, true)
                     .with_context(|| format!("action prop {main}"))?;
                 steps.push(json!({"stage": *stage, "models": [model(&data.model, data.options, data.skeleton.as_ref())]}));
             }

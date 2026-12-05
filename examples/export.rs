@@ -142,16 +142,13 @@ fn sample_weapon(
         }
     }
     r.files.clear();
-    let a = if owner_only {
-        icexiv_renderer::scene::EffectAssets::load_owner(r, raw)?
-    } else {
-        icexiv_renderer::scene::EffectAssets::load(r, raw)?
-    };
-    let mounts = a.mounts();
-    let owner = a
-        .owner_path()
-        .ok_or_else(|| anyhow::anyhow!("missing loaded MDL path"))?;
-    let diagnostics = a.diagnostics();
+    let weapon = icexiv_renderer::scene::prop::PropAssets::load(r, raw, !owner_only)?;
+    let mounts = &weapon.mounts;
+    if !owner_only {
+        ensure!(!mounts.attachments.is_empty(), "no mounted VFX on this weapon variant");
+    }
+    let owner = owner_path(&weapon.model)?;
+    let diagnostics = mounts.diagnostic_groups().into_iter().map(|g| g.message).collect::<Vec<_>>();
     let mut value = json!({
         "kind": "weapon",
         "main": raw.to_string(),

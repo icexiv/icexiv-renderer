@@ -6,6 +6,12 @@ use crate::assets::AssetError;
 /// [`compile_scene_document`](crate::scene::compile_scene_document).
 #[derive(Debug, thiserror::Error)]
 pub enum SceneError {
+    #[error("invalid scene actor: {reason}")]
+    Actor { reason: String },
+    #[error("invalid VFX camera: {reason}")]
+    InvalidCamera { reason: String },
+    #[error("resident VFX on entity {entity}: {reason}")]
+    Resident { entity: String, reason: String },
     #[error("invalid entity transform")]
     InvalidTransform,
     #[error("invalid scene delta: must be finite")]
@@ -46,6 +52,10 @@ pub enum SceneError {
     },
     #[error("missing anchor bone `{bone}` on entity {entity}")]
     MissingAnchorBone { entity: String, bone: String },
+    #[error("action on entity {entity}: {reason}")]
+    Action { entity: u64, reason: String },
+    #[error("invalid collision geometry")]
+    InvalidCollision,
     #[error("invalid animation record {record}: {reason}")]
     InvalidAnimation { record: usize, reason: String },
     #[error(transparent)]

@@ -43,6 +43,7 @@ pub(super) struct PreparedObject<T> {
 pub(super) struct StandaloneMotion {
     skeleton: ModelSkeleton,
     animations: ModelAnimationSet,
+    pap_id: crate::assets::AssetId,
     inverse: SkeletonInverseBindCache,
     record: usize,
     origin_tick: u64,
@@ -61,6 +62,7 @@ impl StandaloneMotion {
         let mut m = Self {
             skeleton: sk.clone(),
             animations: load_animation_set_from_pap_bytes(pap, sk)?,
+            pap_id: crate::assets::AssetId::from_content(pap),
             inverse: Default::default(),
             record: 0,
             origin_tick: tick,
@@ -222,7 +224,7 @@ fn apply_equipment_standalone_visibility<R: Resource>(
     data.bounds = crate::assets::calculate_model_bounds(&data.meshes);
 }
 
-fn weapon_attribute_options<R: Resource>(
+pub(super) fn weapon_attribute_options<R: Resource>(
     source: &mut R,
     data: &crate::assets::WeaponModelData,
     opts: PreparedModelOptions,
@@ -420,6 +422,357 @@ impl<R: Resource + Clone> Resource for SlotFilter<R> {
     }
 }
 
+pub(super) fn prepare_object<R: Resource + Clone, T>(
+    source: &mut R,
+    spec: &StandaloneSpec,
+    animation: Option<&StandaloneAnimation>,
+    host_tick: u64,
+    mut prepare: impl FnMut(
+        crate::assets::LoadedModel,
+        PreparedModelOptions,
+        Option<&ModelSkeleton>,
+    ) -> T,
+) -> Result<PreparedObject<T>> {
+    anyhow::ensure!(
+        animation.is_none()
+            || matches!(
+                spec,
+                StandaloneSpec::Chara { .. }
+                    | StandaloneSpec::Mesh { .. }
+                    | StandaloneSpec::Weapon { .. }
+            ),
+        "object animation requires a rigged model"
+    );
+    let opts = PreparedModelOptions::default().with_component_preview_layout(false);
+    let mut instances = Vec::new();
+    let mut mounts = WeaponVfxAttachments::default();
+    let mut motion = None;
+    let mut collision = None;
+    let mut damage_circle = None;
+    match spec {
+        StandaloneSpec::Mesh {
+            model,
+            materials,
+            variant,
+            sklb,
+        } => {
+            let data =
+                crate::assets::load_exact_model(source, model.clone(), materials.clone(), *variant)?;
+            let sk = sklb
+                .as_ref()
+                .map(|p| -> Result<_> {
+                    Ok(crate::assets::load_skeleton_from_sklb_bytes(&source.read(p)?)?)
+                })
+                .transpose()?;
+            if let Some(a) = animation {
+                motion = Some(StandaloneMotion::load(
+                    sk.as_ref().context("animated mesh needs sklb")?,
+                    &source.read(&a.pap)?,
+                    &a.record,
+                    host_tick,
+                )?);
+            }
+            instances.push(prepare(data, opts, sk.as_ref()));
+        }
+        StandaloneSpec::Equipment {
+            model_main,
+            model_sub,
+            equip_slot_category,
+            race_id,
+            stain_ids,
+            item_id,
+        } => {
+            let req = EquipmentModelLoadRequest {
+                item_id: *item_id,
+                item_name: String::new(),
+                model_main: model_main.parse().context("invalid equipment modelMain")?,
+                model_sub: model_sub
+                    .as_deref()
+                    .unwrap_or("0")
+                    .parse()
+                    .context("invalid equipment modelSub")?,
+                equip_slot_category: *equip_slot_category,
+                race_id: *race_id,
+                stain_ids: *stain_ids,
+            };
+            let mut data = crate::assets::load_equipment_model_from_resource(source, &req)?;
+            let variant = PackedEquipmentModelId::from_raw(req.model_main).variant_id;
+            mounts.model_skin_targets.body.extend(data.loaded_paths.iter().filter(|path| path.ends_with(".mdl")).cloned());
+            merge_mounts(
+                &mut mounts,
+                super::item_vfx::load_equipment_attachments_from_resource(
+                    source,
+                    &data.loaded_paths,
+                    variant,
+                    None,
+                ),
+            );
+            apply_equipment_standalone_visibility(
+                source,
+                &mut data,
+                req.primary_model(),
+                req.secondary_model(),
+                &mut mounts,
+            );
+            instances.push(prepare(
+                data,
+                opts.with_enabled_attribute_mask(u32::MAX),
+                None,
+            ));
+        }
+        StandaloneSpec::Weapon {
+            model_main,
+            model_sub,
+            stain_ids,
+            item_id,
+        } => {
+            let req = WeaponModelLoadRequest {
+                item_id: *item_id,
+                item_name: String::new(),
+                model_main: model_main.parse().context("invalid weapon modelMain")?,
+                model_sub: model_sub
+                    .as_deref()
+                    .unwrap_or("0")
+                    .parse()
+                    .context("invalid weapon modelSub")?,
+                stain_ids: *stain_ids,
+            };
+            let data = crate::assets::load_weapon_model_from_resource_request(source, &req)?;
+            let path = crate::assets::weapon_skeleton_path(data.model_main.model_id);
+            let sk = match source.read(&path) {
+                Ok(b) => Some(crate::assets::load_skeleton_from_sklb_bytes(&b)?),
+                Err(crate::assets::resource::Error::FileNotFound { .. }) => None,
+                Err(e) => return Err(e.into()),
+            };
+            if let Some(a) = animation {
+                motion = Some(StandaloneMotion::load(
+                    sk.as_ref().context("weapon animation needs SKLB")?,
+                    &source.read(&a.pap)?,
+                    &a.record,
+                    host_tick,
+                )?);
+            }
+            mounts.model_skin_targets = crate::assets::loaded_weapon_aura_targets(&data)?;
+            merge_mounts(
+                &mut mounts,
+                super::item_vfx::load_weapon_attachments_from_resource(source, &data),
+            );
+            if let Some(skeleton) = &sk {
+                let mut points = Vec::new();
+                for path in data.loaded_paths.iter().filter(|p| p.ends_with(".mdl")) {
+                    points.extend(super::pose::mdl_points(&source.read(path)?)?);
+                }
+                damage_circle = Some(super::damage_circle::PosedDamageCircle::load(
+                    source, &data.loaded_paths, skeleton, points,
+                )?);
+            }
+            let weapon_opts = weapon_attribute_options(source, &data, opts)?;
+            instances.push(prepare(data, weapon_opts, sk.as_ref()));
+        }
+        StandaloneSpec::Chara {
+            chara_kind,
+            model_id,
+            base_id,
+            variant_id,
+            is_demihuman,
+        } => {
+            let kind = if chara_kind == "mount" {
+                CharaModelKind::Mount
+            } else {
+                CharaModelKind::Minion
+            };
+            let chara_type = if *is_demihuman {
+                CharaModelType::Demihuman
+            } else {
+                CharaModelType::Monster
+            };
+            let req = CharaModelLoadRequest {
+                item_id: 0,
+                item_name: String::new(),
+                kind,
+                model: PackedCharaModelId {
+                    model_id: *model_id,
+                    base_id: *base_id,
+                    variant_id: (*variant_id).max(1),
+                    chara_type,
+                },
+            };
+            let (mut data, skeleton) =
+                crate::assets::load_chara_model_with_skeleton_from_resource(source, &req)?;
+            if let Some(animation) = animation {
+                let skeleton = skeleton
+                    .as_ref()
+                    .context("standalone animation needs the model's base SKLB")?;
+                let pap = source
+                    .read(&animation.pap)
+                    .with_context(|| format!("missing standalone PAP {}", animation.pap))?;
+                motion = Some(StandaloneMotion::load(
+                    skeleton,
+                    &pap,
+                    &animation.record,
+                    host_tick,
+                )?);
+            }
+            mounts.model_skin_targets.body.extend(data.loaded_paths.iter().filter(|path| path.ends_with(".mdl")).cloned());
+            merge_mounts(
+                &mut mounts,
+                super::item_vfx::load_chara_attachments_from_resource(
+                    source,
+                    &data.loaded_paths,
+                    req.model.variant_id,
+                    skeleton.as_ref(),
+                ),
+            );
+            if let Some(skeleton) = &skeleton {
+                let points = super::item_vfx::chara_action_bind_points(source, &mut mounts, req.model.variant_id);
+                damage_circle = Some(super::damage_circle::PosedDamageCircle::load(
+                    source, &data.loaded_paths, skeleton, points,
+                )?);
+            }
+            apply_chara_attributes(source, &mut data, req.model.variant_id, &mut mounts);
+            instances.push(prepare(
+                data,
+                opts.with_enabled_attribute_mask(u32::MAX),
+                skeleton.as_ref(),
+            ));
+        }
+        StandaloneSpec::Furniture {
+            furniture_kind,
+            model_key,
+        } => {
+            let kind = if furniture_kind == "outdoor" {
+                FurnitureModelKind::Outdoor
+            } else {
+                FurnitureModelKind::Indoor
+            };
+            let req = FurnitureModelLoadRequest {
+                item_id: 0,
+                item_name: String::new(),
+                kind,
+                model_key: *model_key,
+            };
+            let data = crate::assets::load_furniture_model_from_resource(source, &req)?;
+            collision = crate::assets::furniture::collision::load_collision(
+                source,
+                &req.sgb_path(),
+                &mut mounts.diagnostics,
+            );
+            instances.push(prepare(data, opts, None));
+        }
+        StandaloneSpec::Chocobo {
+            head_id,
+            body_id,
+            feet_id,
+            head_variant,
+            body_variant,
+            feet_variant,
+        } => {
+            let slots = [
+                ("_met.mdl", (*head_id).max(1), (*head_variant).max(1)),
+                ("_top.mdl", (*body_id).max(1), (*body_variant).max(1)),
+                ("_sho.mdl", (*feet_id).max(1), (*feet_variant).max(1)),
+                ("_dwn.mdl", 1, 1),
+            ];
+            let mut errors = Vec::new();
+            for (suffix, base_id, variant_id) in slots {
+                let req = CharaModelLoadRequest {
+                    item_id: 0,
+                    item_name: String::new(),
+                    kind: CharaModelKind::Mount,
+                    model: PackedCharaModelId {
+                        model_id: 1,
+                        base_id,
+                        variant_id,
+                        chara_type: CharaModelType::Demihuman,
+                    },
+                };
+                let mut filtered = SlotFilter {
+                    inner: source.clone(),
+                    allow_suffix: suffix,
+                };
+                match crate::assets::load_chara_model_with_skeleton_from_resource(&mut filtered, &req)
+                {
+                    Ok((mut data, skeleton)) => {
+                        mounts.model_skin_targets.body.extend(data.loaded_paths.iter().filter(|path| path.ends_with(".mdl")).cloned());
+                        merge_mounts(
+                            &mut mounts,
+                            super::item_vfx::load_chara_attachments_from_resource(
+                                source,
+                                &data.loaded_paths,
+                                variant_id,
+                                skeleton.as_ref(),
+                            ),
+                        );
+                        apply_chara_attributes(source, &mut data, variant_id, &mut mounts);
+                        instances.push(prepare(
+                            data,
+                            opts.clone().with_enabled_attribute_mask(u32::MAX),
+                            skeleton.as_ref(),
+                        ));
+                    }
+                    Err(e) => {
+                        errors.push(format!("e{base_id:04}{suffix}: {e}"));
+                    }
+                }
+            }
+            anyhow::ensure!(
+                !instances.is_empty(),
+                "failed to load any chocobo slot: {}",
+                errors.join("; ")
+            );
+            mounts.diagnostics.extend(errors);
+        }
+    }
+    Ok(PreparedObject { instances, mounts, motion, collision, damage_circle })
+}
+
+impl super::Scene {
+    /// Load a preview object into CPU assets. Multi-piece objects share a root
+    /// so attachments, collision and removal follow a single scene placement.
+    pub fn add_object<R: Resource + Clone>(
+        &mut self,
+        assets: &mut crate::assets::Assets,
+        mut entity: super::EntitySpec,
+        source: &mut R,
+        object: &StandaloneSpec,
+        animation: Option<&StandaloneAnimation>,
+    ) -> Result<super::InstanceId, super::SceneError> {
+        let prepared = prepare_object(source, object, animation, 0, |model, options, skeleton| {
+            let (model, diagnostics) = assets.insert_loaded_model(model);
+            let skeleton = skeleton.map(|sk| assets.intern_skeleton(sk.clone()));
+            (model, options, skeleton, diagnostics)
+        }).map_err(|e| crate::assets::AssetError::Load { kind: "object", reason: format!("{e:#}") })?;
+        let mut pieces = prepared.instances.into_iter();
+        let (model, options, skeleton, mut diagnostics) = pieces.next().expect("object loader produced a model");
+        entity.model = model;
+        entity.prepared_options = options;
+        entity.skeleton = skeleton;
+        if let Some(motion) = prepared.motion {
+            let mut key = Vec::from(motion.pap_id.0);
+            key.extend(skeleton.expect("animated object has a skeleton").0);
+            let id = assets.insert_animations(crate::assets::AssetId::from_content(&key), motion.animations);
+            entity.animation = Some(super::AnimationBinding { animations: id, record: motion.record, offset: 0., looping: true });
+        }
+        let center_on_ring = matches!(object, StandaloneSpec::Chara { .. } | StandaloneSpec::Chocobo { .. });
+        let root = self.add_entity(entity)?;
+        self.entity_mut(root).unwrap().center_on_target_ring = center_on_ring;
+        for (model, prepared_options, skeleton, notes) in pieces {
+            let piece = self.add_entity(super::EntitySpec { model, prepared_options, skeleton, parent: Some(root), ..Default::default() })?;
+            let piece = self.entity_mut(piece).unwrap();
+            piece.center_on_target_ring = center_on_ring;
+            piece.assembly_piece = true;
+            diagnostics.extend(notes);
+        }
+        for note in diagnostics { self.push_diagnostic(note); }
+        self.set_collision(root, prepared.collision)?;
+        if let Some(circle) = prepared.damage_circle {
+            self.set_bind_geometry(root, circle.points, circle.rig);
+        }
+        self.set_resident_mounts(root, prepared.mounts)?;
+        Ok(root)
+    }
+}
+
 impl EffectPlayer {
     /// Load a standalone model (equipment, weapon, mount, minion, furniture, or dressed chocobo)
     /// into the unified PBR + VFX scene.
@@ -441,7 +794,7 @@ impl EffectPlayer {
         let ctx = self.renderer.context();
         let mut anchors = HashMap::new();
         let PreparedObject { instances, mounts, motion, collision, damage_circle } =
-            Self::prepare_object(source, spec, animation, self.clock.host_tick, |data, opts, sk| {
+            prepare_object(source, spec, animation, self.clock.host_tick, |data, opts, sk| {
                 if let Some(sk) = sk {
                     let pose = SkeletonPose::rest_pose(sk);
                     for (name, matrix) in
@@ -457,7 +810,7 @@ impl EffectPlayer {
                             .or_insert(Some(matrix));
                     }
                 }
-                ctx.create_model_with_skeleton(data, opts, sk)
+                ctx.create_model_with_skeleton(&data, opts, sk)
             })?;
         self.actor_anchor = None;
         self.standalone_anchors = anchors;
@@ -468,310 +821,6 @@ impl EffectPlayer {
         self.standalone_motion = motion;
         self.set_standalone_mounts(mounts);
         self.sample_standalone_motion(true)
-    }
-
-    pub(super) fn prepare_object<R: Resource + Clone, T>(
-        source: &mut R,
-        spec: &StandaloneSpec,
-        animation: Option<&StandaloneAnimation>,
-        host_tick: u64,
-        mut prepare: impl FnMut(
-            &crate::assets::WeaponModelData,
-            PreparedModelOptions,
-            Option<&ModelSkeleton>,
-        ) -> T,
-    ) -> Result<PreparedObject<T>> {
-        anyhow::ensure!(
-            animation.is_none()
-                || matches!(
-                    spec,
-                    StandaloneSpec::Chara { .. }
-                        | StandaloneSpec::Mesh { .. }
-                        | StandaloneSpec::Weapon { .. }
-                ),
-            "object animation requires a rigged model"
-        );
-        let opts = PreparedModelOptions::default().with_component_preview_layout(false);
-        let mut instances = Vec::new();
-        let mut mounts = WeaponVfxAttachments::default();
-        let mut motion = None;
-        let mut collision = None;
-        let mut damage_circle = None;
-        match spec {
-            StandaloneSpec::Mesh {
-                model,
-                materials,
-                variant,
-                sklb,
-            } => {
-                let data =
-                    crate::assets::load_exact_model(source, model.clone(), materials.clone(), *variant)?;
-                let sk = sklb
-                    .as_ref()
-                    .map(|p| -> Result<_> {
-                        Ok(crate::assets::load_skeleton_from_sklb_bytes(&source.read(p)?)?)
-                    })
-                    .transpose()?;
-                if let Some(a) = animation {
-                    motion = Some(StandaloneMotion::load(
-                        sk.as_ref().context("animated mesh needs sklb")?,
-                        &source.read(&a.pap)?,
-                        &a.record,
-                        host_tick,
-                    )?);
-                }
-                instances.push(prepare(&data, opts, sk.as_ref()));
-            }
-            StandaloneSpec::Equipment {
-                model_main,
-                model_sub,
-                equip_slot_category,
-                race_id,
-                stain_ids,
-                item_id,
-            } => {
-                let req = EquipmentModelLoadRequest {
-                    item_id: *item_id,
-                    item_name: String::new(),
-                    model_main: model_main.parse().context("invalid equipment modelMain")?,
-                    model_sub: model_sub
-                        .as_deref()
-                        .unwrap_or("0")
-                        .parse()
-                        .context("invalid equipment modelSub")?,
-                    equip_slot_category: *equip_slot_category,
-                    race_id: *race_id,
-                    stain_ids: *stain_ids,
-                };
-                let mut data = crate::assets::load_equipment_model_from_resource(source, &req)?;
-                let variant = PackedEquipmentModelId::from_raw(req.model_main).variant_id;
-                mounts.model_skin_targets.body.extend(data.loaded_paths.iter().filter(|path| path.ends_with(".mdl")).cloned());
-                merge_mounts(
-                    &mut mounts,
-                    super::item_vfx::load_equipment_attachments_from_resource(
-                        source,
-                        &data.loaded_paths,
-                        variant,
-                        None,
-                    ),
-                );
-                apply_equipment_standalone_visibility(
-                    source,
-                    &mut data,
-                    req.primary_model(),
-                    req.secondary_model(),
-                    &mut mounts,
-                );
-                instances.push(prepare(
-                    &data,
-                    opts.with_enabled_attribute_mask(u32::MAX),
-                    None,
-                ));
-            }
-            StandaloneSpec::Weapon {
-                model_main,
-                model_sub,
-                stain_ids,
-                item_id,
-            } => {
-                let req = WeaponModelLoadRequest {
-                    item_id: *item_id,
-                    item_name: String::new(),
-                    model_main: model_main.parse().context("invalid weapon modelMain")?,
-                    model_sub: model_sub
-                        .as_deref()
-                        .unwrap_or("0")
-                        .parse()
-                        .context("invalid weapon modelSub")?,
-                    stain_ids: *stain_ids,
-                };
-                let data = crate::assets::load_weapon_model_from_resource_request(source, &req)?;
-                let path = crate::assets::weapon_skeleton_path(data.model_main.model_id);
-                let sk = match source.read(&path) {
-                    Ok(b) => Some(crate::assets::load_skeleton_from_sklb_bytes(&b)?),
-                    Err(crate::assets::resource::Error::FileNotFound { .. }) => None,
-                    Err(e) => return Err(e.into()),
-                };
-                if let Some(a) = animation {
-                    motion = Some(StandaloneMotion::load(
-                        sk.as_ref().context("weapon animation needs SKLB")?,
-                        &source.read(&a.pap)?,
-                        &a.record,
-                        host_tick,
-                    )?);
-                }
-                mounts.model_skin_targets = crate::assets::loaded_weapon_aura_targets(&data)?;
-                merge_mounts(
-                    &mut mounts,
-                    super::item_vfx::load_weapon_attachments_from_resource(source, &data),
-                );
-                if let Some(skeleton) = &sk {
-                    let mut points = Vec::new();
-                    for path in data.loaded_paths.iter().filter(|p| p.ends_with(".mdl")) {
-                        points.extend(super::pose::mdl_points(&source.read(path)?)?);
-                    }
-                    damage_circle = Some(super::damage_circle::PosedDamageCircle::load(
-                        source, &data.loaded_paths, skeleton, points,
-                    )?);
-                }
-                let weapon_opts = weapon_attribute_options(source, &data, opts)?;
-                instances.push(prepare(&data, weapon_opts, sk.as_ref()));
-            }
-            StandaloneSpec::Chara {
-                chara_kind,
-                model_id,
-                base_id,
-                variant_id,
-                is_demihuman,
-            } => {
-                let kind = if chara_kind == "mount" {
-                    CharaModelKind::Mount
-                } else {
-                    CharaModelKind::Minion
-                };
-                let chara_type = if *is_demihuman {
-                    CharaModelType::Demihuman
-                } else {
-                    CharaModelType::Monster
-                };
-                let req = CharaModelLoadRequest {
-                    item_id: 0,
-                    item_name: String::new(),
-                    kind,
-                    model: PackedCharaModelId {
-                        model_id: *model_id,
-                        base_id: *base_id,
-                        variant_id: (*variant_id).max(1),
-                        chara_type,
-                    },
-                };
-                let (mut data, skeleton) =
-                    crate::assets::load_chara_model_with_skeleton_from_resource(source, &req)?;
-                if let Some(animation) = animation {
-                    let skeleton = skeleton
-                        .as_ref()
-                        .context("standalone animation needs the model's base SKLB")?;
-                    let pap = source
-                        .read(&animation.pap)
-                        .with_context(|| format!("missing standalone PAP {}", animation.pap))?;
-                    motion = Some(StandaloneMotion::load(
-                        skeleton,
-                        &pap,
-                        &animation.record,
-                        host_tick,
-                    )?);
-                }
-                mounts.model_skin_targets.body.extend(data.loaded_paths.iter().filter(|path| path.ends_with(".mdl")).cloned());
-                merge_mounts(
-                    &mut mounts,
-                    super::item_vfx::load_chara_attachments_from_resource(
-                        source,
-                        &data.loaded_paths,
-                        req.model.variant_id,
-                        skeleton.as_ref(),
-                    ),
-                );
-                if let Some(skeleton) = &skeleton {
-                    let points = super::item_vfx::chara_action_bind_points(source, &mut mounts, req.model.variant_id);
-                    damage_circle = Some(super::damage_circle::PosedDamageCircle::load(
-                        source, &data.loaded_paths, skeleton, points,
-                    )?);
-                }
-                apply_chara_attributes(source, &mut data, req.model.variant_id, &mut mounts);
-                instances.push(prepare(
-                    &data,
-                    opts.with_enabled_attribute_mask(u32::MAX),
-                    skeleton.as_ref(),
-                ));
-            }
-            StandaloneSpec::Furniture {
-                furniture_kind,
-                model_key,
-            } => {
-                let kind = if furniture_kind == "outdoor" {
-                    FurnitureModelKind::Outdoor
-                } else {
-                    FurnitureModelKind::Indoor
-                };
-                let req = FurnitureModelLoadRequest {
-                    item_id: 0,
-                    item_name: String::new(),
-                    kind,
-                    model_key: *model_key,
-                };
-                let data = crate::assets::load_furniture_model_from_resource(source, &req)?;
-                collision = crate::assets::furniture::collision::load_collision(
-                    source,
-                    &req.sgb_path(),
-                    &mut mounts.diagnostics,
-                );
-                instances.push(prepare(&data, opts, None));
-            }
-            StandaloneSpec::Chocobo {
-                head_id,
-                body_id,
-                feet_id,
-                head_variant,
-                body_variant,
-                feet_variant,
-            } => {
-                let slots = [
-                    ("_met.mdl", (*head_id).max(1), (*head_variant).max(1)),
-                    ("_top.mdl", (*body_id).max(1), (*body_variant).max(1)),
-                    ("_sho.mdl", (*feet_id).max(1), (*feet_variant).max(1)),
-                    ("_dwn.mdl", 1, 1),
-                ];
-                let mut errors = Vec::new();
-                for (suffix, base_id, variant_id) in slots {
-                    let req = CharaModelLoadRequest {
-                        item_id: 0,
-                        item_name: String::new(),
-                        kind: CharaModelKind::Mount,
-                        model: PackedCharaModelId {
-                            model_id: 1,
-                            base_id,
-                            variant_id,
-                            chara_type: CharaModelType::Demihuman,
-                        },
-                    };
-                    let mut filtered = SlotFilter {
-                        inner: source.clone(),
-                        allow_suffix: suffix,
-                    };
-                    match crate::assets::load_chara_model_with_skeleton_from_resource(&mut filtered, &req)
-                    {
-                        Ok((mut data, skeleton)) => {
-                            mounts.model_skin_targets.body.extend(data.loaded_paths.iter().filter(|path| path.ends_with(".mdl")).cloned());
-                            merge_mounts(
-                                &mut mounts,
-                                super::item_vfx::load_chara_attachments_from_resource(
-                                    source,
-                                    &data.loaded_paths,
-                                    variant_id,
-                                    skeleton.as_ref(),
-                                ),
-                            );
-                            apply_chara_attributes(source, &mut data, variant_id, &mut mounts);
-                            instances.push(prepare(
-                                &data,
-                                opts.clone().with_enabled_attribute_mask(u32::MAX),
-                                skeleton.as_ref(),
-                            ));
-                        }
-                        Err(e) => {
-                            errors.push(format!("e{base_id:04}{suffix}: {e}"));
-                        }
-                    }
-                }
-                anyhow::ensure!(
-                    !instances.is_empty(),
-                    "failed to load any chocobo slot: {}",
-                    errors.join("; ")
-                );
-                mounts.diagnostics.extend(errors);
-            }
-        }
-        Ok(PreparedObject { instances, mounts, motion, collision, damage_circle })
     }
 
     pub fn standalone_playback(&self) -> Option<StandalonePlayback<'_>> {

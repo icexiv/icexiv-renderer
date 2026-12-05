@@ -350,19 +350,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 .expect("face decal sample callback")
                 .expect("map face decal sample");
             let samples = slice.get_mapped_range();
-            for (channel, srgb) in [128.0_f32, 64.0, 32.0].into_iter().enumerate() {
+            for (channel, srgb) in [128, 64, 32].into_iter().enumerate() {
                 let value =
                     f32::from_le_bytes(samples[channel * 4..channel * 4 + 4].try_into().unwrap());
-                let encoded = srgb / 255.0;
-                let expected = if encoded <= 0.04045 {
-                    encoded / 12.92
-                } else {
-                    ((encoded + 0.055) / 1.055).powf(2.4)
-                };
-                assert!(
-                    (value - expected).abs() < 1e-4,
-                    "face decal channel {channel}: sampled {value}, expected {expected}"
-                );
+                // Hardware sRGB decoders approximate the transfer function. The
+                // decoded sample must round-trip to the exact authored UNORM8 code.
+                assert_eq!(linear_to_srgb_byte(value), srgb, "face decal channel {channel}: sampled {value}");
             }
             drop(samples);
             readback.unmap();
@@ -3210,11 +3203,9 @@ mod laser_tests {
                 .await
                 .expect("native Vulkan adapter");
             eprintln!("browser-limit regression adapter: {:?}", adapter.get_info());
-            let mut old_limits =
-                wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits());
+            let mut old_limits = ModelRenderContext::required_limits(adapter.limits());
+            // Isolate the insufficient binding count from storage-buffer byte limits.
             old_limits.max_storage_buffers_per_shader_stage = 1;
-            old_limits.max_storage_buffer_binding_size = JOINT_STORAGE_BUFFER_SIZE;
-            old_limits.max_vertex_buffer_array_stride = 2_048;
             let (old_device, old_queue) = adapter
                 .request_device(&wgpu::DeviceDescriptor {
                     required_limits: old_limits,
@@ -3247,19 +3238,29 @@ mod laser_tests {
                 .expect("shared browser/native device limits");
             for msaa in [1, 4] {
                 let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-                let context = ModelRenderContext::new_with_msaa(
+                let mut context = ModelRenderContext::new_with_msaa(
                     device.clone(),
                     queue.clone(),
                     wgpu::TextureFormat::Rgba8UnormSrgb,
                     msaa,
                 );
                 let mut batch = context.create_vfx_particles(&[], &[]);
-                batch.update(&context, &[laser_quad(0)]);
+                let mut quad = laser_quad(0);
+                quad.particle_type = Some(crate::assets::avfx::ParticleType::Quad);
+                quad.laser = None;
+                quad.soft_particle = true;
+                quad.soft_particle_fade_range = 2.;
+                batch.update(&context, &[quad]);
                 assert!(!batch.bind_groups.is_empty());
-                assert!(
-                    scope.pop().await.is_none(),
-                    "MSAA {msaa}: invalid browser limits"
+                let size = [16, 16];
+                let target = crate::render::test_support::create_target_texture(&device, 16, 16, context.format());
+                let depth = crate::render::test_support::create_depth_texture(&device, 16, 16, msaa);
+                context.render_scene_with_vfx_batches(
+                    &[], &target.create_view(&Default::default()), &depth.create_view(&Default::default()),
+                    size, 0., 0., 1., [0.; 2], Default::default(), &[&batch], &[], &[],
                 );
+                let error = scope.pop().await;
+                assert!(error.is_none(), "MSAA {msaa}: invalid browser limits: {error:?}");
             }
         });
     }

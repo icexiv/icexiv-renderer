@@ -162,6 +162,34 @@ impl Assets {
         id
     }
 
+    /// Intern a decoded rig, including its per-character body scaling.
+    pub fn intern_skeleton(&mut self, skeleton: ModelSkeleton) -> AssetId {
+        let mut hash = Sha256::new();
+        hash.update((skeleton.bone_names.len() as u64).to_le_bytes());
+        for name in &skeleton.bone_names {
+            hash.update((name.len() as u64).to_le_bytes());
+            hash.update(name.as_bytes());
+        }
+        hash.update((skeleton.parent_indices.len() as u64).to_le_bytes());
+        for parent in &skeleton.parent_indices {
+            hash.update(parent.to_le_bytes());
+        }
+        hash.update((skeleton.rest_pose.len() as u64).to_le_bytes());
+        for bone in &skeleton.rest_pose {
+            for value in bone.translation.into_iter().chain(bone.rotation).chain(bone.scale) {
+                hash.update(value.to_le_bytes());
+            }
+        }
+        if let Some(scaling) = skeleton.body_scaling {
+            for value in [scaling.height, scaling.tail].into_iter().chain(scaling.bust) {
+                hash.update(value.to_le_bytes());
+            }
+        }
+        let id = AssetId(hash.finalize().into());
+        self.skeletons.entry(id).or_insert(skeleton);
+        id
+    }
+
     pub fn insert_skeleton(&mut self, id: AssetId, skeleton: ModelSkeleton) -> AssetId {
         self.skeletons.insert(id, skeleton);
         id

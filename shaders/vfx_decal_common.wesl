@@ -111,12 +111,11 @@ fn decal_compose(input: DecalVertexOutput, depth: f32) -> vec4<f32> {
     particle.uvd = move_uv(instance.uvd, base_uv, instance.projection.x);
     particle.distortion_power = bitcast<f32>(instance.distortion.x);
     particle.color = vec4<f32>(instance.color.rgb, instance.color.a * edge);
-    particle.distortion_targets = instance.distortion.y;
+    particle.distortion_fresnel = vec2<u32>(instance.distortion.y, 0u);
     particle.normal = vec3<f32>(0.0);
     particle.fresnel_direction_power = vec4<f32>(0.0);
     particle.fresnel_color_begin = vec4<f32>(1.0);
     particle.fresnel_color_end = vec4<f32>(1.0);
-    particle.fresnel_enabled = 0u;
     var color = compose_color(particle);
     // DsSp: projected decals reuse the standard scene-depth soft fade. A zero
     // SPFR means the authored particle did not request a soft variant.
