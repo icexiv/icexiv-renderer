@@ -21,8 +21,8 @@ use crate::render::{
 mod context;
 mod instance;
 pub(crate) use context::{GpuModelAsset, ModelCacheKey};
-#[cfg(all(target_arch = "wasm32", feature = "assembly-audit"))]
-pub(crate) use instance::flatten_model_with_options_and_skeleton;
+pub(crate) use material::srgb_to_linear;
+pub(crate) use instance::{flatten_model_with_options_and_skeleton, scene_bounds_from_spheres};
 mod material;
 mod options;
 mod pipelines;
@@ -39,7 +39,7 @@ pub use context::{
     BatchInspection, FrameAttachments, ModelInstance, ModelRenderContext, ModelRenderer, SurfaceDraw, VfxDissolveResource,
 };
 pub use options::{
-    ModelDebugMode, ModelGlassBlendMode, ModelRenderOptions, WeaponRenderOptions, WeaponRenderer,
+    ModelDebugMode, ModelGlassBlendMode, ModelRenderOptions,
 };
 pub use pipelines::PipelineInspection;
 pub use vfx::{
@@ -47,7 +47,7 @@ pub use vfx::{
     VfxParticles, VfxTextureCubeMipInput, VfxTextureInput, VfxTextureMipInput,
     VfxTextureMipRgba16fInput,
 };
-pub(crate) use vfx_attachments::{ModelSkinHost, PreparedDissolve};
+pub(crate) use vfx_attachments::{prepare_file_aura_inputs, ModelSkinHost, PreparedDissolve, ResidentGpuBatch};
 pub use vfx_attachments::{
     ParticleMaterials,
     WeaponVfxAuraBindings, WeaponVfxAuraInput, WeaponVfxAuraInstance, WeaponVfxAuraResource,
@@ -56,6 +56,7 @@ pub use vfx_attachments::{
 
 use context::*;
 use instance::*;
+pub(crate) use material::camera_uniform_and_vfx_view;
 use material::*;
 use options::*;
 use pipelines::*;

@@ -4,7 +4,15 @@
 //! environment settings, diagnostics, and its clock. It never owns a `wgpu`
 //! resource and can be constructed or advanced without a renderer.
 
+mod actor;
+mod effects;
+mod motion;
+
+mod action;
+mod action_surfaces;
+
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use glam::Mat4;
@@ -20,7 +28,7 @@ use crate::diagnostics::DiagnosticEvent;
 
 use super::SceneClock;
 use super::error::SceneError;
-use super::protocol::SceneEnvironment;
+use super::protocol::{EntityMotionSpec, MotionClockMode, SceneEnvironment};
 
 static NEXT_SCENE_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -48,9 +56,13 @@ pub struct AnimationState {
 
 #[derive(Clone, Debug)]
 pub struct EntitySpec {
+    pub motion: EntityMotionSpec,
     pub name: Option<String>,
     pub model: AssetId,
     pub parent: Option<InstanceId>,
+    pub summon_id: Option<u8>,
+    /// Half-open interval in seconds on the owning action timeline.
+    pub window: Option<[f64; 2]>,
     /// Optional parent bone name for skeletal attachment (`childWorld = parentBoneWorld * transform`).
     pub anchor_bone: Option<String>,
     /// When `true`, strips scale from the parent bone frame before multiplying `transform`.
@@ -64,9 +76,12 @@ pub struct EntitySpec {
 impl Default for EntitySpec {
     fn default() -> Self {
         Self {
+            motion: EntityMotionSpec::default(),
             name: None,
             model: AssetId::from_key("invalid-default-model"),
             parent: None,
+            summon_id: None,
+            window: None,
             anchor_bone: None,
             rigid_anchor: false,
             transform: Mat4::IDENTITY,
@@ -83,22 +98,43 @@ pub struct Entity {
     pub name: Option<String>,
     pub model: AssetId,
     pub parent: Option<InstanceId>,
+    pub summon_id: Option<u8>,
+    /// Half-open interval in seconds on the owning action timeline.
+    pub window: Option<[f64; 2]>,
     pub anchor_bone: Option<String>,
     pub rigid_anchor: bool,
     pub local_transform: Mat4,
     pub world_transform: Mat4,
+    pub(crate) center_on_target_ring: bool,
+    pub(crate) assembly_piece: bool,
+    pub(crate) action_pose_mode: super::ActionPoseMode,
+    /// Effective visibility after applying ancestor and action-window state.
     pub visible: bool,
+    pub clock: f64,
+    motion: EntityMotionSpec,
+    motion_input: f64,
+    duration: Option<f64>,
+    enabled: bool,
+    action_placement: Option<Mat4>,
     pub prepared_options: PreparedModelOptions,
     pub skeleton: Option<AssetId>,
     pub animation: Option<AnimationState>,
     pub pose: Option<SkeletonPose>,
     pub pose_revision: u64,
+    bind_points: Arc<[crate::assets::VfxBindPoint]>,
+    damage_bounds: Option<Arc<super::damage_circle::DamageCircleRig>>,
+    collision: Option<crate::assets::furniture::collision::CollisionMesh>,
+    actor: Option<actor::ActorRig>,
 }
 
 /// CPU scene state. The renderer borrows this value and resolves asset IDs into
 /// cached GPU resources; scene construction never depends on a renderer.
-#[derive(Debug)]
 pub struct Scene {
+    motion_origin: f64,
+    actor_samplers: HashMap<InstanceId, motion::PoseSampler>,
+    residents: HashMap<InstanceId, effects::Resident>,
+    particles: super::particles::ParticleEnvironment,
+    camera_view: crate::assets::VfxCameraViewSnapshot,
     id: SceneId,
     clock: SceneClock,
     paused: bool,
@@ -107,6 +143,9 @@ pub struct Scene {
     indices: HashMap<InstanceId, usize>,
     names: HashMap<String, InstanceId>,
     diagnostics: Vec<DiagnosticEvent>,
+    actions: HashMap<InstanceId, action::SceneAction>,
+    ground: Arc<super::timeline::ground::SceneGround>,
+    surface_revision: u64,
     next_instance: u64,
     revision: u64,
 }
@@ -119,6 +158,13 @@ impl Scene {
     pub fn with_id(id: SceneId) -> Self {
         Self {
             id,
+            motion_origin: 0.,
+            actor_samplers: HashMap::new(),
+            residents: HashMap::new(),
+            particles: Default::default(),
+            camera_view: crate::assets::VfxCameraViewSnapshot::from_view_matrices(
+                Mat4::IDENTITY.to_cols_array(), Mat4::IDENTITY.to_cols_array(), 1,
+            ),
             clock: SceneClock::default(),
             paused: false,
             environment: SceneEnvironment::default(),
@@ -126,6 +172,9 @@ impl Scene {
             indices: HashMap::new(),
             names: HashMap::new(),
             diagnostics: Vec::new(),
+            actions: HashMap::new(),
+            ground: Arc::default(),
+            surface_revision: 0,
             next_instance: 1,
             revision: 0,
         }
@@ -141,6 +190,33 @@ impl Scene {
 
     pub fn is_paused(&self) -> bool {
         self.paused
+    }
+
+    /// Rewind all scene Documents and local clip clocks in entity order. Pose
+    /// overrides and attachment state survive replay.
+    pub fn reset(&mut self) {
+        self.particles.reset();
+        self.clock.reset();
+        self.motion_origin = 0.;
+        self.reset_residents();
+        for entity in &mut self.entities {
+            if let Some(rig) = &mut entity.actor { rig.rewind(); }
+            if let Some(action) = self.actions.get_mut(&entity.id) {
+                action.player.environment = self.particles.borrowed();
+                action.player.reset();
+                action.origin = 0;
+            }
+        }
+        self.revision += 1;
+    }
+
+    pub fn replay_with_random_seed(&mut self, words: [u32; 4]) {
+        self.particles = super::particles::ParticleEnvironment::seeded(words);
+        self.reset();
+    }
+
+    pub fn random_state(&self) -> [u32; 4] {
+        self.particles.streams.rng.snapshot().words()
     }
 
     pub fn play(&mut self) {
@@ -194,11 +270,30 @@ impl Scene {
     pub fn entity_mut(&mut self, id: InstanceId) -> Option<&mut Entity> {
         let index = *self.indices.get(&id)?;
         self.revision += 1;
+        self.surface_revision += 1;
         self.entities.get_mut(index)
     }
 
-    pub fn add_entity(&mut self, spec: EntitySpec) -> Result<InstanceId, SceneError> {
-        if !spec.transform.is_finite() || spec.transform.determinant().abs() <= 1e-8 {
+    /// Give a staged, anonymous instance its final unique scene name.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(in crate::scene) fn name_entity(&mut self, id: InstanceId, name: String) -> Result<(), SceneError> {
+        if name.is_empty() || self.names.contains_key(&name) {
+            return Err(SceneError::InvalidEntityId { id: name });
+        }
+        let index = *self.indices.get(&id).ok_or_else(|| SceneError::UnknownEntity { id: id.0.to_string() })?;
+        let entity = &mut self.entities[index];
+        if entity.name.is_some() {
+            return Err(SceneError::InvalidEntityId { id: name });
+        }
+        entity.name = Some(name.clone());
+        self.names.insert(name, id);
+        self.revision += 1;
+        self.surface_revision += 1;
+        Ok(())
+    }
+
+    pub(in crate::scene) fn validate_entity_spec(&self, spec: &EntitySpec) -> Result<(), SceneError> {
+        if !motion::valid_transform(spec.transform) {
             return Err(SceneError::InvalidTransform);
         }
         if spec.animation.is_some() && spec.skeleton.is_none() {
@@ -222,6 +317,21 @@ impl Scene {
             return Err(SceneError::InvalidEntityId { id: name.clone() });
         }
 
+        if spec.motion.time.is_some_and(|t| !t.is_finite() || t < 0.)
+            || (spec.parent.is_none() && spec.motion.clock == Some(MotionClockMode::Parent))
+            || spec.window.is_some_and(|[start, end]| !start.is_finite() || end.is_nan() || end <= start || spec.parent.is_none())
+        {
+            return Err(SceneError::InvalidMotion {
+                entity: spec.name.clone().unwrap_or_default(),
+                reason: "invalid entity clock or action window".to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    pub fn add_entity(&mut self, spec: EntitySpec) -> Result<InstanceId, SceneError> {
+        self.validate_entity_spec(&spec)?;
+        let visible = spec.window.is_none() && spec.parent.is_none_or(|id| self.entity(id).unwrap().visible);
         let id = InstanceId(self.next_instance);
         self.next_instance += 1;
         self.indices.insert(id, self.entities.len());
@@ -233,11 +343,22 @@ impl Scene {
             name: spec.name,
             model: spec.model,
             parent: spec.parent,
+            summon_id: spec.summon_id,
+            window: spec.window,
             anchor_bone: spec.anchor_bone,
             rigid_anchor: spec.rigid_anchor,
             local_transform: spec.transform,
             world_transform: spec.transform,
-            visible: true,
+            center_on_target_ring: false,
+            assembly_piece: false,
+            action_pose_mode: super::ActionPoseMode::RootTransform,
+            visible,
+            clock: spec.motion.time.unwrap_or_default(),
+            motion: spec.motion,
+            motion_input: 0.,
+            duration: None,
+            enabled: true,
+            action_placement: None,
             prepared_options: spec.prepared_options,
             skeleton: spec.skeleton,
             animation: spec
@@ -245,7 +366,12 @@ impl Scene {
                 .map(|binding| AnimationState { binding, time: 0. }),
             pose: None,
             pose_revision: 0,
+            bind_points: Arc::default(),
+            damage_bounds: None,
+            collision: None,
+            actor: None,
         });
+        self.surface_revision += 1;
         self.revision += 1;
         Ok(id)
     }
@@ -267,13 +393,21 @@ impl Scene {
             }
         }
         self.entities.retain(|entity| !removed.contains(&entity.id));
+        self.residents.retain(|id, _| !removed.contains(id));
+        self.actor_samplers.retain(|id, _| !removed.contains(id));
+        self.actions.retain(|owner, action| {
+            action.remove_endpoints(&removed);
+            !removed.contains(owner)
+        });
+        self.refresh_collision();
+        self.surface_revision += 1;
         self.rebuild_indices();
         self.revision += 1;
         Ok(())
     }
 
     pub fn set_transform(&mut self, id: InstanceId, transform: Mat4) -> Result<(), SceneError> {
-        if !transform.is_finite() || transform.determinant().abs() <= 1e-8 {
+        if !motion::valid_transform(transform) {
             return Err(SceneError::InvalidTransform);
         }
         let entity = self
@@ -291,7 +425,8 @@ impl Scene {
             .ok_or_else(|| SceneError::UnknownEntity {
                 id: id.0.to_string(),
             })?;
-        entity.visible = visible;
+        entity.enabled = visible;
+        self.update_visibility();
         Ok(())
     }
 
@@ -308,6 +443,9 @@ impl Scene {
         if animation.is_some() && entity.skeleton.is_none() {
             return Err(SceneError::MissingSkeletonForAnimation);
         }
+        if let Some(actor) = &mut entity.actor {
+            actor.pose_override = None;
+        }
         entity.animation = animation.map(|binding| AnimationState { binding, time: 0. });
         Ok(())
     }
@@ -315,34 +453,57 @@ impl Scene {
     /// Advance the fixed-step CPU runtime, sample animations, and evaluate world transforms
     /// (including bone attachments). No GPU object is touched here.
     pub fn advance(&mut self, assets: &Assets, delta: f64) -> Result<(), SceneError> {
+        self.advance_with_effects(assets, delta, true)
+    }
+
+    /// Material and host animation keep running when the host disables VFX.
+    pub fn advance_with_effects(&mut self, assets: &Assets, delta: f64, effects: bool) -> Result<(), SceneError> {
+        self.advance_with_view(assets, delta, effects, |scene| scene.camera_view)
+    }
+
+    pub(crate) fn advance_with_view(
+        &mut self, assets: &Assets, delta: f64, effects: bool,
+        mut camera: impl FnMut(&Scene) -> crate::assets::VfxCameraViewSnapshot,
+    ) -> Result<(), SceneError> {
         if !delta.is_finite() {
             return Err(SceneError::InvalidDelta);
         }
+        self.evaluate_tick(assets, effects, &mut camera)?;
         if !self.paused {
             self.clock.advance_material(delta);
             self.clock.push_delta(delta);
             while self.clock.has_step() {
-                self.clock.next_step(true);
+                self.clock.next_step(effects);
+                self.evaluate_tick(assets, effects, &mut camera)?;
             }
         }
-        self.sample_animations(assets)?;
-        self.update_world_transforms(assets)?;
         self.revision += 1;
         Ok(())
     }
 
     /// Step the fixed 60 Hz simulation clock by an exact tick count even when paused.
     pub fn step_ticks(&mut self, assets: &Assets, ticks: u32) -> Result<(), SceneError> {
+        self.evaluate_tick(assets, true, |scene| scene.camera_view)?;
         let step_seconds = 1.0 / 60.0;
         for _ in 0..ticks {
             self.clock.advance_material(step_seconds);
             self.clock.push_delta(step_seconds);
             self.clock.next_step(true);
+            self.evaluate_tick(assets, true, |scene| scene.camera_view)?;
         }
-        self.sample_animations(assets)?;
-        self.update_world_transforms(assets)?;
         self.revision += 1;
         Ok(())
+    }
+
+    fn evaluate_tick(&mut self, assets: &Assets, effects: bool, mut camera: impl FnMut(&Scene) -> crate::assets::VfxCameraViewSnapshot) -> Result<(), SceneError> {
+        self.evaluate_motion(assets)?;
+        if !effects {
+            self.refresh_collision();
+            return Ok(());
+        }
+        self.camera_view = camera(self);
+        self.advance_residents(assets)?;
+        self.advance_actions(assets)
     }
 
     fn rebuild_indices(&mut self) {
@@ -362,74 +523,62 @@ impl Scene {
                 Some(parent) => {
                     let parent_index = self.indices[&parent];
                     let parent_world = self.entities[parent_index].world_transform;
-                    let anchor_matrix = if let Some(bone_name) =
-                        self.entities[index].anchor_bone.as_deref()
-                    {
-                        let parent_entity = &self.entities[parent_index];
-                        let skeleton_id =
-                            parent_entity
-                                .skeleton
-                                .ok_or_else(|| SceneError::MissingAnchorBone {
-                                    entity: parent_entity
-                                        .name
-                                        .clone()
-                                        .unwrap_or_else(|| parent_entity.id.0.to_string()),
-                                    bone: bone_name.to_owned(),
-                                })?;
-                        let skeleton = assets.skeleton(skeleton_id)?;
-                        let bone_idx = skeleton.bone_index(bone_name).ok_or_else(|| {
-                            SceneError::MissingAnchorBone {
-                                entity: parent_entity
-                                    .name
-                                    .clone()
-                                    .unwrap_or_else(|| parent_entity.id.0.to_string()),
-                                bone: bone_name.to_owned(),
-                            }
-                        })?;
-                        let fallback_pose;
-                        let pose = match parent_entity.pose.as_ref() {
-                            Some(pose) => pose,
-                            None => {
-                                fallback_pose = SkeletonPose::rest_pose(skeleton);
-                                &fallback_pose
-                            }
-                        };
-                        let bone_mats = world_matrices(skeleton, pose);
-                        let m = Mat4::from_cols_array(&bone_mats[bone_idx]);
-                        if self.entities[index].rigid_anchor {
-                            let (_, r, t) = m.to_scale_rotation_translation();
-                            if !r.is_finite() || r.length_squared() <= 1e-8 {
-                                return Err(SceneError::InvalidTransform);
-                            }
-                            Mat4::from_rotation_translation(r.normalize(), t)
-                        } else {
-                            m
-                        }
-                    } else {
-                        Mat4::IDENTITY
-                    };
+                    let entity = &self.entities[index];
+                    let anchor_matrix = self.entities[parent_index].bone_frame(
+                        assets, entity.anchor_bone.as_deref(), entity.rigid_anchor,
+                    )?;
                     parent_world * anchor_matrix * self.entities[index].local_transform
                 }
                 None => self.entities[index].local_transform,
             };
-            self.entities[index].world_transform = world;
+            let entity = &mut self.entities[index];
+            entity.world_transform = entity.action_placement.map_or(world, |placement| world * placement);
         }
         Ok(())
     }
 
     fn sample_animations(&mut self, assets: &Assets) -> Result<(), SceneError> {
-        let host_seconds = self.clock.host_tick as f64 / 60.;
         for index in 0..self.entities.len() {
-            let skeleton_id = self.entities[index].skeleton;
-            if skeleton_id.is_none() {
-                continue;
+            let id = self.entities[index].id;
+            let action_time = self.action_age(id);
+            let action_pose = self.actions.get_mut(&id)
+                .and_then(|action| action.sampler.as_mut())
+                .zip(action_time)
+                .map(|(sample, t)| sample(t))
+                .transpose()?;
+            let entity = &mut self.entities[index];
+            entity.action_placement = None;
+            let action_locals = if entity.action_pose_mode == super::ActionPoseMode::SkeletonLocals {
+                action_pose
+            } else {
+                if let Some(values) = action_pose {
+                    let matrix: [f32; 16] = values.try_into().map_err(|_| SceneError::InvalidTransform)?;
+                    let matrix = Mat4::from_cols_array(&matrix);
+                    if !motion::valid_transform(matrix) {
+                        return Err(SceneError::InvalidTransform);
+                    }
+                    entity.action_placement = Some(matrix);
+                }
+                None
+            };
+            let Some(skeleton_id) = entity.skeleton else { continue };
+            if let Some(state) = &mut entity.animation {
+                state.time = entity.clock;
             }
-            if let Some(state) = &mut self.entities[index].animation {
-                state.time = host_seconds;
-            }
-            let skeleton_id = skeleton_id.unwrap();
             let skeleton: &ModelSkeleton = assets.skeleton(skeleton_id)?;
-            let pose = if let Some(state) = self.entities[index].animation.as_ref() {
+            let base_locals = if action_locals.is_none() {
+                self.actor_samplers.get_mut(&id).map(|sample| sample(entity.clock)).transpose()?
+            } else { None };
+            let sampled_pose = action_locals.or(base_locals).map(|locals|
+                super::actor::decode_actor_locals(skeleton, &locals)
+                    .map_err(|err| SceneError::Actor { reason: err.to_string() })
+            ).transpose()?;
+            let pose_override = sampled_pose.as_ref().or_else(||
+                entity.actor.as_ref().and_then(|rig| rig.pose_override.as_ref())
+            );
+            let pose = if let Some(pose) = pose_override {
+                pose.clone()
+            } else if let Some(state) = self.entities[index].animation.as_ref() {
                 let animations = assets.animations(state.binding.animations)?;
                 let clip = animations
                     .animations
@@ -445,10 +594,12 @@ impl Scene {
                         reason: "invalid animation duration".to_owned(),
                     });
                 }
-                let local = if state.binding.looping {
-                    (state.time + state.binding.offset).rem_euclid(duration)
+                // A seek to the clip duration samples its final keyframe.
+                let time = state.time + state.binding.offset;
+                let local = if state.binding.looping && !(0.0..=duration).contains(&time) {
+                    time.rem_euclid(duration)
                 } else {
-                    (state.time + state.binding.offset).clamp(0., duration)
+                    time.clamp(0., duration)
                 };
                 sample_animation_pose(
                     animations,
@@ -457,15 +608,32 @@ impl Scene {
                     skeleton,
                 )
             } else {
-                SkeletonPose::rest_pose(skeleton)
+                skeleton.scaled_rest_pose()
             };
             let entity = &mut self.entities[index];
-            if entity.pose.as_ref() != Some(&pose) {
+            let base_changed = entity.pose.as_ref() != Some(&pose);
+            let partials_changed = if let Some(actor) = &mut entity.actor {
+                actor.sample(skeleton, &pose, self.clock.host_tick, base_changed)?
+            } else {
+                false
+            };
+            if base_changed || partials_changed {
                 entity.pose = Some(pose);
                 entity.pose_revision += 1;
             }
         }
         Ok(())
+    }
+}
+
+impl std::fmt::Debug for Scene {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Scene")
+            .field("id", &self.id)
+            .field("clock", &self.clock)
+            .field("entities", &self.entities)
+            .field("resident_entities", &self.residents.len())
+            .finish_non_exhaustive()
     }
 }
 
@@ -483,6 +651,25 @@ mod tests {
     #[test]
     fn scene_ids_are_unique_without_a_renderer() {
         assert_ne!(Scene::new().id(), Scene::new().id());
+    }
+
+    #[test]
+    fn staged_action_props_acquire_unique_names_after_replacement() {
+        let mut scene = Scene::new();
+        let owner = scene.add_entity(EntitySpec::default()).unwrap();
+        let name = "@timeline/owner/c198-0".to_string();
+        let old = scene.add_entity(EntitySpec {
+            parent: Some(owner), name: Some(name.clone()), ..Default::default()
+        }).unwrap();
+        let new = scene.add_entity(EntitySpec { parent: Some(owner), ..Default::default() }).unwrap();
+        assert!(scene.name_entity(new, name.clone()).is_err());
+        assert_eq!(scene.entity_by_name(&name).unwrap().id, old);
+        scene.stop_action(owner);
+        scene.name_entity(new, name.clone()).unwrap();
+        assert_eq!(scene.entity_by_name(&name).unwrap().id, new);
+        assert!(scene.entity(old).is_none());
+        assert!(scene.name_entity(new, "second".into()).is_err());
+        assert!(scene.entity_by_name("second").is_none());
     }
 
     #[test]

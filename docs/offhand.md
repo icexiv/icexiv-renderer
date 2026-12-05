@@ -1,38 +1,51 @@
 # 副手与双持
 
-`setOffhandBundle` 把第二个武器部件装到当前角色的 `n_buki_l`。它接受与主武器相同的 `export` 清单；没有常驻特效的部件使用 `export --owner`，仍需模型、材质和 SKLB。
+主手和副手都是场景中的武器实体，可以分别选择模型、常驻特效和握持偏移。角色骨架上的 `n_buki_r` 和 `n_buki_l` 分别提供右手和左手挂点。
+
+## Web
+
+在 `SceneDocument` 中声明两个武器实体和两条骨挂载关系。`grip` 是从副武器模型空间到左手骨骼空间的列主序 4×4 矩阵，省略时使用单位阵。
 
 ```js
-// 已装载角色和主武器。
-await viewer.setOffhandBundle(secondaryManifest, read, {grip});
-await viewer.setOffhandVisible(false);
-await viewer.setOffhandVisible(true);
-await viewer.clearOffhand();
+await viewport.loadScene({
+  entities: [
+    {id: "actor", asset: actorAsset},
+    {id: "main", asset: mainWeaponAsset},
+    {id: "offhand", asset: offhandWeaponAsset},
+  ],
+  attachments: [
+    {parent: "actor", child: "main", anchor: "n_buki_r"},
+    {parent: "actor", child: "offhand", anchor: "n_buki_l", offset: grip},
+  ],
+}, {source});
+
+await viewport.setEntityResidentEnabled("offhand", false);
+await viewport.setEntityResidentEnabled("offhand", true);
+await viewport.replayEntityResident("offhand");
 ```
 
-`read(logicalPath, sha256)` 返回校验过的资源字节。`grip` 是从副武器模型空间到左手骨骼空间的列主序 4×4 矩阵，默认是单位阵。
-
-每次角色姿态变化时，副武器使用 `world(n_buki_l) × grip` 更新根变换、蒙皮和 ElementId。这个入口需要已装载且具有 `n_buki_l` 的角色。删除角色会同时卸下副武器。
-
-## 诊断与动作绑定
-
-```js
-const diagnostics = await viewer.offhandDiagnostics();
-```
-
-没有副手时返回空数组。动作宿主可以用 `{origin:1, kind:2, id:…}` 选择副武器的 C010 绑点来源；`kind:1` 仍读取主武器。两者的 ElementId 保持独立。
-
-主武器、角色和副武器共用相机、深度和绘制排序。副手常驻特效使用独立资源表和播放时钟；`triggerOffhand` 只触发副手，`triggerResident` 仍选择主武器。
+使用 `{kind: "weapon", modelMain, model, resident}` 描述武器资产。`resident` 决定是否加载常驻特效。每次角色姿态变化时，副武器的世界变换为 `world(n_buki_l) × grip`。
 
 ## Native
 
-Rust 接口位于 `icexiv_renderer::scene::offhand`：
+用 `PropAssets::load`（或 `EntityBundle::load`）读取副武器，向 `Scene::spawn` 提供父实体 ID 和骨名。
 
 ```rust
-player.set_offhand_bundle(&manifest, read, options)?;
-player.clear_offhand();
+use icexiv_renderer::prelude::EntitySpec;
+use icexiv_renderer::scene::prop::PropAssets;
+
+let weapon = PropAssets::load(&mut source, packed_id, resident)?;
+let offhand = scene.spawn(&mut assets, EntitySpec {
+    parent: Some(actor),
+    anchor_bone: Some("n_buki_l".into()),
+    transform: grip,
+    ..Default::default()
+}, weapon)?;
+scene.advance(&assets, 0.)?;
+let elements = scene.entity(offhand).unwrap().bind_elements(&assets)?;
+scene.remove_entity(offhand)?;
 ```
 
-`OffhandManifest.mounts` 为空表示没有常驻 AVFX。`offhand_elements()` 返回副武器当前姿态下的世界空间绑点。
+`bind_elements` 返回副手当前姿态下的世界空间绑点。动作时间轴通过 `Scene::bind_action_endpoint` 将需要的端点关联到武器实体。
 
 详细绑定规则和验收记录见[文档归档](archive/README.md)。

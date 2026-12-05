@@ -5,8 +5,12 @@ use anyhow::{Context, Result, ensure};
 use icexiv_renderer::assets::chara::assemble::CharacterCustomize;
 use icexiv_renderer::assets::loaders::{DressedCharacterLoadRequest, DressedEquipmentPiece};
 use icexiv_renderer::assets::storage::resource::{self, Resource, SqPackResource};
-use icexiv_renderer::scene::{EffectAssets, EffectPlayer, actor::ActorAssets};
+use icexiv_renderer::prelude::{Assets, EntitySpec, Renderer, Scene};
+use icexiv_renderer::scene::{actor::ActorAssets, prop::PropAssets};
+#[path = "support/viewport.rs"]
+mod viewport;
 use std::{collections::BTreeMap, path::PathBuf};
+use viewport::Viewport;
 
 // Optionally record the same actor file closure for the browser acceptance.
 #[derive(Clone)]
@@ -89,7 +93,11 @@ fn run_fixture() -> Result<()> {
         std::fs::write(dir.join("customize.bin"), customize.to_bytes())?;
     }
     let pap = game.read("chara/human/c0101/animation/a0001/bt_common/resident/idle.pap")?;
-    let set = icexiv_renderer::assets::formats::havok::animation::load_animation_set_from_pap_bytes(&pap, &actor.skeleton)?;
+    let set =
+        icexiv_renderer::assets::formats::havok::animation::load_animation_set_from_pap_bytes(
+            &pap,
+            &actor.skeleton,
+        )?;
     let index = set
         .animations
         .iter()
@@ -103,7 +111,7 @@ fn run_fixture() -> Result<()> {
     if let Some(dir) = &weapon.out {
         std::fs::create_dir_all(dir)?;
     }
-    let saw = EffectAssets::load(&mut weapon, 17180398476)?;
+    let saw = PropAssets::load(&mut weapon, 17180398476, true)?;
     if let Some(dir) = &out {
         std::fs::write(
             dir.join("weapon.json"),
@@ -118,7 +126,7 @@ fn run_fixture() -> Result<()> {
         ..Default::default()
     }))?;
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-    let mut player = EffectPlayer::new(device.clone(), queue.clone(), format, saw);
+
     const SIDE: u32 = 256;
     let size = wgpu::Extent3d {
         width: SIDE,
@@ -167,23 +175,40 @@ fn run_fixture() -> Result<()> {
         rx.recv()??;
         Ok(buf.slice(..).get_mapped_range().to_vec())
     };
-    let draw = |p: &mut EffectPlayer| p.frame(&view, [SIDE; 2], 0., 0., 3.2, 0., false);
+    let mut player = Viewport {
+        renderer: Renderer::new(device.clone(), queue.clone(), format, Default::default())?,
+        scene: Scene::new(),
+        assets: Assets::new(),
+        target: &view,
+        size: [SIDE; 2],
+    };
+    let base = actor.skeleton.clone();
+    let actor = player
+        .scene
+        .spawn(&mut player.assets, EntitySpec::default(), actor)?;
+    let saw = player
+        .scene
+        .spawn(&mut player.assets, EntitySpec::default(), saw)?;
+    player.scene.set_visible(actor, false)?;
+    let draw = |p: &mut Viewport| p.draw(0., 0., 3.2, 0., false);
     draw(&mut player)?;
     let standalone = pixels()?;
-    let grip = glam::Mat4::IDENTITY.to_cols_array();
-    player.set_actor(actor, "n_buki_r", grip)?;
-    let pose_at = |p: &EffectPlayer, ms| {
-        icexiv_renderer::assets::sample_animation_pose(&set, index, ms, p.actor_skeleton().unwrap())
-    };
-    let pose = pose_at(&player, 125.);
-    player.apply_actor_pose(&pose)?;
+    player.scene.set_visible(actor, true)?;
+    player.scene.reparent(
+        &player.assets,
+        saw,
+        Some(actor),
+        Some("n_buki_r"),
+        None,
+        false,
+    )?;
+    let pose_at = |ms| icexiv_renderer::assets::sample_animation_pose(&set, index, ms, &base);
+    player
+        .scene
+        .apply_actor_pose(&player.assets, actor, &pose_at(125.))?;
     draw(&mut player)?;
     let both = pixels()?;
-    // Move only the held weapon offscreen: same instance list, same fitted camera.
-    player.set_weapon_grip(
-        &glam::Mat4::from_translation(glam::Vec3::splat(100.)).to_cols_array(),
-        &grip,
-    )?;
+    player.scene.set_visible(saw, false)?;
     draw(&mut player)?;
     let body = pixels()?;
     let changed = |a: &[u8], b: &[u8]| {
@@ -193,19 +218,23 @@ fn run_fixture() -> Result<()> {
             .count()
     };
     ensure!(changed(&body, &both) > 8, "weapon not visible");
-    let pose = pose_at(&player, 875.);
-    player.apply_actor_pose(&pose)?;
-    player.set_weapon_grip(
-        &glam::Mat4::from_translation(glam::Vec3::splat(100.)).to_cols_array(),
-        &grip,
-    )?;
+    player
+        .scene
+        .apply_actor_pose(&player.assets, actor, &pose_at(875.))?;
     draw(&mut player)?;
     ensure!(changed(&body, &pixels()?) > 8, "actor mesh did not animate");
     {
         let face = "chara/human/c0101/skeleton/face/f0002/skl_c0101f0002.sklb";
         let hair = "chara/human/c0101/skeleton/hair/h0003/skl_c0101h0003.sklb";
-        let base_names = player.actor_skeleton().unwrap().bone_names.clone();
-        let sk = player.actor_partial_skeleton(face).context("no face rig")?;
+        let base_names = base.bone_names.clone();
+        let sk = player
+            .scene
+            .entity(actor)
+            .unwrap()
+            .actor_partial_rigs()
+            .find(|(path, _)| *path == face)
+            .map(|(_, sk)| sk)
+            .context("no face rig")?;
         let packed = |s: &icexiv_renderer::assets::ModelSkeleton| {
             s.rest_pose
                 .iter()
@@ -215,28 +244,39 @@ fn run_fixture() -> Result<()> {
         let face_rest = packed(sk);
         let mut jaw = face_rest.clone();
         jaw[10 * sk.bone_index("j_f_ago").context("jaw joint")? + 1] += 0.06;
-        let hair_sk = player.actor_partial_skeleton(hair).context("no hair rig")?;
+        let hair_sk = player
+            .scene
+            .entity(actor)
+            .unwrap()
+            .actor_partial_rigs()
+            .find(|(path, _)| *path == hair)
+            .map(|(_, sk)| sk)
+            .context("no hair rig")?;
         let mut moved_hair = packed(hair_sk);
         moved_hair[10 * hair_sk.bone_index("j_kao").context("hair attachment")?] += 0.035;
         let original = pixels()?;
-        player.set_actor_partial_locals(hair, &moved_hair)?;
+        player
+            .scene
+            .set_actor_partial_locals(actor, hair, &moved_hair)?;
         draw(&mut player)?;
         let hair_only = pixels()?;
         ensure!(
             changed(&original, &hair_only) > 0,
             "hair palette did not move"
         );
-        player.set_actor_partial_locals(face, &jaw)?;
+        player.scene.set_actor_partial_locals(actor, face, &jaw)?;
         draw(&mut player)?;
         let jaw_pixels = changed(&hair_only, &pixels()?);
         ensure!(jaw_pixels > 0, "face jaw did not affect rendered pixels");
-        player.set_actor_partial_locals(face, &face_rest)?;
+        player
+            .scene
+            .set_actor_partial_locals(actor, face, &face_rest)?;
         draw(&mut player)?;
         ensure!(
             pixels()? == hair_only,
             "clearing face changed the independently posed hair"
         );
-        player.clear_actor_partial(hair)?;
+        player.scene.clear_actor_partial(actor, hair)?;
         draw(&mut player)?;
         ensure!(
             pixels()? == original,
@@ -248,34 +288,77 @@ fn run_fixture() -> Result<()> {
         }
         ensure!(
             player
-                .set_actor_partial_clip(hair, &pap, "cfxb_blink1", false)
+                .scene
+                .set_actor_partial_clip(actor, hair, &pap, "cfxb_blink1", false)
                 .is_err(),
             "misbound facial PAP to hair"
         );
-        let length = player.set_actor_partial_clip(face, &pap, "cfxb_blink1", false)?;
+        let length =
+            player
+                .scene
+                .set_actor_partial_clip(actor, face, &pap, "cfxb_blink1", false)?;
         ensure!(
             (length - 0.26666668).abs() < 1e-4,
             "unexpected blink duration"
         );
-        player.frame(&view, [SIDE; 2], 0., 0., 3.2, 0.1, false)?;
+        player.draw(0., 0., 3.2, 0.1, false)?;
         let blink_pixels = changed(&original, &pixels()?);
         ensure!(blink_pixels > 0, "blink did not deform the face");
-        player.clear_actor_partial(face)?;
+        player.scene.clear_actor_partial(actor, face)?;
         draw(&mut player)?;
         ensure!(pixels()? == original, "blink rest restore mismatch");
         ensure!(
-            base_names == player.actor_skeleton().unwrap().bone_names,
+            base_names
+                == player
+                    .assets
+                    .skeleton(player.scene.entity(actor).unwrap().skeleton.unwrap())?
+                    .bone_names,
             "changed base C010 order"
         );
         eprintln!(
             "partial validation: jaw {jaw_pixels}, blink {blink_pixels} changed pixels; rest restored"
         );
     }
+    // Redye the already posed Spring Dress in place. Hold the same local pose
+    // and hand frame to isolate the material change in the rendered image.
+    let original = pixels()?;
+    let hand_before = player
+        .scene
+        .entity_world(&player.assets, actor, Some("n_buki_r"))?;
+    let pose_before = player.scene.entity(actor).unwrap().pose.clone();
+    let mut dyed_request = req.clone();
+    dyed_request.equipment[0].stain_ids = [5, 0];
+    let dyed = ActorAssets::load(&mut game, &dyed_request)?;
+    player.scene.replace(&mut player.assets, actor, dyed)?;
+    draw(&mut player)?;
+    let dyed_pixels = changed(&original, &pixels()?);
+    ensure!(
+        dyed_pixels > 8,
+        "changing the Spring Dress dye changed only {dyed_pixels} pixels"
+    );
+    ensure!(
+        player.scene.entity(actor).unwrap().pose == pose_before,
+        "dye swap reset actor pose"
+    );
+    ensure!(
+        player
+            .scene
+            .entity_world(&player.assets, actor, Some("n_buki_r"))?
+            == hand_before,
+        "dye swap moved grip frame"
+    );
+    ensure!(
+        player.scene.entity(saw).unwrap().parent == Some(actor),
+        "dye swap detached the held weapon"
+    );
+    eprintln!("Spring Dress dye swap changed {dyed_pixels} pixels");
+    player.scene.set_visible(saw, true)?;
     for _ in 0..12 {
-        player.frame_with_host(&view, [SIDE; 2], 0., 0., 3.2, 1. / 60., true, |p, t| {
-            let pose = pose_at(p, (1000. * t) as f32);
-            p.apply_actor_pose(&pose)
-        })?;
+        let time = (player.scene.clock().host_tick + 1) as f32 / 60.;
+        player
+            .scene
+            .apply_actor_pose(&player.assets, actor, &pose_at(1000. * time))?;
+        player.draw(0., 0., 3.2, 1. / 60., true)?;
     }
     let lit = pixels()?;
     draw(&mut player)?;
@@ -287,27 +370,37 @@ fn run_fixture() -> Result<()> {
         encoder.set_depth(png::BitDepth::Eight);
         encoder.write_header()?.write_image_data(&lit)?;
     }
-    offhand::check(&mut player, &mut game, &view, &pixels)?;
-    player.clear_actor()?;
-    player.reset();
+    offhand::check(&mut player, &mut game, actor, saw, &pixels)?;
+    player.scene.reparent(
+        &player.assets,
+        saw,
+        None,
+        None,
+        Some(glam::Mat4::IDENTITY),
+        false,
+    )?;
+    player.scene.set_visible(actor, false)?;
+    player.scene.reset();
     draw(&mut player)?;
     ensure!(standalone == pixels()?, "standalone scene not restored");
-    drop(player);
-    // w0101/b0001: a plain weapon does not require resident AVFX.
-    let mut sword = EffectPlayer::new_held_weapon(
-        device.clone(),
-        queue.clone(),
-        format,
-        &mut game,
-        101 | (1 << 16) | (1 << 32),
+    player.scene.remove_entity(saw)?;
+    let plain = PropAssets::load(&mut game, 101 | (1 << 16) | (1 << 32), false)?;
+    player.scene.set_visible(actor, true)?;
+    let sword = player.scene.spawn(
+        &mut player.assets,
+        EntitySpec {
+            parent: Some(actor),
+            anchor_bone: Some("n_buki_r".into()),
+            ..Default::default()
+        },
+        plain,
     )?;
-    draw(&mut sword)?;
+    draw(&mut player)?;
     let rest = pixels()?;
-    sword.set_weapon_grip(
-        &glam::Mat4::from_translation(glam::Vec3::X * 0.15).to_cols_array(),
-        &grip,
-    )?;
-    draw(&mut sword)?;
+    player
+        .scene
+        .set_transform(sword, glam::Mat4::from_translation(glam::Vec3::X * 0.15))?;
+    draw(&mut player)?;
     ensure!(
         changed(&rest, &pixels()?) > 8,
         "plain weapon grip did not move the mesh"
@@ -320,17 +413,34 @@ fn run_fixture() -> Result<()> {
     head.model_main = 65543;
     equipped.equipment = vec![top, head];
     let assets = ActorAssets::load(&mut game, &equipped)?;
-    sword.set_actor(assets, "n_buki_r", grip)?;
-    let equipment_draw = |p: &mut EffectPlayer| p.frame(&view, [SIDE; 2], 1.2, 0., 5., 0., false);
-    equipment_draw(&mut sword)?;
+    player
+        .scene
+        .replace(&mut player.assets, actor, assets)?;
+    player.scene.clear_actor_pose(actor)?;
+    player.scene.set_visible(actor, true)?;
+    player.scene.reparent(
+        &player.assets,
+        sword,
+        Some(actor),
+        Some("n_buki_r"),
+        Some(glam::Mat4::IDENTITY),
+        false,
+    )?;
+    let equipment_draw = |p: &mut Viewport| p.draw(1.2, 0., 5., 0., false);
+    equipment_draw(&mut player)?;
     let equipped_rest = pixels()?;
     for (kind, rig, joint) in [
         ("top", "t0100", "j_ex_top_a"),
         ("met", "m0007", "j_ex_met_a"),
     ] {
         let path = format!("chara/human/c0101/skeleton/{kind}/{rig}/skl_c0101{rig}.sklb");
-        let sk = sword
-            .actor_partial_skeleton(&path)
+        let sk = player
+            .scene
+            .entity(actor)
+            .unwrap()
+            .actor_partial_rigs()
+            .find(|(p, _)| p == &path.as_str())
+            .map(|(_, sk)| sk)
             .context("missing equipment rig")?;
         let mut local: Vec<_> = sk
             .rest_pose
@@ -338,14 +448,16 @@ fn run_fixture() -> Result<()> {
             .flat_map(|t| t.translation.into_iter().chain(t.rotation).chain(t.scale))
             .collect();
         local[10 * sk.bone_index(joint).context("equipment joint")?] += 0.25;
-        sword.set_actor_partial_locals(&path, &local)?;
-        equipment_draw(&mut sword)?;
+        player
+            .scene
+            .set_actor_partial_locals(actor, &path, &local)?;
+        equipment_draw(&mut player)?;
         ensure!(
             changed(&equipped_rest, &pixels()?) > 0,
             "{joint} not skinned"
         );
-        sword.clear_actor_partial(&path)?;
-        equipment_draw(&mut sword)?;
+        player.scene.clear_actor_partial(actor, &path)?;
+        equipment_draw(&mut player)?;
         ensure!(equipped_rest == pixels()?, "{joint} did not restore");
     }
     Ok(())

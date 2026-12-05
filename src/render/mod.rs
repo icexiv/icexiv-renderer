@@ -4,6 +4,7 @@
 //! [`Camera`], and [`RenderCapabilities`]. Lower-level GPU context and
 //! prepared-material primitives are available under [`low_level`] and [`prepared`].
 
+pub(crate) mod action;
 pub mod api;
 pub mod capabilities;
 pub mod model;

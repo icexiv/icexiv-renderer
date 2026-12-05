@@ -28,11 +28,14 @@ echo 17180398476 | target/release/examples/export "$GAME/game" objects > weapon.
 ## 播放
 
 ```js
-await element.openScene();
-const warnings = await element.playActionBundle(stone, preview, read);
+await element.loadScene({
+  entities: [{id: "caster", asset: actor}],
+  actions: [{id: "stone", target: "caster", program: stone, preview}],
+}, {source});
+const {warnings} = await element.selectEntityAction("caster", "stone");
 ```
 
-`read(logicalPath, sha256)` 返回校验过的 `Uint8Array`。返回的 `warnings` 是可继续播放的绑定或降级提示。
+`source.read(logicalPath, {root, signal})` 返回校验过的 `Uint8Array`。返回的 `warnings` 是可继续播放的绑定或降级提示。
 
 更新第二端点：
 
@@ -69,8 +72,8 @@ await element.setActionTarget(binding, "target-actor");
 element.pause();
 await element.stepScene(1); // 前进一个 60 Hz 模拟步
 element.play();
-await element.replayEffect();
-await element.stopAction();
+await element.seekEntityAction("caster", 0);
+await element.selectEntityAction("caster", null);
 ```
 
 `pause()` 冻结角色、常驻特效和动作时钟，相机仍可操作。暂停后先重播再步进，可以从出生帧检查。
@@ -83,12 +86,12 @@ await element.stopAction();
 examples/action.html?owner=/weapon.json&action=/stone.json&preview=/examples/stone-scene.json&objects=/objects/
 ```
 
-追加 `&actor=/actor.json&offhand=/offhand.json` 可同时显示着装角色和副手。URL 使用 `motion=off` 时只播放 C012 特效，不读取 PAP 和角色 SKLB。
+追加 `&actor=/actor.json&offhand=/offhand.json` 可同时显示着装角色和副手。URL 使用 `motion=off` 时只播放 C012 特效，不加载动作程序的 C010 片段。
 
 WebGPU 需要 HTTPS 或 localhost。运行期提示通过组件的 `renderwarning` 提供。
 
 ## Native
 
-Native 使用 `ActionPlayer::load`、`EffectPlayer::play_action` 和 `frame_with_host`。离线导出、逐帧诊断和独立验收脚本见 `tools/action/action-preview.md`。
+Native 使用 `ActionPlayer::load` 读取时间轴，通过 `Scene::play_action` 绑定到实体，再调用 `Renderer::step_and_render` 推进并绘制场景。离线导出、逐帧诊断和独立验收脚本见 `tools/action/action-preview.md`。
 
 C012 控制器、Smpl 槽位、Binder 查询顺序和实机比对输入见[文档归档](archive/README.md)。

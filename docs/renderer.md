@@ -30,26 +30,20 @@ DB 负责选择预览配方：武器和防具取 `ModelMain`、`ModelSub` 与槽
 
 #pele.diagram(r#"""
 flowchart TB
-    scene["主线程：编译实体、挂点和动作"] --> prepare["准备资源组"]
-    prepare -->|"显式必需文件"| read["主线程查 VFS"]
-    prepare -->|"探测其余依赖"| probe["Worker / WASM 加载器"]
-    probe -->|"发现待确认路径"| read
-    read -->|"命中 SHA"| blob["读取并校验字节"]
-    blob --> probe
-    read -->|"无条目"| miss["记录探测缺失"]
-    miss --> probe
-    miss -->|"显式必需文件缺失"| fail["场景加载失败"]
-    probe -->|"无法装配"| fail
-    probe -->|"没有新请求"| ready["资源组就绪"]
-    ready --> commit["装配实体、骨骼、材质与效果"]
-    commit --> gpu["创建或复用 GPU 实例"]
-    gpu --> frame["逐帧求值并合并绘制批次"]
-    frame --> canvas["WebGPU 提交到画面"]
+    scene["Rust 编译场景文档"] --> plan["Worker 开始装配实体"]
+    plan --> mdl["按逻辑路径读 MDL"]
+    mdl --> materials["批量读取 MTRL 候选"]
+    materials --> tex["批量读取 TEX 和共享贴图"]
+    mdl & materials & tex --> vfs["宿主 VFS 或内存资源组"]
+    vfs -->|"字节或已知缺失"| plan
+    vfs -->|"取消或读取失败"| fail["场景加载报错"]
+    plan -->|"装配完成"| commit["提交场景"]
+    commit --> gpu["上传模型或复用 GPU 资源"]
+    gpu --> frame["推进时钟、采样动作与特效"]
+    frame --> canvas["WebGPU 绘制"]
 """#)
 
-主线程先读显式必需的文件，再把结果交给 Worker。Rust 加载器如果还需要其他路径，就继续下一轮。候选缺失可能触发下一条路径、默认材质、跳过效果，或最终让加载器报错。
-
-探测和绘制共用一个 Worker。探测阶段可用 1×1 纹理占位，正式装配才解码完整纹理。切换物品时，先为新场景备齐文件，再按实体 ID、资源和动作签名决定复用、移除、换挂或重建。
+Worker 中的 Rust 加载器在解析文件时异步请求下一层依赖。宿主通过资源读取器提供原始字节和缺失状态。加载器按游戏的候选顺序选择材质和纹理，把回退原因写入诊断。新场景装配成功后替换当前场景。
 
 ## 在哪里决定画面内容
 
@@ -82,6 +76,6 @@ flowchart TB
 
 ## Native 资源路径
 
-Native 的 `SqPackResource` 可以按逻辑路径直接读取本地游戏目录，绕过网页配方、发布索引和浏览器探测循环。定位文件时，分别检查“原包是否存在”和“当前 VFS 是否能取到”。
+Native 的 `SqPackResource` 按逻辑路径读取本地游戏目录，通过同步适配器运行同一套加载器。定位文件时，分别检查“原包是否存在”和“当前 VFS 是否能取到”。
 
 逐物品的加载结果、资源回退和中断位置见[物品装配审计](render-inventory.md)。各分支的详细装配关系见[装配详图](assembly/details.md)。历史实测记录见[文档归档](archive/README.md)。

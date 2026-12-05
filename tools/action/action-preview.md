@@ -1,18 +1,24 @@
 # Import and play an action
 
-`icexiv-action` is a standalone native tool (`cargo build --locked --release --manifest-path effects/tools/Cargo.toml`, or `nix build .#action-import`). It uses the pinned data readers and the [TMB authoring snapshot](data_snapshot/README.md). For source parity checks `import-action.py` can build the same adapter against an explicit `icexiv-data` checkout exposing the `tmb` API. The shipped native and WASM players consume its JSON.
+`icexiv-action` is a standalone native tool (`cargo build --locked --release --manifest-path tools/action/Cargo.toml`, or `nix build .#action-import`). It uses the pinned data readers and the [TMB authoring snapshot](data_snapshot/README.md). For source parity checks `import-action.py` can build the same adapter against an explicit `icexiv-data` checkout exposing the `tmb` API. The shipped native and WASM players consume its JSON.
 
 Keep extracted files under their logical game paths. For Stone (Action 119, ActionTimeline 448):
 
 ```sh
-python effects/tools/import-action.py "$DATA_CHECKOUT" "$EXTRACTED" \
+python tools/action/import-action.py "$DATA_CHECKOUT" "$EXTRACTED" \
   chara/action/magic/cnj_white/stone.tmb > stone.json
-cargo run --manifest-path effects/Cargo.toml --example timeline --release -- \
-  "$EXTRACTED" stone.json effects/examples/stone-preview.json 70
-python effects/tools/verify-stone.py "$EXTRACTED" stone.json effects/target/release/examples/timeline
+cargo run --example timeline --release -- \
+  "$EXTRACTED" stone.json examples/stone-preview.json 70
+python tools/action/verify-stone.py "$EXTRACTED" stone.json target/release/examples/timeline
 ```
 
-In the browser, call `await element.openWeapon(ownerManifest, read)` then `await element.playAction(events, preview, entries)`. `entries` contains `[logicalPath, Uint8Array]` pairs for the referenced AVFX and their textures. `playAction` returns load diagnostics. Later AVFX fallbacks arrive through `renderwarning`. `replayEffect()` restarts the action and `stopAction()` removes it.
+The Web SDK loads the action alongside its target entity. The resource source resolves logical paths in the actor, weapon and action exports. Read load diagnostics with `viewport.getDiagnostics()`. Use `viewport.selectEntityAction("actor", null)` to stop that actor's action.
+
+```js
+const action = {id: "stone", target: "actor", program: stoneManifest, preview};
+await viewport.loadScene({entities: [actorEntity], actions: [action]}, {source});
+await viewport.selectEntityAction("actor", "stone");
+```
 
 Each JSON list member is **one C012 occurrence**, with its chain of reachable C002 calls. `(tmb, actor, track, command)` identifies each source command; occurrence order distinguishes repeated calls. The importer preserves conditions and both binding selectors, including ID `-1`. Only asset decoding is shared.
 
@@ -22,45 +28,46 @@ At load, C002 ancestors, C010 windows and C012 occurrences use the same TMTR con
 
 For an identity host, C012 TRS supplies the Document matrix automatically: signed scale, rotations about X then Y then Z (radians), then translation. For nondefault TRS combined with a nonidentity external host, supply a resolved `preview.command_frames` entry `{occurrence, basis, position, scale}`. The columns and translation give the final Document matrix; `scale` is its independent scale getter. Neither path reinterprets the endpoint selectors or adds a post-sampling offset to bound particles. Each occurrence's `color` is linear RGBA: command RGB multiplies AVFX revised RGB, and command alpha is independent. Both apply at fragment time. Controller masks `1` (external lifetime), `2` (eligibility bypass), and `4` (state-32 stop) compose independently. All flag words `0..7` are admitted subject to the resolved scene inputs. Unknown bits, nonpositive durations and nonzero ability delays remain diagnosed and skipped. See the [controller API](../../docs/action.md#c012-控制器). See [C012 evidence and real-resource checks](c012-evidence.md), including the model inputs for Stone's Linear Item binder.
 
-`element.setActionElements(selector, elements)` replaces the first endpoint's world-space ElementIds. `element.setActionTarget(binding)` queues a complete second endpoint using the same `{target, position, quaternion?, scale?, elements?}` format as `preview.bindings`. Omitting `elements` supplies an empty list. Each ElementId has `{id, basis, position}` in world coordinates. The native equivalents are `ActionPlayer::set_caster_elements`, `ActionPlayer::set_target_binding` and `EffectPlayer::set_action_target`.
+`element.setActionElements(selector, elements)` replaces the first endpoint's world-space ElementIds. `element.setActionTarget(binding)` queues a complete second endpoint using the same `{target, position, quaternion?, scale?, elements?}` format as `preview.bindings`. Omitting `elements` supplies an empty list. Each ElementId has `{id, basis, position}` in world coordinates. Native hosts can update these bindings with `ActionPlayer::set_caster_elements` and `ActionPlayer::set_target_binding` on the player returned by `Scene::action_mut`.
 
 New C012 occurrences use the latest target at birth. Existing Documents retain target ordinal zero and install the latest object and ElementIds together on the next **positive** local-time input; paused redraws do not consume queued target updates. When caster or camera changes at the same step, the preview refreshes those inputs at the old age, then advances once with the new target. Identical reads do not issue another simulation input. Without a camera, a continuous-fallback Document can only install one changed provider on a positive input; a concurrent caster update stays queued and emits a diagnostic. This is host scheduling, not a claim about the client's input order. AVFX controls when each binder queries its providers and how existing particles follow them.
 
 ## Named C010 clips
 
 ```sh
-python effects/tools/import-action.py "$DATA_CHECKOUT" "$EXTRACTED" \
+python tools/action/import-action.py "$DATA_CHECKOUT" "$EXTRACTED" \
   chara/action/normal/idle.tmb --clips > idle-motion.json
 ```
 
 `--clips` emits `{effects, clips}`. Each reachable C010 has a `name` and the same raw `chain` metadata as C012 (including actor, track, command IDs, signed start, duration, conditions, and parent C002 calls). Without the flag, the importer emits the original C012 array. C009 is not promoted to a C010.
 
+Declare the source skeleton and named PAP paths in the action program. The target entity supplies the actor skeleton or weapon hand frame. The source loads the bytes for those logical paths.
+
 ```js
-await element.playAction(manifest, preview, avfxAndTextureEntries, {
-  sklb: actorSklbBytes,
-  paps: {cbnm_id0: idlePapBytes}, // C010 record name -> explicit PAP bytes
-  target: "hand", bone: "n_buki_r", grip: weaponToHandMatrix,
-  gapHand: suppliedHandMatrix,
-  // Optional, with exactly one mounted weapon: stream its posed ElementIds.
-  // weaponBinding: {origin: 1, kind: 1, id: -1}
-});
+const program = {
+  entry: "chara/action/normal/idle.tmb", ...idleManifest,
+  sklb: actorAsset.sklb,
+  paps: {cbnm_id0: actorAsset.pap},
+};
+const action = {id: "idle", target: "actor", program, preview: {units_per_second: 30, bindings: []}};
+await viewport.loadScene({entities, attachments, actions: [action]}, {source});
+await viewport.selectEntityAction("actor", "idle");
+const {actionTime, actionClip} = await viewport.entityState("actor");
 ```
 
-Instead of just the hand, set `target: "actor"` for an attached dressed actor. Supply `sklb`, `paps` and `gapLocals` (packed local T3/Q4/S3 rows in that actor's skeleton order). Its posed hand also drives the gripped weapon. Clocks, conditions and clipping use the same preview policy as C012. Within a chosen window, sample seconds since its clipped start and hold the PAP's last frame if shorter. Outside it, use the explicit gap pose. Only unambiguous, normal named PAP records are accepted. The caller must select one nonoverlapping pose layer; the worker does not guess actor ownership, PAP file paths, blend weights, transitions or loop flags. Replay rewinds the action-local clock.
+C010 and C012 share a time origin, window clipping rules and condition gates. The selected named record holds its final pose when it is shorter than its command window. The actor returns to its gap pose between clips. `crossfade_clips: true` allows two ordered clips to overlap. `viewport.replayScene()` rewinds playback.
 
-For an actor, omitting `gapLocals` (or `gap: "rest"`) selects its rest pose. For a hand, omitting `gapHand` selects the matching SKLB's rest bone matrix. `crossfade_clips: true` in the preview permits an ordered two-clip transition over their overlap, including independent local times for repeated records. It does not infer a client transition curve.
+Serve the repository root with the built SDK under `/pkg/` and private exported assets under `/fixtures/`. Produce `weapon.json`, `actor.json` and the shared `objects/` directory as described in [the actor fixture](actor-preview.md). Add the output of the idle import above as `idle-motion.json` and copy the c0101 `bt_common/resident/move_a.pap` as `move_a.pap`. Opening `/tools/action/verify-c010.html?fixtures=/fixtures/&actor` checks named records, gaps, PAP mismatch rejection, replay and both action targets.
 
-For a browser check, serve `verify-c010.html` alongside a built `sdk/` directory, an exported `manifest.json` and `objects/` for a weapon, `idle-motion.json`, and the matching `actor.sklb`, `idle.pap` and `move_a.pap` (c0101). The page exercises the real worker, named record lookup, zero-time birth, gaps, switching between two PAPs, mismatch rejection and replay. Only the first schedule is the original idle TMB; the two-clip transition schedule is a controlled fixture.
-
-Add `?actor` to that page with `actor/` containing the dressed fixture emitted by `effects/tests/actor.rs` to run the same switch on the character and gripped weapon.
+For the C012 controller fixture, export ActionTimeline 3829 with `icexiv-action --pack "$XIV_GAME_DIR/sqpack" --timeline 3829 fixtures/objects > fixtures/controller.json`. Opening `/tools/action/verify-c012-controller.html?fixtures=/fixtures/` checks detach, deferred manager release and state-32 inputs on the weapon entity. Both pages expose the promise `window.ready` and show the assertion result.
 
 To verify the live ElementId path on real Stone data:
 
 ```sh
-python effects/tools/import-action.py "$DATA_CHECKOUT" "$EXTRACTED" \
+python tools/action/import-action.py "$DATA_CHECKOUT" "$EXTRACTED" \
   chara/action/magic/cnj_white/stone.tmb --clips > stone-motion.json
 ACTION_ROOT="$EXTRACTED" STONE_MANIFEST=stone-motion.json \
-  cargo test --manifest-path effects/Cargo.toml --release -j4 --test timeline \
+  cargo test --release -j4 --test timeline \
   stone_live_element_and_camera -- --ignored --test-threads=1
 ```
 

@@ -2,17 +2,19 @@
 <html lang="zh-CN"><meta charset="utf-8"><title>动作与武器特效预览</title>
 <style>
   body{max-width:54rem;margin:2rem auto;padding:0 1rem;font:1rem/1.5 system-ui}
+  icexiv-viewport{height:28rem}
   pre{white-space:pre-wrap}button{font:inherit}p{margin-block:.5rem}
 </style>
 <h1>动作与武器特效预览</h1>
 <p id="state" role="status">正在加载…</p>
-<icexiv-equipment-canvas><span slot="playback"><button id="play" disabled>播放动作</button>
+<icexiv-viewport></icexiv-viewport>
+<p><button id="play" disabled>播放动作</button>
 <button id="stop" disabled>停止动作</button> <button id="pause" disabled>暂停场景</button>
-<button id="tick" disabled>前进一帧</button></span></icexiv-equipment-canvas>
+<button id="tick" disabled>前进一帧</button></p>
 <pre id="notes"></pre>
 <script type="module">
-import "../pkg/component.js";
-const query=new URLSearchParams(location.search), stage=document.querySelector("icexiv-equipment-canvas");
+import "../pkg/icexiv-viewport.js";
+const query=new URLSearchParams(location.search), stage=document.querySelector("icexiv-viewport");
 const notes=document.querySelector("#notes"), state=document.querySelector("#state");
 const play=document.querySelector("#play"),stop=document.querySelector("#stop");
 const pause=document.querySelector("#pause"),tick=document.querySelector("#tick");
@@ -31,31 +33,55 @@ const bytes=async(_,h)=>{
   if(actual!==h)throw Error(`资源校验失败：${h}`);return new Uint8Array(b);
 };
 stage.addEventListener("renderwarning",e=>{notes.textContent+=e.detail.join("\n")+"\n";});
-stage.addEventListener("rendererror",e=>{state.textContent=e.detail.message;});
+stage.addEventListener("error",e=>{state.textContent=e.detail.message;});
 try{
   const [owner,action,preview]=await Promise.all(["owner","action","preview"].map(manifest));
-  if(owner.mounts.length)await stage.openEffect(owner,bytes);else await stage.openWeapon(owner,bytes);
-  const actor=query.has("actor")?await manifest("actor"):undefined;
-  if(actor)await stage.setActorBundle(actor,bytes);
-  if(query.has("offhand")){
-    if(!actor)throw Error("副手需要 actor 清单");
-    await stage.setOffhandBundle(await manifest("offhand"),bytes);
+  const actor = query.has("actor") ? await manifest("actor") : null;
+  const offhand = query.has("offhand") ? await manifest("offhand") : null;
+  if (offhand && !actor) throw Error("副手需要 actor 清单");
+  const weapon = (id, data) => ({id, asset: {kind: "weapon", modelMain: data.main, model: data.owner,
+    resident: Boolean(data.mounts?.length)}});
+  const entities = [weapon("main", owner)], attachments = [];
+  const groups = new Map([[owner.owner, owner.files], [action.entry, action.files]]);
+  if (actor) {
+    const {files, ...appearance} = actor;
+    entities.push({id: "actor", asset: {...appearance, kind: "actor"}});
+    attachments.push({parent: "actor", child: "main", anchor: "n_buki_r"});
+    groups.set(actor.sklb, files);
   }
+  if (offhand) {
+    groups.set(offhand.owner, offhand.files);
+    entities.push(weapon("offhand", offhand));
+    attachments.push({parent: "actor", child: "offhand", anchor: "n_buki_l"});
+  }
+  const entity = actor ? "actor" : "main";
+  const {files: actionFiles, ...program} = action;
+  if (query.get("motion") === "off") {
+    program.clips = [];
+    program.sklb = null;
+    program.paps = {};
+    program.papSkeletons = {};
+  }
+  const source = {async read(path, {root}) {
+    const hash = groups.get(root)?.[path];
+    if (!hash) throw new DOMException(path, "NotFoundError");
+    return bytes(path, hash);
+  }};
+  await stage.loadScene({entities, attachments, actions: [{id: "action", target: entity, program, preview}]}, {source});
   let paused=false;
   pause.disabled=tick.disabled=false;
-  pause.onclick=()=>{paused=!paused;if(paused)stage.pauseScene();else stage.resumeScene();pause.textContent=paused?"继续播放":"暂停场景";};
+  pause.onclick=()=>{paused=!paused;if(paused)stage.pause();else stage.play();pause.textContent=paused?"继续播放":"暂停场景";};
   tick.onclick=async()=>{paused=true;pause.textContent="继续播放";tick.disabled=true;
     try{await stage.stepScene();}catch(e){state.textContent=e.message;}finally{tick.disabled=false;}};
   const run=async()=>{
     play.disabled=true;notes.textContent="";
     try{
-      const warnings=await stage.playActionBundle(action,preview,bytes,
-        query.get("motion")==="off"?false:actor?{target:"actor",gap:"rest"}:undefined);
+      const {warnings} = await stage.selectEntityAction(entity, "action");
       notes.textContent=warnings.join("\n");
       state.textContent=`Action ${action.action} · ${action.entry}`;stop.disabled=false;
     }catch(e){state.textContent=e.message;}finally{play.disabled=false;}
   };
-  play.onclick=run;stop.onclick=async()=>{await stage.stopAction();stop.disabled=true;};
+  play.onclick=run;stop.onclick=async()=>{await stage.selectEntityAction(entity, null);stop.disabled=true;};
   await run();
 }catch(e){state.textContent=e.message;}
 </script></html>

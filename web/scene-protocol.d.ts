@@ -136,9 +136,48 @@ export interface SceneActor {
 
 export interface WeaponAsset {
   kind: "weapon";
-  main: string;
-  model: string;
-  resident: boolean;
+  modelMain: string;
+  modelSub?: string;
+  stainIds?: [number, number];
+  itemId?: number;
+  model?: string;
+  resident?: boolean;
+  animation?: StandaloneAnimation;
+}
+
+export interface EquipmentAsset extends EquipmentPiece {
+  kind: "equipment";
+  raceId?: number;
+  model?: string;
+}
+
+export interface CharaAsset {
+  kind: "chara";
+  modelId: number;
+  baseId: number;
+  variantId?: number;
+  charaKind?: string;
+  isDemihuman?: boolean;
+  model?: string;
+  animation?: StandaloneAnimation;
+}
+
+export interface FurnitureAsset {
+  kind: "furniture";
+  modelKey: number;
+  furnitureKind?: "indoor" | "outdoor";
+  model?: string;
+}
+
+export interface ChocoboAsset {
+  kind: "chocobo";
+  headId?: number;
+  bodyId?: number;
+  feetId?: number;
+  headVariant?: number;
+  bodyVariant?: number;
+  feetVariant?: number;
+  model?: string;
 }
 
 export interface MeshAsset {
@@ -150,65 +189,14 @@ export interface MeshAsset {
   animation?: MeshAnimation;
 }
 
-export type ObjectSpec =
-  | ({ kind: "equipment"; raceId?: number } & EquipmentPiece)
-  | {
-      kind: "weapon";
-      modelMain: string;
-      modelSub?: string;
-      stainIds?: [number, number];
-      itemId?: number;
-    }
-  | {
-      kind: "chara";
-      modelId: number;
-      baseId: number;
-      variantId?: number;
-      charaKind?: string;
-      isDemihuman?: boolean;
-    }
-  | {
-      kind: "furniture";
-      modelKey: number;
-      furnitureKind?: "indoor" | "outdoor";
-    }
-  | {
-      kind: "chocobo";
-      headId?: number;
-      bodyId?: number;
-      feetId?: number;
-      headVariant?: number;
-      bodyVariant?: number;
-      feetVariant?: number;
-    };
-
-export interface ObjectAsset {
-  kind: "object";
-  model: string;
-  spec: ObjectSpec;
-  animation?: StandaloneAnimation;
-}
-
-export interface EquipmentAsset {
-  kind: "equipment";
-  piece: EquipmentPiece;
-  model?: string;
-  raceId?: number;
-}
-
-export interface PropAsset {
-  kind: "prop";
-  model: string;
-  main: string;
-}
-
 export type EntityAsset =
   | (SceneActor & { kind: "actor" })
   | WeaponAsset
-  | MeshAsset
-  | ObjectAsset
   | EquipmentAsset
-  | PropAsset;
+  | CharaAsset
+  | FurnitureAsset
+  | ChocoboAsset
+  | MeshAsset;
 
 export interface EntityMotionClip {
   pap: string;
@@ -247,7 +235,6 @@ export type SceneAttachment = { parent: string; child: string } & (
 );
 
 export interface SceneSelection {
-  part?: string;
   variants?: Record<string, string>;
   action?: string | null;
   entityActions?: Record<string, string | null>;
@@ -285,5 +272,6 @@ export interface CompiledInstance {
 export interface CompiledSceneGraph {
   instances: CompiledInstance[];
   variants: Record<string, EntityVariant[]>;
+  selectedVariants: Record<string, string>;
   aliases: Record<string, string>;
 }

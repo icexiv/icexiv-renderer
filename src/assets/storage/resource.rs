@@ -6,7 +6,6 @@
 
 use std::{
     collections::HashMap,
-    fmt,
     future::{Future, ready},
     io,
     sync::{Arc, Mutex},
@@ -40,9 +39,6 @@ impl ResourceError {
         matches!(self, Self::FileNotFound { .. })
     }
 }
-
-/// Compatibility alias within `assets::storage::resource`.
-pub type Error = ResourceError;
 
 pub type Result<T> = std::result::Result<T, ResourceError>;
 
@@ -144,6 +140,47 @@ pub trait Resource {
     }
 }
 
+impl<R: Resource + ?Sized> Resource for &mut R {
+    fn read(&mut self, path: &str) -> Result<Vec<u8>> {
+        (**self).read(path)
+    }
+    fn exists(&mut self, path: &str) -> bool {
+        (**self).exists(path)
+    }
+    fn read_optional(&mut self, path: &str) -> Result<Option<Vec<u8>>> {
+        (**self).read_optional(path)
+    }
+    fn read_batch(&mut self, requests: &[AssetRequest]) -> Vec<Result<AssetResponse>> {
+        (**self).read_batch(requests)
+    }
+    fn platform(&self) -> Platform {
+        (**self).platform()
+    }
+    #[cfg(feature = "assembly-audit")]
+    fn assembly_choice(
+        &mut self,
+        layer: &str,
+        requested: &str,
+        selected: Option<&str>,
+        candidate: Option<usize>,
+    ) {
+        (**self).assembly_choice(layer, requested, selected, candidate);
+    }
+}
+
+/// Poll a loader backed by a synchronous resource. All reads must complete immediately.
+pub(crate) fn block_on_ready<F: Future>(future: F) -> F::Output {
+    use std::task::{Context, Poll, Waker};
+    let mut future = std::pin::pin!(future);
+    match future
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+    {
+        Poll::Ready(output) => output,
+        Poll::Pending => panic!("synchronous resource returned a pending future"),
+    }
+}
+
 /// Primary asynchronous resource backend shared by Native async hosts and Web VFS/Worker hosts.
 ///
 /// Takes `&self` so callers and [`read_batch`](AsyncResource::read_batch) implementations
@@ -185,6 +222,20 @@ pub trait AsyncResource {
             }
             results
         }
+    }
+
+    fn exists<'a>(&'a self, path: &'a str) -> impl Future<Output = Result<bool>> + 'a {
+        async move { self.read_optional(path).await.map(|bytes| bytes.is_some()) }
+    }
+
+    #[cfg(feature = "assembly-audit")]
+    fn assembly_choice(
+        &self,
+        _layer: &str,
+        _requested: &str,
+        _selected: Option<&str>,
+        _candidate: Option<usize>,
+    ) {
     }
 
     fn platform(&self) -> Platform {
@@ -235,65 +286,45 @@ impl<R: Resource> AsyncResource for SyncResource<R> {
         ready(result)
     }
 
+    fn read_optional<'a>(
+        &'a self,
+        path: &'a str,
+    ) -> impl Future<Output = Result<Option<Vec<u8>>>> + 'a {
+        ready(
+            self.inner
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .read_optional(path),
+        )
+    }
+
+    fn exists<'a>(&'a self, path: &'a str) -> impl Future<Output = Result<bool>> + 'a {
+        ready(Ok(self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .exists(path)))
+    }
+
+    #[cfg(feature = "assembly-audit")]
+    fn assembly_choice(
+        &self,
+        layer: &str,
+        requested: &str,
+        selected: Option<&str>,
+        candidate: Option<usize>,
+    ) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .assembly_choice(layer, requested, selected, candidate);
+    }
+
     fn platform(&self) -> Platform {
         self.platform
     }
 }
 
-/// Internal/legacy async resource trait consumed by existing `game_data` loaders.
-/// New code should implement [`AsyncResource`] instead.
-pub trait AsyncGameResource {
-    type Error: fmt::Display;
-    type ReadFuture<'a>: Future<Output = std::result::Result<Vec<u8>, Self::Error>> + 'a
-    where
-        Self: 'a;
-
-    fn read<'a>(&'a mut self, path: &'a str) -> Self::ReadFuture<'a>;
-
-    /// `None` means known absence, never permission/I/O/decompression failure.
-    fn read_optional<'a>(
-        &'a mut self,
-        path: &'a str,
-    ) -> std::pin::Pin<
-        Box<dyn Future<Output = std::result::Result<Option<Vec<u8>>, Self::Error>> + 'a>,
-    > {
-        Box::pin(async move { self.read(path).await.map(Some) })
-    }
-
-    fn platform(&self) -> Platform {
-        Platform::Win32
-    }
-}
-
-/// Bridges any [`AsyncResource`] into the internal [`AsyncGameResource`] loaders.
-pub(crate) struct AsyncResourceBridge<'a, R: AsyncResource + ?Sized>(pub &'a R);
-
-impl<R: AsyncResource + ?Sized> AsyncGameResource for AsyncResourceBridge<'_, R> {
-    type Error = ResourceError;
-    type ReadFuture<'a>
-        = std::pin::Pin<Box<dyn Future<Output = std::result::Result<Vec<u8>, ResourceError>> + 'a>>
-    where
-        Self: 'a;
-
-    fn read<'a>(&'a mut self, path: &'a str) -> Self::ReadFuture<'a> {
-        Box::pin(self.0.read(path))
-    }
-
-    fn read_optional<'a>(
-        &'a mut self,
-        path: &'a str,
-    ) -> std::pin::Pin<
-        Box<dyn Future<Output = std::result::Result<Option<Vec<u8>>, ResourceError>> + 'a>,
-    > {
-        Box::pin(self.0.read_optional(path))
-    }
-
-    fn platform(&self) -> Platform {
-        self.0.platform()
-    }
-}
-
-/// Immutable bytes usable from native and WASM without an I/O runtime.
 #[derive(Clone, Default)]
 pub struct MemoryResource {
     files: Arc<HashMap<String, Vec<u8>>>,
@@ -334,26 +365,14 @@ impl Resource for MemoryResource {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native_sqpack {
-    use super::{Resource, ResourceError, Result};
+    use super::{Resource, ResourceError, Result, block_on_ready};
     use icexiv_data::sqpack::{self, PackSource, ReadAt, SqPack};
     use std::collections::HashSet;
     use std::fs::{self, File};
     use std::future::{Future, ready};
     use std::io::{self, Read, Seek, SeekFrom};
     use std::path::{Path, PathBuf};
-    use std::pin::pin;
     use std::sync::{Arc, Mutex};
-    use std::task::{Context, Poll, Waker};
-
-    fn block_on_ready<F: Future>(fut: F) -> F::Output {
-        let mut fut = pin!(fut);
-        let waker = Waker::noop();
-        let mut cx = Context::from_waker(waker);
-        match fut.as_mut().poll(&mut cx) {
-            Poll::Ready(out) => out,
-            Poll::Pending => panic!("synchronous SqPack PackSource unexpectedly returned Pending"),
-        }
-    }
 
     struct StdFsFile {
         file: Mutex<File>,
@@ -521,7 +540,10 @@ mod tests {
             AssetRequest::required("chara/required-missing.bin"),
         ];
         let results = futures_executor::block_on(memory.read_batch(&requests));
-        assert_eq!(results[0].as_ref().unwrap().as_bytes(), Some(&[7, 8, 9][..]));
+        assert_eq!(
+            results[0].as_ref().unwrap().as_bytes(),
+            Some(&[7, 8, 9][..])
+        );
         assert_eq!(results[1].as_ref().unwrap(), &AssetResponse::NotFound);
         assert!(matches!(
             results[2],

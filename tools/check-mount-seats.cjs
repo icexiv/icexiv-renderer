@@ -14,10 +14,13 @@ const assert=require("node:assert/strict");
       const result=await page.evaluate(async item=>{
         const {resolveAsset}=await import("/assets.js"), {legacySceneSource}=await import("/preview-scene.js");
         const {createObjectLoader}=await import("/model-viewer.js");
-        const {modelPartScene,mountedScene}=await import("/model-sdk/icexiv-viewport.js");
+        const {mountedScene}=await import("/model-sdk/icexiv-viewport.js");
         const read=async path=>(await fetch(resolveAsset(`models/${path}.json`))).json();
         const m=await read(`manifests/${item}`),part=m.parts[m.defaultPart??0],recipe=m.tryOn,keys=["1h-0","8-0","7-1","8-1","2-0","3-0","5-1","6-0"];
-        const {scene,groups}=modelPartScene(m,part),occupants=[];
+        const bundle = part.standalonePreview ?? part.effect;
+        const scene = part.scene?.entities ? part.scene : {entities: [{id: "item", asset: {
+          ...bundle.standalone, model: part.model, animation: bundle.animation}}]};
+        const groups = new Map([[part.model, bundle.files]]), occupants = [];
         for(const s of recipe.seats){
           const key=keys[s.index],{files,...actor}=await read(`actions/actors/${key}`);
           groups.set(actor.sklb,{...files,...groups.get(part.model)});

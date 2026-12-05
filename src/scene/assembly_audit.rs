@@ -1,6 +1,5 @@
 //! CPU-side inspection of the same model and action loaders used by the Web SDK.
 use super::{
-    EffectPlayer,
     actor::{ActorAssets, ActorRequest},
     prop::PropAssets,
     standalone::{StandaloneAnimation, StandaloneSpec},
@@ -8,7 +7,10 @@ use super::{
 };
 use crate::{
     animation::PapPose,
-    assets::{ModelSkeleton, WeaponModelData, WeaponVfxAttachments, resource::Resource},
+    assets::{
+        AssetRequest, AssetResponse, AsyncResource, ModelSkeleton, ResourceError, LoadedModel,
+        WeaponVfxAttachments,
+    },
     render::{PreparedModelOptions, model::flatten_model_with_options_and_skeleton},
 };
 use anyhow::{Context, Result, ensure};
@@ -19,21 +21,36 @@ use wasm_bindgen::prelude::*;
 
 #[derive(Clone)]
 struct AuditResource {
-    probe: super::web::Probe,
+    resource: super::web::resource::GroupResource,
     choices: Rc<RefCell<Vec<Value>>>,
 }
 
-impl Resource for AuditResource {
-    fn read(&mut self, path: &str) -> crate::assets::resource::Result<Vec<u8>> {
-        self.probe.read(path)
+impl AsyncResource for AuditResource {
+    async fn read(&self, path: &str) -> Result<Vec<u8>, ResourceError> {
+        self.resource.read(path).await
     }
 
-    fn exists(&mut self, path: &str) -> bool {
-        self.probe.exists(path)
+    async fn read_batch(
+        &self,
+        requests: &[AssetRequest],
+    ) -> Vec<Result<AssetResponse, ResourceError>> {
+        self.resource.read_batch(requests).await
     }
 
-    fn assembly_choice(&mut self, layer: &str, requested: &str, selected: Option<&str>, candidate: Option<usize>) {
-        self.choices.borrow_mut().push(json!([layer, requested, selected, candidate]));
+    async fn exists(&self, path: &str) -> Result<bool, ResourceError> {
+        self.resource.exists(path).await
+    }
+
+    fn assembly_choice(
+        &self,
+        layer: &str,
+        requested: &str,
+        selected: Option<&str>,
+        candidate: Option<usize>,
+    ) {
+        self.choices
+            .borrow_mut()
+            .push(json!([layer, requested, selected, candidate]));
     }
 }
 
@@ -44,7 +61,9 @@ enum Request {
         spec: StandaloneSpec,
         animation: Option<StandaloneAnimation>,
     },
-    Prop { main: String },
+    Prop {
+        main: String,
+    },
     Actor {
         actor: ActorRequest,
         clip: Option<Clip>,
@@ -72,9 +91,9 @@ enum Record {
 }
 
 impl Clip {
-    fn sample(self, source: &mut impl Resource) -> Result<Value> {
-        let sklb = source.read(&self.sklb)?;
-        let pap = source.read(&self.pap)?;
+    async fn sample(self, source: &impl AsyncResource) -> Result<Value> {
+        let sklb = source.read(&self.sklb).await?;
+        let pap = source.read(&self.pap).await?;
         let mut pose = match self.record {
             Record::Name(name) => PapPose::named(&sklb, pap, name.as_bytes()),
             Record::Index(index) => PapPose::new(&sklb, pap, index),
@@ -85,9 +104,13 @@ impl Clip {
     }
 }
 
-fn model(data: &WeaponModelData, opts: PreparedModelOptions, sk: Option<&ModelSkeleton>) -> Value {
+fn model(data: &LoadedModel, opts: PreparedModelOptions, sk: Option<&ModelSkeleton>) -> Value {
     let geometry = flatten_model_with_options_and_skeleton(data, opts, sk);
-    let mut slots: Vec<_> = geometry.draw_batches.iter().map(|b| b.material_slot).collect();
+    let mut slots: Vec<_> = geometry
+        .draw_batches
+        .iter()
+        .map(|b| b.material_slot)
+        .collect();
     slots.sort_unstable();
     slots.dedup();
     let materials: Vec<_> = slots
@@ -117,16 +140,22 @@ fn effects(mounts: &WeaponVfxAttachments) -> Value {
     })
 }
 
-fn audit(
+async fn audit(
     plan: Request,
-    source: &mut AuditResource,
+    source: &AuditResource,
     stage: &mut &'static str,
     steps: &mut Vec<Value>,
 ) -> Result<()> {
     match plan {
         Request::Object { spec, animation } => {
             *stage = "object-loader";
-            let object = EffectPlayer::prepare_object(source, &spec, animation.as_ref(), 0, model)?;
+            let object = crate::scene::standalone::prepare_object(
+                source,
+                &spec,
+                animation.as_ref(),
+                |data, opts, sk| model(&data, opts, sk),
+            )
+            .await?;
             steps.push(json!({
                 "stage": *stage, "models": object.instances, "resident": effects(&object.mounts),
                 "animation": object.motion.as_ref().map(|m| m.playback()),
@@ -135,62 +164,90 @@ fn audit(
         }
         Request::Prop { main } => {
             *stage = "weapon-loader";
-            let data = PropAssets::load(source, main.parse()?)?;
+            let data = PropAssets::load_async(source, main.parse()?, true).await?;
             steps.push(json!({"stage": *stage, "models": [model(&data.model, data.options, data.skeleton.as_ref())],
                 "resident": effects(&data.mounts)}));
             *stage = "weapon-bind-points";
-            for path in data.model.loaded_paths.iter().filter(|p| p.ends_with(".mdl")) {
-                super::pose::mdl_points(&source.read(path)?).with_context(|| path.clone())?;
+            for path in data
+                .model
+                .loaded_paths
+                .iter()
+                .filter(|p| p.ends_with(".mdl"))
+            {
+                super::pose::mdl_points(&source.read(path).await?).with_context(|| path.clone())?;
             }
             if let Some(skeleton) = &data.skeleton {
-                super::damage_circle::DamageCircleRig::load(source, &data.model.loaded_paths, skeleton)?;
+                super::damage_circle::DamageCircleRig::load(
+                    source,
+                    &data.model.loaded_paths,
+                    skeleton,
+                )
+                .await?;
             }
         }
         Request::Actor { actor, clip } => {
             *stage = "actor-loader";
-            let data = ActorAssets::load(source, &actor.dressed()?)?;
+            let data = ActorAssets::load_async(source, &actor.dressed()?).await?;
             steps.push(json!({"stage": *stage, "models": [model(&data.model, data.options.clone(), Some(&data.skeleton))],
                 "resident": effects(data.vfx_mounts())}));
             if let Some(clip) = clip {
                 *stage = "actor-pap";
-                steps.push(json!({"stage": *stage, "clip": clip.sample(source)?}));
+                steps.push(json!({"stage": *stage, "clip": clip.sample(source).await?}));
             }
         }
-        Request::Action { effects, preview, props, clips } => {
+        Request::Action {
+            effects,
+            preview,
+            props,
+            clips,
+        } => {
             *stage = "action-pap";
             for clip in clips {
-                steps.push(json!({"stage": *stage, "clip": clip.sample(source)?}));
+                steps.push(json!({"stage": *stage, "clip": clip.sample(source).await?}));
             }
             *stage = "action-prop";
             for main in props {
-                let data = PropAssets::load(source, main.parse()?)
+                let data = PropAssets::load_async(source, main.parse()?, true)
+                    .await
                     .with_context(|| format!("action prop {main}"))?;
                 steps.push(json!({"stage": *stage, "models": [model(&data.model, data.options, data.skeleton.as_ref())]}));
             }
             *stage = "action-vfx";
-            let (player, draw) = ActionPlayer::load(effects, preview, |path| Ok(source.read(path)?))?;
+            let (player, draw) = ActionPlayer::load_async(effects, preview, source).await?;
             steps.push(json!({"stage": *stage, "events": player.events.len(),
                 "textures": draw.textures.len(), "modelsCount": draw.models.len(),
                 "diagnostics": player.diagnostics}));
         }
     }
     *stage = "cpu-batches";
-    ensure!(!steps.iter().filter_map(|s| s.get("models"))
-        .filter_map(Value::as_array).flatten().any(|m| m["batches"] == 0), "model has no draw batches");
+    ensure!(
+        !steps
+            .iter()
+            .filter_map(|s| s.get("models"))
+            .filter_map(Value::as_array)
+            .flatten()
+            .any(|m| m["batches"] == 0),
+        "model has no draw batches"
+    );
     Ok(())
 }
 
 /// Returns completed CPU stages even when a later loader fails.
 #[wasm_bindgen]
-pub fn inspect_scene_assembly(request: &str, read: js_sys::Function) -> Result<String, JsError> {
+pub async fn inspect_scene_assembly(
+    request: &str,
+    read: js_sys::Function,
+) -> Result<String, JsError> {
     let mut stage = "request";
     let mut steps = Vec::new();
-    let mut source = AuditResource {
-        probe: super::web::Probe(read),
+    let source = AuditResource {
+        resource: super::web::resource::GroupResource::new("", &read),
         choices: Rc::default(),
     };
-    let result = serde_json::from_str(request).map_err(anyhow::Error::from)
-        .and_then(|plan| audit(plan, &mut source, &mut stage, &mut steps));
+    let result = match serde_json::from_str(request) {
+        Ok(plan) => audit(plan, &source, &mut stage, &mut steps).await,
+        Err(error) => Err(error.into()),
+    };
     Ok(json!({
         "steps": steps,
         "choices": *source.choices.borrow(),

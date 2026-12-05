@@ -3,7 +3,7 @@ members = [".", "crates/avfx"]
 
 [package]
 name = "icexiv-renderer"
-version = "0.1.0-alpha.1"
+version = "0.1.0-rc.1"
 edition = "2024"
 publish = false
 
@@ -16,8 +16,7 @@ path = "src/bin/icexiv-inspector.rs"
 required-features = ["inspector"]
 
 [features]
-default = ["legacy"]
-legacy = []
+default = []
 assembly-audit = []
 gpu-tests = ["dep:image", "dep:pollster"]
 inspector = [

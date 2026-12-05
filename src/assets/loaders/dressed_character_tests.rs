@@ -1,0 +1,1427 @@
+use crate::assets::chara_assemble::CharacterCustomize;
+use crate::assets::equipment_params::{EQUIPMENT_PARAMETER_PATH, EquipmentParameterEntry, EquipmentParameterTable};
+use crate::assets::model::{ColorTableRowColors, LoadedModel, ModelBounds, ModelColorDyeTable, ModelLegacyColorDyeTableRow, ModelMesh, ModelSubmeshInfo, ModelTextureTexelLayout, PackedModelId, ModelMaterial, ModelTexture, ModelTextureKind};
+use std::collections::{HashMap, HashSet};
+use super::chara::{CharacterAssemblyLoadRequest, DressedEquipmentPiece, load_character_assembly_from_resource};
+use super::mesh::meshes_from_mdl_bytes;
+use super::outfit::{DressedCharacterData, DressedCharacterLoadRequest, DressedPieceLoad, EquipmentMaterialRange, apply_dressed_visibility, load_dressed_character_scene_from_resource, load_dressed_character_with_skeleton_from_resource, plan_dressed_concealment};
+use super::texture::fallback_weapon_material;
+use super::staining::{WeaponStainingTemplates, apply_weapon_model_stains};
+use super::staining::apply_dressed_piece_stains;
+
+
+
+fn mesh(path: &str, material_name: &str, mask: u32, names: &[&str]) -> ModelMesh {
+    ModelMesh {
+        path: path.to_string(),
+        part_index: 0,
+        mesh_category: None,
+        submesh: Some(ModelSubmeshInfo {
+            index: 0,
+            table_index: 0,
+            attribute_index_mask: mask,
+            attribute_index_mask_hex: format!("0x{mask:08X}"),
+            attribute_names: names.iter().map(|name| name.to_string()).collect(),
+            bone_start_index: 0,
+            bone_count: 0,
+        }),
+        shape_influences: Vec::new(),
+        shape_targets: Vec::new(),
+        material_index: 0,
+        material_slot: 0,
+        material_name: material_name.to_string(),
+        color: [0.0; 3],
+        bone_table: None,
+        vertices: Vec::new(),
+        indices: Vec::new(),
+    }
+}
+
+fn piece(
+    category: u32,
+    mesh_start: usize,
+    mesh_end: usize,
+    imc_mask: Option<u16>,
+    eqp_raw: u64,
+) -> DressedPieceLoad {
+    DressedPieceLoad {
+        item_id: category,
+        equip_slot_category: category,
+        is_accessory: category >= 9,
+        mesh_start,
+        mesh_end,
+        material_start: 0,
+        material_end: 0,
+        imc_mask,
+        eqp: Some(EquipmentParameterEntry { raw: eqp_raw }),
+    }
+}
+
+fn kept_paths(meshes: &[ModelMesh]) -> Vec<&str> {
+    meshes.iter().map(|mesh| mesh.path.as_str()).collect()
+}
+
+/// 指定 race 的捏脸夹具（race byte：1 中原、2 精灵、3 拉拉、4 猫魅、
+/// 5 鲁加、6 敖龙、7 硌狮、8 维埃拉）。
+fn customize(race: u8) -> CharacterCustomize {
+    CharacterCustomize {
+        race,
+        ..Default::default()
+    }
+}
+
+const TOP_CLOTH: &str = "chara/equipment/e0001/model/c1301e0001_top.mdl#part-0-submesh-0";
+const TOP_SKIN: &str = "chara/equipment/e0001/model/c1301e0001_top.mdl#part-0-submesh-1";
+const DWN_CLOTH: &str = "chara/equipment/e0001/model/c1301e0001_dwn.mdl#part-0-submesh-0";
+const DWN_SKIN: &str = "chara/equipment/e0001/model/c1301e0001_dwn.mdl#part-0-submesh-1";
+const BARE_GLV: &str = "chara/equipment/e0000/model/c1301e0000_glv.mdl#part-0-submesh-0";
+const BARE_SHO: &str = "chara/equipment/e0000/model/c1301e0000_sho.mdl#part-0-submesh-0";
+const SMALL_SHO: &str = "chara/equipment/e0001/model/c1301e0001_sho.mdl#part-0-submesh-0";
+const HAIR: &str = "chara/human/c1301/obj/hair/h0001/model/c1301h0001_hir.mdl#part-0-submesh-0";
+const FACE: &str = "chara/human/c1301/obj/face/f0001/model/c1301f0001_fac.mdl#part-0-submesh-0";
+const TAIL: &str = "chara/human/c1301/obj/tail/t0001/model/c1301t0001_til.mdl";
+const ZEAR: &str = "chara/human/c1801/obj/zear/z0001/model/c1801z0001_zer.mdl";
+const EAR_GEAR: &str = "chara/accessory/a0043/model/c1301a0043_ear.mdl";
+const GEAR_TOP: &str = "chara/equipment/e0908/model/c1301e0908_top.mdl#part-0-submesh-0";
+const SKIN_MAT: &str = "mt_c1301b0001_a.mtrl";
+const CLOTH_MAT: &str = "mt_c1301e0001_top_a.mtrl";
+
+#[test]
+fn visibility_removes_top_cloth_and_flagged_skin() {
+    use EquipmentParameterEntry as E;
+    let mut meshes = vec![
+        mesh(TOP_CLOTH, CLOTH_MAT, 0x1, &["atr_nek"]),
+        mesh(TOP_SKIN, SKIN_MAT, 0x1, &["atr_ude"]),
+        mesh(TOP_SKIN, SKIN_MAT, 0x1, &["atr_nek"]),
+        mesh(GEAR_TOP, "mt_c1301e0908_top_a.mtrl", 0, &[]),
+    ];
+    let eqp = (1 << E::BODY_HIDE_SHORT_GLOVES) | (1 << E::BODY_HIDE_GORGET);
+    let pieces = [piece(4, 3, 4, None, eqp)];
+    let hidden = apply_dressed_visibility(&mut meshes, 3, &pieces, &customize(6));
+    assert_eq!(kept_paths(&meshes), [GEAR_TOP]);
+    assert_eq!(
+        hidden,
+        ["top:cloth", "top:skin:atr_ude", "top:skin:atr_nek"]
+    );
+
+    // 无 top 装备：小衣布料与皮肤全部保留。
+    let mut meshes = vec![
+        mesh(TOP_CLOTH, CLOTH_MAT, 0x1, &["atr_nek"]),
+        mesh(TOP_SKIN, SKIN_MAT, 0x1, &["atr_ude"]),
+    ];
+    let hidden = apply_dressed_visibility(&mut meshes, 2, &[], &customize(6));
+    assert!(hidden.is_empty());
+    assert_eq!(meshes.len(), 2);
+}
+
+#[test]
+fn visibility_removes_bare_limbs_for_glv_and_sho() {
+    let mut meshes = vec![
+        mesh(BARE_GLV, SKIN_MAT, 0, &[]),
+        mesh(SMALL_SHO, "mt_c1301e0001_sho_a.mtrl", 0, &[]),
+        mesh(BARE_SHO, SKIN_MAT, 0, &[]),
+    ];
+    let pieces = [piece(5, 3, 3, None, 0), piece(8, 3, 3, None, 0)];
+    let hidden = apply_dressed_visibility(&mut meshes, 3, &pieces, &customize(6));
+    assert!(meshes.is_empty());
+    assert_eq!(hidden, ["glv:body", "sho:body"]);
+
+    // 仅 glv 装备：只去裸肤手，小衣/裸肤足保留。
+    let mut meshes = vec![
+        mesh(BARE_GLV, SKIN_MAT, 0, &[]),
+        mesh(SMALL_SHO, "mt_c1301e0001_sho_a.mtrl", 0, &[]),
+        mesh(BARE_SHO, SKIN_MAT, 0, &[]),
+    ];
+    let pieces = [piece(5, 3, 3, None, 0)];
+    let hidden = apply_dressed_visibility(&mut meshes, 3, &pieces, &customize(6));
+    assert_eq!(kept_paths(&meshes), [SMALL_SHO, BARE_SHO]);
+    assert_eq!(hidden, ["glv:body"]);
+}
+
+#[test]
+fn visibility_gear_imc_mask_is_mdl_local_and_name_collision_safe() {
+    use EquipmentParameterEntry as E;
+    // 身体与装备的 attribute 名冲突（atr_ude 两边都有）：身体侧按 EQP 名
+    // 集合丢弃，装备侧按 IMC 位（MDL 本地表序）裁剪，同名不受影响。
+    let mut meshes = vec![
+        mesh(TOP_SKIN, SKIN_MAT, 0x1, &["atr_ude"]),
+        mesh(
+            "chara/equipment/e0908/model/c1301e0908_glv.mdl#part-0-submesh-0",
+            "mt_c1301e0908_glv_a.mtrl",
+            0x1,
+            &["atr_ude"],
+        ),
+        mesh(
+            "chara/equipment/e0908/model/c1301e0908_glv.mdl#part-0-submesh-1",
+            "mt_c1301e0908_glv_a.mtrl",
+            0x2,
+            &["atr_ude", "atr_lpd"],
+        ),
+    ];
+    let pieces = [piece(5, 1, 3, Some(0b001), 1 << E::HAND_HIDE_FOREARM)];
+    let hidden = apply_dressed_visibility(&mut meshes, 1, &pieces, &customize(6));
+    assert_eq!(
+        kept_paths(&meshes),
+        ["chara/equipment/e0908/model/c1301e0908_glv.mdl#part-0-submesh-0"]
+    );
+    assert_eq!(hidden, ["top:skin:atr_ude"]);
+}
+
+#[test]
+fn visibility_hand_hiding_cross_slot_override() {
+    use EquipmentParameterEntry as E;
+    // 常规：手部遮蔽读 glv 条目（HandHideForearm → atr_ude）。
+    let mut meshes = vec![mesh(TOP_SKIN, SKIN_MAT, 0x1, &["atr_ude"])];
+    let pieces = [
+        piece(4, 1, 1, None, 1 << E::BODY_SHOW_HAND),
+        piece(5, 1, 1, None, 1 << E::HAND_HIDE_FOREARM),
+    ];
+    apply_dressed_visibility(&mut meshes, 1, &pieces, &customize(6));
+    assert!(meshes.is_empty());
+
+    // top 条目 BodyShowHand 关闭：改读 top 条目自身（无手部位）→ 不遮蔽。
+    let mut meshes = vec![mesh(TOP_SKIN, SKIN_MAT, 0x1, &["atr_ude"])];
+    let pieces = [
+        piece(4, 1, 1, None, 0),
+        piece(5, 1, 1, None, 1 << E::HAND_HIDE_FOREARM),
+    ];
+    let hidden = apply_dressed_visibility(&mut meshes, 1, &pieces, &customize(6));
+    assert_eq!(meshes.len(), 1);
+    assert!(hidden.is_empty());
+
+    // BodyShowHand 关闭且 top 条目带 HandHideForearm：遮蔽来自 top 条目。
+    let mut meshes = vec![mesh(TOP_SKIN, SKIN_MAT, 0x1, &["atr_ude"])];
+    let pieces = [
+        piece(4, 1, 1, None, 1 << E::HAND_HIDE_FOREARM),
+        piece(5, 1, 1, None, 0),
+    ];
+    apply_dressed_visibility(&mut meshes, 1, &pieces, &customize(6));
+    assert!(meshes.is_empty());
+}
+
+#[test]
+fn visibility_hair_rules_follow_met_eqp() {
+    use EquipmentParameterEntry as E;
+    let hair_pair = || {
+        vec![
+            mesh(HAIR, "mt_c1301h0001_a.mtrl", 0x1, &["atr_top"]),
+            mesh(HAIR, "mt_c1301h0001_a.mtrl", 0x1, &["atr_kam"]),
+        ]
+    };
+    // HeadHideScalp：只去 atr_top 子网格。
+    let mut meshes = hair_pair();
+    let pieces = [piece(3, 2, 2, None, 1 << E::HEAD_HIDE_SCALP)];
+    let hidden = apply_dressed_visibility(&mut meshes, 2, &pieces, &customize(6));
+    assert_eq!(meshes.len(), 1);
+    assert_eq!(hidden, ["hair:atr_top"]);
+
+    // HeadHideHair：全部头发网格。
+    let mut meshes = hair_pair();
+    let pieces = [piece(3, 2, 2, None, 1 << E::HEAD_HIDE_HAIR)];
+    let hidden = apply_dressed_visibility(&mut meshes, 2, &pieces, &customize(6));
+    assert!(meshes.is_empty());
+    assert_eq!(hidden, ["hair:all"]);
+
+    // HeadShowHairOverride 覆盖 HeadHideHair。
+    let mut meshes = hair_pair();
+    let pieces = [piece(
+        3,
+        2,
+        2,
+        None,
+        (1 << E::HEAD_HIDE_HAIR) | (1 << E::HEAD_SHOW_HAIR_OVERRIDE),
+    )];
+    let hidden = apply_dressed_visibility(&mut meshes, 2, &pieces, &customize(6));
+    assert_eq!(meshes.len(), 2);
+    assert!(hidden.is_empty());
+
+    // HeadHideNeck → top 皮肤 atr_nek。
+    let mut meshes = vec![mesh(TOP_SKIN, SKIN_MAT, 0x1, &["atr_nek"])];
+    let pieces = [piece(3, 1, 1, None, 1 << E::HEAD_HIDE_NECK)];
+    let hidden = apply_dressed_visibility(&mut meshes, 1, &pieces, &customize(6));
+    assert!(meshes.is_empty());
+    assert_eq!(hidden, ["top:skin:atr_nek"]);
+}
+
+#[test]
+fn visibility_dwn_leg_hiding_and_pants_tuck() {
+    use EquipmentParameterEntry as E;
+    let gear_dwn_leg = "chara/equipment/e0908/model/c1301e0908_dwn.mdl#part-0-submesh-0";
+    let gear_dwn_hip = "chara/equipment/e0908/model/c1301e0908_dwn.mdl#part-0-submesh-1";
+    let mut meshes = vec![
+        mesh(DWN_CLOTH, "mt_c1301e0001_dwn_a.mtrl", 0x1, &["atr_hiz"]),
+        mesh(DWN_SKIN, SKIN_MAT, 0x1, &["atr_hiz"]),
+        mesh(DWN_SKIN, SKIN_MAT, 0x1, &["atr_sne"]),
+        mesh(gear_dwn_leg, "mt_c1301e0908_dwn_a.mtrl", 0x1, &["atr_leg"]),
+        mesh(gear_dwn_hip, "mt_c1301e0908_dwn_a.mtrl", 0x1, &["atr_hip"]),
+    ];
+    let pieces = [
+        piece(7, 3, 5, None, 1 << E::LEG_HIDE_KNEE_PADS),
+        piece(8, 5, 5, None, 1 << E::FOOT_HIDE_ANKLE),
+    ];
+    let hidden = apply_dressed_visibility(&mut meshes, 3, &pieces, &customize(6));
+    assert_eq!(kept_paths(&meshes), [gear_dwn_hip]);
+    assert_eq!(
+        hidden,
+        [
+            "dwn:cloth",
+            "dwn:skin:atr_hiz",
+            "dwn:skin:atr_sne",
+            "dwn-gear:atr_leg"
+        ]
+    );
+
+    // BodyShowLeg 关闭：腿部遮蔽改读 top 条目（dwn/sho 条目忽略）。
+    let mut meshes = vec![mesh(DWN_SKIN, SKIN_MAT, 0x1, &["atr_hiz"])];
+    let pieces = [
+        piece(4, 1, 1, None, 1 << E::LEG_HIDE_KNEE_PADS),
+        piece(7, 1, 1, None, 0),
+    ];
+    apply_dressed_visibility(&mut meshes, 1, &pieces, &customize(6));
+    assert!(meshes.is_empty());
+
+    // 对照：BodyShowLeg 开启时 top 条目的 LEG 位不生效。
+    let mut meshes = vec![mesh(DWN_SKIN, SKIN_MAT, 0x1, &["atr_hiz"])];
+    let pieces = [
+        piece(
+            4,
+            1,
+            1,
+            None,
+            (1 << E::BODY_SHOW_LEG) | (1 << E::LEG_HIDE_KNEE_PADS),
+        ),
+        piece(7, 1, 1, None, 0),
+    ];
+    let hidden = apply_dressed_visibility(&mut meshes, 1, &pieces, &customize(6));
+    assert_eq!(meshes.len(), 1);
+    assert!(hidden.is_empty());
+}
+
+#[test]
+fn visibility_earring_piece_gated_by_race_group_bit() {
+    use EquipmentParameterEntry as E;
+    // 耳饰件（slot 9 饰品）：头部条目清角色种族组的耳饰位 → 整件丢弃。
+    let meshes = || {
+        vec![
+            mesh(EAR_GEAR, "mt_c1301a0043_ear_a.mtrl", 0, &[]),
+            mesh(EAR_GEAR, "mt_c1301a0043_ear_a.mtrl", 0, &[]),
+        ]
+    };
+    // 中原（耳饰位 46）：met 清 46 → 丢弃。
+    let mut m = meshes();
+    let pieces = [piece(3, 2, 2, None, 0), piece(9, 0, 2, None, 0)];
+    let hidden = apply_dressed_visibility(&mut m, 2, &pieces, &customize(1));
+    assert!(m.is_empty());
+    assert_eq!(hidden, ["ear:gear"]);
+
+    // 敖龙（耳饰位 49）：met 清 46 但置 49 → 保留（种族组区分）。
+    let mut m = meshes();
+    let pieces = [
+        piece(3, 2, 2, None, 1 << E::HEAD_SHOW_EARRINGS_AURA),
+        piece(9, 0, 2, None, 0),
+    ];
+    let hidden = apply_dressed_visibility(&mut m, 2, &pieces, &customize(6));
+    assert_eq!(m.len(), 2);
+    assert!(hidden.is_empty());
+
+    // 无 met：耳饰恒显示。
+    let mut m = meshes();
+    let pieces = [piece(9, 0, 2, None, 0)];
+    let hidden = apply_dressed_visibility(&mut m, 2, &pieces, &customize(1));
+    assert_eq!(m.len(), 2);
+    assert!(hidden.is_empty());
+
+    // BodyShowHead 关闭：耳饰位改读 top 条目（top 清 46 → 中原耳饰隐藏，
+    // 即使 met 条目置位）。
+    let mut m = meshes();
+    let pieces = [
+        piece(3, 2, 2, None, 1 << E::HEAD_SHOW_EARRINGS_HYUR_ROE),
+        piece(4, 2, 2, None, 1 << E::BODY_SHOW_LEG),
+        piece(9, 0, 2, None, 0),
+    ];
+    let hidden = apply_dressed_visibility(&mut m, 2, &pieces, &customize(1));
+    assert!(m.is_empty());
+    assert_eq!(hidden, ["ear:gear"]);
+}
+
+#[test]
+fn visibility_ear_geometry_by_race_mechanism() {
+    use EquipmentParameterEntry as E;
+    // 人族（中原 race 1，bit 50）：脸部 atr_mim 子网格隐藏。
+    let mut meshes = vec![
+        mesh(FACE, "mt_c1301f0001_fac_a.mtrl", 0x1, &["atr_mim"]),
+        mesh(FACE, "mt_c1301f0001_fac_a.mtrl", 0x1, &["atr_kao"]),
+    ];
+    let pieces = [piece(3, 2, 2, None, 0)];
+    let hidden = apply_dressed_visibility(&mut meshes, 2, &pieces, &customize(1));
+    assert_eq!(meshes.len(), 1);
+    assert_eq!(hidden, ["face:atr_mim"]);
+
+    // 敖龙（bit 52）：脸部 atr_hrn 子网格隐藏；含 atr_hrn 的组合网格同隐。
+    let mut meshes = vec![
+        mesh(FACE, "mt_c1301f0001_fac_a.mtrl", 0x1, &["atr_hrn"]),
+        mesh(
+            FACE,
+            "mt_c1301f0001_fac_a.mtrl",
+            0x3,
+            &["atr_hrn", "atr_fv_c"],
+        ),
+        mesh(FACE, "mt_c1301f0001_fac_a.mtrl", 0x1, &["atr_kao"]),
+    ];
+    let pieces = [piece(3, 2, 2, None, 1 << E::HEAD_SHOW_EAR_HUMAN)];
+    let hidden = apply_dressed_visibility(&mut meshes, 3, &pieces, &customize(6));
+    assert_eq!(meshes.len(), 1);
+    assert_eq!(hidden, ["face:atr_hrn"]);
+
+    // 维埃拉（bit 53）：zear 部件整网格隐藏，脸部不动。
+    let mut meshes = vec![
+        mesh(ZEAR, "mt_c1801z0001_zer_a.mtrl", 0, &[]),
+        mesh(FACE, "mt_c1801f0001_fac_a.mtrl", 0, &[]),
+    ];
+    let pieces = [piece(3, 2, 2, None, 0)];
+    let hidden = apply_dressed_visibility(&mut meshes, 2, &pieces, &customize(8));
+    assert_eq!(kept_paths(&meshes), [FACE]);
+    assert_eq!(hidden, ["zear:all"]);
+
+    // 猫魅（bit 51）：耳朵无 attribute 隔离 → 不隐藏，记诊断。
+    let mut meshes = vec![mesh(FACE, "mt_c0801f0001_fac_a.mtrl", 0, &[])];
+    let pieces = [piece(3, 1, 1, None, 0)];
+    let hidden = apply_dressed_visibility(&mut meshes, 1, &pieces, &customize(4));
+    assert_eq!(meshes.len(), 1);
+    assert_eq!(hidden, ["face:ear-miqo-unsupported"]);
+
+    // 对应耳位置位 → 全部保留。
+    let mut meshes = vec![
+        mesh(FACE, "mt_c1301f0001_fac_a.mtrl", 0x1, &["atr_hrn"]),
+        mesh(ZEAR, "mt_c1801z0001_zer_a.mtrl", 0, &[]),
+    ];
+    let pieces = [piece(
+        3,
+        2,
+        2,
+        None,
+        (1 << E::HEAD_SHOW_EAR_AURA) | (1 << E::HEAD_SHOW_EAR_VIERA),
+    )];
+    let hidden = apply_dressed_visibility(&mut meshes, 2, &pieces, &customize(6));
+    assert_eq!(meshes.len(), 2);
+    assert!(hidden.is_empty());
+}
+
+#[test]
+fn visibility_body_show_head_clear_hides_face_and_drives_head_rules() {
+    use EquipmentParameterEntry as E;
+    // 全身套装（top 清 BodyShowHead）：脸部网格整体丢弃，头发/颈/耳规则
+    // 改读 top 条目（41+42 → 全发、44 → atr_nek）。
+    let mut meshes = vec![
+        mesh(FACE, "mt_c1301f0001_fac_a.mtrl", 0x1, &["atr_kao"]),
+        mesh(HAIR, "mt_c1301h0001_a.mtrl", 0x1, &["atr_top"]),
+        mesh(TOP_SKIN, SKIN_MAT, 0x1, &["atr_nek"]),
+    ];
+    let top_eqp =
+        (1 << E::HEAD_HIDE_SCALP) | (1 << E::HEAD_HIDE_HAIR) | (1 << E::HEAD_HIDE_NECK);
+    let pieces = [piece(4, 3, 3, None, top_eqp)];
+    let hidden = apply_dressed_visibility(&mut meshes, 3, &pieces, &customize(6));
+    assert!(meshes.is_empty());
+    assert_eq!(hidden, ["face:all", "hair:all", "top:skin:atr_nek"]);
+
+    // top 清 BodyShowHead 时 met 条目的头发位不再生效（全发仍按 top
+    // 条目的 41+42 隐藏——top 条目 41/42 未置位时头发保留）。
+    let mut meshes = vec![mesh(HAIR, "mt_c1301h0001_a.mtrl", 0x1, &["atr_top"])];
+    let pieces = [
+        piece(4, 1, 1, None, 0), // BodyShowHead 清、头发位全清
+        piece(3, 1, 1, None, 1 << E::HEAD_HIDE_HAIR),
+    ];
+    let hidden = apply_dressed_visibility(&mut meshes, 1, &pieces, &customize(6));
+    assert_eq!(meshes.len(), 1, "BodyShowHead 清时头发规则读 top 条目");
+    assert!(hidden.is_empty());
+
+    // 对照：BodyShowHead 置位时头发规则读 met 条目。
+    let mut meshes = vec![mesh(HAIR, "mt_c1301h0001_a.mtrl", 0x1, &["atr_top"])];
+    let pieces = [
+        piece(4, 1, 1, None, 1 << E::BODY_SHOW_HEAD),
+        piece(3, 1, 1, None, 1 << E::HEAD_HIDE_HAIR),
+    ];
+    let hidden = apply_dressed_visibility(&mut meshes, 1, &pieces, &customize(6));
+    assert!(meshes.is_empty());
+    assert_eq!(hidden, ["hair:all"]);
+}
+
+#[test]
+fn visibility_tail_gated_by_top_or_leg_entry() {
+    use EquipmentParameterEntry as E;
+    let tail_mesh = || mesh(TAIL, "mt_c1301t0001_a.mtrl", 0, &[]);
+    // 猫魅/敖龙 + top 清 ShowTail(13) → 尾丢弃（top 置 BodyShowHead/
+    // BodyShowLeg 以隔离头部/腿部跨槽规则）。
+    let mut meshes = vec![tail_mesh()];
+    let pieces = [piece(
+        4,
+        1,
+        1,
+        None,
+        (1 << E::LEG_SHOW_TAIL) | (1 << E::BODY_SHOW_HEAD) | (1 << E::BODY_SHOW_LEG),
+    )];
+    let hidden = apply_dressed_visibility(&mut meshes, 1, &pieces, &customize(4));
+    assert!(meshes.is_empty());
+    assert_eq!(hidden, ["tail:all"]);
+
+    // top 置 13 但 dwn 清 LegShowTail(22) → 任一关闭即藏。
+    let mut meshes = vec![tail_mesh()];
+    let pieces = [
+        piece(
+            4,
+            1,
+            1,
+            None,
+            (1 << E::BODY_SHOW_TAIL) | (1 << E::BODY_SHOW_LEG) | (1 << E::BODY_SHOW_HEAD),
+        ),
+        piece(7, 1, 1, None, 0),
+    ];
+    let hidden = apply_dressed_visibility(&mut meshes, 1, &pieces, &customize(6));
+    assert!(meshes.is_empty());
+    assert_eq!(hidden, ["tail:all"]);
+
+    // 两件都置位 → 保留。
+    let mut meshes = vec![tail_mesh()];
+    let pieces = [
+        piece(
+            4,
+            1,
+            1,
+            None,
+            (1 << E::BODY_SHOW_TAIL) | (1 << E::BODY_SHOW_LEG) | (1 << E::BODY_SHOW_HEAD),
+        ),
+        piece(7, 1, 1, None, 1 << E::LEG_SHOW_TAIL),
+    ];
+    let hidden = apply_dressed_visibility(&mut meshes, 1, &pieces, &customize(6));
+    assert_eq!(meshes.len(), 1);
+    assert!(hidden.is_empty());
+
+    // BodyShowLeg 关闭：LegShowTail 改读 top 条目（top 置 13 但清 22 → 藏）。
+    let mut meshes = vec![tail_mesh()];
+    let pieces = [piece(
+        4,
+        1,
+        1,
+        None,
+        (1 << E::BODY_SHOW_TAIL) | (1 << E::BODY_SHOW_HEAD),
+    )];
+    let hidden = apply_dressed_visibility(&mut meshes, 1, &pieces, &customize(6));
+    assert!(meshes.is_empty());
+    assert_eq!(hidden, ["tail:all"]);
+
+    // 无尾种族（中原）：位全清也不动（无尾网格部件，规则空转）。
+    let mut meshes = vec![tail_mesh()];
+    let pieces = [piece(4, 1, 1, None, 0)];
+    let hidden = apply_dressed_visibility(&mut meshes, 1, &pieces, &customize(1));
+    assert_eq!(meshes.len(), 1);
+    assert!(hidden.is_empty());
+}
+
+/// 双 stain 行的 legacy STM 夹具（diffuse 列满表：行 1/2 不同 diffuse，
+/// 其余行零；其余列空 = 广播默认值。列长只能是 0/单元素/满表，见
+/// `staining::decode_array`）。
+fn staining_fixture(template: u32, diffuse_a: [f32; 3], diffuse_b: [f32; 3]) -> Vec<u8> {
+    const STM_MAGIC: u16 = 0x534d;
+    const STM_VERSION_LEGACY: u16 = 0x0101;
+    const STAINS: usize = 254;
+    let color_row = |color: [f32; 3]| {
+        color
+            .into_iter()
+            .flat_map(|value| half::f16::from_f32(value).to_bits().to_le_bytes())
+            .collect::<Vec<_>>()
+    };
+    let mut diffuse_column = [color_row(diffuse_a), color_row(diffuse_b)].concat();
+    diffuse_column.resize(STAINS * 6, 0);
+    let columns = vec![
+        diffuse_column,
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    ];
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&STM_MAGIC.to_le_bytes());
+    bytes.extend_from_slice(&STM_VERSION_LEGACY.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes());
+    bytes.extend_from_slice(&[0, 0]);
+    bytes.extend_from_slice(&template.to_le_bytes());
+    bytes.extend_from_slice(&0_u32.to_le_bytes());
+    let mut cumulative_bytes = 0_usize;
+    for column in &columns {
+        cumulative_bytes += column.len();
+        bytes.extend_from_slice(
+            &u16::try_from(cumulative_bytes / 2)
+                .expect("fixture offset")
+                .to_le_bytes(),
+        );
+    }
+    for column in columns {
+        bytes.extend_from_slice(&column);
+    }
+    bytes
+}
+
+fn dyeable_material(name: &str) -> ModelMaterial {
+    let base_row = ColorTableRowColors {
+        diffuse: [0.1, 0.2, 0.3],
+        specular: [0.2, 0.3, 0.4],
+        ..ColorTableRowColors::default()
+    };
+    let dye_row = ModelLegacyColorDyeTableRow {
+        template: 42,
+        diffuse: true,
+        specular: false,
+        emissive: false,
+        gloss: false,
+        specular_strength: false,
+    };
+    let mut material = fallback_weapon_material(0, 0, name.to_string(), [0.5; 3]);
+    material.path = Some(format!("chara/equipment/{name}"));
+    material.has_color_dye_table = true;
+    material.color_dye_table = Some(ModelColorDyeTable::Legacy(vec![dye_row.clone(), dye_row]));
+    material.color_table_rows = Some(vec![base_row, base_row]);
+    material.index_texture = Some(0);
+    material.texture_indices = vec![0];
+    material
+}
+
+/// 按材质路径片段找重烘焙的 colorset-diffuse 贴图内容（切片重染色与整
+/// 模型重染色的贴图索引不同，按内容比较）。
+fn baked_colorset_diffuse_rgba<'a>(
+    model: &'a LoadedModel,
+    material_fragment: &str,
+) -> &'a [u8] {
+    &model
+        .textures
+        .iter()
+        .find(|texture| {
+            texture.path.contains(material_fragment)
+                && texture.path.ends_with("#colorset-diffuse")
+        })
+        .expect("baked colorset diffuse texture")
+        .rgba
+}
+
+#[test]
+fn apply_dressed_piece_stains_restains_only_target_slice() {
+    let base = DressedCharacterData {
+        model: LoadedModel {
+            item_id: 0,
+            item_name: "dressed".to_string(),
+            model_main: PackedModelId::from_raw(101),
+            model_sub: None,
+            stain_ids: [0, 0],
+            load_diagnostics: Vec::new(),
+            loaded_paths: Vec::new(),
+            bounds: ModelBounds::default(),
+            materials: vec![
+                dyeable_material("body.mtrl"),
+                dyeable_material("piece-a.mtrl"),
+                dyeable_material("piece-b.mtrl"),
+            ],
+            textures: vec![ModelTexture {
+                path: "index.tex".to_string(),
+                kind: ModelTextureKind::Index,
+                texel_layout: ModelTextureTexelLayout::Standard,
+                width: 1,
+                height: 1,
+                array_size: 1,
+                array_layer_height: 1,
+                rgba: vec![0, 0, 0, 255],
+                rgba_f32: None,
+                bc: None,
+            }],
+            meshes: Vec::new(),
+        },
+        equipment_material_ranges: vec![
+            EquipmentMaterialRange {
+                item_id: 10,
+                equip_slot_category: 4,
+                material_start: 1,
+                material_end: 2,
+            },
+            EquipmentMaterialRange {
+                item_id: 20,
+                equip_slot_category: 5,
+                material_start: 2,
+                material_end: 3,
+            },
+        ],
+        hidden_body_attributes: Vec::new(),
+    };
+    let templates = WeaponStainingTemplates::from_load_results(
+        Ok(staining_fixture(42, [0.8, 0.4, 0.2], [0.1, 0.9, 0.3])),
+        Err("not needed".to_string()),
+    );
+
+    let stained_b = apply_dressed_piece_stains(&base, 20, [1, 0], &templates);
+    // 其余切片不动：无染色记录、材质原样。
+    assert!(stained_b.materials[0].staining_application.is_none());
+    assert!(stained_b.materials[1].staining_application.is_none());
+    assert_eq!(stained_b.materials[0], base.model.materials[0]);
+    assert_eq!(stained_b.materials[1], base.model.materials[1]);
+    assert_eq!(
+        stained_b.materials[2]
+            .staining_application
+            .as_ref()
+            .map(|application| application.report.rows_changed),
+        Some(2)
+    );
+    // 目标切片染色结果与整模型染色一致（同基准色表 + 同模板）。
+    let whole = apply_weapon_model_stains(&base.model, [1, 0], &templates);
+    assert_eq!(
+        stained_b.materials[2].staining_application,
+        whole.materials[2].staining_application
+    );
+    assert_eq!(
+        baked_colorset_diffuse_rgba(&stained_b, "piece-b"),
+        baked_colorset_diffuse_rgba(&whole, "piece-b")
+    );
+
+    // 同切片换色：只影响目标切片，且两行 stain 产出不同颜色。
+    let stained_b2 = apply_dressed_piece_stains(&base, 20, [2, 0], &templates);
+    assert_eq!(stained_b2.materials[0], base.model.materials[0]);
+    assert_eq!(stained_b2.materials[1], base.model.materials[1]);
+    assert_ne!(
+        baked_colorset_diffuse_rgba(&stained_b, "piece-b"),
+        baked_colorset_diffuse_rgba(&stained_b2, "piece-b")
+    );
+
+    // 清除染色：恢复基准色表（重烘焙贴图与未染色整模型一致）。
+    let reset = apply_dressed_piece_stains(&base, 20, [0, 0], &templates);
+    let neutral = apply_weapon_model_stains(&base.model, [0, 0], &templates);
+    assert!(reset.materials[2].staining_application.is_none());
+    assert_eq!(
+        baked_colorset_diffuse_rgba(&reset, "piece-b"),
+        baked_colorset_diffuse_rgba(&neutral, "piece-b")
+    );
+
+    // 未知 item_id：原样返回。
+    let untouched = apply_dressed_piece_stains(&base, 99, [1, 0], &templates);
+    assert_eq!(untouched, base.model);
+}
+
+/// 真实数据集成探针：敖龙女默认身体 + e0908 制敌五件（总冠军制敌系列，
+/// ilvl 790；model_main 低 16 位 = set 908、次段 = IMC 子集 2），glv 染色。
+#[test]
+#[ignore = "loads a dressed character from the installed game; requires XIV_GAME_DIR"]
+fn load_dressed_au_ra_with_e0908_set_from_installed_game() {
+    let game_dir =
+        std::env::var("XIV_GAME_DIR").unwrap_or_else(|_| r"E:\_ff14\game".to_string());
+    let mut resource = crate::assets::resource::SqPackResource::from_existing(&game_dir);
+    // 敖龙女有效取值：tribe 11（晨曦）/12（暮晖），head 0-3（→ f0001-f0004），
+    // hair 须命中 character-make.json 的 hairOptions（51 不在其中）。
+    let customize = CharacterCustomize {
+        race: 6,
+        gender: 1,
+        age: 1,
+        height: 50,
+        tribe: 11,
+        head: 1,
+        hair: 1,
+        ..Default::default()
+    };
+    assert_eq!(customize.race_code(), 1401);
+    let naked = load_character_assembly_from_resource(
+        &mut resource,
+        &CharacterAssemblyLoadRequest::new(customize, "naked"),
+    )
+    .expect("naked assembly");
+
+    let piece =
+        |item_id: u32, name: &str, category: u32, stain_ids: [u8; 2]| DressedEquipmentPiece {
+            item_id,
+            item_name: name.to_string(),
+            model_main: 0x2_038C,
+            model_sub: 0,
+            equip_slot_category: category,
+            stain_ids,
+        };
+    let equipment = vec![
+        piece(49685, "总冠军制敌头甲", 3, [0, 0]),
+        piece(49686, "总冠军制敌上衣", 4, [0, 0]),
+        piece(49687, "总冠军制敌手套", 5, [1, 0]),
+        piece(49688, "总冠军制敌马裤", 7, [0, 0]),
+        piece(49689, "总冠军制敌矮靴", 8, [0, 0]),
+    ];
+    let request =
+        DressedCharacterLoadRequest::new(customize, "dressed-au-ra").with_equipment(equipment);
+    let (data, skeleton) =
+        load_dressed_character_with_skeleton_from_resource(&mut resource, &request)
+            .expect("dressed load");
+    eprintln!(
+        "dressed: meshes={} (naked {}) materials={} textures={} diagnostics={} hidden={:?}",
+        data.model.meshes.len(),
+        naked.meshes.len(),
+        data.model.materials.len(),
+        data.model.textures.len(),
+        data.model.load_diagnostics.len(),
+        data.hidden_body_attributes
+    );
+
+    assert!(data.model.meshes.len() > naked.meshes.len());
+    assert!(skeleton.is_some());
+    // 材质区间不相交且在界内（按槽位序单调）。
+    let ranges = &data.equipment_material_ranges;
+    assert_eq!(ranges.len(), 5);
+    let mut end = 0;
+    for range in ranges {
+        assert!(range.material_start >= end && range.material_end > range.material_start);
+        end = range.material_end;
+    }
+    assert!(end <= data.model.materials.len());
+    // 骨骼名并集在渲染器关节表上限内。
+    let joints: HashSet<&str> = data
+        .model
+        .meshes
+        .iter()
+        .flat_map(|mesh| mesh.bone_table.iter())
+        .flat_map(|table| table.bone_names.iter().flatten())
+        .map(|name| name.as_str())
+        .collect();
+    assert!(joints.len() <= 256, "joint union {}", joints.len());
+    // top/dwn 装备 → 小衣布料遮蔽。
+    assert!(
+        data.hidden_body_attributes
+            .iter()
+            .any(|entry| entry == "top:cloth")
+    );
+    assert!(
+        data.hidden_body_attributes
+            .iter()
+            .any(|entry| entry == "dwn:cloth")
+    );
+    // 染色的 glv 件：材质切片内有染色落地。
+    let glv = ranges
+        .iter()
+        .find(|range| range.item_id == 49687)
+        .expect("glv range");
+    assert!(
+        data.model.materials[glv.material_start..glv.material_end]
+            .iter()
+            .any(|material| material.staining_application.is_some())
+    );
+}
+
+/// 头部 EQP 规则测试集的真实数据探针：EQP 条目位 + 脸部/尾/兔耳 MDL
+/// attribute 表（规则实现的地面真值）。
+///
+/// 测试集（assets/collection-catalog.json 查证）：
+/// - 暗黑之面（16091，set 393，slot 3）：全盔——41/42/44 置位，46-53 全清。
+/// - C1战术兜帽（41544，set 836，slot 3）：开面帽——耳饰位仅 48（猫魅/硌狮/
+///   维埃拉组）清；耳位 51（猫魅）清，50/52/53 置。
+/// - 黯云制敌头盔（44610，set 871，slot 3）：开面盔——41/42 清、44 置，
+///   耳饰/耳位（46-53）全清。
+/// - 波奇服/波奇头套（15479/15478，set 6023）：BodyShowHead(10)/ShowTail(13)/
+///   LegShowTail(22) 全清，41/42 置位，46-53 全清。
+/// - 先锋御敌战甲（42398，set 846，slot 4）：ShowTail(13) 清。
+/// - 维埃拉束膝裤（33945，set 744，slot 7）：LegShowTail(22) 清。
+#[test]
+#[ignore = "probes EQP head-rule sets from the installed game; requires XIV_GAME_DIR"]
+fn probe_eqp_head_rule_sets_from_installed_game() {
+    use crate::assets::resource::Resource;
+    let game_dir =
+        std::env::var("XIV_GAME_DIR").unwrap_or_else(|_| r"E:\_ff14\game".to_string());
+    let mut resource = crate::assets::resource::SqPackResource::from_existing(&game_dir);
+    let bytes = resource
+        .read(EQUIPMENT_PARAMETER_PATH)
+        .expect("read equipmentparameter.eqp");
+    let table = EquipmentParameterTable::from_bytes(&bytes);
+    use EquipmentParameterEntry as E;
+
+    let entry = |set_id: u16| table.entry(set_id).expect("EQP entry");
+    // 暗黑之面：全盔（遮头皮+全发+颈），耳饰/耳全族关闭。
+    let helm = entry(393);
+    assert!(helm.flag(E::HEAD_HIDE_SCALP) && helm.flag(E::HEAD_HIDE_HAIR));
+    assert!(helm.flag(E::HEAD_HIDE_NECK));
+    for bit in 46..=53 {
+        assert!(!helm.flag(bit), "set 393 bit {bit} must be clear");
+    }
+    // C1战术兜帽：耳饰仅猫魅/硌狮/维埃拉组关闭（48），耳位仅猫魅（51）清。
+    let hood = entry(836);
+    assert!(hood.flag(E::HEAD_SHOW_EARRINGS_HYUR_ROE));
+    assert!(hood.flag(E::HEAD_SHOW_EARRINGS_LALA_ELEZEN));
+    assert!(!hood.flag(E::HEAD_SHOW_EARRINGS_MIQO_HROTH_VIERA));
+    assert!(hood.flag(E::HEAD_SHOW_EARRINGS_AURA));
+    assert!(hood.flag(E::HEAD_SHOW_EAR_HUMAN));
+    assert!(!hood.flag(E::HEAD_SHOW_EAR_MIQO));
+    assert!(hood.flag(E::HEAD_SHOW_EAR_AURA));
+    assert!(hood.flag(E::HEAD_SHOW_EAR_VIERA));
+    // 黯云制敌头盔：开面（41/42 清）但耳饰/耳全族关闭。
+    let kabuto = entry(871);
+    assert!(!kabuto.flag(E::HEAD_HIDE_SCALP) && !kabuto.flag(E::HEAD_HIDE_HAIR));
+    for bit in 46..=53 {
+        assert!(!kabuto.flag(bit), "set 871 bit {bit} must be clear");
+    }
+    // 波奇套装：met 驱动遮头（BodyShowHead 置位——头套件自身条目驱动），
+    // 全发 + 遮尾（13/22 双清）。
+    let pig = entry(6023);
+    assert!(pig.flag(E::BODY_SHOW_HEAD));
+    assert!(pig.flag(E::HEAD_HIDE_SCALP) && pig.flag(E::HEAD_HIDE_HAIR));
+    assert!(!pig.flag(E::BODY_SHOW_TAIL));
+    assert!(!pig.flag(E::LEG_SHOW_TAIL));
+    for bit in 46..=53 {
+        assert!(!pig.flag(bit), "set 6023 bit {bit} must be clear");
+    }
+    // 幽灵套装：全身套装遮头（BodyShowHead 清）+ 全发 + 耳饰/耳全族关闭；
+    // BodyShowLeg 清 → 腿部规则（含 LegShowTail 22 清 → 遮尾）也读本条目。
+    let ghost = entry(137);
+    assert!(!ghost.flag(E::BODY_SHOW_HEAD));
+    assert!(!ghost.flag(E::BODY_SHOW_LEG));
+    assert!(ghost.flag(E::HEAD_HIDE_SCALP) && ghost.flag(E::HEAD_HIDE_HAIR));
+    assert!(!ghost.flag(E::LEG_SHOW_TAIL));
+    for bit in 46..=53 {
+        assert!(!ghost.flag(bit), "set 137 bit {bit} must be clear");
+    }
+    // 先锋御敌战甲：top 遮尾（13 清）；维埃拉束膝裤：dwn 遮尾（22 清）。
+    assert!(!entry(846).flag(E::BODY_SHOW_TAIL));
+    assert!(!entry(744).flag(E::LEG_SHOW_TAIL));
+    // 小衣参照：全部显示。
+    let small = entry(1);
+    for bit in 46..=53 {
+        assert!(small.flag(bit), "set 1 bit {bit} must be set");
+    }
+
+    // 测试集的模型文件存在性（c1401 敖龙女 + c0101 回退链）。
+    for set_id in [137u16, 6023, 846, 744] {
+        let mut row = String::new();
+        for slot in ["met", "top", "glv", "dwn", "sho"] {
+            for race in [1401u16, 101] {
+                let path = format!(
+                    "chara/equipment/e{set_id:04}/model/c{race:04}e{set_id:04}_{slot}.mdl"
+                );
+                if resource.exists(&path) {
+                    row.push_str(&format!(" c{race:04}_{slot}"));
+                }
+            }
+        }
+        eprintln!("set {set_id} models:{row}");
+    }
+
+    // 脸部 MDL attribute 表：人族（中原/精灵/拉拉/鲁加）含 atr_mim，敖龙含
+    // atr_hrn，猫魅/硌狮/维埃拉两者皆无（猫魅耳在脸部基础网格内，不可隔离）。
+    let mut face_attribute_names = |race_code: u16, face: u16| -> Vec<String> {
+        let path = format!(
+            "chara/human/c{race_code:04}/obj/face/f{face:04}/model/c{race_code:04}f{face:04}_fac.mdl"
+        );
+        let bytes = resource.read(&path).expect("read face mdl");
+        let meshes = meshes_from_mdl_bytes(&path, &bytes).expect("parse face mdl");
+        meshes
+            .iter()
+            .flat_map(|mesh| {
+                mesh.submesh
+                    .iter()
+                    .flat_map(|submesh| submesh.attribute_names.iter().cloned())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    for race_code in [101u16, 201, 501, 601, 901, 1001, 1101, 1201] {
+        let names = face_attribute_names(race_code, 1);
+        assert!(
+            names.iter().any(|name| name == "atr_mim"),
+            "c{race_code:04} face must carry atr_mim: {names:?}"
+        );
+    }
+    for race_code in [701u16, 801, 1501, 1701, 1801] {
+        let names = face_attribute_names(race_code, 1);
+        assert!(
+            !names
+                .iter()
+                .any(|name| name == "atr_mim" || name == "atr_hrn"),
+            "c{race_code:04} face must not carry ear attributes: {names:?}"
+        );
+    }
+    // 硌狮女（脸文件从 f0005 起）。
+    let names = face_attribute_names(1601, 5);
+    assert!(
+        !names
+            .iter()
+            .any(|name| name == "atr_mim" || name == "atr_hrn")
+    );
+    for race_code in [1301u16, 1401] {
+        let names = face_attribute_names(race_code, 1);
+        assert!(
+            names.iter().any(|name| name == "atr_hrn"),
+            "c{race_code:04} face must carry atr_hrn: {names:?}"
+        );
+    }
+}
+
+/// 头部/尾部 EQP 规则的真实数据着装探针：合并版隐藏标签与场景版遮蔽计划
+/// 一致驱动（猫魅女 + 全盔 ⇒ 耳饰件隐藏 + 头发全隐 + 猫耳诊断；敖龙女 +
+/// 开面盔 ⇒ 角隐藏；敖龙女 + 波奇套装 ⇒ 脸/发/尾/耳饰全隐）。
+#[test]
+#[ignore = "drives dressed EQP visibility tags from the installed game; requires XIV_GAME_DIR"]
+fn dressed_eqp_visibility_tags_from_installed_game() {
+    let game_dir =
+        std::env::var("XIV_GAME_DIR").unwrap_or_else(|_| r"E:\_ff14\game".to_string());
+    let mut resource = crate::assets::resource::SqPackResource::from_existing(&game_dir);
+    let miqo_female = CharacterCustomize {
+        race: 4,
+        gender: 1,
+        age: 1,
+        height: 50,
+        tribe: 5,
+        head: 1,
+        hair: 1,
+        ..Default::default()
+    };
+    assert_eq!(miqo_female.race_code(), 801);
+    let au_ra_female = CharacterCustomize {
+        race: 6,
+        gender: 1,
+        age: 1,
+        height: 50,
+        tribe: 11,
+        head: 1,
+        hair: 1,
+        ..Default::default()
+    };
+    let piece =
+        |item_id: u32, name: &str, category: u32, model_main: u64| DressedEquipmentPiece {
+            item_id,
+            item_name: name.to_string(),
+            model_main,
+            model_sub: 0,
+            equip_slot_category: category,
+            stain_ids: [0, 0],
+        };
+    // 暗黑之面（set 393）+ 亚拉戈高位咏咒耳坠（7215，set 43）。
+    let full_helm = piece(16091, "暗黑之面", 3, 0x1_0189);
+    let earring = piece(7215, "亚拉戈高位咏咒耳坠", 9, 0x1_002B);
+
+    // 猫魅女 + 全盔 + 耳坠：耳饰件隐藏（48 清）、头发全隐、猫耳诊断。
+    let request = DressedCharacterLoadRequest::new(miqo_female, "miqo-full-helm")
+        .with_equipment(vec![full_helm.clone(), earring.clone()]);
+    let (merged, _) =
+        load_dressed_character_with_skeleton_from_resource(&mut resource, &request)
+            .expect("merged miqo load");
+    for expected in ["hair:all", "ear:gear", "face:ear-miqo-unsupported"] {
+        assert!(
+            merged
+                .hidden_body_attributes
+                .iter()
+                .any(|entry| entry == expected),
+            "merged must record {expected}: {:?}",
+            merged.hidden_body_attributes
+        );
+    }
+    let scene_request = DressedCharacterLoadRequest::new(miqo_female, "miqo-full-helm-scene")
+        .with_equipment(vec![full_helm.clone(), earring.clone()]);
+    let scene = load_dressed_character_scene_from_resource(&mut resource, &scene_request)
+        .expect("scene miqo load");
+    let plan = plan_dressed_concealment(&miqo_female, &scene.body, &scene.pieces);
+    assert!(
+        plan.hidden_pieces.contains(&(9, 7215)),
+        "scene plan must hide the earring piece: {:?}",
+        plan.hidden_pieces
+    );
+    assert!(plan.hidden_notes.contains(&"hair:all".to_string()));
+
+    // 敖龙女 + 黯云制敌头盔（871）：角隐藏（face:atr_hrn）、头发保留。
+    let kabuto = piece(44610, "黯云制敌头盔", 3, 0x2_0367);
+    let request = DressedCharacterLoadRequest::new(au_ra_female, "au-ra-kabuto")
+        .with_equipment(vec![kabuto]);
+    let (merged, _) =
+        load_dressed_character_with_skeleton_from_resource(&mut resource, &request)
+            .expect("merged au-ra load");
+    assert!(
+        merged
+            .hidden_body_attributes
+            .iter()
+            .any(|entry| entry == "face:atr_hrn"),
+        "merged must hide au-ra horns: {:?}",
+        merged.hidden_body_attributes
+    );
+    assert!(
+        !merged
+            .hidden_body_attributes
+            .iter()
+            .any(|entry| entry == "hair:all"),
+        "kabuto keeps hair: {:?}",
+        merged.hidden_body_attributes
+    );
+
+    // 敖龙女 + 幽灵套装（top 语义加载）：全身套装（BodyShowHead 清）→
+    // 脸/发/角/尾全隐（尾：BodyShowLeg 清 → LegShowTail 读 top 条目，22 清）。
+    let ghost_top = piece(6107, "尖啸幽灵套装", 4, 0x1_0089);
+    let request = DressedCharacterLoadRequest::new(au_ra_female, "au-ra-ghost")
+        .with_equipment(vec![ghost_top]);
+    let (merged, _) =
+        load_dressed_character_with_skeleton_from_resource(&mut resource, &request)
+            .expect("merged ghost load");
+    for expected in ["face:all", "hair:all", "tail:all"] {
+        assert!(
+            merged
+                .hidden_body_attributes
+                .iter()
+                .any(|entry| entry == expected),
+            "mascot suit must record {expected}: {:?}",
+            merged.hidden_body_attributes
+        );
+    }
+
+    // 猫魅女 + 先锋御敌战甲（846，top ShowTail 清）：尾隐藏。
+    let vanguard_top = piece(42398, "先锋御敌战甲", 4, 0x1_034E);
+    let request = DressedCharacterLoadRequest::new(miqo_female, "miqo-vanguard")
+        .with_equipment(vec![vanguard_top]);
+    let (merged, _) =
+        load_dressed_character_with_skeleton_from_resource(&mut resource, &request)
+            .expect("merged vanguard load");
+    assert!(
+        merged
+            .hidden_body_attributes
+            .iter()
+            .any(|entry| entry == "tail:all"),
+        "vanguard top must hide the tail: {:?}",
+        merged.hidden_body_attributes
+    );
+}
+
+/// 女仆装（e6016）种族变体与 EQDP 地面真值探针：
+/// 1. 全部 18 族 × 5 槽的 `c{race}e6016_{slot}.mdl` 存在性矩阵；
+/// 2. 各族 EQDP（`chara/xls/charadb/equipmentdeformerparameter/c{race}.eqdp`）
+///    set 6016 条目的 HasMaterial/HasModel 位（xivModdingFramework `Eqp.cs`
+///    布局：u16 条目，槽序 [met,top,glv,dwn,sho] 各 2 位，bit0 材质 bit1 模型）；
+/// 3. 敖龙女着装女仆装五件实际命中的模型路径。
+#[test]
+#[ignore = "probes e6016 race variants and EQDP from the installed game; requires XIV_GAME_DIR"]
+fn probe_e6016_race_variants_and_eqdp() {
+    use crate::assets::resource::Resource;
+    let game_dir =
+        std::env::var("XIV_GAME_DIR").unwrap_or_else(|_| r"E:\_ff14\game".to_string());
+    let mut resource = crate::assets::resource::SqPackResource::from_existing(&game_dir);
+
+    let races: [u16; 18] = [
+        101, 201, 301, 401, 501, 601, 701, 801, 901, 1001, 1101, 1201, 1301, 1401, 1501, 1601,
+        1701, 1801,
+    ];
+    let slots = ["met", "top", "glv", "dwn", "sho"];
+
+    eprintln!("== e6016 MDL existence (race x slot) ==");
+    for race in races {
+        let mut row = String::new();
+        for slot in slots {
+            let path = format!("chara/equipment/e6016/model/c{race:04}e6016_{slot}.mdl");
+            row.push_str(&format!(
+                " {slot}={}",
+                if resource.exists(&path) { "1" } else { "0" }
+            ));
+        }
+        eprintln!("c{race:04}:{row}");
+    }
+
+    let eqdp_entry = |bytes: &[u8], set_id: u16| -> Option<u16> {
+        let block_size = usize::from(u16::from_le_bytes([bytes[2], bytes[3]]));
+        let block_count = usize::from(u16::from_le_bytes([bytes[4], bytes[5]]));
+        let header_entry_offset = 6 + 2 * (usize::from(set_id) / block_size);
+        let base_data_offset =
+            u16::from_le_bytes([bytes[header_entry_offset], bytes[header_entry_offset + 1]]);
+        if base_data_offset == 0xFFFF {
+            return None;
+        }
+        let full_header = 6 + 2 * block_count;
+        let offset = full_header
+            + usize::from(base_data_offset) * 2
+            + (usize::from(set_id) % block_size) * 2;
+        Some(u16::from_le_bytes([bytes[offset], bytes[offset + 1]]))
+    };
+
+    eprintln!("== EQDP set 6016 (M=HasMaterial m=HasModel, slot order met/top/glv/dwn/sho) ==");
+    for race in races {
+        let path = format!("chara/xls/charadb/equipmentdeformerparameter/c{race:04}.eqdp");
+        let Ok(bytes) = resource.read(&path) else {
+            eprintln!("c{race:04}: eqdp missing");
+            continue;
+        };
+        match eqdp_entry(&bytes, 6016) {
+            None => eprintln!("c{race:04}: block omitted (all zero)"),
+            Some(raw) => {
+                let mut row = String::new();
+                for (idx, slot) in slots.iter().enumerate() {
+                    let has_material = (raw >> (idx * 2)) & 1 != 0;
+                    let has_model = (raw >> (idx * 2 + 1)) & 1 != 0;
+                    row.push_str(&format!(
+                        " {slot}=M{}m{}",
+                        u8::from(has_material),
+                        u8::from(has_model)
+                    ));
+                }
+                eprintln!("c{race:04}: raw=0x{raw:04x}{row}");
+            }
+        }
+    }
+
+    // 一致性校验：候选链（骨变形树祖先）上首个文件存在者 == 首个 EQDP
+    // HasModel=1 者。覆盖多个年代的装备套装与饰品套装 × 18 族 × 全槽位。
+    let eqdp_has_model = |bytes: &[u8], set_id: u16, slot_idx: usize| -> Option<bool> {
+        eqdp_entry(bytes, set_id).map(|raw| (raw >> (slot_idx * 2 + 1)) & 1 != 0)
+    };
+    let mut mismatches = 0usize;
+    for (set_id, is_accessory) in [
+        (1u16, false),
+        (908, false),
+        (6016, false),
+        (55, true),
+        (98, true),
+    ] {
+        let (root, type_prefix, eqdp_root, slot_list): (&str, char, &str, &[&str]) =
+            if is_accessory {
+                (
+                    "chara/accessory/a",
+                    'a',
+                    "chara/xls/charadb/accessorydeformerparameter",
+                    &["ear", "nek", "wrs", "rir", "ril"],
+                )
+            } else {
+                (
+                    "chara/equipment/e",
+                    'e',
+                    "chara/xls/charadb/equipmentdeformerparameter",
+                    &slots,
+                )
+            };
+        let eqdp_by_race: HashMap<u16, Option<Vec<u8>>> = races
+            .iter()
+            .map(|race| {
+                let bytes = resource.read(&format!("{eqdp_root}/c{race:04}.eqdp")).ok();
+                (*race, bytes)
+            })
+            .collect();
+        for (slot_idx, slot) in slot_list.iter().enumerate() {
+            for race in races {
+                let chain = crate::assets::model::equipment_model_race_candidates(race);
+                let file_pick = chain.iter().copied().find(|candidate| {
+                    resource.exists(&format!(
+                        "{root}{set_id:04}/model/c{candidate:04}{type_prefix}{set_id:04}_{slot}.mdl"
+                    ))
+                });
+                let eqdp_pick = chain.iter().copied().find(|candidate| {
+                    eqdp_by_race
+                        .get(candidate)
+                        .and_then(|bytes| bytes.as_ref())
+                        .and_then(|bytes| eqdp_has_model(bytes, set_id, slot_idx))
+                        .unwrap_or(false)
+                });
+                if file_pick != eqdp_pick {
+                    mismatches += 1;
+                    eprintln!(
+                        "MISMATCH {type_prefix}{set_id:04} {slot} c{race:04}: file={file_pick:?} eqdp={eqdp_pick:?}"
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(mismatches, 0, "chain existence probing must match EQDP");
+
+    // 女仆装（e6016）关键断言：敖龙女 top 经链回退到中原女 c0201（而不是
+    // 旧实现的 c0101 中原男）；met 用自有模型。
+    let top_pick = crate::assets::model::equipment_model_race_candidates(1401)
+        .into_iter()
+        .find(|race| {
+            resource.exists(&format!(
+                "chara/equipment/e6016/model/c{race:04}e6016_top.mdl"
+            ))
+        });
+    assert_eq!(top_pick, Some(201));
+
+    // 小衣 e0001 的 EQDP HasModel（对照 `smallclothes_model_race_candidates`）。
+    eprintln!("== EQDP set 1 top HasModel ==");
+    for race in [1601u16, 1001, 201, 1701, 701, 1801, 801, 1501, 901, 101] {
+        let path = format!("chara/xls/charadb/equipmentdeformerparameter/c{race:04}.eqdp");
+        let Ok(bytes) = resource.read(&path) else {
+            continue;
+        };
+        let top = eqdp_has_model(&bytes, 1, 1).unwrap_or(false);
+        eprintln!("c{race:04} e0001 top HasModel={}", u8::from(top));
+    }
+
+    // 敖龙女 + 女仆装五件（14972-14976，model_main 0x11780 = set 6016 + IMC 子集 1）。
+    let customize = CharacterCustomize {
+        race: 6,
+        gender: 1,
+        age: 1,
+        height: 50,
+        tribe: 11,
+        head: 1,
+        hair: 1,
+        ..Default::default()
+    };
+    let piece = |item_id: u32, category: u32| DressedEquipmentPiece {
+        item_id,
+        item_name: format!("maid-{item_id}"),
+        model_main: 0x1_1780,
+        model_sub: 0,
+        equip_slot_category: category,
+        stain_ids: [0, 0],
+    };
+    let equipment = vec![
+        piece(14972, 3),
+        piece(14973, 4),
+        piece(14974, 5),
+        piece(14975, 7),
+        piece(14976, 8),
+    ];
+    let request = DressedCharacterLoadRequest::new(customize, "dressed-au-ra-maid-probe")
+        .with_equipment(equipment);
+    let (data, _) = load_dressed_character_with_skeleton_from_resource(&mut resource, &request)
+        .expect("dressed maid load");
+    eprintln!("== c1401 maid loaded paths (e6016) ==");
+    for path in &data.model.loaded_paths {
+        if path.contains("e6016") {
+            eprintln!("{path}");
+        }
+    }
+    eprintln!("== c1401 maid mesh paths ==");
+    for mesh in &data.model.meshes {
+        eprintln!("{}", mesh.path);
+    }
+
+    // human.pbd 种族骨变形树（委托 icexiv_data::pbd::Pbd 解析）。
+    eprintln!("== human.pbd deform tree ==");
+    let Ok(pbd_bytes) = resource.read("chara/xls/boneDeformer/human.pbd") else {
+        panic!("human.pbd missing");
+    };
+    let pbd = icexiv_data::pbd::Pbd::parse(&pbd_bytes).expect("parse human.pbd");
+    for i in 0..pbd.deformer_count() {
+        let deformer = pbd.deformer(i).expect("deformer");
+        let mut chain = vec![deformer.skeleton_id];
+        let mut cursor = pbd.connection(deformer.connection_index).expect("conn").parent;
+        while let Some(parent_conn) = cursor {
+            let conn = pbd.connection(parent_conn).expect("parent conn");
+            chain.push(pbd.deformer_id(conn.deformer_index).expect("parent id"));
+            cursor = conn.parent;
+        }
+        eprintln!(
+            "c{:04} deform chain to root: {chain:04?}",
+            deformer.skeleton_id
+        );
+    }
+}
+
+/// 小衣（e0001）与裸肤（e0000）回退语义探针：
+/// 1. 18 族 × 5 槽的 `c{race}e0001/e0000_{slot}.mdl` 文件存在性矩阵与各族
+///    EQDP set 1 / set 0 条目的 HasModel 位（布局同 e6016 探针）；
+/// 2. 骨变形树祖先链（[`crate::assets::model::equipment_model_race_candidates`]）上
+///    "首个文件存在者"与"首个 EQDP HasModel=1 者"逐族逐槽对照（set 1 硬
+///    断言，set 0 仅报告——set 0 是否走 EQDP 由本探针判定）；
+/// 3. 逐族打印 e0001/e0000 各槽的有效来源族，对照
+///    [`crate::assets::chara_assemble::smallclothes_model_race_candidates`] /
+///    [`crate::assets::chara_assemble::bare_limb_model_race_candidates`] 的当前回退。
+#[test]
+#[ignore = "probes smallclothes/bare-limb race fallback from the installed game; requires XIV_GAME_DIR"]
+fn probe_smallclothes_bare_limb_race_fallback_eqdp() {
+    use crate::assets::resource::Resource;
+    let game_dir =
+        std::env::var("XIV_GAME_DIR").unwrap_or_else(|_| r"E:\_ff14\game".to_string());
+    let mut resource = crate::assets::resource::SqPackResource::from_existing(&game_dir);
+
+    let races: [u16; 18] = [
+        101, 201, 301, 401, 501, 601, 701, 801, 901, 1001, 1101, 1201, 1301, 1401, 1501, 1601,
+        1701, 1801,
+    ];
+    let slots = ["met", "top", "glv", "dwn", "sho"];
+
+    let eqdp_entry = |bytes: &[u8], set_id: u16| -> Option<u16> {
+        let block_size = usize::from(u16::from_le_bytes([bytes[2], bytes[3]]));
+        let block_count = usize::from(u16::from_le_bytes([bytes[4], bytes[5]]));
+        let header_entry_offset = 6 + 2 * (usize::from(set_id) / block_size);
+        let base_data_offset =
+            u16::from_le_bytes([bytes[header_entry_offset], bytes[header_entry_offset + 1]]);
+        if base_data_offset == 0xFFFF {
+            return None;
+        }
+        let full_header = 6 + 2 * block_count;
+        let offset = full_header
+            + usize::from(base_data_offset) * 2
+            + (usize::from(set_id) % block_size) * 2;
+        Some(u16::from_le_bytes([bytes[offset], bytes[offset + 1]]))
+    };
+    let eqdp_has_model = |bytes: &[u8], set_id: u16, slot_idx: usize| -> Option<bool> {
+        eqdp_entry(bytes, set_id).map(|raw| (raw >> (slot_idx * 2 + 1)) & 1 != 0)
+    };
+    let eqdp_by_race: HashMap<u16, Option<Vec<u8>>> = races
+        .iter()
+        .map(|race| {
+            let bytes = resource
+                .read(&format!(
+                    "chara/xls/charadb/equipmentdeformerparameter/c{race:04}.eqdp"
+                ))
+                .ok();
+            (*race, bytes)
+        })
+        .collect();
+
+    for set_id in [1u16, 0] {
+        eprintln!("== e{set_id:04} MDL existence (f) vs EQDP HasModel (e), race x slot ==");
+        for race in races {
+            let mut row = String::new();
+            for (idx, slot) in slots.iter().enumerate() {
+                let path = format!(
+                    "chara/equipment/e{set_id:04}/model/c{race:04}e{set_id:04}_{slot}.mdl"
+                );
+                let file = resource.exists(&path);
+                let eqdp = eqdp_by_race
+                    .get(&race)
+                    .and_then(|bytes| bytes.as_ref())
+                    .and_then(|bytes| eqdp_has_model(bytes, set_id, idx))
+                    .unwrap_or(false);
+                row.push_str(&format!(" {slot}=f{}e{}", u8::from(file), u8::from(eqdp)));
+            }
+            eprintln!("c{race:04}:{row}");
+        }
+    }
+
+    // 链一致性：骨变形树祖先链上首个文件存在者 == 首个 EQDP HasModel=1 者。
+    let mut mismatches = 0usize;
+    for set_id in [1u16, 0] {
+        for (slot_idx, slot) in slots.iter().enumerate() {
+            for race in races {
+                let chain = crate::assets::model::equipment_model_race_candidates(race);
+                let file_pick = chain.iter().copied().find(|candidate| {
+                    resource.exists(&format!(
+                        "chara/equipment/e{set_id:04}/model/c{candidate:04}e{set_id:04}_{slot}.mdl"
+                    ))
+                });
+                let eqdp_pick = chain.iter().copied().find(|candidate| {
+                    eqdp_by_race
+                        .get(candidate)
+                        .and_then(|bytes| bytes.as_ref())
+                        .and_then(|bytes| eqdp_has_model(bytes, set_id, slot_idx))
+                        .unwrap_or(false)
+                });
+                if file_pick != eqdp_pick {
+                    mismatches += 1;
+                    eprintln!(
+                        "MISMATCH e{set_id:04} {slot} c{race:04}: file={file_pick:?} eqdp={eqdp_pick:?}"
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(mismatches, 0, "chain existence probing must match EQDP");
+
+    // 逐族有效来源（链上首个文件存在者）对照当前回退表首个回退族。
+    eprintln!("== effective e0001/e0000 source race vs current tables ==");
+    for race in races {
+        let chain = crate::assets::model::equipment_model_race_candidates(race);
+        let mut pick = |set_id: u16, slot: &str| {
+            chain.iter().copied().find(|candidate| {
+                resource.exists(&format!(
+                    "chara/equipment/e{set_id:04}/model/c{candidate:04}e{set_id:04}_{slot}.mdl"
+                ))
+            })
+        };
+        let smallclothes = crate::assets::chara_assemble::smallclothes_model_race_candidates(race);
+        let bare_limb = crate::assets::chara_assemble::bare_limb_model_race_candidates(race);
+        eprintln!(
+            "c{race:04}: e0001 top={:?} dwn={:?} sho={:?} | e0000 glv={:?} sho={:?} | smallclothes={smallclothes:04?} bare_limb={bare_limb:04?}",
+            pick(1, "top"),
+            pick(1, "dwn"),
+            pick(1, "sho"),
+            pick(0, "glv"),
+            pick(0, "sho"),
+        );
+    }
+}

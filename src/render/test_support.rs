@@ -79,7 +79,7 @@ pub struct WeaponVfxCameraInput {
 }
 
 #[derive(Clone, Debug)]
-pub struct WeaponModelSnapshotOptions {
+pub struct ModelSnapshotOptions {
     pub name: String,
     pub output_dir: PathBuf,
     pub width: u32,
@@ -129,7 +129,7 @@ pub struct WeaponModelSnapshotOptions {
     pub all_unambiguous_auras: bool,
 }
 
-impl WeaponModelSnapshotOptions {
+impl ModelSnapshotOptions {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -263,7 +263,7 @@ impl WeaponModelSnapshotOptions {
     }
 }
 
-impl Default for WeaponModelSnapshotOptions {
+impl Default for ModelSnapshotOptions {
     fn default() -> Self {
         let output_dir = std::env::var_os("XIV_WEAPON_RENDER_SNAPSHOT_DIR")
             .map(PathBuf::from)
@@ -313,7 +313,7 @@ impl Default for WeaponModelSnapshotOptions {
 }
 
 #[derive(Clone, Debug)]
-pub struct WeaponModelSnapshot {
+pub struct ModelSnapshot {
     pub png_path: PathBuf,
     pub width: u32,
     pub height: u32,
@@ -325,7 +325,7 @@ pub struct WeaponModelSnapshot {
 }
 
 #[derive(Debug)]
-pub enum WeaponModelSnapshotError {
+pub enum ModelSnapshotError {
     GpuTestsDisabled,
     InvalidVfxPose(String),
     InvalidViewport {
@@ -348,7 +348,7 @@ pub enum WeaponModelSnapshotError {
     },
 }
 
-impl fmt::Display for WeaponModelSnapshotError {
+impl fmt::Display for ModelSnapshotError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::GpuTestsDisabled => f.write_str(GPU_TESTS_DISABLED),
@@ -379,7 +379,7 @@ impl fmt::Display for WeaponModelSnapshotError {
     }
 }
 
-impl std::error::Error for WeaponModelSnapshotError {
+impl std::error::Error for ModelSnapshotError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io { source, .. } => Some(source),
@@ -389,9 +389,6 @@ impl std::error::Error for WeaponModelSnapshotError {
     }
 }
 
-pub type ModelSnapshotOptions = WeaponModelSnapshotOptions;
-pub type ModelSnapshot = WeaponModelSnapshot;
-pub type ModelSnapshotError = WeaponModelSnapshotError;
 
 /// 多实例场景快照的单条目：模型 + 准备选项 + 可选的关节矩阵覆盖。
 /// `joint_matrices` 为 None 时按 `skeleton` + `pose` 计算（rest/世界 ×
@@ -432,7 +429,7 @@ pub fn render_scene_snapshot(
     skeleton: Option<&crate::assets::ModelSkeleton>,
     pose: Option<&crate::assets::SkeletonPose>,
 ) -> Result<ModelSnapshot, ModelSnapshotError> {
-    require_gpu_test_opt_in().map_err(|_| WeaponModelSnapshotError::GpuTestsDisabled)?;
+    require_gpu_test_opt_in().map_err(|_| ModelSnapshotError::GpuTestsDisabled)?;
     let _render_guard = SNAPSHOT_RENDER_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -472,7 +469,7 @@ pub fn render_model_snapshot_with_skeleton_and_pose<M: ModelRenderData + ?Sized>
     skeleton: Option<&crate::assets::ModelSkeleton>,
     pose: Option<&crate::assets::SkeletonPose>,
 ) -> Result<ModelSnapshot, ModelSnapshotError> {
-    require_gpu_test_opt_in().map_err(|_| WeaponModelSnapshotError::GpuTestsDisabled)?;
+    require_gpu_test_opt_in().map_err(|_| ModelSnapshotError::GpuTestsDisabled)?;
     let _render_guard = SNAPSHOT_RENDER_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -482,32 +479,32 @@ pub fn render_model_snapshot_with_skeleton_and_pose<M: ModelRenderData + ?Sized>
 pub fn render_weapon_model_snapshot(
     name: impl Into<String>,
     model: &impl ModelRenderData,
-) -> Result<WeaponModelSnapshot, WeaponModelSnapshotError> {
+) -> Result<ModelSnapshot, ModelSnapshotError> {
     render_model_snapshot(name, model)
 }
 
 pub fn render_weapon_model_snapshot_with_options(
-    options: WeaponModelSnapshotOptions,
+    options: ModelSnapshotOptions,
     model: &impl ModelRenderData,
-) -> Result<WeaponModelSnapshot, WeaponModelSnapshotError> {
+) -> Result<ModelSnapshot, ModelSnapshotError> {
     render_model_snapshot_with_options(options, model)
 }
 
 async fn render_model_snapshot_async<M: ModelRenderData + ?Sized>(
-    options: WeaponModelSnapshotOptions,
+    options: ModelSnapshotOptions,
     model: &M,
     skeleton: Option<&crate::assets::ModelSkeleton>,
     pose: Option<&crate::assets::SkeletonPose>,
-) -> Result<WeaponModelSnapshot, WeaponModelSnapshotError> {
+) -> Result<ModelSnapshot, ModelSnapshotError> {
     let snapshot_started = std::time::Instant::now();
     if options.width == 0 || options.height == 0 {
-        return Err(WeaponModelSnapshotError::InvalidViewport {
+        return Err(ModelSnapshotError::InvalidViewport {
             width: options.width,
             height: options.height,
         });
     }
 
-    fs::create_dir_all(&options.output_dir).map_err(|source| WeaponModelSnapshotError::Io {
+    fs::create_dir_all(&options.output_dir).map_err(|source| ModelSnapshotError::Io {
         action: "create weapon snapshot output directory",
         path: options.output_dir.clone(),
         source,
@@ -516,7 +513,7 @@ async fn render_model_snapshot_async<M: ModelRenderData + ?Sized>(
         .output_dir
         .join(format!("{}.png", sanitize_file_stem(&options.name)));
 
-    let instance = snapshot_instance().map_err(|_| WeaponModelSnapshotError::GpuTestsDisabled)?;
+    let instance = snapshot_instance().map_err(|_| ModelSnapshotError::GpuTestsDisabled)?;
     let software_only = software_render_tests_requested();
     let adapter = instance
         .request_adapter(&wgpu::RequestAdapterOptions {
@@ -525,7 +522,7 @@ async fn render_model_snapshot_async<M: ModelRenderData + ?Sized>(
             force_fallback_adapter: software_only || options.force_fallback_adapter,
         })
         .await
-        .map_err(|error| WeaponModelSnapshotError::RequestAdapter(format!("{error:?}")))?;
+        .map_err(|error| ModelSnapshotError::RequestAdapter(format!("{error:?}")))?;
     let adapter_info = adapter.get_info();
     eprintln!(
         "render snapshot {}: adapter={} backend={:?} device_type={:?}",
@@ -533,7 +530,7 @@ async fn render_model_snapshot_async<M: ModelRenderData + ?Sized>(
     );
     if software_only {
         validate_software_adapter(adapter_info.backend, adapter_info.device_type)
-            .map_err(|error| WeaponModelSnapshotError::RequestAdapter(error.to_owned()))?;
+            .map_err(|error| ModelSnapshotError::RequestAdapter(error.to_owned()))?;
         eprintln!(
             "software render adapter: {} ({:?}, {:?})",
             adapter_info.name, adapter_info.backend, adapter_info.device_type
@@ -548,7 +545,7 @@ async fn render_model_snapshot_async<M: ModelRenderData + ?Sized>(
             ..Default::default()
         })
         .await
-        .map_err(|error| WeaponModelSnapshotError::RequestDevice(error.to_string()))?;
+        .map_err(|error| ModelSnapshotError::RequestDevice(error.to_string()))?;
     let device_ready_elapsed = snapshot_started.elapsed();
 
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -723,7 +720,7 @@ async fn render_model_snapshot_async<M: ModelRenderData + ?Sized>(
                 });
             let mut particles = renderer
                 .create_weapon_vfx_particles_with_camera_view(vfx, camera)
-                .map_err(WeaponModelSnapshotError::InvalidVfxPose)?;
+                .map_err(ModelSnapshotError::InvalidVfxPose)?;
             let mut camera_inputs = options.weapon_vfx_camera_inputs.iter().peekable();
             for updates in options.weapon_vfx_pose_updates.chunk_by(|a, b| a.0 == b.0) {
                 let time = updates[0].0;
@@ -731,27 +728,27 @@ async fn render_model_snapshot_async<M: ModelRenderData + ?Sized>(
                     let input = camera_inputs.next().unwrap();
                     renderer
                         .set_weapon_vfx_camera_view(&mut particles, camera_for(*input))
-                        .map_err(WeaponModelSnapshotError::InvalidVfxPose)?;
+                        .map_err(ModelSnapshotError::InvalidVfxPose)?;
                     particles.advance_to(input.time);
                 }
                 if camera_inputs.peek().is_some_and(|input| input.time == time) {
                     let input = camera_inputs.next().unwrap();
                     renderer
                         .set_weapon_vfx_camera_view(&mut particles, camera_for(*input))
-                        .map_err(WeaponModelSnapshotError::InvalidVfxPose)?;
+                        .map_err(ModelSnapshotError::InvalidVfxPose)?;
                 }
                 // Commit this camera and every owner's pose in the same input.
                 for (_, path, pose) in updates {
                     particles
                         .set_attachment_pose(path, pose)
-                        .map_err(WeaponModelSnapshotError::InvalidVfxPose)?;
+                        .map_err(ModelSnapshotError::InvalidVfxPose)?;
                 }
                 particles.advance_to(time);
             }
             for input in camera_inputs {
                 renderer
                     .set_weapon_vfx_camera_view(&mut particles, camera_for(*input))
-                    .map_err(WeaponModelSnapshotError::InvalidVfxPose)?;
+                    .map_err(ModelSnapshotError::InvalidVfxPose)?;
                 particles.advance_to(input.time);
             }
             let final_camera = renderer.vfx_camera_view_snapshot(
@@ -764,17 +761,17 @@ async fn render_model_snapshot_async<M: ModelRenderData + ?Sized>(
             );
             renderer
                 .set_weapon_vfx_camera_view(&mut particles, final_camera)
-                .map_err(WeaponModelSnapshotError::InvalidVfxPose)?;
+                .map_err(ModelSnapshotError::InvalidVfxPose)?;
             renderer.update_weapon_vfx_particles(&mut particles, options.weapon_vfx_time);
             if options.require_staged_weapon_vfx {
                 let diagnostics = particles.binding_diagnostics();
                 if !diagnostics.is_empty() {
-                    return Err(WeaponModelSnapshotError::InvalidVfxPose(format!(
+                    return Err(ModelSnapshotError::InvalidVfxPose(format!(
                         "mounted playback did not remain staged: {diagnostics:?}"
                     )));
                 }
             }
-            Ok::<_, WeaponModelSnapshotError>(particles)
+            Ok::<_, ModelSnapshotError>(particles)
         })
         .transpose()?;
     let rendered_vfx = weapon_vfx_particles
@@ -830,7 +827,7 @@ async fn render_model_snapshot_async<M: ModelRenderData + ?Sized>(
             .hdr_scene_texture()
             .expect("post-process scene texture is initialized after render");
         Some(read_texture_rgba16f(
-            &renderer,
+            renderer.context(),
             scene_texture,
             options.width,
             options.height,
@@ -838,7 +835,7 @@ async fn render_model_snapshot_async<M: ModelRenderData + ?Sized>(
     } else {
         None
     };
-    let rgba = read_texture_rgba(&renderer, &target, options.width, options.height)?;
+    let rgba = read_texture_rgba(renderer.context(), &target, options.width, options.height)?;
     write_png(&png_path, options.width, options.height, &rgba)?;
     eprintln!(
         "render snapshot {}: complete; adapter/device={:.3}s total={:.3}s",
@@ -847,7 +844,7 @@ async fn render_model_snapshot_async<M: ModelRenderData + ?Sized>(
         snapshot_started.elapsed().as_secs_f64()
     );
 
-    Ok(WeaponModelSnapshot {
+    Ok(ModelSnapshot {
         png_path,
         width: options.width,
         height: options.height,
@@ -861,19 +858,19 @@ async fn render_model_snapshot_async<M: ModelRenderData + ?Sized>(
 }
 
 async fn render_scene_snapshot_async(
-    options: WeaponModelSnapshotOptions,
+    options: ModelSnapshotOptions,
     entries: &[SceneSnapshotEntry<'_>],
     skeleton: Option<&crate::assets::ModelSkeleton>,
     pose: Option<&crate::assets::SkeletonPose>,
-) -> Result<WeaponModelSnapshot, WeaponModelSnapshotError> {
+) -> Result<ModelSnapshot, ModelSnapshotError> {
     if options.width == 0 || options.height == 0 {
-        return Err(WeaponModelSnapshotError::InvalidViewport {
+        return Err(ModelSnapshotError::InvalidViewport {
             width: options.width,
             height: options.height,
         });
     }
 
-    fs::create_dir_all(&options.output_dir).map_err(|source| WeaponModelSnapshotError::Io {
+    fs::create_dir_all(&options.output_dir).map_err(|source| ModelSnapshotError::Io {
         action: "create weapon snapshot output directory",
         path: options.output_dir.clone(),
         source,
@@ -882,7 +879,7 @@ async fn render_scene_snapshot_async(
         .output_dir
         .join(format!("{}.png", sanitize_file_stem(&options.name)));
 
-    let instance = snapshot_instance().map_err(|_| WeaponModelSnapshotError::GpuTestsDisabled)?;
+    let instance = snapshot_instance().map_err(|_| ModelSnapshotError::GpuTestsDisabled)?;
     let software_only = software_render_tests_requested();
     let adapter = instance
         .request_adapter(&wgpu::RequestAdapterOptions {
@@ -891,7 +888,7 @@ async fn render_scene_snapshot_async(
             force_fallback_adapter: software_only || options.force_fallback_adapter,
         })
         .await
-        .map_err(|error| WeaponModelSnapshotError::RequestAdapter(format!("{error:?}")))?;
+        .map_err(|error| ModelSnapshotError::RequestAdapter(format!("{error:?}")))?;
     let adapter_info = adapter.get_info();
     eprintln!(
         "render scene snapshot {}: adapter={} backend={:?} device_type={:?}",
@@ -899,7 +896,7 @@ async fn render_scene_snapshot_async(
     );
     if software_only {
         validate_software_adapter(adapter_info.backend, adapter_info.device_type)
-            .map_err(|error| WeaponModelSnapshotError::RequestAdapter(error.to_owned()))?;
+            .map_err(|error| ModelSnapshotError::RequestAdapter(error.to_owned()))?;
     }
 
     let (device, queue) = adapter
@@ -910,7 +907,7 @@ async fn render_scene_snapshot_async(
             ..Default::default()
         })
         .await
-        .map_err(|error| WeaponModelSnapshotError::RequestDevice(error.to_string()))?;
+        .map_err(|error| ModelSnapshotError::RequestDevice(error.to_string()))?;
 
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let msaa_samples = options.render_options.msaa_samples();
@@ -974,7 +971,7 @@ async fn render_scene_snapshot_async(
     )?;
     write_png(&png_path, options.width, options.height, &rgba)?;
 
-    Ok(WeaponModelSnapshot {
+    Ok(ModelSnapshot {
         png_path,
         width: options.width,
         height: options.height,
@@ -1030,11 +1027,11 @@ pub(crate) fn create_depth_texture(
 }
 
 pub(crate) fn read_texture_rgba(
-    renderer: &ModelRenderer,
+    renderer: &crate::render::ModelRenderContext,
     texture: &wgpu::Texture,
     width: u32,
     height: u32,
-) -> Result<Vec<u8>, WeaponModelSnapshotError> {
+) -> Result<Vec<u8>, ModelSnapshotError> {
     read_texture_bytes(
         renderer.device(),
         renderer.queue(),
@@ -1046,11 +1043,11 @@ pub(crate) fn read_texture_rgba(
 }
 
 pub(crate) fn read_texture_rgba16f(
-    renderer: &ModelRenderer,
+    renderer: &crate::render::ModelRenderContext,
     texture: &wgpu::Texture,
     width: u32,
     height: u32,
-) -> Result<Vec<[f32; 4]>, WeaponModelSnapshotError> {
+) -> Result<Vec<[f32; 4]>, ModelSnapshotError> {
     let bytes = read_texture_bytes(
         renderer.device(),
         renderer.queue(),
@@ -1077,7 +1074,7 @@ fn read_texture_bytes(
     width: u32,
     height: u32,
     bytes_per_pixel: u32,
-) -> Result<Vec<u8>, WeaponModelSnapshotError> {
+) -> Result<Vec<u8>, ModelSnapshotError> {
     let unpadded_bytes_per_row = width * bytes_per_pixel;
     let padded_bytes_per_row = align_to(unpadded_bytes_per_row, wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let output_buffer_size = padded_bytes_per_row as u64 * height as u64;
@@ -1123,11 +1120,11 @@ fn read_texture_bytes(
             submission_index: Some(submission),
             timeout: None,
         })
-        .map_err(|error| WeaponModelSnapshotError::Poll(error.to_string()))?;
+        .map_err(|error| ModelSnapshotError::Poll(error.to_string()))?;
     receiver
         .recv()
-        .map_err(|_| WeaponModelSnapshotError::MapCallbackDropped)?
-        .map_err(|error| WeaponModelSnapshotError::Map(error.to_string()))?;
+        .map_err(|_| ModelSnapshotError::MapCallbackDropped)?
+        .map_err(|error| ModelSnapshotError::Map(error.to_string()))?;
 
     let mapped = buffer_slice.get_mapped_range();
     let mut rgba = vec![0; unpadded_bytes_per_row as usize * height as usize];
@@ -1148,7 +1145,7 @@ fn write_png(
     width: u32,
     height: u32,
     rgba: &[u8],
-) -> Result<(), WeaponModelSnapshotError> {
+) -> Result<(), ModelSnapshotError> {
     image::save_buffer_with_format(
         path,
         rgba,
@@ -1157,7 +1154,7 @@ fn write_png(
         image::ColorType::Rgba8,
         image::ImageFormat::Png,
     )
-    .map_err(|source| WeaponModelSnapshotError::Image {
+    .map_err(|source| ModelSnapshotError::Image {
         path: path.to_path_buf(),
         source,
     })

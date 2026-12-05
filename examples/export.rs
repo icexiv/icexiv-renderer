@@ -129,7 +129,7 @@ fn sample_weapon(
     if !owner_only {
         let bytes = match r.game.read(&imc_path) {
             Ok(b) => b,
-            Err(resource::Error::FileNotFound { .. }) => return Ok(None),
+            Err(resource::ResourceError::FileNotFound { .. }) => return Ok(None),
             Err(e) => return Err(e.into()),
         };
         let imc = ImcFile::parse(&bytes)?;
@@ -142,16 +142,13 @@ fn sample_weapon(
         }
     }
     r.files.clear();
-    let a = if owner_only {
-        icexiv_renderer::scene::EffectAssets::load_owner(r, raw)?
-    } else {
-        icexiv_renderer::scene::EffectAssets::load(r, raw)?
-    };
-    let mounts = a.mounts();
-    let owner = a
-        .owner_path()
-        .ok_or_else(|| anyhow::anyhow!("missing loaded MDL path"))?;
-    let diagnostics = a.diagnostics();
+    let weapon = icexiv_renderer::scene::prop::PropAssets::load(r, raw, !owner_only)?;
+    let mounts = &weapon.mounts;
+    if !owner_only {
+        ensure!(!mounts.attachments.is_empty(), "no mounted VFX on this weapon variant");
+    }
+    let owner = owner_path(&weapon.model)?;
+    let diagnostics = mounts.diagnostic_groups().into_iter().map(|g| g.message).collect::<Vec<_>>();
     let mut value = json!({
         "kind": "weapon",
         "main": raw.to_string(),
@@ -426,7 +423,7 @@ fn sample(
             r.files.clear();
             let bytes = match r.read(&pap) {
                 Ok(v) => v,
-                Err(resource::Error::FileNotFound { .. }) => return Ok(None),
+                Err(resource::ResourceError::FileNotFound { .. }) => return Ok(None),
                 Err(e) => return Err(e.into()),
             };
             let sk = icexiv_renderer::assets::formats::havok::skeleton::load_skeleton_from_sklb_bytes(&r.read(&sklb)?)?;

@@ -28,10 +28,10 @@ rea execute-rizin-command "$EXE" 'pD 190 @ 0x141c2d8b0; pD 42 @ 0x1418d21d0; pD 
 Across the 1,500-key ActionTimeline lookup sample, 26 extracted TMB files contained 29 nonempty condition blocks. Adding Stone's child TMB gave 31 blocks and five distinct scripts. The SDK matched all 124 native branch results for values `0, 1, 35, 42`, plus four controlled probes covering bitwise `and`, arithmetic precedence, `%f`/integer conversion and the numeric token width. This does not establish coverage of every game TMB or math function.
 
 ```sh
-python effects/tools/verify-tmtr-native.py "$EXE" \
+python tools/action/verify-tmtr-native.py "$EXE" \
   "$EXTRACTED/chara/action/battle/magic_cnj_end.tmb" \
   "$EXTRACTED/chara/action/ability/pvp_common/abl027_ded.tmb" \
   "$EXTRACTED/chara/action/ability/swd_knight/abl010.tmb" --operators > rows.jsonl
-TMTR_NATIVE_ROWS="$PWD/rows.jsonl" cargo test --locked --manifest-path effects/Cargo.toml \
+TMTR_NATIVE_ROWS="$PWD/rows.jsonl" cargo test --locked \
   -j4 --lib native_condition_rows -- --ignored --test-threads=1
 ```

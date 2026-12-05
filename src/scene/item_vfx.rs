@@ -11,11 +11,11 @@
 //!   monster/demihuman bind points from their own `.eid` table;
 //! * a weapon continues to use its MDL ElementId table and weapon SKLB.
 
-use anyhow::{Context, Result};
 use crate::assets::avfx::{AvfxFile, VfxBindPoint, VfxTextureRgba};
-use crate::assets::{WeaponVfxAttachment, WeaponVfxAttachments, WeaponVfxData};
+use crate::assets::resource::{AsyncResource, Resource};
 use crate::assets::{ImcFile, ModelSkeleton, imc_slot_offset, load_skeleton_from_sklb_bytes};
-use crate::assets::resource::Resource;
+use crate::assets::{WeaponVfxAttachment, WeaponVfxAttachments, WeaponVfxData};
+use anyhow::{Context, Result};
 
 use crate::scene::eid;
 
@@ -49,14 +49,29 @@ pub fn load_equipment_attachments_from_resource<R: Resource>(
     variant: u16,
     preloaded_skeleton: Option<&ModelSkeleton>,
 ) -> Result<Option<WeaponVfxAttachments>> {
+    crate::assets::resource::block_on_ready(load_equipment_attachments_from_async_resource(
+        &crate::assets::SyncResource::new(source),
+        model_paths,
+        variant,
+        preloaded_skeleton,
+    ))
+}
+
+pub async fn load_equipment_attachments_from_async_resource<R: AsyncResource>(
+    source: &R,
+    model_paths: &[String],
+    variant: u16,
+    preloaded_skeleton: Option<&ModelSkeleton>,
+) -> Result<Option<WeaponVfxAttachments>> {
     load_equipment_attachments_with_eid(source, model_paths, variant, preloaded_skeleton, None)
+        .await
 }
 
 /// As [`load_equipment_attachments_from_resource`], but a dressed actor can
 /// override the character EID path. Try-on races need their own bind-point
 /// table; the equipment MDL filename only identifies the preview race.
-pub fn load_equipment_attachments_with_eid<R: Resource>(
-    source: &mut R,
+pub async fn load_equipment_attachments_with_eid<R: AsyncResource>(
+    source: &R,
     model_paths: &[String],
     variant: u16,
     preloaded_skeleton: Option<&ModelSkeleton>,
@@ -66,7 +81,7 @@ pub fn load_equipment_attachments_with_eid<R: Resource>(
         .iter()
         .filter_map(|path| equipment_owner(path, variant))
         .collect::<Vec<_>>();
-    load_owners(source, owners, preloaded_skeleton, eid_override)
+    load_owners(source, owners, preloaded_skeleton, eid_override).await
 }
 
 /// Load resident VFX on monster or demihuman body/equipment MDLs.
@@ -76,17 +91,31 @@ pub fn load_chara_attachments_from_resource<R: Resource>(
     variant: u16,
     preloaded_skeleton: Option<&ModelSkeleton>,
 ) -> Result<Option<WeaponVfxAttachments>> {
+    crate::assets::resource::block_on_ready(load_chara_attachments_from_async_resource(
+        &crate::assets::SyncResource::new(source),
+        model_paths,
+        variant,
+        preloaded_skeleton,
+    ))
+}
+
+pub async fn load_chara_attachments_from_async_resource<R: AsyncResource>(
+    source: &R,
+    model_paths: &[String],
+    variant: u16,
+    preloaded_skeleton: Option<&ModelSkeleton>,
+) -> Result<Option<WeaponVfxAttachments>> {
     let owners = model_paths
         .iter()
         .filter_map(|path| chara_owner(path, variant))
         .collect::<Vec<_>>();
-    load_owners(source, owners, preloaded_skeleton, None)
+    load_owners(source, owners, preloaded_skeleton, None).await
 }
 
 /// Scene actions can bind to a monster or demihuman even when its IMC variant
 /// has no resident effect. EID records take precedence over MDL ElementIds.
-pub(super) fn chara_action_bind_points<R: Resource>(
-    source: &mut R,
+pub(super) async fn chara_action_bind_points<R: AsyncResource>(
+    source: &R,
     mounts: &mut WeaponVfxAttachments,
     variant: u16,
 ) -> Vec<VfxBindPoint> {
@@ -94,26 +123,18 @@ pub(super) fn chara_action_bind_points<R: Resource>(
     let mut ids = std::collections::HashSet::new();
     for path in &mounts.model_skin_targets.body {
         let loaded;
-        let owner_points = if let Some(mount) = mounts.attachments.iter().find(|m| &m.model_path == path) {
-            &mount.data.bind_points
-        } else if let Some(owner) = chara_owner(path, variant) {
-            loaded = load_bind_points(source, &owner, None, &mut mounts.diagnostics);
-            &loaded
-        } else {
-            continue;
-        };
+        let owner_points =
+            if let Some(mount) = mounts.attachments.iter().find(|m| &m.model_path == path) {
+                &mount.data.bind_points
+            } else if let Some(owner) = chara_owner(path, variant) {
+                loaded = load_bind_points(source, &owner, None, &mut mounts.diagnostics).await;
+                &loaded
+            } else {
+                continue;
+            };
         points.extend(owner_points.iter().filter(|p| ids.insert(p.id)).cloned());
     }
     points
-}
-
-/// Load the resident effect on one weapon MDL. Kept as a thin wrapper so callers
-/// can share the item export path.
-pub fn load_weapon_attachments_from_resource<R: Resource>(
-    source: &mut R,
-    model: &crate::assets::WeaponModelData,
-) -> Result<Option<WeaponVfxAttachments>> {
-    crate::assets::load_weapon_vfx_attachments_from_resource(source, model)
 }
 
 /// Cheap preflight for export: does this equipment/accessory MDL's IMC variant
@@ -123,10 +144,22 @@ pub fn equipment_vfx_id<R: Resource>(
     model_path: &str,
     variant: u16,
 ) -> Result<Option<u8>> {
+    crate::assets::resource::block_on_ready(equipment_vfx_id_async(
+        &crate::assets::SyncResource::new(source),
+        model_path,
+        variant,
+    ))
+}
+
+pub async fn equipment_vfx_id_async<R: AsyncResource>(
+    source: &R,
+    model_path: &str,
+    variant: u16,
+) -> Result<Option<u8>> {
     let Some(owner) = equipment_owner(model_path, variant) else {
         return Ok(None);
     };
-    read_vfx_id(source, &owner)
+    read_vfx_id(source, &owner).await
 }
 
 /// Preflight for monster/demihuman body or equipment MDLs.
@@ -135,43 +168,64 @@ pub fn chara_vfx_id<R: Resource>(
     model_path: &str,
     variant: u16,
 ) -> Result<Option<u8>> {
+    crate::assets::resource::block_on_ready(chara_vfx_id_async(
+        &crate::assets::SyncResource::new(source),
+        model_path,
+        variant,
+    ))
+}
+
+pub async fn chara_vfx_id_async<R: AsyncResource>(
+    source: &R,
+    model_path: &str,
+    variant: u16,
+) -> Result<Option<u8>> {
     let Some(owner) = chara_owner(model_path, variant) else {
         return Ok(None);
     };
-    read_vfx_id(source, &owner)
+    read_vfx_id(source, &owner).await
 }
 
-fn read_vfx_id<R: Resource>(source: &mut R, owner: &OwnerModel) -> Result<Option<u8>> {
-    let id = read_imc_entry(source, owner)?.map_or(0, |entry| entry.vfx);
+async fn read_vfx_id<R: AsyncResource>(source: &R, owner: &OwnerModel) -> Result<Option<u8>> {
+    let id = read_imc_entry(source, owner)
+        .await?
+        .map_or(0, |entry| entry.vfx);
     Ok((id != 0).then_some(id))
 }
 
-pub(super) fn equipment_attribute_mask<R: Resource>(
-    source: &mut R,
+pub(super) async fn equipment_attribute_mask<R: AsyncResource>(
+    source: &R,
     model_path: &str,
     variant: u16,
 ) -> Result<Option<u32>> {
     let Some(owner) = equipment_owner(model_path, variant) else {
         return Ok(None);
     };
-    Ok(read_imc_entry(source, &owner)?.map(|entry| u32::from(entry.attribute_mask())))
+    Ok(read_imc_entry(source, &owner)
+        .await?
+        .map(|entry| u32::from(entry.attribute_mask())))
 }
 
-pub(super) fn chara_attribute_mask<R: Resource>(
-    source: &mut R,
+pub(super) async fn chara_attribute_mask<R: AsyncResource>(
+    source: &R,
     model_path: &str,
     variant: u16,
 ) -> Result<u32> {
     let Some(owner) = chara_owner(model_path, variant) else {
         return Ok(0);
     };
-    Ok(read_imc_entry(source, &owner)?.map_or(0, |entry| u32::from(entry.attribute_mask())))
+    Ok(read_imc_entry(source, &owner)
+        .await?
+        .map_or(0, |entry| u32::from(entry.attribute_mask())))
 }
 
-fn read_imc_entry<R: Resource>(source: &mut R, owner: &OwnerModel) -> Result<Option<crate::assets::ImcEntry>> {
-    let bytes = match source.read(&owner.imc_path) {
+async fn read_imc_entry<R: AsyncResource>(
+    source: &R,
+    owner: &OwnerModel,
+) -> Result<Option<crate::assets::ImcEntry>> {
+    let bytes = match source.read(&owner.imc_path).await {
         Ok(bytes) => bytes,
-        Err(crate::assets::resource::Error::FileNotFound { .. }) => return Ok(None),
+        Err(crate::assets::resource::ResourceError::FileNotFound { .. }) => return Ok(None),
         Err(error) => {
             return Err(error).with_context(|| format!("failed to read IMC {}", owner.imc_path));
         }
@@ -181,8 +235,8 @@ fn read_imc_entry<R: Resource>(source: &mut R, owner: &OwnerModel) -> Result<Opt
     Ok(Some(*imc.entry(owner.variant, usize::from(owner.part))))
 }
 
-fn load_owners<R: Resource>(
-    source: &mut R,
+async fn load_owners<R: AsyncResource>(
+    source: &R,
     owners: Vec<OwnerModel>,
     preloaded_skeleton: Option<&ModelSkeleton>,
     eid_override: Option<&str>,
@@ -193,9 +247,12 @@ fn load_owners<R: Resource>(
     let mut loaded = WeaponVfxAttachments::default();
     for owner in owners {
         if !loaded.model_skin_targets.body.contains(&owner.model_path) {
-            loaded.model_skin_targets.body.push(owner.model_path.clone());
+            loaded
+                .model_skin_targets
+                .body
+                .push(owner.model_path.clone());
         }
-        let result = load_owner(source, &owner, preloaded_skeleton, eid_override);
+        let result = load_owner(source, &owner, preloaded_skeleton, eid_override).await;
         match result {
             Ok(Some(data)) => loaded.attachments.push(WeaponVfxAttachment {
                 model_path: owner.model_path,
@@ -218,15 +275,15 @@ fn load_owners<R: Resource>(
     }
 }
 
-fn load_owner<R: Resource>(
-    source: &mut R,
+async fn load_owner<R: AsyncResource>(
+    source: &R,
     owner: &OwnerModel,
     preloaded_skeleton: Option<&ModelSkeleton>,
     eid_override: Option<&str>,
 ) -> Result<Option<WeaponVfxData>> {
-    let imc_bytes = match source.read(&owner.imc_path) {
+    let imc_bytes = match source.read(&owner.imc_path).await {
         Ok(bytes) => bytes,
-        Err(crate::assets::resource::Error::FileNotFound { .. }) => return Ok(None),
+        Err(crate::assets::resource::ResourceError::FileNotFound { .. }) => return Ok(None),
         Err(error) => {
             return Err(error).with_context(|| format!("failed to read IMC {}", owner.imc_path));
         }
@@ -242,9 +299,9 @@ fn load_owner<R: Resource>(
     let mut unavailable = Vec::new();
     let mut loaded_file = None;
     for path in vfx_candidates(&owner.avfx_stem, vfx_id) {
-        let bytes = match source.read(&path) {
+        let bytes = match source.read(&path).await {
             Ok(bytes) => bytes,
-            Err(crate::assets::resource::Error::FileNotFound { .. }) => {
+            Err(crate::assets::resource::ResourceError::FileNotFound { .. }) => {
                 unavailable.push(format!("AVFX not found: {path}"));
                 continue;
             }
@@ -271,12 +328,12 @@ fn load_owner<R: Resource>(
         ));
     };
 
-    let textures = load_textures(source, &file, &mut diagnostics);
+    let textures = load_textures(source, &file, &mut diagnostics).await;
     let skeleton = match preloaded_skeleton {
         Some(skeleton) => Some(skeleton.clone()),
-        None => load_skeleton(source, owner, &mut diagnostics),
+        None => load_skeleton(source, owner, &mut diagnostics).await,
     };
-    let bind_points = load_bind_points(source, owner, eid_override, &mut diagnostics);
+    let bind_points = load_bind_points(source, owner, eid_override, &mut diagnostics).await;
 
     Ok(Some(WeaponVfxData {
         avfx_path,
@@ -296,19 +353,28 @@ pub fn refine_attachments(mounts: &mut WeaponVfxAttachments) {
     }
 }
 
-fn load_textures<R: Resource>(
-    source: &mut R,
+async fn load_textures<R: AsyncResource>(
+    source: &R,
     file: &AvfxFile,
     diagnostics: &mut Vec<String>,
 ) -> Vec<Option<VfxTextureRgba>> {
     let mut textures = Vec::with_capacity(file.texture_paths.len());
-    for texture_path in &file.texture_paths {
-        let decoded = source
-            .read(texture_path)
+    let requests: Vec<_> = file
+        .texture_paths
+        .iter()
+        .map(crate::assets::AssetRequest::required)
+        .collect();
+    for (texture_path, response) in file
+        .texture_paths
+        .iter()
+        .zip(source.read_batch(&requests).await)
+    {
+        let decoded = response
             .map_err(|error| {
                 diagnostics.push(format!("failed to read texture {texture_path}: {error}"))
             })
             .ok()
+            .and_then(crate::assets::AssetResponse::into_bytes)
             .as_deref()
             .and_then(crate::assets::avfx::decode_atex_rgba);
         match decoded {
@@ -331,13 +397,13 @@ fn load_textures<R: Resource>(
     textures
 }
 
-fn load_skeleton<R: Resource>(
-    source: &mut R,
+async fn load_skeleton<R: AsyncResource>(
+    source: &R,
     owner: &OwnerModel,
     diagnostics: &mut Vec<String>,
 ) -> Option<ModelSkeleton> {
     let path = skeleton_path(owner.skeleton);
-    match source.read(&path) {
+    match source.read(&path).await {
         Ok(bytes) => match load_skeleton_from_sklb_bytes(&bytes) {
             Ok(skeleton) => Some(skeleton),
             Err(error) => {
@@ -345,7 +411,7 @@ fn load_skeleton<R: Resource>(
                 None
             }
         },
-        Err(crate::assets::resource::Error::FileNotFound { .. }) => {
+        Err(crate::assets::resource::ResourceError::FileNotFound { .. }) => {
             diagnostics.push(format!("VFX owner skeleton unavailable: {path}"));
             None
         }
@@ -356,46 +422,48 @@ fn load_skeleton<R: Resource>(
     }
 }
 
-fn load_bind_points<R: Resource>(
-    source: &mut R,
+async fn load_bind_points<R: AsyncResource>(
+    source: &R,
     owner: &OwnerModel,
     eid_override: Option<&str>,
     diagnostics: &mut Vec<String>,
 ) -> Vec<VfxBindPoint> {
     let mut points = Vec::new();
     let eid_path = eid_override.map_or_else(|| eid_path(owner.skeleton), str::to_owned);
-    match source.read(&eid_path) {
+    match source.read(&eid_path).await {
         Ok(bytes) => match eid::points(&bytes) {
             Ok(mut parsed) => points.append(&mut parsed),
             Err(error) => diagnostics.push(format!("failed to parse EID {eid_path}: {error:#}")),
         },
-        Err(crate::assets::resource::Error::FileNotFound { .. }) => {
+        Err(crate::assets::resource::ResourceError::FileNotFound { .. }) => {
             diagnostics.push(format!("VFX bind point EID unavailable: {eid_path}"));
         }
         Err(error) => diagnostics.push(format!("VFX EID read failed: {eid_path}: {error}")),
     }
 
     if owner.mdl_bind_points {
-        match source.read(&owner.model_path) {
-            Ok(bytes) => match crate::assets::mdl_metadata::mdl_element_ids_from_mdl_bytes(&bytes) {
-                Ok(ids) => {
-                    for id in ids {
-                        if points.iter().any(|point| point.id == id.id) {
-                            continue;
+        match source.read(&owner.model_path).await {
+            Ok(bytes) => {
+                match crate::assets::mdl_metadata::mdl_element_ids_from_mdl_bytes(&bytes) {
+                    Ok(ids) => {
+                        for id in ids {
+                            if points.iter().any(|point| point.id == id.id) {
+                                continue;
+                            }
+                            points.push(VfxBindPoint {
+                                id: id.id,
+                                parent_bone: id.parent_bone,
+                                translate: id.translate,
+                                rotate: id.rotate,
+                            });
                         }
-                        points.push(VfxBindPoint {
-                            id: id.id,
-                            parent_bone: id.parent_bone,
-                            translate: id.translate,
-                            rotate: id.rotate,
-                        });
                     }
+                    Err(error) => diagnostics.push(format!(
+                        "failed to parse VFX bind points from {}: {error:#}",
+                        owner.model_path
+                    )),
                 }
-                Err(error) => diagnostics.push(format!(
-                    "failed to parse VFX bind points from {}: {error:#}",
-                    owner.model_path
-                )),
-            },
+            }
             Err(error) => diagnostics.push(format!(
                 "VFX bind point resource unavailable: {}: {error}",
                 owner.model_path
@@ -427,7 +495,7 @@ fn equipment_owner(model_path: &str, variant: u16) -> Option<OwnerModel> {
 }
 
 fn chara_owner(model_path: &str, variant: u16) -> Option<OwnerModel> {
-    // CharaModelData.loaded_paths also contains materials and textures. Only
+    // LoadedModel.loaded_paths also contains materials and textures. Only
     // MDLs own a skeleton/IMC/AVFX set; treating a .mtrl or .tex as one made
     // bind-point loading try to parse those bytes as an MDL element table.
     if !model_path.ends_with(".mdl") {
@@ -571,8 +639,24 @@ mod tests {
         let mdl = "chara/monster/m0997/obj/body/b0001/model/m0997b0001.mdl";
         let mut source =
             crate::assets::resource::MemoryResource::new([(path.to_owned(), imc.to_vec())].into());
-        assert_eq!(chara_attribute_mask(&mut source, mdl, 0).unwrap(), 0);
-        assert_eq!(chara_attribute_mask(&mut source, mdl, 1).unwrap(), 1);
+        assert_eq!(
+            crate::assets::resource::block_on_ready(chara_attribute_mask(
+                &crate::assets::SyncResource::new(&mut source),
+                mdl,
+                0
+            ))
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            crate::assets::resource::block_on_ready(chara_attribute_mask(
+                &crate::assets::SyncResource::new(&mut source),
+                mdl,
+                1
+            ))
+            .unwrap(),
+            1
+        );
         assert_eq!(chara_vfx_id(&mut source, mdl, 1).unwrap(), Some(1));
     }
 

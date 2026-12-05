@@ -105,6 +105,13 @@
         inspector = craneLib.buildPackage (common // {
           pname = "icexiv-inspector";
           cargoExtraArgs = "--locked --features inspector";
+          # Crane's dependency-only source omits implicit integration-test
+          # targets. Select public_api when testing the actual source below.
+          cargoArtifacts = craneLib.buildDepsOnly (common // {
+            pname = "icexiv-inspector";
+            cargoExtraArgs = "--locked --features inspector";
+            doCheck = false;
+          });
           cargoBuildExtraArgs = "--bin icexiv-inspector";
           cargoTestExtraArgs = "--lib --test public_api -- --test-threads=4";
           nativeBuildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.makeWrapper ];
@@ -136,7 +143,7 @@
             mkdir -p $out
             wasm-bindgen --target web --out-dir $out/pkg target/wasm32-unknown-unknown/release/icexiv_renderer.wasm
             cp package.json README.md $out/
-            cp web/icexiv-viewport.js web/icexiv-viewport.d.ts web/scene-protocol.d.ts web/scene-graph.js web/icexiv-controls.js web/icexiv-timeline.js web/effect-worker.js $out/pkg/
+            cp web/icexiv-viewport.js web/icexiv-viewport.d.ts web/scene-protocol.d.ts web/scene-recipes.js web/icexiv-controls.js web/icexiv-timeline.js web/effect-worker.js $out/pkg/
           '';
         };
         site =

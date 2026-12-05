@@ -1,4 +1,4 @@
-//! Recommended public API for `0.1.0-alpha.1+` hosts.
+//! Recommended public API for `0.1.x` hosts.
 //!
 //! Covers the complete CPU/GPU boundary (`Assets`, `Scene`, `Renderer`),
 //! unified resource traits, declarative scene protocol, and typed diagnostics.
@@ -17,9 +17,10 @@ pub use crate::render::{
     RendererOptions, RendererStats, default_render_capabilities,
 };
 pub use crate::scene::{
-    AnimationBinding, AnimationState, AttachmentKind, CompiledSceneGraph, Entity, EntityAssetSpec,
-    EntitySpec, InstanceId, Scene, SceneAttachmentDoc, SceneClock, SceneDocument, SceneEntityDoc,
-    SceneEnvironment, SceneError, SceneId, SceneSelection, compile_scene_document,
+    ActionPoseMode, AnimationBinding, AnimationState, AttachmentKind, CompiledSceneGraph, Entity,
+    EntityAssetSpec, EntityBundle, EntityPiece, EntitySpec, InstanceId, Scene, SceneAttachmentDoc,
+    SceneClock, SceneDocument, SceneEntityDoc, SceneEnvironment, SceneError, SceneId,
+    SceneSelection, compile_scene_document,
 };
 
 #[cfg(test)]

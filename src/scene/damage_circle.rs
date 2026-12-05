@@ -5,26 +5,26 @@ use crate::assets::{
         VfxBinderMatrix, VfxBinderTargetSnapshot, VfxDamageCircleBox, VfxDamageCircleGeometry,
         VfxDamageCircleModel,
     },
-    resource::Resource,
+    resource::AsyncResource,
 };
 use anyhow::{Context, Result};
 use glam::{Mat4, Vec3};
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct DamageCircleRig {
     boxes: Vec<(Option<usize>, [f32; 3], [f32; 3])>,
     local_bounds: Option<(Vec3, Vec3)>,
 }
 
 impl DamageCircleRig {
-    pub(super) fn load<R: Resource>(
-        source: &mut R,
+    pub(super) async fn load<R: AsyncResource>(
+        source: &R,
         paths: &[String],
         skeleton: &ModelSkeleton,
     ) -> Result<Self> {
         let mut rig = Self::default();
         for path in paths.iter().filter(|p| p.ends_with(".mdl")) {
-            let raw = source.read(path)?;
+            let raw = source.read(path).await?;
             rig.append(&raw, |name| skeleton.bone_index(name))
                 .with_context(|| path.clone())?;
         }
@@ -115,38 +115,23 @@ impl DamageCircleRig {
     }
 }
 
-/// Standalone previews keep their own rig when there is no scene entity.
-pub(super) struct PosedDamageCircle {
+/// CPU geometry transferred to the root entity of a standalone object.
+pub(super) struct StandaloneBindGeometry {
     pub(super) rig: DamageCircleRig,
-    pub(super) skeleton: ModelSkeleton,
-    pub(super) pose: crate::assets::SkeletonPose,
     pub(super) points: Vec<crate::assets::avfx::VfxBindPoint>,
 }
 
-impl PosedDamageCircle {
-    pub(super) fn load<R: Resource>(
-        source: &mut R,
+impl StandaloneBindGeometry {
+    pub(super) async fn load<R: AsyncResource>(
+        source: &R,
         paths: &[String],
         skeleton: &ModelSkeleton,
         points: Vec<crate::assets::avfx::VfxBindPoint>,
     ) -> Result<Self> {
         Ok(Self {
-            rig: DamageCircleRig::load(source, paths, skeleton)?,
-            pose: crate::assets::SkeletonPose::rest_pose(skeleton),
-            skeleton: skeleton.clone(),
+            rig: DamageCircleRig::load(source, paths, skeleton).await?,
             points,
         })
-    }
-    pub(super) fn model(&self) -> Result<Option<VfxDamageCircleModel>> {
-        let elements =
-            crate::assets::bind_point_pose_targets(&self.points, &self.skeleton, &self.pose)
-                .map_err(anyhow::Error::msg)?;
-        Ok(self.rig.posed(
-            &self.skeleton,
-            &crate::assets::world_matrices(&self.skeleton, &self.pose),
-            Mat4::IDENTITY,
-            &elements,
-        ))
     }
 }
 
@@ -155,12 +140,11 @@ mod tests {
     use super::*;
     use crate::assets::{
         CharacterCustomize, DressedCharacterLoadRequest, DressedEquipmentPiece,
-        resource::SqPackResource,
+        resource::{SqPackResource, Resource},
     };
     use crate::scene::{
-        EffectPlayer,
+        Scene, EntitySpec,
         actor::ActorAssets,
-        entities::{Endpoint, NodeSpec},
         timeline::{ActionPlayer, BindTarget, DrawAssets},
     };
     use serde_json::json;
@@ -241,7 +225,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires XIV_GAME_DIR and native wgpu"]
+    #[ignore = "requires XIV_GAME_DIR"]
     fn dressed_actor_supplies_posed_mdl_bounds_to_c012() -> Result<()> {
         std::thread::Builder::new()
             .stack_size(16 << 20)
@@ -288,75 +272,32 @@ mod tests {
                 t.translation.into_iter().chain(t.rotation).chain(t.scale)
             })
             .collect();
-        let device_instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = pollster::block_on(device_instance.request_adapter(&Default::default()))?;
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-                required_limits: crate::render::ModelRenderContext::required_limits(
-                    adapter.limits(),
-                ),
-                ..Default::default()
-            }))?;
-        let format = wgpu::TextureFormat::Rgba8Unorm;
-        let output = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: None,
-                size: wgpu::Extent3d {
-                    width: 64,
-                    height: 64,
-                    depth_or_array_layers: 1,
-                },
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                mip_level_count: 1,
-                sample_count: 1,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                view_formats: &[],
-            })
-            .create_view(&Default::default());
-        let mut scene = EffectPlayer::new_empty(device, queue, format);
+        let mut scene = Scene::new();
+        let mut assets = crate::assets::Assets::new();
         let world = Mat4::from_rotation_translation(
             glam::Quat::from_rotation_y(0.45),
             Vec3::new(2., 0., 1.),
         );
-        let mut spec = NodeSpec {
-            id: "actor".into(),
-            transform: Some(world.to_cols_array()),
-            ..Default::default()
-        };
-        spec.endpoints.push(Endpoint {
-            target: BindTarget {
-                origin: 2,
-                kind: 0,
-                id: -1,
-            },
-            anchor: None,
-            owner: Some("actor".into()),
-        });
-        let lifted = std::rc::Rc::new(std::cell::Cell::new(false));
-        let sample_lifted = lifted.clone();
-        scene.add_scene_actor(spec, actor, move |_| {
-            let mut sampled = locals.clone();
-            if sample_lifted.get() {
-                for &root in &roots {
-                    sampled[root * 10 + 1] += 0.35;
-                }
-            }
-            Ok(sampled)
-        })?;
+        let id = scene.spawn(&mut assets, EntitySpec {
+            name: Some("actor".into()), transform: world, ..Default::default()
+        }, actor)?;
         let cast = |v: [f32; 3]| world.transform_point3(v.into()).to_array();
         let mut hits = vec![];
         for (from, z) in [(false, 4.), (false, -4.), (true, 4.)] {
-            lifted.set(from);
-            scene.frame(&output, [64, 64], 0., 0., 3.2, 1. / 30., true)?;
+            let mut sample = locals.clone();
+            if from {
+                for &root in &roots { sample[root * 10 + 1] += 0.35; }
+            }
+            scene.set_actor_locals(&assets, id, &sample)?;
+            scene.advance(&assets, 1. / 30.)?;
             let reference = cast([0., if from { 1.35 } else { 1. }, z]);
             let (action, draw) = damage_action(reference)?;
             assert!(action.uses_damage_circle());
-            scene.play_entity_action("actor", action, draw)?;
-            scene.frame(&output, [64, 64], 0., 0., 3.2, 0., true)?;
-            scene.frame(&output, [64, 64], 0., 0., 3.2, 1. / 30., true)?;
-            let (quads, _) = scene.entity_program("actor")?.sample();
+            scene.play_action(id, action, draw)?;
+            scene.bind_action_endpoint(id, BindTarget { origin: 2, kind: 0, id: -1 }, id, None)?;
+            scene.advance(&assets, 0.)?;
+            scene.advance(&assets, 1. / 30.)?;
+            let (quads, _) = scene.action(id).unwrap().sample();
             assert!(!quads.is_empty(), "C012 target produced no quad");
             hits.push(world.inverse().transform_point3(quads[0].position.into()));
         }
@@ -380,8 +321,10 @@ mod tests {
         let spec = serde_json::from_value(
             json!({"kind":"chara", "modelId":29, "baseId":1,"variantId":1}),
         )?;
-        let object = EffectPlayer::prepare_object(&mut game, &spec, None, 0, |_, _, _| ())?;
-        let mut owner = object
+        let object = crate::assets::resource::block_on_ready(crate::scene::standalone::prepare_object(&crate::assets::SyncResource::new(&mut game), &spec, None, |_, _, skeleton| skeleton.cloned()))?;
+        let skeleton = object.instances.into_iter().flatten().next().context("m0029 skeleton")?;
+        let mut pose = crate::assets::SkeletonPose::rest_pose(&skeleton);
+        let owner = object
             .damage_circle
             .context("m0029 base skeleton and MDL")?;
         let raw = game.read("chara/monster/m0029/obj/body/b0001/model/m0029b0001.mdl")?;
@@ -389,26 +332,30 @@ mod tests {
         let (slot, bone, raw_bounds) = (0..mdl.bone_count())
             .find_map(|i| {
                 let name = std::str::from_utf8(mdl.bone_name(i).ok()?).ok()?;
-                let bone = owner.skeleton.bone_index(name)?;
+                let bone = skeleton.bone_index(name)?;
                 let bounds = mdl.bounding_box(4 + i).ok()?;
                 (bounds.min[1] < bounds.max[1]).then_some((i, bone, bounds))
             })
             .context("m0029 needs a mapped bone with nonempty raw MDL bounds")?;
-        let sample = |owner: &PosedDamageCircle| -> Result<_> {
-            let model = owner.model()?.context("missing center")?;
+        let sample = |pose: &crate::assets::SkeletonPose| -> Result<_> {
+            let elements = crate::assets::bind_point_pose_targets(&owner.points, &skeleton, pose)
+                .map_err(anyhow::Error::msg)?;
+            let bones = crate::assets::world_matrices(&skeleton, pose);
+            let model = owner.rig.posed(&skeleton, &bones, Mat4::IDENTITY, &elements)
+                .context("missing center")?;
             let VfxDamageCircleGeometry::BoneBoxes(bounds) = model.bounds else {
                 anyhow::bail!("monster requires bone bounds")
             };
             Ok(bounds[slot].clone())
         };
-        let first = sample(&owner)?;
+        let first = sample(&pose)?;
         assert_eq!(first.min, raw_bounds.min[..3]);
         assert_eq!(first.max, raw_bounds.max[..3]);
-        let mut pose = owner.pose.transform(bone).context("joint pose")?;
-        pose.translation[0] += 0.75;
-        owner.pose.set_transform(bone, pose)?;
-        let posed = sample(&owner)?;
-        let bones = crate::assets::world_matrices(&owner.skeleton, &owner.pose);
+        let mut local = pose.transform(bone).context("joint pose")?;
+        local.translation[0] += 0.75;
+        pose.set_transform(bone, local)?;
+        let posed = sample(&pose)?;
+        let bones = crate::assets::world_matrices(&skeleton, &pose);
         let expected = Mat4::from_cols_array(&bones[bone]).w_axis.truncate();
         assert!((Vec3::from(posed.transform.position) - expected).length() < 1e-5);
         assert!((Vec3::from(first.transform.position) - expected).length() > 0.2);

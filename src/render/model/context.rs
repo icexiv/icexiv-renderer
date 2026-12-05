@@ -565,6 +565,7 @@ fn vfx_scene_sampler_layout_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 /// 应在同一渲染目标上跨模型复用；模型相关状态由 [`ModelRenderContext::create_model`]
 /// 生成 [`ModelInstance`]，切换模型时只重建 instance。
 pub struct ModelRenderContext {
+    pub(crate) material_textures: std::sync::Mutex<SharedTextureCache>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: SurfacePipeline,
@@ -618,7 +619,6 @@ pub struct ModelRenderContext {
     vfx_decal_bind_group_layout: wgpu::BindGroupLayout,
     vfx_decal_vertex_buffer: wgpu::Buffer,
     vfx_decal_index_buffer: wgpu::Buffer,
-    vfx_sampler: wgpu::Sampler,
     vfx_reflection_cube_view: wgpu::TextureView,
     vfx_reflection_sampler: wgpu::Sampler,
     vfx_portrait_view: wgpu::TextureView,
@@ -651,38 +651,14 @@ pub(crate) struct GpuModelAsset {
     pub mdl_preview_offsets: HashMap<String, [f32; 3]>,
     pub bounds_center: [f32; 3],
     pub bounds_radius: f32,
-    pub texture_bytes: u64,
+    pub(crate) textures: Vec<Arc<SharedTexture>>,
 }
 
 impl GpuModelAsset {
-    pub(crate) fn estimated_gpu_bytes(&self) -> u64 {
-        self.vertex_buffer.size() + self.index_buffer.size() + self.texture_bytes
+    pub(crate) fn geometry_bytes(&self) -> u64 {
+        self.vertex_buffer.size() + self.index_buffer.size()
     }
 }
-
-fn estimate_texture_bytes<M: ModelRenderData + ?Sized>(model: &M) -> u64 {
-    model
-        .textures()
-        .iter()
-        .map(|texture| {
-            let layers = u64::from(texture.array_size.max(1));
-            if let Some(bc) = &texture.bc {
-                return bc
-                    .mips
-                    .iter()
-                    .map(|mip| mip.data.len() as u64)
-                    .sum::<u64>()
-                    * layers;
-            }
-            let base = u64::from(texture.width)
-                * u64::from(texture.height)
-                * layers
-                * if texture.rgba_f32.is_some() { 16 } else { 4 };
-            base + base / 3
-        })
-        .sum()
-}
-
 
 /// Per-entity GPU state. Static geometry and materials are shared through
 /// `asset`; transform, skinning, visibility and transparent sorting remain
@@ -1947,17 +1923,6 @@ impl ModelRenderContext {
             contents: bytemuck::cast_slice(&VFX_DECAL_CUBE_INDICES),
             usage: wgpu::BufferUsages::INDEX,
         });
-        let vfx_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("weapon vfx particle sampler"),
-            // UVSet scroll 环绕采样。
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            address_mode_w: wgpu::AddressMode::Repeat,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
         // Keep a deterministic cube for TR draws without a valid file cube or
         // an application-supplied scene reflection provider.
         let reflection_cube_texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -2137,6 +2102,7 @@ impl ModelRenderContext {
             point_shadow_pass: None,
             camera_layout: camera_bind_group_layout,
             light_cameras: SceneLightCameras::default(),
+            material_textures: Default::default(),
             material_bind_group_layout,
             surface_overlay_bind_group_layout,
             joint_bind_group_layout,
@@ -2162,7 +2128,6 @@ impl ModelRenderContext {
             vfx_decal_bind_group_layout,
             vfx_decal_vertex_buffer,
             vfx_decal_index_buffer,
-            vfx_sampler,
             vfx_reflection_cube_view,
             vfx_reflection_sampler,
             vfx_portrait_view,
@@ -2236,15 +2201,15 @@ impl ModelRenderContext {
                 contents: bytemuck::cast_slice(&indices),
                 usage: wgpu::BufferUsages::INDEX,
             });
-        let (material_bind_groups, surface_overlay_bind_groups) = create_material_bind_groups(
+        let (material_bind_groups, surface_overlay_bind_groups, textures) = create_material_bind_groups(
             &self.device,
             &self.queue,
             &self.material_bind_group_layout,
             &self.surface_overlay_bind_group_layout,
             model,
             &draw_batches,
+            &mut self.material_textures.lock().unwrap(),
         );
-        let texture_bytes = estimate_texture_bytes(model);
         Arc::new(GpuModelAsset {
             vertex_buffer,
             index_buffer,
@@ -2255,7 +2220,7 @@ impl ModelRenderContext {
             mdl_preview_offsets,
             bounds_center,
             bounds_radius,
-            texture_bytes,
+            textures,
         })
     }
 
@@ -3790,6 +3755,10 @@ impl ModelRenderContext {
 }
 
 impl ModelInstance {
+    pub(crate) fn shared_asset(&self) -> &Arc<GpuModelAsset> {
+        &self.asset
+    }
+
     pub(crate) fn from_asset(
         context: &ModelRenderContext,
         asset: Arc<GpuModelAsset>,
@@ -3829,6 +3798,21 @@ impl ModelInstance {
         self.world=glam::Mat4::from_cols_array(world);
         ctx.queue.write_buffer(&self.joint_buffer,16,bytemuck::bytes_of(world));
     }
+    pub(crate) fn set_scene_world(&mut self, ctx: &ModelRenderContext, world: glam::Mat4, center_on_ring: bool) {
+        self.set_world(ctx, &world.to_cols_array());
+        let (center, radius) = self.world_bounds(world, center_on_ring);
+        self.set_bounds_sphere(center, radius);
+    }
+
+    pub(crate) fn world_bounds(&self, world: glam::Mat4, center_on_ring: bool) -> ([f32; 3], f32) {
+        let scale = world.x_axis.length().max(world.y_axis.length()).max(world.z_axis.length());
+        let mut center = self.asset.bounds_center;
+        if center_on_ring {
+            center = [0., center[1], 0.];
+        }
+        (world.transform_point3(center.into()).into(), self.asset.bounds_radius * scale)
+    }
+
     /// Hide surface draws while keeping camera framing and pose resources.
     pub fn set_surfaces_visible(&mut self, visible: bool) { self.surfaces_visible = visible; }
     pub(super) fn palette_identity(&self) -> &wgpu::BindGroup {
@@ -3899,13 +3883,14 @@ impl ModelInstance {
                 .get(batch.material_slot)
                 .is_some_and(material_accepts_aura);
         }
-        let (material_bind_groups, surface_overlay_bind_groups) = create_material_bind_groups(
+        let (material_bind_groups, surface_overlay_bind_groups, textures) = create_material_bind_groups(
             &context.device,
             &context.queue,
             &context.material_bind_group_layout,
             &context.surface_overlay_bind_group_layout,
             model,
             &draw_batches,
+            &mut context.material_textures.lock().unwrap(),
         );
         self.asset = Arc::new(GpuModelAsset {
             vertex_buffer: self.asset.vertex_buffer.clone(),
@@ -3917,7 +3902,7 @@ impl ModelInstance {
             mdl_preview_offsets: self.asset.mdl_preview_offsets.clone(),
             bounds_center: self.asset.bounds_center,
             bounds_radius: self.asset.bounds_radius,
-            texture_bytes: self.asset.texture_bytes,
+            textures,
         });
     }
 
@@ -3955,10 +3940,6 @@ impl ModelRenderContext {
 
     pub(crate) fn vfx_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
         &self.vfx_bind_group_layout
-    }
-
-    pub(crate) fn vfx_sampler(&self) -> &wgpu::Sampler {
-        &self.vfx_sampler
     }
 
     /// 创建 VFX 粒子批次：固定容量实例缓冲 + 贴图视图表（0 号固定为内置

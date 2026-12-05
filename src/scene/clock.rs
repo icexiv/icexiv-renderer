@@ -3,9 +3,6 @@
 /// * material time advances even while VFX playback is disabled;
 /// * host time advances on every fixed host step;
 /// * simulation time advances only while effects are enabled.
-///
-/// Keeping them explicit prevents a future `Scene::advance` refactor from
-/// accidentally changing the legacy `EffectPlayer` replay semantics.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SceneClock {
     pub material_seconds: f64,

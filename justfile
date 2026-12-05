@@ -4,7 +4,7 @@ build:
 	rm -rf pkg
 	cargo build --locked --release -j4 --target wasm32-unknown-unknown
 	wasm-bindgen --target web --out-dir pkg target/wasm32-unknown-unknown/release/icexiv_renderer.wasm
-	cp web/icexiv-viewport.js web/icexiv-viewport.d.ts web/scene-protocol.d.ts web/scene-graph.js web/icexiv-controls.js web/icexiv-timeline.js web/effect-worker.js pkg/
+	cp web/icexiv-viewport.js web/icexiv-viewport.d.ts web/scene-protocol.d.ts web/scene-recipes.js web/icexiv-controls.js web/icexiv-timeline.js web/effect-worker.js pkg/
 
 # Generate web/lab/index.json without serving it.
 lab-index: _check
@@ -63,4 +63,4 @@ lab-effects port="8765": _check
 	miniserve "$root" --index index.html -i 127.0.0.1 -p "$port"
 
 _check:
-	@test -f pkg/icexiv-viewport.js || (echo "missing pkg/icexiv-viewport.js; run `just build` first" >&2; exit 1)
+	@test -f pkg/icexiv-viewport.js || (echo 'missing pkg/icexiv-viewport.js; run `just build` first' >&2; exit 1)

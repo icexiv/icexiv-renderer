@@ -7,7 +7,9 @@
 
 use super::*;
 use bytemuck::Zeroable;
-use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
+use glam::{Mat3, Quat, Vec3};
+#[cfg(test)]
+use glam::{Mat4, Vec4};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -350,19 +352,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 .expect("face decal sample callback")
                 .expect("map face decal sample");
             let samples = slice.get_mapped_range();
-            for (channel, srgb) in [128.0_f32, 64.0, 32.0].into_iter().enumerate() {
+            for (channel, srgb) in [128, 64, 32].into_iter().enumerate() {
                 let value =
                     f32::from_le_bytes(samples[channel * 4..channel * 4 + 4].try_into().unwrap());
-                let encoded = srgb / 255.0;
-                let expected = if encoded <= 0.04045 {
-                    encoded / 12.92
-                } else {
-                    ((encoded + 0.055) / 1.055).powf(2.4)
-                };
-                assert!(
-                    (value - expected).abs() < 1e-4,
-                    "face decal channel {channel}: sampled {value}, expected {expected}"
-                );
+                // Hardware sRGB decoders approximate the transfer function. The
+                // decoded sample must round-trip to the exact authored UNORM8 code.
+                assert_eq!(linear_to_srgb_byte(value), srgb, "face decal channel {channel}: sampled {value}");
             }
             drop(samples);
             readback.unmap();
@@ -371,18 +366,6 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 impl VfxBlendMode {
-    pub const ALL: [Self; 9] = [
-        Self::Blend,
-        Self::Multiply,
-        Self::Add,
-        Self::Subtract,
-        Self::Screen,
-        Self::Reverse,
-        Self::Min,
-        Self::Max,
-        Self::Opacity,
-    ];
-
     fn from_draw_mode(draw_mode: i32) -> Self {
         use crate::assets::avfx::*;
         match draw_mode {
@@ -582,6 +565,7 @@ pub(crate) const VFX_DECAL_CUBE_INDICES: [u16; 36] = [
 ];
 
 impl GpuVfxDecalInstance {
+    #[cfg(test)]
     fn from_quad(quad: &crate::assets::VfxQuad) -> Option<Self> {
         Self::from_quad_with_clip(quad, 1.0)
     }
@@ -1846,6 +1830,7 @@ fn draw_orders_share_run(previous: Option<u64>, next: Option<u64>) -> bool {
 /// it with the particle position, and applies `min(distance / SPFR, 1)^2` to
 /// alpha. Keeping this as a pure function makes the formula testable before a
 /// separate sampleable depth pass is connected to the ordinary VFX pass.
+#[cfg(test)]
 pub(crate) fn soft_particle_alpha(
     screen_uv: [f32; 2],
     scene_depth: f32,
@@ -3210,11 +3195,9 @@ mod laser_tests {
                 .await
                 .expect("native Vulkan adapter");
             eprintln!("browser-limit regression adapter: {:?}", adapter.get_info());
-            let mut old_limits =
-                wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits());
+            let mut old_limits = ModelRenderContext::required_limits(adapter.limits());
+            // Isolate the insufficient binding count from storage-buffer byte limits.
             old_limits.max_storage_buffers_per_shader_stage = 1;
-            old_limits.max_storage_buffer_binding_size = JOINT_STORAGE_BUFFER_SIZE;
-            old_limits.max_vertex_buffer_array_stride = 2_048;
             let (old_device, old_queue) = adapter
                 .request_device(&wgpu::DeviceDescriptor {
                     required_limits: old_limits,
@@ -3247,19 +3230,29 @@ mod laser_tests {
                 .expect("shared browser/native device limits");
             for msaa in [1, 4] {
                 let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-                let context = ModelRenderContext::new_with_msaa(
+                let mut context = ModelRenderContext::new_with_msaa(
                     device.clone(),
                     queue.clone(),
                     wgpu::TextureFormat::Rgba8UnormSrgb,
                     msaa,
                 );
                 let mut batch = context.create_vfx_particles(&[], &[]);
-                batch.update(&context, &[laser_quad(0)]);
+                let mut quad = laser_quad(0);
+                quad.particle_type = Some(crate::assets::avfx::ParticleType::Quad);
+                quad.laser = None;
+                quad.soft_particle = true;
+                quad.soft_particle_fade_range = 2.;
+                batch.update(&context, &[quad]);
                 assert!(!batch.bind_groups.is_empty());
-                assert!(
-                    scope.pop().await.is_none(),
-                    "MSAA {msaa}: invalid browser limits"
+                let size = [16, 16];
+                let target = crate::render::test_support::create_target_texture(&device, 16, 16, context.format());
+                let depth = crate::render::test_support::create_depth_texture(&device, 16, 16, msaa);
+                context.render_scene_with_vfx_batches(
+                    &[], &target.create_view(&Default::default()), &depth.create_view(&Default::default()),
+                    size, 0., 0., 1., [0.; 2], Default::default(), &[&batch], &[], &[],
                 );
+                let error = scope.pop().await;
+                assert!(error.is_none(), "MSAA {msaa}: invalid browser limits: {error:?}");
             }
         });
     }

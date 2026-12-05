@@ -27,15 +27,15 @@ Rust 宿主启用同一 feature 后，可在主线程调用 `icexiv_renderer::in
 
 ## 浏览器渲染检查台
 
-开发时可用浏览器检查大量物品的模型、常驻特效和试穿效果：
+Render Lab 用于批量检查已导出的物品模型、常驻特效和试穿效果。将 `ICEXIV_DB` 设为包含 `game-assets/models/manifests/<物品 ID>.json` 和 `game-assets/models/objects/sha256/` 的导出根目录。
 
 ```sh
 nix develop
 just build
-just lab
+ICEXIV_DB=/path/to/archived-export just lab
 ```
 
-`just lab` 从相邻的 `../icexiv-db` 生成 `web/lab/index.json`；默认合并材质和特效完全相同的物品（行尾显示 `×N`，搜索原 ID/名称仍能定位）。它不会直接暴露整个父目录，而是在临时目录里只链接 `pkg/`、`web/lab/` 和 `game-assets/models/` 后用 `miniserve` 启动；端口被占用会自动往后找，`just lab 9000` 可指定起点。支持按内容分 tab（全部/特效/动作/可试穿）、搜索、类型筛选、单件/试穿、开关与逐帧步进特效。详细说明见 [`web/lab/README.md`](web/lab/README.md)。该页面不进入 SDK 或发布包，需要本地游戏资源清单。
+当前 icexiv-db 使用 `cdn/assets/` 下的 B+Tree 索引和 blob。在 icexiv-db 中运行 `just verify-assets` 校验资源库，要查看物品页面的实时预览，在两个终端分别运行 `just serve-cdn` 和 `GAME_ASSETS_SOURCE=local bun run dev`。[Render Lab 用法](web/lab/README.md) · [数据库站点开发说明](https://github.com/icexiv/icexiv-db#readme)
 
 ## Web SDK
 
@@ -64,46 +64,20 @@ await viewport.setRenderSetting("msaa", 4);
 
 `getRenderCapabilities()` 在打开场景前后都可调用；新增渲染设置时，只需扩展 renderer 的 schema 和对应 setter，DB 的通用设置面板无需修改。MSAA 只平滑几何边缘，不改善贴图本身在低分辨率下的模糊或闪烁；后者需要提高渲染分辨率（DPR）或使用超采样。原生 `Renderer` 可通过 `RendererOptions { msaa_samples: 4, ..Default::default() }` 启用同样的 4× MSAA。
 
+使用真实游戏资源验证时，角色验收会检查换装、局部骨架和持握位置，动作验收会检查 C010、C012 与确定性重放。[角色验收](tools/action/actor-preview.md) · [动作验收](tools/action/action-preview.md)
+
 ## CI 与发行
 
 PR 和 `main` 构建执行锁定的 `nix flake check`（native、WASM SDK、Notist），并保存 Web SDK 工件。推送到 `main` 会更新滚动预发布 `dev-build`；推送 `v*` 标签发布对应版本。Release 提供 `icexiv-renderer-web.tgz` 和 `SHA256SUMS`；部署方固定标签及 SDK 摘要，native 宿主可固定同一 Git 修订。SDK 不包含游戏资源。
 
 ## Native 接入
 
-`0.1.0-alpha.1` 公共边界分为四层（均可通过 `icexiv_renderer::prelude::*` 一站式导入）：
+`Assets` 保存可共享的 CPU 模型、骨架和动画。`Scene` 按 60 Hz 推进实体、骨骼挂点、动作与常驻特效。`Renderer` 持有 GPU 设备和缓存，可用于连续渲染多个场景。
 
-- `assets`：`Assets`（内容寻址的 `ModelAsset` / 骨架 / 动画表）、`LoadedModel`、`AsyncResource`（主接口）与 `Resource` / `SyncResource`；不依赖 `wgpu`。
-- `scene`：`Scene`（实体、骨骼/原点挂点、动画姿势、环境与固定步长时钟）与声明式协议 `SceneDocument` / `compile_scene_document`。
-- `render`：`Renderer`（`wgpu` 设备/管线、深度目标、按 `AssetId` 复用的 GPU 模型缓存与 `RenderCapabilities` 运行时设置）。
-- `diagnostics`：结构化 `DiagnosticEvent` 与各域类型化错误（`AssetError` / `SceneError` / `RenderError` / `ResourceError`）。
+在开发环境中运行武器预览示例。参数依次为游戏目录、模型编号、部件编号和变体编号。
 
-```rust
-use icexiv_renderer::prelude::*;
-
-let mut assets = Assets::new();
-let model_id = assets.insert_model(model); // 接受 ModelAsset 或 LoadedModel
-
-let mut scene = Scene::new();
-scene.add_entity(EntitySpec {
-    name: Some("weapon".into()),
-    model: model_id,
-    ..Default::default()
-})?;
-
-let mut renderer = Renderer::new(
-    device,
-    queue,
-    wgpu::TextureFormat::Rgba8UnormSrgb,
-    RendererOptions::default(),
-)?;
-
-scene.advance(&assets, delta)?;
-renderer.render(&target_view, &scene, &assets, RenderFrame {
-    viewport: [width, height],
-    ..Default::default()
-})?;
+```sh
+cargo run --locked --no-default-features --example scene_renderer -- "/path/to/FINAL FANTASY XIV" 5004 8 4
 ```
 
-同一个 Renderer 再次渲染同一 Scene，或切换到引用相同 `AssetId` 的另一个 Scene 时，会命中 GPU 模型缓存，不重复上传顶点、索引与纹理。`Renderer::stats()` 报告命中、未命中、淘汰和上传字节数。默认缓存预算为 2 GiB；端到端示例见 [`examples/scene_renderer.rs`](examples/scene_renderer.rs) 与 [`examples/measure_assets.rs`](examples/measure_assets.rs)。
-
-旧入口（`EffectPlayer`、`WeaponModelData`、`WeaponRenderer` 等）已移入 `icexiv_renderer::legacy` 并标记 `#[deprecated(since = "0.1.0-alpha.1")]`（默认开启 `legacy` feature，编译时加 `--no-default-features` 可验证零旧依赖）。迁移对照见 [`0.1.0-alpha.1` 迁移指南](docs/migration-0.1-alpha.md)。
+示例从 SqPack 加载武器、骨架和挂载特效，向离屏纹理绘制一帧，切换 MSAA 后重绘，并打印特效数量与 GPU 缓存统计。宿主每帧调用 `Renderer::step_and_render` 即可保持相机、特效模拟和画面同步。[完整示例](examples/scene_renderer.rs) · [Native 宿主集成](docs/integration.md) · [0.1.0 公共 API 迁移对照](docs/migration-0.1.md)

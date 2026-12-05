@@ -29,7 +29,7 @@ await viewport.loadScene({
 }
 ```
 
-通过 `selectPart(id)` 或 `selectVariant(entity, id)` 切换。`actions` 声明可选时间轴，`selectAction(id|null)` 选择或停止；程序可以包含骨骼、粒子和限时道具。
+通过 `selectVariant(entity, id)` 切换形态。`actions` 声明可选时间轴。调用 `selectEntityAction(entity, id)` 播放骨骼、粒子和限时道具，传入 `null` 停止该实体的动作。
 
 常用资产类型：
 

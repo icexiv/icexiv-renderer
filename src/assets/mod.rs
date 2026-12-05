@@ -49,8 +49,6 @@ pub(crate) use formats::mdl::geometry as mdl_geometry;
 pub(crate) use formats::mdl::metadata as mdl_metadata;
 pub(crate) use formats::stm as staining;
 pub(crate) use formats::tex as texture_decode;
-#[allow(unused_imports)]
-pub(crate) use loaders as weapon_models;
 pub(crate) use storage::{resource, sqpack};
 
 #[allow(unused_imports)]

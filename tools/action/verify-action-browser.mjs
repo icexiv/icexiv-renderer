@@ -17,7 +17,7 @@ const browser = spawn(process.env.CHROMIUM || "chromium", [
   "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank",
 ], { stdio: ["ignore", "ignore", "pipe"] });
 const exited = once(browser, "exit");
-const timeout = setTimeout(() => browser.kill(), 90_000);
+const timeout = setTimeout(() => browser.kill(), 180_000);
 try {
   let port, log = "";
   for await (const chunk of browser.stderr) {
@@ -55,30 +55,52 @@ try {
   // Wait for the new document (not about:blank) and for the example's worker.
   for (;;) {
     const status = await evaluate("document.querySelector('#state')?.textContent");
-    if (status?.startsWith("Action 119")) break;
-    if (status && !status.includes("正在加载")) throw Error(status);
+    if (status?.startsWith("Action 119") && await evaluate("document.querySelector('#play')?.disabled === false")) break;
+    if (status && !status.startsWith("Action 119") && !status.includes("正在加载")) throw Error(status);
     await new Promise(r => setTimeout(r, 100));
   }
-  await evaluate(`globalThis.v=document.querySelector("icexiv-equipment-canvas");v.pauseScene();true`);
+  await evaluate(`globalThis.v=document.querySelector("icexiv-viewport");v.pause();true`);
   const replay = () => evaluate(`(async()=>{
-    await v.replayEffect([1,2,3,4]);
+    await v.replayScene([1,2,3,4]);
     for(let i=0;i<5;i++)await v.stepScene(6);
     return v.randomState();
   })()`);
   const state = await replay();
   assert.equal(state.length,4);
   assert.notDeepEqual(state,[1,2,3,4]);
-  const clip = await evaluate(`(()=>{let {x,y,width,height}=v.shadowRoot.querySelector("canvas").getBoundingClientRect();
-    return {x,y,width,height,scale:1}})()`);
-  const image = async () => (await send("Page.captureScreenshot",{clip})).data;
+  const image = () => evaluate(`(async () => {
+    const blob = await v.captureScreenshot({type: "image/png"});
+    const reader = new FileReader();
+    const data = new Promise((resolve, reject) => {
+      reader.onload = () => resolve(reader.result.split(",")[1]);
+      reader.onerror = () => reject(reader.error);
+    });
+    reader.readAsDataURL(blob);
+    return data;
+  })()`);
   const baseline = await image();
+  const corners = await evaluate(`(async () => {
+    const result = [];
+    for (const background of ["transparent", "#2762a9"]) {
+      const bitmap = await createImageBitmap(await v.captureScreenshot({type: "image/png", background}));
+      const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d", {willReadFrequently: true});
+      context.drawImage(bitmap, 0, 0);
+      result.push(Array.from(context.getImageData(0, 0, 1, 1).data));
+      bitmap.close();
+    }
+    return result;
+  })()`);
+  assert.deepEqual(corners[0], [0, 0, 0, 0], "transparent screenshot background");
+  assert.equal(corners[1][3], 255, "solid screenshot alpha");
+  assert.ok([39, 98, 169].every((v, i) => Math.abs(corners[1][i] - v) <= 1), "solid sRGB screenshot background");
+  assert.equal(await image(), baseline, "screenshot override changed the next frame");
   await evaluate("v.stepScene(1)");
   const at31 = await image();
   assert.deepEqual(await replay(),state);
-  await evaluate("v.setActorPlacement([0.3,0,0],[0,0.38268343,0,0.92387953])");
+  await evaluate("v.setAttachment('actor', null, [0.7071,0,-0.7071,0, 0,1,0,0, 0.7071,0,0.7071,0, 0.3,0,0,1])");
   await evaluate("v.stepScene(1)");
   assert.ok(await image() !== at31,"actor placement did not change pixels at tick 31");
-  await evaluate("v.setActorPlacement([0,0,0])");
+  await evaluate("v.setAttachment('actor', null, [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1])");
   assert.deepEqual(await replay(),state,"replay RNG differs");
   assert.ok(await image() === baseline, "replayed frame differs");
   assert.deepEqual(errors,[]);

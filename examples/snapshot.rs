@@ -2,7 +2,8 @@
 //! Args: export JSON, CAS directory, PNG output directory, optional yaw and pitch (radians).
 //! Append extracted action root, events JSON and preview JSON for combined acceptance.
 use anyhow::{Result, ensure};
-use icexiv_renderer::scene::{EffectAssets, EffectPlayer};
+use icexiv_renderer::prelude::*;
+use icexiv_renderer::scene::prop::PropAssets;
 use std::{collections::HashMap, fs, path::PathBuf, sync::mpsc};
 use wgpu as w;
 
@@ -51,6 +52,20 @@ fn main() -> Result<()> {
         view_formats: &[],
     });
     let view = texture.create_view(&Default::default());
+    let frame = RenderFrame {
+        viewport: [S; 2],
+        camera: Camera { yaw, pitch, zoom: 3.2, ..Default::default() },
+        ..Default::default()
+    };
+    let mut load = || -> Result<_> {
+        let mut assets = Assets::new();
+        let mut scene = Scene::new();
+        let weapon = PropAssets::load(&mut source, main, true)?;
+        ensure!(!weapon.mounts.attachments.is_empty(), "weapon has no resident effects");
+        let owner = scene.spawn(&mut assets, EntitySpec::default(), weapon)?;
+        let renderer = Renderer::new(device.clone(), queue.clone(), format, Default::default())?;
+        Ok((assets, scene, owner, renderer))
+    };
     if let Some(extracted) = args.next() {
         let events = fs::read(
             args.next()
@@ -63,9 +78,8 @@ fn main() -> Result<()> {
         let mut overlap = Vec::new();
         let mut after = Vec::new();
         for mode in ["resident", "action", "combined"] {
-            let a = EffectAssets::load(&mut source, main)?;
-            let mut player = EffectPlayer::new(device.clone(), queue.clone(), format, a);
-            player.set_resident_visible(mode != "action");
+            let (assets, mut scene, owner, mut renderer) = load()?;
+            scene.set_resident_enabled(owner, mode != "action")?;
             for tick in 0..=180 {
                 if tick == 60 && mode != "resident" {
                     let (action, draw) = icexiv_renderer::scene::timeline::ActionPlayer::load(
@@ -81,17 +95,9 @@ fn main() -> Result<()> {
                             Ok(fs::read(extracted.join(p))?)
                         },
                     )?;
-                    player.play_action(action, draw);
+                    scene.play_action(owner, action, draw)?;
                 }
-                player.frame(
-                    &view,
-                    [S, S],
-                    yaw,
-                    pitch,
-                    3.2,
-                    if tick == 0 { 0. } else { 1. / 60. },
-                    true,
-                )?;
+                renderer.step_and_render(&view, &mut scene, &assets, frame, if tick == 0 { 0. } else { 1. / 60. })?;
                 if matches!(tick, 84 | 180) {
                     let pixels = read_pixels(&device, &queue, &texture, size)?;
                     save(&out.join(format!("{mode}-{tick}.png")), S, &pixels)?;
@@ -124,16 +130,14 @@ fn main() -> Result<()> {
         );
         return Ok(());
     }
-    let a = EffectAssets::load(&mut source, main)?;
-    let reference = EffectAssets::load(&mut source, main)?;
-    let mut player = EffectPlayer::new(device.clone(), queue.clone(), format, a);
-    // Separate contexts keep screen-copy history and particle retirement out
-    // of the no-effect reference, with identical camera and MTRL scroll time.
-    let mut reference = EffectPlayer::new(device.clone(), queue.clone(), format, reference);
+    let (assets, mut scene, _, mut renderer) = load()?;
+    let (reference_assets, mut reference_scene, _, mut reference) = load()?;
+    let mut disabled = frame;
+    disabled.options.vfx_enabled = false;
     let mut contributions = Vec::new();
     for tick in -1..=240 {
         let delta = if tick <= 0 { 0. } else { 1. / 60. };
-        reference.frame(&view, [S, S], yaw, pitch, 3.2, delta, false)?;
+        reference.step_and_render(&view, &mut reference_scene, &reference_assets, disabled, delta)?;
         let capture = matches!(tick, -1 | 48 | 240);
         let baseline = if capture {
             let pixels = read_pixels(&device, &queue, &texture, size)?;
@@ -147,15 +151,15 @@ fn main() -> Result<()> {
         } else {
             None
         };
-        player.frame(&view, [S, S], yaw, pitch, 3.2, delta, tick >= 0)?;
+        renderer.step_and_render(&view, &mut scene, &assets, if tick < 0 { disabled } else { frame }, delta)?;
         if tick < 0 {
             continue;
         }
         let Some(baseline) = baseline else {
             continue;
         };
-        for warning in player.diagnostics() {
-            eprintln!("tick {tick}: {warning}");
+        for warning in scene.diagnostics() {
+            eprintln!("tick {tick}: {}", warning.message);
         }
         let pixels = read_pixels(&device, &queue, &texture, size)?;
         save(&out.join(format!("frame-{tick}.png")), S, &pixels)?;

@@ -120,7 +120,7 @@ fn main() -> Result<()> {
     let eid = sklb.replace("/skl_", "/eid_").replace(".sklb", ".eid");
     match source.read(&eid) {
         Ok(_) => {}
-        Err(resource::Error::FileNotFound { .. }) => {}
+        Err(resource::ResourceError::FileNotFound { .. }) => {}
         Err(error) => return Err(error.into()),
     }
     let pap = source.read(&request.pap)?;

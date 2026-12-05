@@ -2,7 +2,7 @@ use super::game::{Asset, Game, Rig};
 use crate::animation::PapPose;
 use crate::paths::material_paths;
 use anyhow::{Context, Result, ensure};
-use crate::assets::{ModelSkeleton, WeaponModelData};
+use crate::assets::{ModelSkeleton, LoadedModel};
 use icexiv_data::{havok, mdl::Mdl, pap::Pap, tmb::Timeline};
 use crate::assets::resource::{self, Resource};
 use std::{collections::HashMap, io, sync::Arc};
@@ -20,9 +20,9 @@ impl Resource for ModelSource {
             return Ok(self.mdl.as_ref().clone());
         }
         let io_error =
-            |e: anyhow::Error| resource::Error::Io(io::Error::other(format!("{path}: {e:#}")));
+            |e: anyhow::Error| resource::ResourceError::Io(io::Error::other(format!("{path}: {e:#}")));
         let entry = self.game.locate(path).map_err(io_error)?.ok_or_else(|| {
-            resource::Error::FileNotFound {
+            resource::ResourceError::FileNotFound {
                 path: path.to_owned(),
             }
         })?;
@@ -42,7 +42,7 @@ pub struct Skeleton {
 
 pub struct Model {
     pub asset: Asset,
-    pub data: WeaponModelData,
+    pub data: LoadedModel,
     pub rig: Option<Rig>,
     pub skeleton: Option<Arc<Skeleton>>,
     pub residents: Vec<Asset>,

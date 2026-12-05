@@ -1,7 +1,7 @@
-//! Public API contract and inventory guard for `icexiv-renderer` `0.1.0-alpha.1+`.
+//! Public API contract and inventory guard for `icexiv-renderer` `0.1.x`.
 //!
 //! 1. Verifies that the recommended host boundary (`prelude`, `assets`,
-//!    `scene`, `render`, `diagnostics`) works end-to-end without `legacy`.
+//!    `scene`, `render`, `diagnostics`) works end-to-end using the public host interfaces.
 //! 2. Rejects accidental `pub use ...::*;` glob exports on root/domain modules.
 //! 3. Compares the top-level public export inventory against `api-inventory.txt`
 //!    so unexpected public additions fail CI. Run with `UPDATE_API_INVENTORY=1`
@@ -77,25 +77,6 @@ fn async_resource_and_sync_wrapper_work_from_prelude() {
     assert_eq!(batch[1].as_ref().unwrap(), &AssetResponse::NotFound);
 }
 
-#[cfg(feature = "legacy")]
-#[test]
-#[allow(deprecated)]
-fn legacy_module_remains_compilable_during_migration_window() {
-    use icexiv_renderer::legacy::{
-        CharaModelData, CharacterAssemblyData, EffectAssets, EffectPlayer, EquipmentModelData,
-        FurnitureModelData, ModelRenderer, WeaponModelData, WeaponRenderOptions, WeaponRenderer,
-    };
-    let _: Option<EffectPlayer> = None;
-    let _: Option<EffectAssets> = None;
-    let _: Option<WeaponModelData> = None::<LoadedModel>;
-    let _: Option<EquipmentModelData> = None::<LoadedModel>;
-    let _: Option<FurnitureModelData> = None::<LoadedModel>;
-    let _: Option<CharaModelData> = None::<LoadedModel>;
-    let _: Option<CharacterAssemblyData> = None::<LoadedModel>;
-    let _: Option<WeaponRenderer> = None::<ModelRenderer>;
-    let _: Option<WeaponRenderOptions> = None::<ModelRenderOptions>;
-}
-
 const GUARDED_SURFACE_FILES: &[&str] = &[
     "src/lib.rs",
     "src/prelude.rs",
@@ -103,7 +84,6 @@ const GUARDED_SURFACE_FILES: &[&str] = &[
     "src/assets/mod.rs",
     "src/render/mod.rs",
     "src/scene/mod.rs",
-    "src/legacy.rs",
 ];
 
 fn extract_public_declarations(source: &str) -> Vec<String> {
@@ -162,7 +142,7 @@ fn root_and_domain_modules_have_no_public_glob_exports() {
 fn public_api_inventory_matches_snapshot() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut generated = String::from(
-        "# Public API inventory snapshot for icexiv-renderer (0.1.0-alpha.1+).\n\
+        "# Public API inventory snapshot for icexiv-renderer (0.1.x).\n\
          # Run `UPDATE_API_INVENTORY=1 cargo test --test public_api` after intentional API changes.\n",
     );
     for rel in GUARDED_SURFACE_FILES {

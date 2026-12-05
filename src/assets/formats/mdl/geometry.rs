@@ -2,7 +2,7 @@ use icexiv_data::mdl::{Element, Mdl, MeshRole};
 
 use crate::assets::model::{
     ModelBlendIndices, ModelBlendWeights, ModelBoneTable, ModelShapeInfo, ModelSubmeshInfo,
-    ModelVertex, WeaponModelVertex,
+    ModelVertex,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -13,7 +13,7 @@ pub(crate) struct MdlGeometryMesh {
     pub material_name: String,
     pub bone_table: Option<ModelBoneTable>,
     pub shape_targets: Vec<MdlGeometryShapeTarget>,
-    pub vertices: Vec<WeaponModelVertex>,
+    pub vertices: Vec<ModelVertex>,
     pub indices: Vec<u16>,
     pub submeshes: Vec<MdlGeometrySubmesh>,
 }

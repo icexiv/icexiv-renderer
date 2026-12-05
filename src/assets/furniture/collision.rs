@@ -1,6 +1,8 @@
 //! Physical meshes referenced by furniture BG instances, in root-SGB coordinates.
 use super::normalize_furniture_resource_path;
-use crate::assets::{formats::pcb, resource::Resource};
+#[cfg(test)]
+use crate::assets::Resource;
+use crate::assets::formats::pcb;
 use anyhow::{Context, Result, ensure};
 use glam::{EulerRot, Mat4, Quat};
 use icexiv_data::sgb::{Asset, Sgb, Transform};
@@ -32,30 +34,43 @@ pub(crate) fn transform_faces(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn load_collision(
     resource: &mut impl Resource,
     root: &str,
     diagnostics: &mut Vec<String>,
 ) -> Option<CollisionMesh> {
+    crate::assets::resource::block_on_ready(load_collision_async(
+        &crate::assets::SyncResource::new(resource),
+        root,
+        diagnostics,
+    ))
+}
+
+pub(crate) async fn load_collision_async(
+    resource: &impl crate::assets::AsyncResource,
+    root: &str,
+    diagnostics: &mut Vec<String>,
+) -> Option<CollisionMesh> {
     struct Reader<'a, R> {
-        resource: &'a mut R,
+        resource: &'a R,
         cache: HashMap<String, CollisionMesh>,
         ancestors: Vec<String>,
         diagnostics: &'a mut Vec<String>,
     }
-    impl<R: Resource> Reader<'_, R> {
-        fn load(&mut self, path: &str, group: bool) -> Result<CollisionMesh> {
+    impl<R: crate::assets::AsyncResource> Reader<'_, R> {
+        async fn load(&mut self, path: &str, group: bool) -> Result<CollisionMesh> {
             if let Some(mesh) = self.cache.get(path) {
                 return Ok(mesh.clone());
             }
-            let bytes = self.resource.read(path)?;
+            let bytes = self.resource.read(path).await?;
             let mesh: CollisionMesh = if group {
                 ensure!(
                     self.ancestors.len() < 64 && !self.ancestors.iter().any(|p| p == path),
                     "cyclic or deeply nested furniture SGB"
                 );
                 self.ancestors.push(path.to_owned());
-                let faces = self.group(&bytes);
+                let faces = self.group(&bytes).await;
                 self.ancestors.pop();
                 faces?.into()
             } else {
@@ -65,7 +80,7 @@ pub(crate) fn load_collision(
             Ok(mesh)
         }
 
-        fn group(&mut self, bytes: &[u8]) -> Result<Vec<pcb::Triangle>> {
+        async fn group(&mut self, bytes: &[u8]) -> Result<Vec<pcb::Triangle>> {
             let group = Sgb::parse(bytes)?;
             let mut faces = Vec::new();
             for instance in group.group.layers.iter().flat_map(|layer| &layer.instances) {
@@ -87,7 +102,7 @@ pub(crate) fn load_collision(
                 if path.is_empty() {
                     continue;
                 }
-                match self.load(&path, is_group) {
+                match Box::pin(self.load(&path, is_group)).await {
                     Ok(mesh) => {
                         ensure!(
                             faces.len().saturating_add(mesh.len()) <= 1_000_000,
@@ -110,7 +125,7 @@ pub(crate) fn load_collision(
         ancestors: vec![],
         diagnostics,
     };
-    match reader.load(root, true) {
+    match reader.load(root, true).await {
         Ok(mesh) if !mesh.is_empty() => Some(mesh),
         Ok(_) => None,
         Err(err) => {

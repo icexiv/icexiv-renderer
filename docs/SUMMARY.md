@@ -2,7 +2,7 @@
 
 - [从物品到画面](README.md)
 - [接入与场景](integration.md)
-  - [`0.1.0-alpha.1` 迁移指南](migration-0.1-alpha.md)
+  - [`0.1.0` 迁移指南](migration-0.1.md)
   - [场景：实体、挂载与姿势](preview-scene.md)
   - [骨骼动作与动态挂点](motion.md)
   - [从 Action ID 播放动作与特效](action.md)

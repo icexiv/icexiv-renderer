@@ -107,7 +107,7 @@ impl PacketNamespace {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::assets::{
         AvfxColorCurve, AvfxCurve, AvfxCurveKey, AvfxEmitter, AvfxEmitterItem, AvfxParticle,
@@ -133,7 +133,7 @@ mod tests {
         curve(vec![key(0, 1, [0., 0., z])])
     }
 
-    fn document() -> AvfxFile {
+    pub(crate) fn document() -> AvfxFile {
         let mut particle = AvfxParticle {
             particle_type: Some(ParticleType::Quad),
             collision_type: -1,

@@ -1,14 +1,8 @@
-//! Render-facing asset loaders shared by native and WASM consumers.
-//!
-//! The unconditional surface (texture-array paths and the shared model
-//! re-exports) lives here. Everything that needs Physis-backed game data
-//! (SqPack reads, material composition, character assembly) lives in the gated
-//! [`game_data`] submodule and is re-exported so `assets::loaders::*` keeps its
-//! existing surface.
+//! CPU model, material, character and effect loaders shared by Native and Web.
 
 pub use crate::assets::model::{
     BakedColorTableMaps, ColorTableRowColors, EQUIPMENT_MODEL_FALLBACK_RACE_ID, EquipmentSlotInfo,
-    MaterialCharacterScrollVariant, MaterialDecalColorMode, MaterialDrawDepthMode,
+    LoadedModel, MaterialCharacterScrollVariant, MaterialDecalColorMode, MaterialDrawDepthMode,
     MaterialFlowMode, MaterialLightShaftType, MaterialLightingMode, MaterialRenderMode,
     MaterialSkinValueMode, MaterialSpecularType, MaterialSubColorMode, MaterialValueMode,
     ModelBounds, ModelColorDyeTable, ModelData, ModelDawntrailColorDyeTableRow,
@@ -18,10 +12,9 @@ pub use crate::assets::model::{
     ModelSubmeshInfo, ModelTexture, ModelTextureKind, ModelTextureTexelLayout, ModelVertex,
     PackedEquipmentModelId, PackedModelId, PreparedMeshVisibility, PreparedModelOptions,
     StainingApplicationReport, WeaponCatalogCounts, WeaponCatalogItem, WeaponCatalogPackage,
-    WeaponMaterialAlphaMode, WeaponMaterialRenderMode, WeaponModelBounds, WeaponModelData,
-    WeaponModelLoadCandidateDiagnostic, WeaponModelLoadCandidateStatus, WeaponModelLoadDiagnostic,
-    WeaponModelLoadRole, WeaponModelMaterial, WeaponModelMesh, WeaponModelTexture,
-    WeaponModelTextureKind, WeaponModelVertex, bake_color_table_maps, calculate_model_bounds,
+    MaterialAlphaMode,
+    ModelLoadCandidateDiagnostic, ModelLoadCandidateStatus, ModelLoadDiagnostic,
+    ModelLoadRole, bake_color_table_maps, calculate_model_bounds,
     equipment_material_candidate_paths, equipment_material_candidate_paths_with_version,
     equipment_model_candidate_paths, equipment_slot_info, is_weapon_equip_slot_category,
     material_color, mesh_draw_role_for_category, weapon_material_candidate_paths,
@@ -33,8 +26,103 @@ pub const CHARACTER_TILE_ORB_ARRAY_PATH: &str = "chara/common/texture/tile_orb_a
 pub const BG_DETAIL_DIFFUSE_ARRAY_PATH: &str = "bgcommon/nature/detail/texture/detail_d_array.tex";
 pub const BG_DETAIL_NORMAL_ARRAY_PATH: &str = "bgcommon/nature/detail/texture/detail_n_array.tex";
 
+mod batch;
 mod mtrl_adapter;
 
-mod game_data;
+mod material;
 
-pub use game_data::*;
+mod equipment;
+mod staining;
+mod weapon;
+pub use equipment::{
+    EquipmentModelLoadRequest, load_equipment_model_from_async_resource,
+    load_equipment_model_from_resource,
+};
+pub use staining::apply_dressed_piece_stains;
+pub use staining::{WeaponStainingTemplates, apply_weapon_model_stains};
+pub use weapon::{
+    WeaponModelLoadRequest, load_weapon_model_from_async_resource, load_weapon_model_from_resource,
+    load_weapon_model_from_resource_request,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use weapon::{load_weapon_model_from_game_dir, normalize_game_dir};
+
+mod material_diagnostics;
+pub use material_diagnostics::{
+    MaterialColorDyeTableDebug, MaterialColorDyeTableRowDebug, MaterialColorTableDebug,
+    MaterialColorTableRowDebug, MaterialConstantDebug, MaterialDebugInfo, MaterialFileHeaderDebug,
+    MaterialNamedSetDebug, MaterialResolvedConstantDebug, MaterialResolvedShaderKeyDebug,
+    MaterialSamplerDebug, MaterialSamplerFlagSummaryDebug, MaterialSamplerLogicalRole,
+    MaterialSemanticSummaryDebug, MaterialShaderHeaderDebug, MaterialShaderKeyDebug,
+    MaterialTextureFlagSummaryDebug, MaterialTextureOffsetDebug, ShaderPackageKeyDefaultDebug,
+    ShaderPackageMaterialConstantDebug, ShaderPackageSamplerResourceDebug,
+    ShaderPackageSemanticDebug, material_debug_info_from_async_resource,
+    material_debug_info_from_mtrl_bytes, material_debug_info_from_resource,
+    shader_package_semantic_debug_from_async_resource, shader_package_semantic_debug_from_resource,
+    shader_package_semantic_debug_from_shpk_bytes,
+};
+
+mod mesh;
+pub use mesh::{load_exact_model, load_exact_model_from_async_resource, meshes_from_mdl_bytes};
+
+mod furniture;
+pub use furniture::{
+    FurnitureModelLoadRequest, load_furniture_model_from_async_resource,
+    load_furniture_model_from_resource,
+};
+
+mod chara;
+#[cfg(not(target_arch = "wasm32"))]
+pub use chara::load_character_assembly_from_game_dir;
+pub use chara::{
+    CharaModelLoadRequest, CharacterAssemblyLoadRequest, DressedEquipmentPiece,
+    load_chara_model_from_async_resource, load_chara_model_from_resource,
+    load_chara_model_with_skeleton_from_async_resource,
+    load_chara_model_with_skeleton_from_resource, load_character_assembly_from_async_resource,
+    load_character_assembly_from_resource,
+    load_character_assembly_with_skeleton_from_async_resource,
+    load_character_assembly_with_skeleton_from_resource,
+};
+
+mod outfit;
+#[cfg(not(target_arch = "wasm32"))]
+pub use outfit::load_dressed_character_from_game_dir;
+pub use outfit::{
+    DressedCharacterData, DressedCharacterLoadRequest, DressedCharacterScene,
+    DressedConcealmentPlan, DressedPieceModel, EquipmentMaterialRange,
+    WEAPON_ATTACH_BONE_MAIN_HAND, WEAPON_ATTACH_BONE_OFF_HAND, WEAPON_ATTACH_CORRECTION,
+    WeaponAttachInfo, load_dressed_character_from_async_resource,
+    load_dressed_character_from_resource, load_dressed_character_scene_from_async_resource,
+    load_dressed_character_scene_from_resource,
+    load_dressed_character_with_skeleton_from_async_resource,
+    load_dressed_character_with_skeleton_from_resource,
+    load_dressed_piece_model_from_async_resource, load_dressed_piece_model_from_resource,
+    plan_dressed_concealment,
+};
+
+mod texture;
+
+#[cfg(test)]
+mod weapon_material_tests;
+
+#[cfg(test)]
+mod furniture_loader_tests;
+
+#[cfg(test)]
+mod chara_loader_tests;
+
+mod vfx;
+pub(crate) use vfx::loaded_weapon_aura_targets;
+pub use vfx::{
+    load_weapon_vfx_attachments_from_async_resource, load_weapon_vfx_attachments_from_resource,
+    load_weapon_vfx_from_async_resource, load_weapon_vfx_from_resource, weapon_vfx_imc_path,
+};
+
+#[cfg(test)]
+mod vfx_loader_tests;
+
+#[cfg(test)]
+mod dressed_character_tests;
+
+#[cfg(test)]
+mod dressed_scene_tests;

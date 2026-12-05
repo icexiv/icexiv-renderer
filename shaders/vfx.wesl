@@ -145,15 +145,16 @@ struct VfxVertexOutput {
     @location(4) uvd: vec2<f32>,
     @location(5) distortion_power: f32,
     @location(6) color: vec4<f32>,
-    @location(7) @interpolate(flat) distortion_targets: u32,
+    // Keep the distortion routing word and Fresnel switch in one flat varying.
+    // Soft MSAA fragments also consume a slot for the sample_index builtin.
+    @location(7) @interpolate(flat) distortion_fresnel: vec2<u32>,
     @location(8) normal: vec3<f32>,
     @location(9) fresnel_direction_power: vec4<f32>,
     @location(10) @interpolate(flat) fresnel_color_begin: vec4<f32>,
     @location(11) @interpolate(flat) fresnel_color_end: vec4<f32>,
-    @location(12) @interpolate(flat) fresnel_enabled: u32,
     // x = AvfxMain.SPFR, y = Ptcl.DsSp. Ordinary paths keep both at zero.
-    @location(13) @interpolate(flat) soft_particle_params: vec4<f32>,
-    @location(14) normal_uv: vec2<f32>,
+    @location(12) @interpolate(flat) soft_particle_params: vec4<f32>,
+    @location(13) normal_uv: vec2<f32>,
 };
 
 // AVFXTools InitQuad faces local -Z; culling uses counterclockwise front faces.
@@ -366,7 +367,7 @@ fn fill_output(
     output.uv4 = move_uv(uv_transforms[3], base_uvs[sel4], rots23.y);
     output.uvd = move_uv(uvd, base_uvs[seld], uvd_rotation);
     output.distortion_power = bitcast<f32>(distortion.x);
-    output.distortion_targets = distortion.y;
+    output.distortion_fresnel.x = distortion.y;
     output.color = color;
     output.soft_particle_params = vec4<f32>(0.0);
     return output;
@@ -859,7 +860,7 @@ fn mesh_output(vertex: VfxMeshVertexInput, instance_index: u32) -> VfxVertexOutp
     output.clip_position = apply_depth_offset(output.clip_position, instance.soft_particle_params.z, instance.soft_particle_params.w);
     // Quad/Polyline/Decal leave the upper bits clear. Model uses bit31 as a
     // marker and bit16..30 for the storage index needed by pixel-position UVs.
-    output.distortion_targets |= 0x80000000u | ((instance_index & 0x7FFFu) << 16u);
+    output.distortion_fresnel.x |= 0x80000000u | ((instance_index & 0x7FFFu) << 16u);
     let kind = i32(instance.axis_y.w);
     // Reflection and scene lighting also consume the transformed surface normal.
     output.normal = transformed * vertex.normal.xyz;
@@ -887,7 +888,7 @@ fn mesh_output(vertex: VfxMeshVertexInput, instance_index: u32) -> VfxVertexOutp
         }
         output.fresnel_color_begin = instance.fresnel_color_begin;
         output.fresnel_color_end = instance.fresnel_color_end;
-        output.fresnel_enabled = 1u;
+        output.distortion_fresnel.y = 1u;
     }
     return output;
 }
@@ -956,11 +957,11 @@ fn particle_base_color(input: VfxVertexOutput) -> vec4<f32> {
     let powder = (vfx_params.flags & 128u) != 0u;
     var uvs = array<vec2<f32>, 4>(input.uv1, input.uv2, input.uv3, input.uv4);
     let pixel_uv = input.clip_position.xy / camera.viewport.xy;
-    let mesh = (input.distortion_targets & 0x80000000u) != 0u;
+    let mesh = (input.distortion_fresnel.x & 0x80000000u) != 0u;
     var distortion_uv = input.uvd;
     var normal_uv = input.normal_uv;
     if mesh {
-        let instance_index = (input.distortion_targets >> 16u) & 0x7FFFu;
+        let instance_index = (input.distortion_fresnel.x >> 16u) & 0x7FFFu;
         let instance = mesh_instances[instance_index];
         let transforms = array<vec4<f32>, 4>(
             instance.uv1, instance.uv2, instance.uv3, instance.uv4,
@@ -1001,7 +1002,7 @@ fn particle_base_color(input: VfxVertexOutput) -> vec4<f32> {
             vfx_params.auxiliary_lod_bias.x,
         );
         let offset = input.distortion_power * (td.rg - vec2<f32>(0.5, 0.5));
-        let targets = input.distortion_targets & 15u;
+        let targets = input.distortion_fresnel.x & 15u;
         for (var i = 0; i < 4; i++) {
             if (targets & (1u << u32(i))) != 0u {
                 uvs[i] += offset;
@@ -1034,9 +1035,9 @@ fn particle_base_color(input: VfxVertexOutput) -> vec4<f32> {
     }
     // TP：TC1 各通道分别作为一维查表坐标，只取调色板红通道。
     if (vfx_params.flags & 256u) != 0u {
-        var palette_offset = f32((input.distortion_targets >> 8u) & 255u) / 255.0;
+        var palette_offset = f32((input.distortion_fresnel.x >> 8u) & 255u) / 255.0;
         if mesh {
-            let instance_index = (input.distortion_targets >> 16u) & 0x7FFFu;
+            let instance_index = (input.distortion_fresnel.x >> 16u) & 0x7FFFu;
             palette_offset = mesh_instances[instance_index].normal_params.w;
         }
         let coords = tex_color + vec4<f32>(palette_offset);
@@ -1109,7 +1110,7 @@ fn particle_base_color(input: VfxVertexOutput) -> vec4<f32> {
         normal *= inverseSqrt(max(dot(normal, normal), 1e-20));
     }
     if (vfx_params.flags & 4096u) != 0u {
-        let mesh_index = (input.distortion_targets >> 16u) & 0x7FFFu;
+        let mesh_index = (input.distortion_fresnel.x >> 16u) & 0x7FFFu;
         let instance = mesh_instances[mesh_index];
         let ndc = vec3<f32>(
             input.clip_position.x / camera.viewport.x * 2.0 - 1.0,
@@ -1156,13 +1157,13 @@ fn particle_base_color(input: VfxVertexOutput) -> vec4<f32> {
             default: { /* Unknown TCCT is a no-op in the client fallback path. */ }
         }
     }
-    if input.fresnel_enabled != 0u {
+    if input.distortion_fresnel.y != 0u {
         var direction = input.fresnel_direction_power.xyz;
         var exponent = input.fresnel_direction_power.w;
         var fresnel_begin = input.fresnel_color_begin;
         var fresnel_end = input.fresnel_color_end;
-        let mesh = (input.distortion_targets & 0x80000000u) != 0u;
-        let mesh_index = (input.distortion_targets >> 16u) & 0x7FFFu;
+        let mesh = (input.distortion_fresnel.x & 0x80000000u) != 0u;
+        let mesh_index = (input.distortion_fresnel.x >> 16u) & 0x7FFFu;
         if mesh && (vfx_params.flags & 2048u) != 0u {
             let instance = mesh_instances[mesh_index];
             let kind = i32(instance.axis_y.w);

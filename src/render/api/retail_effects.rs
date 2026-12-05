@@ -2,6 +2,7 @@ use super::*;
 use crate::assets::resource::{Resource, SqPackResource};
 use crate::render::test_support;
 use crate::scene::timeline::{ActionPlayer, BindTarget, Event, Link, Preview};
+use crate::scene::{EntitySpec, prop::PropAssets};
 use anyhow::{Context, Result, ensure};
 use icexiv_data::tmb::{Timeline, TimelineLimits};
 use serde_json::json;
@@ -94,43 +95,36 @@ fn retail_c012_surface_materials_on_the_authored_monster() -> Result<()> {
             "units_per_second":30,"enabled_tracks":[[path,link.track]],
             "bindings":hosts.iter().map(|host| json!({"target":host,"position":[0,0,0]})).collect::<Vec<_>>(),
         }))?;
-        scene.clear_entities();
-        scene
-            .add_scene_object(
-                serde_json::from_value(json!({"id":"monster"}))?,
-                &mut game,
-                &serde_json::from_value(
-                    json!({"kind":"chara","modelId":model,"baseId":1,"variantId":1}),
-                )?,
-                None,
-            )
+        scene.clear()?;
+        let spec: crate::scene::standalone::StandaloneSpec = serde_json::from_value(
+            json!({"kind":"chara","modelId":model,"baseId":1,"variantId":1}),
+        )?;
+        let bundle = spec
+            .load(&mut game, None)
             .with_context(|| format!("load m{model:04}"))?;
-        for target in hosts.iter().filter(|v| v["origin"] == 1) {
-            scene.bind_entity_endpoint(
-                "monster",
-                serde_json::from_value(json!({"owner":"monster","target":target}))?,
-            )?;
-        }
+        scene
+            .scene
+            .spawn(&mut scene.assets, EntitySpec::default(), bundle)
+            .with_context(|| format!("load m{model:04}"))?;
+        scene.scene.set_resident_enabled(scene.owner(), false)?;
+        let caster_targets = event.targets;
         let (player, assets) = ActionPlayer::load(vec![event], preview, |p| Ok(game.read(p)?))?;
         ensure!(
             assets.textures.iter().all(Option::is_some),
             "missing texture in {asset}"
         );
-        scene.play_entity_action("monster", player, assets)?;
+        scene.scene.play_action(scene.owner(), player, assets)?;
+        for target in caster_targets.into_iter().filter(|t| t.origin == 1) {
+            scene
+                .scene
+                .bind_action_endpoint(scene.owner(), target, scene.owner(), None)?;
+        }
         let mut paths = std::collections::BTreeSet::new();
         let mut peak = [0, 0];
         let mut difference = 0;
         for tick in (0..=(end.min(start + 180) + 4)).step_by(2) {
-            scene.frame(
-                &view,
-                [96; 2],
-                0.,
-                0.2,
-                3.2,
-                if tick == 0 { 0. } else { 2. / 30. },
-                true,
-            )?;
-            let batch = &scene.instances.nodes[0].action.as_ref().unwrap().draw;
+            scene.draw(&view, 3.2, if tick == 0 { 0. } else { 2. / 30. })?;
+            let batch = scene.batch();
             let a = batch.active_auras().count();
             let d = batch.active_dissolves().count();
             peak = [peak[0].max(a), peak[1].max(d)];
@@ -146,23 +140,23 @@ fn retail_c012_surface_materials_on_the_authored_monster() -> Result<()> {
             if a + d == 0 || difference > 0 || tick % 4 != 0 {
                 continue;
             }
-            let on = test_support::read_texture_rgba(&scene.renderer, &texture, 96, 96)?;
-            let batch = &mut scene.instances.nodes[0].action.as_mut().unwrap().draw;
+            let on = test_support::read_texture_rgba(&scene.renderer.context, &texture, 96, 96)?;
+            let batch = scene.batch_mut();
             let aura = std::mem::take(&mut batch.aura_resources[0]);
             let dissolve = std::mem::take(&mut batch.dissolve_resources[0]);
-            scene.frame(&view, [96; 2], 0., 0.2, 3.2, 0., true)?;
-            let off = test_support::read_texture_rgba(&scene.renderer, &texture, 96, 96)?;
+            scene.draw(&view, 3.2, 0.)?;
+            let off = test_support::read_texture_rgba(&scene.renderer.context, &texture, 96, 96)?;
             difference = on
                 .chunks_exact(4)
                 .zip(off.chunks_exact(4))
                 .filter(|(a, b)| a != b)
                 .count();
-            let batch = &mut scene.instances.nodes[0].action.as_mut().unwrap().draw;
+            let batch = scene.batch_mut();
             batch.aura_resources[0] = aura;
             batch.dissolve_resources[0] = dissolve;
         }
         let notes: Vec<_> = scene
-            .diagnostics()
+            .notes()
             .into_iter()
             .filter(|s| {
                 s.contains("surface")
@@ -183,27 +177,84 @@ fn retail_c012_surface_materials_on_the_authored_monster() -> Result<()> {
     Ok(())
 }
 
-fn scene_target() -> Result<(EffectPlayer, wgpu::Texture)> {
+struct Fixture {
+    assets: Assets,
+    scene: Scene,
+    renderer: Renderer,
+}
+
+impl Fixture {
+    fn owner(&self) -> InstanceId {
+        self.scene.entities()[0].id
+    }
+    fn batch(&self) -> &crate::render::action::ActionGpuBatch {
+        &self.renderer.action_batches[&self.owner()].2
+    }
+    fn batch_mut(&mut self) -> &mut crate::render::action::ActionGpuBatch {
+        let owner = self.owner();
+        &mut self.renderer.action_batches.get_mut(&owner).unwrap().2
+    }
+    fn notes(&self) -> Vec<String> {
+        let mut notes: Vec<_> = self
+            .scene
+            .diagnostics()
+            .iter()
+            .map(|event| event.message.clone())
+            .collect();
+        if let Some(action) = self.scene.action(self.owner()) {
+            notes.extend(action.diagnostics.iter().cloned());
+        }
+        notes.extend(
+            self.renderer
+                .diagnostics()
+                .map(|event| event.message.clone()),
+        );
+        notes
+    }
+    fn draw(&mut self, view: &wgpu::TextureView, zoom: f32, delta: f64) -> Result<()> {
+        let frame = RenderFrame {
+            viewport: [96; 2],
+            camera: Camera {
+                yaw: 0.,
+                pitch: 0.2,
+                zoom,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        self.renderer
+            .step_and_render(view, &mut self.scene, &self.assets, frame, delta)?;
+        Ok(())
+    }
+    fn clear(&mut self) -> Result<()> {
+        self.scene = Scene::new();
+        self.assets.clear();
+        self.renderer.clear_asset_cache();
+        self.renderer.device.poll(wgpu::PollType::wait_indefinitely())?;
+        Ok(())
+    }
+}
+
+fn scene_target() -> Result<(Fixture, wgpu::Texture)> {
     test_support::require_gpu_test_opt_in().map_err(anyhow::Error::msg)?;
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_limits: crate::render::ModelRenderContext::required_limits(adapter.limits()),
+        required_limits: Renderer::required_limits(adapter.limits()),
+        required_features: adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC,
         ..Default::default()
     }))?;
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let texture = test_support::create_target_texture(&device, 96, 96, format);
-    let mut scene = EffectPlayer::new_empty(device, queue, format);
-    scene.set_resident_visible(false);
+    let scene = Fixture {
+        assets: Assets::new(),
+        scene: Scene::new(),
+        renderer: Renderer::new(device, queue, format, Default::default())?,
+    };
     Ok((scene, texture))
 }
 
-fn character(
-    game: &mut SqPackResource,
-    scene: &mut EffectPlayer,
-    race: u8,
-    tribe: u8,
-) -> Result<()> {
+fn character(game: &mut SqPackResource, scene: &mut Fixture, race: u8, tribe: u8) -> Result<()> {
     let request = crate::assets::DressedCharacterLoadRequest::new(
         crate::assets::CharacterCustomize {
             race,
@@ -218,17 +269,11 @@ fn character(
         "actor",
     );
     let actor = crate::scene::actor::ActorAssets::load(game, &request)?;
-    let locals = actor
-        .skeleton
-        .rest_pose
-        .iter()
-        .flat_map(|t| t.translation.into_iter().chain(t.rotation).chain(t.scale))
-        .collect::<Vec<_>>();
-    scene.add_scene_actor(
-        serde_json::from_value(json!({"id":"actor"}))?,
-        actor,
-        move |_| Ok(locals.clone()),
-    )
+    let id = scene
+        .scene
+        .spawn(&mut scene.assets, EntitySpec::default(), actor)?;
+    scene.scene.set_resident_enabled(id, false)?;
+    Ok(())
 }
 
 #[test]
@@ -241,7 +286,7 @@ fn retail_dragoon_c198_and_human_main_hand_use_their_respective_surface_slots() 
         ("chara/action/ability/2sp_dragoon/abl026.tmb", 21, true),
         ("chara/action/human_sp/c0501/human_sp024.tmb", 13, false),
     ] {
-        scene.clear_entities();
+        scene.clear()?;
         character(
             &mut game,
             &mut scene,
@@ -282,38 +327,39 @@ fn retail_dragoon_c198_and_human_main_hand_use_their_respective_surface_slots() 
             ];
             (
                 packed,
-                json!({"id":"prop","parent":"actor","anchor":"n_buki_r","summonId":slot,"window":window}),
+                EntitySpec {
+                    parent: Some(scene.owner()),
+                    anchor_bone: Some("n_buki_r".into()),
+                    summon_id: Some(slot),
+                    window: Some(window),
+                    ..Default::default()
+                },
                 1934,
             )
         } else {
             // This humanoid TMB chooses the main hand but does not specify an equipped model.
             (
                 17180398476u64,
-                json!({"id":"equipped","parent":"actor","anchor":"n_buki_r"}),
+                EntitySpec {
+                    parent: Some(scene.owner()),
+                    anchor_bone: Some("n_buki_r".into()),
+                    ..Default::default()
+                },
                 5004,
             )
         };
-        scene.add_scene_weapon(
-            serde_json::from_value(child)?,
-            &mut game,
-            packed,
-            false,
-            None,
+        let weapon = scene.scene.spawn(
+            &mut scene.assets,
+            child,
+            PropAssets::load(&mut game, packed, true)?,
         )?;
+        scene.scene.set_resident_enabled(weapon, false)?;
         let (program, draw) = ActionPlayer::load(vec![event], preview, |p| Ok(game.read(p)?))?;
-        scene.play_entity_action("actor", program, draw)?;
+        scene.scene.play_action(scene.owner(), program, draw)?;
         let mut observed = false;
         for tick in 0..200 {
-            scene.frame(
-                &view,
-                [96; 2],
-                0.,
-                0.2,
-                3.2,
-                if tick == 0 { 0. } else { 1. / 30. },
-                true,
-            )?;
-            let batch = &scene.instances.nodes[0].action.as_ref().unwrap().draw;
+            scene.draw(&view, 3.2, if tick == 0 { 0. } else { 1. / 30. })?;
+            let batch = scene.batch();
             let paths: Vec<_> = if is_prop {
                 batch
                     .active_dissolves()
@@ -338,7 +384,7 @@ fn retail_dragoon_c198_and_human_main_hand_use_their_respective_surface_slots() 
             observed = true;
             break;
         }
-        ensure!(observed, "{path}: {:?}", scene.diagnostics());
+        ensure!(observed, "{path}: {:?}", scene.notes());
     }
     Ok(())
 }
@@ -363,26 +409,27 @@ fn retail_dragoon_dissolve_tracks_replaced_and_absent_summon_slots() -> Result<(
         ("two", 0, 17180398476, 60, 68),
         ("other-slot", 1, original, 40, 75),
     ] {
-        let spec = serde_json::from_value(json!({
-            "id": id, "parent": "actor", "anchor": "n_buki_r",
-            "summonId": slot, "window": [f64::from(first)/30., f64::from(end)/30.]
-        }))?;
-        scene.add_scene_weapon(spec, &mut game, packed, false, None)?;
+        let spec = EntitySpec {
+            name: Some(id.into()),
+            parent: Some(scene.owner()),
+            anchor_bone: Some("n_buki_r".into()),
+            summon_id: Some(slot),
+            window: Some([f64::from(first) / 30., f64::from(end) / 30.]),
+            ..Default::default()
+        };
+        let weapon = scene.scene.spawn(
+            &mut scene.assets,
+            spec,
+            PropAssets::load(&mut game, packed, true)?,
+        )?;
+        scene.scene.set_resident_enabled(weapon, false)?;
     }
     let (program, draw) = ActionPlayer::load(vec![event], preview, |p| Ok(game.read(p)?))?;
-    scene.play_entity_action("actor", program, draw)?;
+    scene.scene.play_action(scene.owner(), program, draw)?;
     let mut seen = [0; 2];
     for tick in 0..75 {
-        scene.frame(
-            &view,
-            [96; 2],
-            0.,
-            0.2,
-            3.2,
-            if tick == 0 { 0. } else { 1. / 30. },
-            true,
-        )?;
-        let batch = &scene.instances.nodes[0].action.as_ref().unwrap().draw;
+        scene.draw(&view, 3.2, if tick == 0 { 0. } else { 1. / 30. })?;
+        let batch = scene.batch();
         let paths: Vec<_> = batch
             .active_dissolves()
             .map(|r| &r.target_model_path)
@@ -440,14 +487,13 @@ fn radial_action_frames(
     let (mut scene, texture) = scene_target()?;
     let view = texture.create_view(&Default::default());
     if let Some(model) = model {
-        scene.add_scene_object(
-            serde_json::from_value(json!({"id":"actor"}))?,
-            game,
-            &serde_json::from_value(
-                json!({"kind":"chara","modelId":model,"baseId":1,"variantId":1}),
-            )?,
-            None,
+        let spec: crate::scene::standalone::StandaloneSpec = serde_json::from_value(
+            json!({"kind":"chara","modelId":model,"baseId":1,"variantId":1}),
         )?;
+        scene
+            .scene
+            .spawn(&mut scene.assets, EntitySpec::default(), spec.load(game, None)?)?;
+        scene.scene.set_resident_enabled(scene.owner(), false)?;
     } else {
         character(game, &mut scene, 1, 2)?;
     }
@@ -457,12 +503,7 @@ fn radial_action_frames(
     let hosts = event
         .targets
         .map(|b| json!({"origin": b.origin, "kind": b.kind, "id": b.id}));
-    for target in hosts.iter().filter(|v| v["origin"] == 1) {
-        scene.bind_entity_endpoint(
-            "actor",
-            serde_json::from_value(json!({"owner":"actor","target":target}))?,
-        )?;
-    }
+    let caster_targets = event.targets;
     let preview = serde_json::from_value(json!({
         "units_per_second":30, "enabled_tracks":[[tmb, link.track]],
         "bindings": hosts.map(|t| json!({"target":t, "position":[0,0,0]}))
@@ -486,15 +527,22 @@ fn radial_action_frames(
         assets.textures.iter().all(Option::is_some),
         "missing {path} texture"
     );
-    scene.play_entity_action("actor", player, assets)?;
+    scene.scene.play_action(scene.owner(), player, assets)?;
+    for target in caster_targets.into_iter().filter(|t| t.origin == 1) {
+        scene
+            .scene
+            .bind_action_endpoint(scene.owner(), target, scene.owner(), None)?;
+    }
     let mut output = Vec::new();
     let mut params = Vec::new();
     let zoom = 2.0;
-    scene.frame(&view, [96; 2], 0., 0.2, zoom, 0., true)?;
-    scene.seek_entity_action("actor", f64::from(start - 1) / 30.)?;
+    scene.draw(&view, zoom, 0.)?;
+    scene
+        .scene
+        .seek_action(&scene.assets, scene.owner(), f64::from(start - 1) / 30.)?;
     for _ in start..=(start + 10) {
-        scene.frame(&view, [96; 2], 0., 0.2, zoom, 1. / 30., true)?;
-        let batches = &scene.instances.nodes[0].action.as_ref().unwrap().draw.batch;
+        scene.draw(&view, zoom, 1. / 30.)?;
+        let batches = &scene.batch().batch;
         for (_, _, e) in &batches.as_ref().unwrap().scene_effects {
             if let crate::assets::VfxSceneEffectKind::RadialBlur {
                 length,
@@ -510,13 +558,13 @@ fn radial_action_frames(
             }
         }
         output.push(test_support::read_texture_rgba(
-            &scene.renderer,
+            &scene.renderer.context,
             &texture,
             96,
             96,
         )?);
     }
-    let notes = scene.diagnostics();
+    let notes = scene.notes();
     ensure!(
         !notes
             .iter()
@@ -570,7 +618,7 @@ fn retail_radial_blur_uses_the_same_scene_filter_for_both_routing_flags() -> Res
 }
 
 fn play_original_c012(
-    scene: &mut EffectPlayer,
+    scene: &mut Fixture,
     game: &mut SqPackResource,
     tmb: &str,
     id: u16,
@@ -578,18 +626,12 @@ fn play_original_c012(
     let event = command(game, tmb, id)?;
     let path = event.avfx.clone();
     let link = &event.chain[0];
-    let start =
-        i32::from(link.actor_start) + i32::from(link.track_start) + i32::from(link.start);
+    let start = i32::from(link.actor_start) + i32::from(link.track_start) + i32::from(link.start);
     let duration = link.duration;
     let hosts = event
         .targets
         .map(|b| json!({"origin":b.origin,"kind":b.kind,"id":b.id}));
-    for host in hosts.iter().filter(|h| h["origin"] == 1) {
-        scene.bind_entity_endpoint(
-            "actor",
-            serde_json::from_value(json!({"owner":"actor","target":host}))?,
-        )?;
-    }
+    let caster_targets = event.targets;
     let preview = serde_json::from_value(json!({
         "units_per_second":30, "enabled_tracks":[[tmb,link.track]],
         "bindings":hosts.map(|target| json!({"target":target,"position":[0,0,0]}))
@@ -599,7 +641,12 @@ fn play_original_c012(
         assets.textures.iter().all(Option::is_some),
         "missing texture in {path}"
     );
-    scene.play_entity_action("actor", player, assets)?;
+    scene.scene.play_action(scene.owner(), player, assets)?;
+    for target in caster_targets.into_iter().filter(|t| t.origin == 1) {
+        scene
+            .scene
+            .bind_action_endpoint(scene.owner(), target, scene.owner(), None)?;
+    }
     Ok((path, start, duration))
 }
 
@@ -616,33 +663,32 @@ fn retail_c012_zero_radius_cylinders_keep_descendant_vr_playing() -> Result<()> 
         ("chara/action/mon_sp/m0058/mon_sp061.tmb", 10, Some(58)),
         ("chara/action/human_sp/c0101/human_sp172.tmb", 9, None),
     ] {
-        scene.clear_entities();
+        scene.clear()?;
         if let Some(model) = model {
-            scene.add_scene_object(
-                serde_json::from_value(json!({"id":"actor"}))?,
-                &mut game,
-                &serde_json::from_value(
-                    json!({"kind":"chara","modelId":model,"baseId":1,"variantId":1}),
-                )?,
-                None,
+            let spec: crate::scene::standalone::StandaloneSpec = serde_json::from_value(
+                json!({"kind":"chara","modelId":model,"baseId":1,"variantId":1}),
             )?;
+            scene.scene.spawn(
+                &mut scene.assets,
+                EntitySpec::default(),
+                spec.load(&mut game, None)?,
+            )?;
+            scene.scene.set_resident_enabled(scene.owner(), false)?;
         } else {
             character(&mut game, &mut scene, 1, 1)?;
         }
-        scene.frame(&view, [96; 2], 0., 0.2, 3.2, 0., true)?;
-        let background = test_support::read_texture_rgba(&scene.renderer, &texture, 96, 96)?;
+        scene.draw(&view, 3.2, 0.)?;
+        let background =
+            test_support::read_texture_rgba(&scene.renderer.context, &texture, 96, 96)?;
         let (path, start, _) = play_original_c012(&mut scene, &mut game, tmb, id)?;
-        scene.seek_entity_action("actor", f64::from(start - 1) / 30.)?;
+        scene
+            .scene
+            .seek_action(&scene.assets, scene.owner(), f64::from(start - 1) / 30.)?;
         let mut peak = [0, 0];
         let mut changed_pixels = 0;
         for frame in 0..=30 {
-            scene.frame(&view, [96; 2], 0., 0.2, 3.2, 1. / 30., true)?;
-            let (quads, meshes) = scene.instances.nodes[0]
-                .action
-                .as_ref()
-                .unwrap()
-                .player
-                .sample();
+            scene.draw(&view, 3.2, 1. / 30.)?;
+            let (quads, meshes) = scene.scene.action(scene.owner()).unwrap().sample();
             ensure!(
                 quads
                     .iter()
@@ -654,7 +700,8 @@ fn retail_c012_zero_radius_cylinders_keep_descendant_vr_playing() -> Result<()> 
             );
             peak = [peak[0].max(quads.len()), peak[1].max(meshes.len())];
             if frame % 5 == 0 {
-                let pixels = test_support::read_texture_rgba(&scene.renderer, &texture, 96, 96)?;
+                let pixels =
+                    test_support::read_texture_rgba(&scene.renderer.context, &texture, 96, 96)?;
                 changed_pixels = changed_pixels.max(
                     pixels
                         .chunks_exact(4)
@@ -664,7 +711,7 @@ fn retail_c012_zero_radius_cylinders_keep_descendant_vr_playing() -> Result<()> 
                 );
             }
         }
-        let notes = scene.diagnostics();
+        let notes = scene.notes();
         ensure!(
             !notes
                 .iter()
@@ -688,30 +735,29 @@ fn retail_c012_m0101_shows_early_geometry_before_missing_smpl_inputs() -> Result
         ("chara/action/mon_sp/m0101/mon_sp002.tmb", 8),
         ("chara/action/mon_sp/m0101/mon_sp003.tmb", 9),
     ] {
-        scene.clear_entities();
-        scene.add_scene_object(
-            serde_json::from_value(json!({"id":"actor"}))?,
-            &mut game,
-            &serde_json::from_value(
-                json!({"kind":"chara","modelId":101,"baseId":1,"variantId":1}),
-            )?,
-            None,
+        scene.clear()?;
+        let spec: crate::scene::standalone::StandaloneSpec = serde_json::from_value(
+            json!({"kind":"chara","modelId":101,"baseId":1,"variantId":1}),
         )?;
-        scene.frame(&view, [96; 2], 0., 0.2, 3.2, 0., true)?;
-        let background = test_support::read_texture_rgba(&scene.renderer, &texture, 96, 96)?;
+        scene.scene.spawn(
+            &mut scene.assets,
+            EntitySpec::default(),
+            spec.load(&mut game, None)?,
+        )?;
+        scene.scene.set_resident_enabled(scene.owner(), false)?;
+        scene.draw(&view, 3.2, 0.)?;
+        let background =
+            test_support::read_texture_rgba(&scene.renderer.context, &texture, 96, 96)?;
         let (path, start, duration) = play_original_c012(&mut scene, &mut game, tmb, id)?;
-        scene.frame(&view, [96; 2], 0., 0.2, 3.2, 0., true)?;
+        scene.draw(&view, 3.2, 0.)?;
         let mut changed = 0;
         let mut peaks = [0, 0];
         for age in [5, 10, 15, 20, 25] {
-            scene.seek_entity_action("actor", f64::from(start + age) / 30.)?;
-            scene.frame(&view, [96; 2], 0., 0.2, 3.2, 0., true)?;
-            let (quads, meshes) = scene.instances.nodes[0]
-                .action
-                .as_ref()
-                .unwrap()
-                .player
-                .sample();
+            scene
+                .scene
+                .seek_action(&scene.assets, scene.owner(), f64::from(start + age) / 30.)?;
+            scene.draw(&view, 3.2, 0.)?;
+            let (quads, meshes) = scene.scene.action(scene.owner()).unwrap().sample();
             peaks = [peaks[0].max(quads.len()), peaks[1].max(meshes.len())];
             ensure!(
                 quads
@@ -722,7 +768,8 @@ fn retail_c012_m0101_shows_early_geometry_before_missing_smpl_inputs() -> Result
                     .all(f32::is_finite),
                 "nonfinite geometry in {path}"
             );
-            let pixels = test_support::read_texture_rgba(&scene.renderer, &texture, 96, 96)?;
+            let pixels =
+                test_support::read_texture_rgba(&scene.renderer.context, &texture, 96, 96)?;
             changed = changed.max(
                 pixels
                     .chunks_exact(4)
@@ -733,19 +780,25 @@ fn retail_c012_m0101_shows_early_geometry_before_missing_smpl_inputs() -> Result
         }
         let gap = |n: &String| n.contains("retained slot") && n.contains("at instance");
         ensure!(
-            !scene.diagnostics().iter().any(gap),
+            !scene.notes().iter().any(gap),
             "premature slot diagnostic in {path}"
         );
         ensure!(
             peaks[0] > 0 && peaks[1] > 0 && changed > 0,
             "{path}: {peaks:?}, {changed}"
         );
-        scene.seek_entity_action("actor", f64::from(start + duration + 150) / 30.)?;
-        let final_notes = scene.diagnostics();
+        scene.scene.seek_action(
+            &scene.assets,
+            scene.owner(),
+            f64::from(start + duration + 150) / 30.,
+        )?;
+        let final_notes = scene.notes();
         let missing = final_notes.iter().filter(|n| gap(n)).collect::<Vec<_>>();
         if id == 12 {
             ensure!(
-                missing.len() == 1 && missing[0].contains("Ptcl[7]") && missing[0].contains("at instance 71"),
+                missing.len() == 1
+                    && missing[0].contains("Ptcl[7]")
+                    && missing[0].contains("at instance 71"),
                 "{tmb}: {final_notes:?}"
             );
         } else {
@@ -794,28 +847,23 @@ fn retail_cutscene_c049_on_authored_monsters_and_demihumans() -> Result<()> {
             );
         }
 
-        scene.clear_entities();
-        scene.add_scene_object(
-            serde_json::from_value(json!({"id":"cut-actor"}))?,
-            &mut game,
-            &serde_json::from_value(json!({"kind":"chara","isDemihuman":npc.model.type_id==2,
-                "modelId":model.model_id,"baseId":model.base_id,"variantId":model.variant_id}))?,
-            None,
+        scene.clear()?;
+        let spec: crate::scene::standalone::StandaloneSpec = serde_json::from_value(
+            json!({"kind":"chara","isDemihuman":npc.model.type_id==2,
+                "modelId":model.model_id,"baseId":model.base_id,"variantId":model.variant_id}),
         )?;
-        effect.preview_on_owner(&path, "cut-actor", 300, &mut game, &mut scene)?;
+        scene.scene.spawn(
+            &mut scene.assets,
+            EntitySpec::default(),
+            spec.load(&mut game, None)?,
+        )?;
+        scene.scene.set_resident_enabled(scene.owner(), false)?;
+        effect.preview_on_owner(&path, scene.owner(), 300, &mut game, &mut scene.scene)?;
         let mut paths = std::collections::BTreeSet::new();
         let mut pixels = 0;
         for tick in 0..300 {
-            scene.frame(
-                &view,
-                [96; 2],
-                0.,
-                0.2,
-                3.2,
-                if tick == 0 { 0. } else { 1. / 30. },
-                true,
-            )?;
-            let batch = &mut scene.instances.nodes[0].action.as_mut().unwrap().draw;
+            scene.draw(&view, 3.2, if tick == 0 { 0. } else { 1. / 30. })?;
+            let batch = scene.batch_mut();
             paths.extend(batch.active_auras().map(|a| a.target_model_path.clone()));
             paths.extend(
                 batch
@@ -829,15 +877,15 @@ fn retail_cutscene_c049_on_authored_monsters_and_demihumans() -> Result<()> {
             }
             let aura = std::mem::take(&mut batch.aura_resources[0]);
             let dissolve = std::mem::take(&mut batch.dissolve_resources[0]);
-            let on = test_support::read_texture_rgba(&scene.renderer, &texture, 96, 96)?;
-            scene.frame(&view, [96; 2], 0., 0.2, 3.2, 0., true)?;
-            let off = test_support::read_texture_rgba(&scene.renderer, &texture, 96, 96)?;
+            let on = test_support::read_texture_rgba(&scene.renderer.context, &texture, 96, 96)?;
+            scene.draw(&view, 3.2, 0.)?;
+            let off = test_support::read_texture_rgba(&scene.renderer.context, &texture, 96, 96)?;
             pixels = on
                 .chunks_exact(4)
                 .zip(off.chunks_exact(4))
                 .filter(|(a, b)| a != b)
                 .count();
-            let batch = &mut scene.instances.nodes[0].action.as_mut().unwrap().draw;
+            let batch = scene.batch_mut();
             batch.aura_resources[0] = aura;
             batch.dissolve_resources[0] = dissolve;
             if pixels > 0 {
@@ -861,7 +909,7 @@ fn retail_cutscene_c049_on_authored_monsters_and_demihumans() -> Result<()> {
         eprintln!(
             "C049 {stem} #{command} NPC {} models={paths:?} materials={materials:?} pixels={pixels} {:?}",
             npc.model.id,
-            scene.diagnostics()
+            scene.notes()
         );
         ensure!(!materials.is_empty(), "no registered {stem} material");
         if stem == "cntxbm00530" {

@@ -1,7 +1,8 @@
 //! Offline acceptance for non-weapon resident effects.
 //! Args: export JSON, CAS directory, PNG output directory, optional yaw/pitch.
 use anyhow::Result;
-use icexiv_renderer::scene::{EffectPlayer, standalone::StandaloneSpec};
+use icexiv_renderer::prelude::*;
+use icexiv_renderer::scene::standalone::StandaloneSpec;
 use std::{collections::HashMap, fs, path::PathBuf, sync::mpsc};
 use wgpu as w;
 
@@ -50,18 +51,23 @@ fn main() -> Result<()> {
     });
     let view = texture.create_view(&Default::default());
     let mut source = icexiv_renderer::assets::MemoryResource::new(files);
-    let mut player = EffectPlayer::new_empty(device.clone(), queue.clone(), format);
-    player.set_standalone(&mut source, &spec)?;
-    player.set_resident_visible(true);
-    eprintln!(
-        "resident mounts: {}",
-        player.standalone_mounts().attachments.len()
-    );
+    let mut scene = Scene::new();
+    let mut assets = Assets::new();
+    let bundle = spec.load(&mut source, None)?;
+    let owner = scene.spawn(&mut assets, EntitySpec::default(), bundle)?;
+    let mut renderer = Renderer::new(device.clone(), queue.clone(), format, Default::default())?;
+    let mut frame = RenderFrame {
+        viewport: [S; 2],
+        camera: Camera { yaw, pitch, zoom: 3.2, ..Default::default() },
+        ..Default::default()
+    };
+    eprintln!("resident mounts: {}", scene.resident_mounts(owner).map_or(0, |m| m.attachments.len()));
     let mut contributions = Vec::new();
     for tick in -1..=240 {
         let delta = if tick <= 0 { 0. } else { 1. / 60. };
         let enabled = tick >= 0;
-        player.frame(&view, [S, S], yaw, pitch, 3.2, delta, enabled)?;
+        frame.options.vfx_enabled = enabled;
+        renderer.step_and_render(&view, &mut scene, &assets, frame, delta)?;
         if tick < 0 {
             continue;
         }
@@ -70,9 +76,11 @@ fn main() -> Result<()> {
         if capture {
             save(&out.join(format!("frame-{tick}.png")), S, &pixels)?;
             let reference = {
-                player.frame(&view, [S, S], yaw, pitch, 3.2, 0., false)?;
+                frame.options.vfx_enabled = false;
+                renderer.render(&view, &scene, &assets, frame)?;
                 let p = read_pixels(&device, &queue, &texture, size)?;
-                player.frame(&view, [S, S], yaw, pitch, 3.2, 0., true)?;
+                frame.options.vfx_enabled = true;
+                renderer.render(&view, &scene, &assets, frame)?;
                 p
             };
             let changed = pixels
@@ -83,8 +91,8 @@ fn main() -> Result<()> {
             println!("tick {tick}: {changed} pixels differ with resident effects");
             contributions.push((tick, changed));
         }
-        for warning in player.diagnostics() {
-            eprintln!("tick {tick}: {warning}");
+        for warning in scene.diagnostics() {
+            eprintln!("tick {tick}: {}", warning.message);
         }
     }
     if contributions.iter().all(|(_, changed)| *changed == 0) {

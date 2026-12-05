@@ -1,83 +1,5 @@
 use super::*;
 
-/// GPU texture cache shared by every draw batch of one model. Batches sharing a
-/// material would otherwise each upload their own copy of every bound texture
-/// (including full mip chains), multiplying VRAM usage by the batch count and
-/// exhausting GPU memory on models with many submeshes. The key carries the
-/// `model.textures()` index plus every parameter that affects the created
-/// texture, so the same source bound under a different semantic stays a
-/// distinct entry; per batch only the cheap `TextureView` is created.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum MaterialTextureKey {
-    /// `create_mipped_rgba_texture` uploaded from `model.textures()[index]`.
-    Mipped {
-        index: usize,
-        semantic: RgbaMipSemantic,
-    },
-    /// 1×1 constant `create_mipped_rgba_texture` fallback.
-    MippedFallback {
-        rgba: [u8; 4],
-        semantic: RgbaMipSemantic,
-    },
-    /// `create_rgba_texture` uploaded from `model.textures()[index]`.
-    Rgba {
-        index: usize,
-        format: wgpu::TextureFormat,
-    },
-    /// 1×1 constant `create_rgba_texture` fallback.
-    RgbaFallback {
-        rgba: [u8; 4],
-        format: wgpu::TextureFormat,
-    },
-    /// `create_float_ramp_texture` sourced from `model.textures()[index]`;
-    /// `neutral` is the per-channel fallback color as `f32::to_bits`.
-    FloatRamp { index: usize, neutral: [u32; 4] },
-    /// Neutral-only `create_float_ramp_texture` without a usable source.
-    FloatRampFallback { neutral: [u32; 4] },
-    /// `create_tile_matrix_texture` sourced from `model.textures()[index]`;
-    /// `None` creates the neutral identity matrix.
-    TileMatrix { index: Option<usize> },
-}
-
-pub(crate) type MaterialTextureCache = HashMap<MaterialTextureKey, wgpu::Texture>;
-
-pub(crate) fn cached_material_texture<'a>(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    textures: &[ModelTexture],
-    cache: &'a mut MaterialTextureCache,
-    key: MaterialTextureKey,
-    label: &str,
-) -> &'a wgpu::Texture {
-    cache.entry(key).or_insert_with(|| match key {
-        MaterialTextureKey::Mipped { index, semantic } => {
-            create_mipped_model_texture(device, queue, label, &textures[index], semantic)
-        }
-        MaterialTextureKey::MippedFallback { rgba, semantic } => {
-            create_mipped_rgba_texture(device, queue, label, 1, 1, &rgba, semantic)
-        }
-        MaterialTextureKey::Rgba { index, format } => {
-            create_unmipped_model_texture(device, queue, label, &textures[index], format)
-        }
-        MaterialTextureKey::RgbaFallback { rgba, format } => {
-            create_rgba_texture(device, queue, label, 1, 1, &rgba, format)
-        }
-        MaterialTextureKey::FloatRamp { index, neutral } => create_float_ramp_texture(
-            device,
-            queue,
-            label,
-            Some(&textures[index]),
-            neutral.map(f32::from_bits),
-        ),
-        MaterialTextureKey::FloatRampFallback { neutral } => {
-            create_float_ramp_texture(device, queue, label, None, neutral.map(f32::from_bits))
-        }
-        MaterialTextureKey::TileMatrix { index } => {
-            create_tile_matrix_texture(device, queue, label, index.map(|index| &textures[index]))
-        }
-    })
-}
-
 // Own the resources for a batch whose sampled bindings can be reused by a material effect.
 enum MaterialBinding {
     Buffer(wgpu::Buffer),
@@ -183,45 +105,21 @@ pub(crate) fn create_material_bind_groups<M: ModelRenderData + ?Sized>(
     overlay_layout: &wgpu::BindGroupLayout,
     model: &M,
     draw_batches: &[DrawBatch],
-) -> (Vec<MaterialBindings>, Vec<wgpu::BindGroup>) {
-    // Pair related atlases horizontally to stay below common WebGPU per-stage texture limits.
-    let tile_array_pair_texture = create_array_pair_texture(
-        device,
-        queue,
-        "weapon tile array pair",
-        model_texture_pair_for_kinds(
-            model,
-            ModelTextureKind::TileNormalArray,
-            ModelTextureKind::TileOrbArray,
-        ),
-        RgbaMipSemantic::PackedNormalRg,
-        RgbaMipSemantic::LinearData,
-        [128, 128, 255, 255],
-        [255, 128, 255, 255],
-    );
-    let tile_array_pair_view =
-        tile_array_pair_texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let detail_array_pair_texture = create_array_pair_texture(
-        device,
-        queue,
-        "weapon detail array pair",
-        model_texture_pair_for_kinds(
-            model,
-            ModelTextureKind::DetailDiffuseArray,
-            ModelTextureKind::DetailNormalArray,
-        ),
-        RgbaMipSemantic::LinearData,
-        RgbaMipSemantic::PackedNormalRg,
-        [128, 128, 128, 255],
-        [128, 128, 255, 255],
-    );
-    let detail_array_pair_view =
-        detail_array_pair_texture.create_view(&wgpu::TextureViewDescriptor::default());
+    shared: &mut SharedTextureCache,
+) -> (Vec<MaterialBindings>, Vec<wgpu::BindGroup>, Vec<std::sync::Arc<SharedTexture>>) {
+    let mut texture_cache = MaterialTextureCache::new(shared);
+    if draw_batches.is_empty() { return (Vec::new(), Vec::new(), Vec::new()); }
 
-    // Batches typically share materials; cache the uploaded GPU textures across
-    // the whole batch loop so each distinct source/semantic combination is
-    // created (and uploaded) only once per model.
-    let mut texture_cache = MaterialTextureCache::new();
+    // Pair related atlases horizontally to stay below common WebGPU per-stage texture limits.
+    let mut atlas = |first, second, kind, label| {
+        let pair = model_texture_pair_for_kinds(model, first, second);
+        cached_material_texture(device, queue, model.textures(), &mut texture_cache,
+            MaterialTextureKey::Atlas { pair, kind }, label).create_view(&Default::default())
+    };
+    let tile_array_pair_view = atlas(ModelTextureKind::TileNormalArray, ModelTextureKind::TileOrbArray,
+        AtlasKind::Tile, "weapon tile array pair");
+    let detail_array_pair_view = atlas(ModelTextureKind::DetailDiffuseArray, ModelTextureKind::DetailNormalArray,
+        AtlasKind::Detail, "weapon detail array pair");
     let mut colorset_buffers = HashMap::new();
     let neutral_colorset = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("neutral ColorTable diffuse storage"),
@@ -236,7 +134,7 @@ pub(crate) fn create_material_bind_groups<M: ModelRenderData + ?Sized>(
         usage: wgpu::BufferUsages::UNIFORM,
     });
 
-    draw_batches
+    let (materials, overlays) = draw_batches
         .iter()
         .map(|batch| {
             let fallback = fallback_material();
@@ -259,7 +157,8 @@ pub(crate) fn create_material_bind_groups<M: ModelRenderData + ?Sized>(
                 &mut texture_cache, &mut colorset_buffers, &neutral_colorset,
             )
         })
-        .collect()
+        .unzip();
+    (materials, overlays, texture_cache.finish())
 }
 
 fn create_material_bind_group<M: ModelRenderData + ?Sized>(

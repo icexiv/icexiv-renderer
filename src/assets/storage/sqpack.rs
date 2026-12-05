@@ -9,7 +9,7 @@ use std::task::{Context, Poll, Waker};
 pub use icexiv_data::sqpack::index::Index as SqPackIndex;
 use icexiv_data::sqpack::{PackSource, ReadAt, SqPack};
 
-use super::resource::{Error, Platform, Result};
+use super::resource::{ResourceError, Platform, Result};
 
 struct ReaderFile<R> {
     reader: Mutex<R>,
@@ -77,8 +77,8 @@ pub fn read_entry<R: Read + Seek>(
     let mut cx = Context::from_waker(waker);
     match fut.as_mut().poll(&mut cx) {
         Poll::Ready(Ok(bytes)) => Ok(bytes),
-        Poll::Ready(Err(icexiv_data::sqpack::Error::Source(err))) => Err(Error::Io(err)),
-        Poll::Ready(Err(err)) => Err(Error::Other(err.to_string())),
+        Poll::Ready(Err(icexiv_data::sqpack::Error::Source(err))) => Err(ResourceError::Io(err)),
+        Poll::Ready(Err(err)) => Err(ResourceError::Other(err.to_string())),
         Poll::Pending => unreachable!("synchronous reader source never pends"),
     }
 }

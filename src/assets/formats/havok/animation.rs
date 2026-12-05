@@ -346,8 +346,8 @@ pub fn animation_joint_matrices(
 /// 按来源探测全部 pap 候选并合并为一个动画集。逐个候选读取，缺失/
 /// 解析失败的候选跳过；全部落空返回空集（`animations` 为空），不报错——
 /// 动画是 best-effort 增强，不动模型加载成败。
-pub async fn load_animation_set_from_async_resource<R: crate::assets::AsyncGameResource>(
-    resource: &mut R,
+pub async fn load_animation_set_from_async_resource<R: crate::assets::AsyncResource + ?Sized>(
+    resource: &R,
     kind: AnimationSourceKind,
     skeleton: &ModelSkeleton,
 ) -> ModelAnimationSet {
@@ -593,32 +593,20 @@ mod tests {
     #[test]
     fn async_resource_probe_merges_candidates_and_tolerates_missing() {
         use std::collections::HashMap;
-        use std::pin::Pin;
 
         struct MockResource {
             files: HashMap<String, Vec<u8>>,
-            reads: Vec<String>,
+            reads: std::cell::RefCell<Vec<String>>,
         }
 
-        impl crate::assets::AsyncGameResource for MockResource {
-            type Error = String;
-            type ReadFuture<'a>
-                = Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>, String>> + 'a>>
-            where
-                Self: 'a;
-
-            fn read<'a>(&'a mut self, path: &'a str) -> Self::ReadFuture<'a> {
-                self.reads.push(path.to_string());
-                let result = self
-                    .files
-                    .get(path)
-                    .cloned()
-                    .ok_or_else(|| "missing".to_string());
-                Box::pin(async move { result })
-            }
-
-            fn platform(&self) -> crate::assets::resource::Platform {
-                crate::assets::resource::Platform::Win32
+        impl crate::assets::AsyncResource for MockResource {
+            async fn read(&self, path: &str) -> crate::assets::resource::Result<Vec<u8>> {
+                self.reads.borrow_mut().push(path.to_owned());
+                self.files.get(path).cloned().ok_or_else(|| {
+                    crate::assets::resource::ResourceError::FileNotFound {
+                        path: path.to_owned(),
+                    }
+                })
             }
         }
 
@@ -630,7 +618,7 @@ mod tests {
         );
         let mut resource = MockResource {
             files,
-            reads: Vec::new(),
+            reads: Default::default(),
         };
         let set = futures_executor::block_on(load_animation_set_from_async_resource(
             &mut resource,
@@ -645,11 +633,11 @@ mod tests {
             &skeleton,
         ));
         assert!(set.is_empty(), "garbage pap 不应产生动画");
-        assert_eq!(resource.reads.len(), 2, "两个候选都探测");
+        assert_eq!(resource.reads.borrow().len(), 2, "两个候选都探测");
 
         let mut resource = MockResource {
             files: HashMap::new(),
-            reads: Vec::new(),
+            reads: Default::default(),
         };
         let set = futures_executor::block_on(load_animation_set_from_async_resource(
             &mut resource,
@@ -657,6 +645,6 @@ mod tests {
             &skeleton,
         ));
         assert!(set.is_empty());
-        assert_eq!(resource.reads.len(), 1 + EMOTE_PAP_PROBES.len());
+        assert_eq!(resource.reads.borrow().len(), 1 + EMOTE_PAP_PROBES.len());
     }
 }
