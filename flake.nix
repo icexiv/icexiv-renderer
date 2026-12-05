@@ -105,6 +105,13 @@
         inspector = craneLib.buildPackage (common // {
           pname = "icexiv-inspector";
           cargoExtraArgs = "--locked --features inspector";
+          # Crane's dependency-only source omits implicit integration-test
+          # targets. Select public_api when testing the actual source below.
+          cargoArtifacts = craneLib.buildDepsOnly (common // {
+            pname = "icexiv-inspector";
+            cargoExtraArgs = "--locked --features inspector";
+            doCheck = false;
+          });
           cargoBuildExtraArgs = "--bin icexiv-inspector";
           cargoTestExtraArgs = "--lib --test public_api -- --test-threads=4";
           nativeBuildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.makeWrapper ];
