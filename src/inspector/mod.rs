@@ -5,7 +5,7 @@ mod resources;
 mod timeline;
 mod viewport;
 
-use crate::PapPose;
+use crate::animation::PapPose;
 use anyhow::{Context, Result};
 use clap::Parser;
 use eframe::{

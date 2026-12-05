@@ -2,7 +2,7 @@
 //! Args: export JSON, CAS directory, PNG output directory, optional yaw and pitch (radians).
 //! Append extracted action root, events JSON and preview JSON for combined acceptance.
 use anyhow::{Result, ensure};
-use icexiv_renderer::{EffectAssets, EffectPlayer};
+use icexiv_renderer::scene::{EffectAssets, EffectPlayer};
 use std::{collections::HashMap, fs, path::PathBuf, sync::mpsc};
 use wgpu as w;
 
@@ -26,11 +26,11 @@ fn main() -> Result<()> {
         files.insert(path.clone(), fs::read(root.join(&h[..2]).join(&h[2..]))?);
     }
     let main = desc["main"].as_str().unwrap().parse()?;
-    let mut source = icexiv_renderer::assets::resource::MemoryResource::new(files);
+    let mut source = icexiv_renderer::assets::MemoryResource::new(files);
     let instance = w::Instance::new(w::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&w::DeviceDescriptor {
-        required_limits: icexiv_renderer::render::ModelRenderContext::required_limits(adapter.limits()),
+        required_limits: icexiv_renderer::render::Renderer::required_limits(adapter.limits()),
         ..Default::default()
     }))?;
     let format = w::TextureFormat::Rgba8UnormSrgb;
@@ -68,7 +68,7 @@ fn main() -> Result<()> {
             player.set_resident_visible(mode != "action");
             for tick in 0..=180 {
                 if tick == 60 && mode != "resident" {
-                    let (action, draw) = icexiv_renderer::timeline::ActionPlayer::load(
+                    let (action, draw) = icexiv_renderer::scene::timeline::ActionPlayer::load(
                         serde_json::from_slice(&events)?,
                         serde_json::from_slice(&preview)?,
                         |p| {

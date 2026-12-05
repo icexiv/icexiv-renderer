@@ -26,7 +26,7 @@ pub struct WeaponCatalogCounts {
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WeaponStain {
+pub struct Stain {
     pub id: u8,
     pub name: String,
     pub se_color: u32,
@@ -35,6 +35,9 @@ pub struct WeaponStain {
     pub sub_order: u8,
     pub metallic: bool,
 }
+
+/// Legacy alias for [`Stain`].
+pub type WeaponStain = Stain;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -95,9 +98,48 @@ pub struct ModelData {
     pub meshes: Vec<ModelMesh>,
 }
 
+/// Pure renderable CPU model asset stored in [`Assets`](crate::assets::Assets).
+///
+/// Strips display metadata, source file lists, and load diagnostics so two
+/// models with identical visual content share the same content-addressed
+/// [`AssetId`](crate::assets::AssetId) and GPU cache entry.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelAsset {
+    pub bounds: ModelBounds,
+    #[serde(default)]
+    pub materials: Vec<ModelMaterial>,
+    #[serde(default)]
+    pub textures: Vec<ModelTexture>,
+    #[serde(default)]
+    pub meshes: Vec<ModelMesh>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mesh_components: Vec<u16>,
+}
+
+impl From<ModelData> for ModelAsset {
+    fn from(value: ModelData) -> Self {
+        Self {
+            bounds: value.bounds,
+            materials: value.materials,
+            textures: value.textures,
+            meshes: value.meshes,
+            mesh_components: Vec::new(),
+        }
+    }
+}
+
+impl From<&ModelData> for ModelAsset {
+    fn from(value: &ModelData) -> Self {
+        value.clone().into()
+    }
+}
+
+/// Loaded FFXIV model together with source metadata, resolved paths, and
+/// structured load diagnostics.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WeaponModelData {
+pub struct LoadedModel {
     pub item_id: u32,
     pub item_name: String,
     pub model_main: PackedModelId,
@@ -105,7 +147,7 @@ pub struct WeaponModelData {
     #[serde(default)]
     pub stain_ids: [u8; 2],
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub load_diagnostics: Vec<WeaponModelLoadDiagnostic>,
+    pub load_diagnostics: Vec<ModelLoadDiagnostic>,
     pub loaded_paths: Vec<String>,
     pub bounds: ModelBounds,
     #[serde(default)]
@@ -115,7 +157,10 @@ pub struct WeaponModelData {
     pub meshes: Vec<ModelMesh>,
 }
 
-impl WeaponModelData {
+/// Historical alias for [`LoadedModel`]. Prefer [`LoadedModel`] or [`ModelAsset`].
+pub type WeaponModelData = LoadedModel;
+
+impl LoadedModel {
     pub fn to_model_data(&self) -> ModelData {
         ModelData {
             bounds: self.bounds,
@@ -124,42 +169,126 @@ impl WeaponModelData {
             meshes: self.meshes.clone(),
         }
     }
+
+    /// Convert to a pure visual [`ModelAsset`] suitable for [`Assets`](crate::assets::Assets).
+    pub fn to_asset(&self) -> ModelAsset {
+        let mesh_components = self
+            .meshes
+            .iter()
+            .map(|mesh| weapon_model_mesh_component_index(self, mesh))
+            .collect();
+        ModelAsset {
+            bounds: self.bounds,
+            materials: self.materials.clone(),
+            textures: self.textures.clone(),
+            meshes: self.meshes.clone(),
+            mesh_components,
+        }
+    }
+
+    /// Consume this loaded model into a pure visual [`ModelAsset`] without cloning textures/meshes.
+    pub fn into_asset(self) -> ModelAsset {
+        let mesh_components = self
+            .meshes
+            .iter()
+            .map(|mesh| weapon_model_mesh_component_index(&self, mesh))
+            .collect();
+        ModelAsset {
+            bounds: self.bounds,
+            materials: self.materials,
+            textures: self.textures,
+            meshes: self.meshes,
+            mesh_components,
+        }
+    }
+
+    /// Convert loader diagnostics into structured [`DiagnosticEvent`](crate::diagnostics::DiagnosticEvent)s.
+    pub fn diagnostic_events(&self) -> Vec<crate::diagnostics::DiagnosticEvent> {
+        use crate::diagnostics::{DiagnosticCode, DiagnosticDomain, DiagnosticEvent};
+        let mut events = Vec::new();
+        for diag in &self.load_diagnostics {
+            if diag.candidates.is_empty() {
+                events.push(DiagnosticEvent::warning(
+                    DiagnosticDomain::Asset,
+                    DiagnosticCode::MissingResource,
+                    diag.error.clone(),
+                ));
+                continue;
+            }
+            for candidate in &diag.candidates {
+                let code = match candidate.status {
+                    ModelLoadCandidateStatus::Missing => DiagnosticCode::MissingResource,
+                    ModelLoadCandidateStatus::ReadError => DiagnosticCode::ResourceReadFailed,
+                    ModelLoadCandidateStatus::ParseError => DiagnosticCode::ParseFailed,
+                };
+                events.push(
+                    DiagnosticEvent::warning(
+                        DiagnosticDomain::Asset,
+                        code,
+                        candidate.error.clone(),
+                    )
+                    .with_path(candidate.path.clone()),
+                );
+            }
+        }
+        events
+    }
+}
+
+impl From<LoadedModel> for ModelAsset {
+    fn from(value: LoadedModel) -> Self {
+        value.into_asset()
+    }
+}
+
+impl From<&LoadedModel> for ModelAsset {
+    fn from(value: &LoadedModel) -> Self {
+        value.to_asset()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub enum WeaponModelLoadRole {
+pub enum ModelLoadRole {
     Primary,
     Secondary,
 }
 
+pub type WeaponModelLoadRole = ModelLoadRole;
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WeaponModelLoadDiagnostic {
-    pub role: WeaponModelLoadRole,
+pub struct ModelLoadDiagnostic {
+    pub role: ModelLoadRole,
     pub model: PackedModelId,
-    pub candidates: Vec<WeaponModelLoadCandidateDiagnostic>,
+    pub candidates: Vec<ModelLoadCandidateDiagnostic>,
     pub error: String,
 }
 
+pub type WeaponModelLoadDiagnostic = ModelLoadDiagnostic;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub enum WeaponModelLoadCandidateStatus {
+pub enum ModelLoadCandidateStatus {
     Missing,
     ReadError,
     ParseError,
 }
 
+pub type WeaponModelLoadCandidateStatus = ModelLoadCandidateStatus;
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WeaponModelLoadCandidateDiagnostic {
+pub struct ModelLoadCandidateDiagnostic {
     pub path: String,
-    pub status: WeaponModelLoadCandidateStatus,
+    pub status: ModelLoadCandidateStatus,
     pub error: String,
 }
 
-impl From<&WeaponModelData> for ModelData {
-    fn from(value: &WeaponModelData) -> Self {
+pub type WeaponModelLoadCandidateDiagnostic = ModelLoadCandidateDiagnostic;
+
+impl From<&LoadedModel> for ModelData {
+    fn from(value: &LoadedModel) -> Self {
         value.to_model_data()
     }
 }
@@ -3180,6 +3309,28 @@ impl ModelRenderData for ModelData {
 
     fn meshes(&self) -> &[ModelMesh] {
         &self.meshes
+    }
+}
+
+impl ModelRenderData for ModelAsset {
+    fn bounds(&self) -> &ModelBounds {
+        &self.bounds
+    }
+
+    fn materials(&self) -> &[ModelMaterial] {
+        &self.materials
+    }
+
+    fn textures(&self) -> &[ModelTexture] {
+        &self.textures
+    }
+
+    fn meshes(&self) -> &[ModelMesh] {
+        &self.meshes
+    }
+
+    fn mesh_component_index(&self, mesh_index: usize) -> u16 {
+        self.mesh_components.get(mesh_index).copied().unwrap_or(0)
     }
 }
 

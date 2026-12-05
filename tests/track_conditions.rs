@@ -1,5 +1,5 @@
 use anyhow::Result;
-use icexiv_renderer::timeline::{ActionPlayer, Event, NamedClip, Preview, clip_windows};
+use icexiv_renderer::scene::timeline::{ActionPlayer, Event, NamedClip, Preview, clip_windows};
 use serde_json::{Value, json};
 
 #[test]

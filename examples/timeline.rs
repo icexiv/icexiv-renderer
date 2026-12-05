@@ -1,7 +1,7 @@
 //! Usage: timeline EXTRACTED_ROOT EVENTS.json PREVIEW.json FRAME_COUNT
 //! Output: 60 Hz CPU samples in the same coordinates used by the GPU batch.
 use anyhow::{Context, Result, ensure};
-use icexiv_renderer::timeline::ActionPlayer;
+use icexiv_renderer::scene::timeline::ActionPlayer;
 use std::{
     fs,
     path::{Component, Path},

@@ -1,8 +1,9 @@
 //! export_chocobo GAME/game OBJECTS > chocobo.json
 use anyhow::{Result, ensure};
-use icexiv_renderer::assets::{CharaModelKind, CharaModelLoadRequest, CharaModelType, PackedCharaModelId};
-use icexiv_renderer::actor::{MAX_BUNDLE_BYTES, MAX_FILE_BYTES, MAX_FILES};
-use icexiv_renderer::resource::{Resource, SqPackResource};
+use icexiv_renderer::assets::chara::models::{CharaModelKind, CharaModelType, PackedCharaModelId};
+use icexiv_renderer::assets::loaders::CharaModelLoadRequest;
+use icexiv_renderer::assets::storage::resource::{self, Resource, SqPackResource};
+use icexiv_renderer::scene::actor::{MAX_BUNDLE_BYTES, MAX_FILE_BYTES, MAX_FILES};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, io::Write, path::Path};
 
@@ -14,7 +15,7 @@ struct Recording {
     exceeded: bool,
 }
 impl Resource for Recording {
-    fn read(&mut self, path: &str) -> icexiv_renderer::resource::Result<Vec<u8>> {
+    fn read(&mut self, path: &str) -> resource::Result<Vec<u8>> {
         if let Some(bytes) = self.files.get(path) {
             return Ok(bytes.clone());
         }
@@ -83,7 +84,7 @@ fn main() -> Result<()> {
             chara_type: CharaModelType::Demihuman,
         },
     };
-    let (_data, _skel) = icexiv_renderer::assets::load_chara_model_with_skeleton_from_resource(&mut rec, &req)?;
+    let (_data, _skel) = icexiv_renderer::assets::loaders::load_chara_model_with_skeleton_from_resource(&mut rec, &req)?;
     ensure!(!rec.exceeded, "chocobo resource budget exceeded");
     let mut manifest_files = BTreeMap::new();
     for (path, bytes) in &rec.files {

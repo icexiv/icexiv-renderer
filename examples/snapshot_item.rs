@@ -1,7 +1,7 @@
 //! Offline acceptance for non-weapon resident effects.
 //! Args: export JSON, CAS directory, PNG output directory, optional yaw/pitch.
 use anyhow::Result;
-use icexiv_renderer::{EffectPlayer, standalone::StandaloneSpec};
+use icexiv_renderer::scene::{EffectPlayer, standalone::StandaloneSpec};
 use std::{collections::HashMap, fs, path::PathBuf, sync::mpsc};
 use wgpu as w;
 
@@ -28,7 +28,7 @@ fn main() -> Result<()> {
     let instance = w::Instance::new(w::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&w::DeviceDescriptor {
-        required_limits: icexiv_renderer::render::ModelRenderContext::required_limits(adapter.limits()),
+        required_limits: icexiv_renderer::render::Renderer::required_limits(adapter.limits()),
         ..Default::default()
     }))?;
     let format = w::TextureFormat::Rgba8UnormSrgb;
@@ -49,7 +49,7 @@ fn main() -> Result<()> {
         view_formats: &[],
     });
     let view = texture.create_view(&Default::default());
-    let mut source = icexiv_renderer::assets::resource::MemoryResource::new(files);
+    let mut source = icexiv_renderer::assets::MemoryResource::new(files);
     let mut player = EffectPlayer::new_empty(device.clone(), queue.clone(), format);
     player.set_standalone(&mut source, &spec)?;
     player.set_resident_visible(true);

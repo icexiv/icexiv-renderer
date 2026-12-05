@@ -4,8 +4,8 @@
 use anyhow::{Result, ensure};
 use icexiv_data::excel::{Exd, Exh, Language, Value};
 use icexiv_renderer::{
-    actor::{ActorAssets, MAX_BUNDLE_BYTES, MAX_FILE_BYTES, MAX_FILES},
-    resource::{self, Resource, SqPackResource},
+    assets::storage::resource::{self, Resource, SqPackResource},
+    scene::actor::{ActorAssets, MAX_BUNDLE_BYTES, MAX_FILE_BYTES, MAX_FILES},
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -117,7 +117,7 @@ fn main() -> Result<()> {
                     )) || game.exists(&format!(
                         "chara/human/c0201/obj/hair/h{feature_id:04}/model/c0201h{feature_id:04}_hir.mdl"
                     ));
-                    let has_decal = !icexiv_renderer::assets::face_paint_decal_texture_candidates(feature_id)
+                    let has_decal = !icexiv_renderer::assets::chara::assemble::face_paint_decal_texture_candidates(feature_id)
                         .into_iter()
                         .all(|p| !game.exists(&p));
                     let is_face_paint = if row_id >= 2000 && has_decal {
@@ -232,7 +232,7 @@ fn main() -> Result<()> {
         let mut files = BTreeMap::new();
         let mut supported_actors = Vec::new();
         if is_face_paint {
-            for cand in icexiv_renderer::assets::face_paint_decal_texture_candidates(feature_id) {
+            for cand in icexiv_renderer::assets::chara::assemble::face_paint_decal_texture_candidates(feature_id) {
                 if let Ok(bytes) = game.read(&cand) {
                     let sha = store(Path::new(objects_dir), &bytes)?;
                     files.insert(cand, sha.clone());
@@ -256,10 +256,10 @@ fn main() -> Result<()> {
                     bytes: 0,
                     exceeded: false,
                 };
-                let Ok(customize) = icexiv_renderer::assets::CharacterCustomize::from_bytes(&cust) else {
+                let Ok(customize) = icexiv_renderer::assets::chara::assemble::CharacterCustomize::from_bytes(&cust) else {
                     continue;
                 };
-                let req = icexiv_renderer::assets::DressedCharacterLoadRequest::new(customize, "hair");
+                let req = icexiv_renderer::assets::loaders::DressedCharacterLoadRequest::new(customize, "hair");
                 if ActorAssets::load(&mut rec, &req).is_ok() && !rec.exceeded {
                     let mut found_hair = false;
                     for (path, bytes) in &rec.files {

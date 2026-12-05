@@ -21,4 +21,4 @@ await viewport.loadScene({
 
 ## Native
 
-用 `Resource` 提供游戏资源，以 `ModelRenderContext` 创建模型实例，或用 `EffectPlayer` 装配带姿势和特效的场景。可从与 Web 相同的逻辑文件名开始。[模型加载接口](https://github.com/icexiv/icexiv-renderer/blob/main/src/assets/loaders/game_data.rs) · [原生离屏示例](https://github.com/icexiv/icexiv-renderer/blob/main/examples/snapshot_item.rs)
+导入 `icexiv_renderer::prelude::*`，通过 `AsyncResource` / `Resource` 加载模型到 `Assets`，用 `Scene` 管理实体、骨骼挂点和时钟，再用 `Renderer` 渲染帧；如需旧兼容入口（`EffectPlayer` 等），可在 `icexiv_renderer::legacy` 找到。详情见[`0.1.0-alpha.1` 迁移指南](migration-0.1-alpha.md) · [原生示例](https://github.com/icexiv/icexiv-renderer/blob/main/examples/scene_renderer.rs) · [Web 示例](https://github.com/icexiv/icexiv-renderer/blob/main/examples/scene-v2.html)

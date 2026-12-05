@@ -1,10 +1,14 @@
 //! Variant 10 of m0029 has a single sphere Dissolve on ElementId 28.
 use anyhow::{Result, ensure};
 use icexiv_renderer::{
-    EffectPlayer,
-    assets::{ParticleType, SkeletonPose, VfxBinderMatrix},
-    resource::{Resource, SqPackResource},
-    timeline::{ActionPlayer, DrawAssets},
+    assets::{
+        Resource, SkeletonPose, SqPackResource,
+        avfx::{ParticleType, VfxBinderMatrix},
+    },
+    scene::{
+        EffectPlayer,
+        timeline::{ActionPlayer, DrawAssets},
+    },
 };
 use serde_json::json;
 

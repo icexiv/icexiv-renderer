@@ -2,6 +2,7 @@
 
 - [从物品到画面](README.md)
 - [接入与场景](integration.md)
+  - [`0.1.0-alpha.1` 迁移指南](migration-0.1-alpha.md)
   - [场景：实体、挂载与姿势](preview-scene.md)
   - [骨骼动作与动态挂点](motion.md)
   - [从 Action ID 播放动作与特效](action.md)
@@ -17,4 +18,5 @@
 ---
 
 - [Logs](_logs/README.md)
+  - [`v0.1.0` 就绪度审计与内部收敛路线图](_logs/2026-12-05-v0.1.0-readiness-audit.md)
   - [技术债审计与冻结前重构方案](_logs/2026-12-04-renderer-tech-debt-audit.md)

@@ -1,10 +1,10 @@
 use anyhow::{Result, ensure};
-use icexiv_renderer::{
+use icexiv_renderer::assets::storage::resource::{self, Resource, SqPackResource};
+use icexiv_renderer::scene::{
     EffectAssets, EffectPlayer,
     offhand::{OffhandManifest, OffhandOptions},
     timeline::{ActionPlayer, Event, Preview},
 };
-use icexiv_renderer::resource::{Resource, SqPackResource};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
@@ -28,7 +28,7 @@ pub fn check(
     #[derive(Clone)]
     struct Capture(SqPackResource, BTreeMap<String, Vec<u8>>);
     impl Resource for Capture {
-        fn read(&mut self, path: &str) -> icexiv_renderer::resource::Result<Vec<u8>> {
+        fn read(&mut self, path: &str) -> resource::Result<Vec<u8>> {
             let b = self.0.read(path)?;
             self.1.entry(path.into()).or_insert_with(|| b.clone());
             Ok(b)
@@ -191,8 +191,8 @@ pub fn check(
     // Random draws need not change a visible fragment (e.g. occluded dust).
     // Verify the actual number of calls from two independent starting states.
     let mut original =
-        icexiv_renderer::assets::VfxClientRandomState::from_words([123456789, 362436069, 521288629, 88675123]);
-    let mut alt = icexiv_renderer::assets::VfxClientRandomState::from_words([1, 2, 3, 4]);
+        icexiv_renderer::assets::avfx::VfxClientRandomState::from_words([123456789, 362436069, 521288629, 88675123]);
+    let mut alt = icexiv_renderer::assets::avfx::VfxClientRandomState::from_words([1, 2, 3, 4]);
     let calls = (1..=1_000_000).find(|_| {
         original.next_u16();
         alt.next_u16();
@@ -247,7 +247,7 @@ fn check_weapon_trails(
     rest: &icexiv_renderer::assets::SkeletonPose,
     shifted: &icexiv_renderer::assets::SkeletonPose,
 ) -> Result<()> {
-    use icexiv_renderer::assets::{AvfxFile, AvfxParticleData};
+    use icexiv_renderer::assets::avfx::{AvfxFile, AvfxParticleData};
     let path = "vfx/action/ab_dgr036/eff/ab_dgr036c4v.avfx";
     let file = AvfxFile::parse(&game.read(path)?)?;
     let event = serde_json::json!({

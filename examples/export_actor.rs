@@ -1,9 +1,9 @@
 //! export_actor GAME/game OBJECTS actor-request.json > actor.json
 use anyhow::{Context, Result, ensure};
-use icexiv_renderer::actor::{
+use icexiv_renderer::assets::storage::resource::{self, Resource, SqPackResource};
+use icexiv_renderer::scene::actor::{
     ActorAssets, ActorRequest, MAX_BUNDLE_BYTES, MAX_FILE_BYTES, MAX_FILES,
 };
-use icexiv_renderer::resource::{Resource, SqPackResource};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -30,7 +30,7 @@ struct Recording {
     exceeded: bool,
 }
 impl Resource for Recording {
-    fn read(&mut self, path: &str) -> icexiv_renderer::resource::Result<Vec<u8>> {
+    fn read(&mut self, path: &str) -> resource::Result<Vec<u8>> {
         if let Some(bytes) = self.files.get(path) {
             return Ok(bytes.clone());
         }
@@ -93,7 +93,7 @@ fn main() -> Result<()> {
     ensure!(json.len() <= 65536, "oversized actor request");
     let request: Request = serde_json::from_slice(&json)?;
     let req = request.actor.dressed()?;
-    let sklb = icexiv_renderer::assets::character_skeleton_path(req.customize.race_code());
+    let sklb = icexiv_renderer::assets::formats::havok::skeleton::character_skeleton_path(req.customize.race_code());
     ensure!(
         request.pap.starts_with("chara/")
             && request.pap.ends_with(".pap")
@@ -120,7 +120,7 @@ fn main() -> Result<()> {
     let eid = sklb.replace("/skl_", "/eid_").replace(".sklb", ".eid");
     match source.read(&eid) {
         Ok(_) => {}
-        Err(icexiv_renderer::resource::Error::FileNotFound { .. }) => {}
+        Err(resource::Error::FileNotFound { .. }) => {}
         Err(error) => return Err(error.into()),
     }
     let pap = source.read(&request.pap)?;
@@ -128,8 +128,8 @@ fn main() -> Result<()> {
     // Use the authored record, not the index of the successfully decoded clips
     // (the latter skips unsupported bindings). Resolve it to a playable name.
     let pose_sklb=request.pose_sklb.unwrap_or_else(||sklb.clone());
-    let source_rig=if pose_sklb!=sklb {Some(icexiv_renderer::assets::load_skeleton_from_sklb_bytes(&source.read(&pose_sklb)?)?)}else{None};
-    let clips = icexiv_renderer::assets::load_animation_set_from_pap_bytes(&pap, source_rig.as_ref().unwrap_or(&actor.skeleton))?;
+    let source_rig=if pose_sklb!=sklb {Some(icexiv_renderer::assets::formats::havok::skeleton::load_skeleton_from_sklb_bytes(&source.read(&pose_sklb)?)?)}else{None};
+    let clips = icexiv_renderer::assets::formats::havok::animation::load_animation_set_from_pap_bytes(&pap, source_rig.as_ref().unwrap_or(&actor.skeleton))?;
     ensure!(
         usize::from(request.record) < usize::from(u16::from_le_bytes(pap[8..10].try_into()?)),
         "PAP record out of range"

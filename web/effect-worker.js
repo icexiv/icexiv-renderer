@@ -1,6 +1,6 @@
 import init, {
-  DressedActor, EffectFiles, SkeletonClip, WeaponEffectViewer,
-  c010_windows, c198_windows, probe_scene_dependencies, wasm_panics,
+  DressedActor, EffectFiles, SceneViewportEngine, SkeletonClip,
+  c010_windows, c198_windows, compile_scene_document, probe_scene_dependencies, render_capabilities, wasm_panics,
 } from "./icexiv_renderer.js";
 
 const MAX_WORKER_LOGS = 250;
@@ -217,6 +217,17 @@ async function dispatch(m) {
     if (deviceLoss) throw Error(deviceLoss);
     let value;
     switch (m.type) {
+      case "renderCapabilities":
+        await initWasm();
+        value=JSON.parse(render_capabilities());
+        break;
+      case "compileScene":
+        await initWasm();
+        value=JSON.parse(compile_scene_document(
+          JSON.stringify(m.scene),
+          m.selection ? JSON.stringify(m.selection) : undefined,
+        ));
+        break;
       case "propWindows":value=JSON.parse(c198_windows(JSON.stringify(m.chains),JSON.stringify(m.preview)));break;
       case "probeReset":
         dependencyBytes.clear();
@@ -255,7 +266,7 @@ async function dispatch(m) {
         canvas = m.canvas;
         ownerFiles = m.entries;
         self.postMessage({id:m.id,phase:"unpack-model"});
-        useViewer(await WeaponEffectViewer.create(canvas, BigInt(m.main), bundle(ownerFiles)));
+        useViewer(await SceneViewportEngine.create_with_msaa(canvas, BigInt(m.main), bundle(ownerFiles), m.msaaSamples ?? 4));
         self.postMessage({id:m.id,phase:"first-frame"});
         viewer.frame(m.yaw,m.pitch,m.distance,0,false);
         await viewer.submitted();
@@ -265,7 +276,10 @@ async function dispatch(m) {
         const t0 = performance.now();
         canvas = m.canvas;
         ownerFiles = null;
-        useViewer(await WeaponEffectViewer.create_scene(canvas));
+        useViewer(await SceneViewportEngine.create_with_options(
+          canvas,
+          JSON.stringify({ msaaSamples: m.msaaSamples ?? 4 }),
+        ));
         console.log(`[icexiv-worker] openScene (WebGPU adapter+device+pipelines, bc=${viewer.has_bc_compression()}): ${(performance.now() - t0).toFixed(1)}ms`);
         break;
       }

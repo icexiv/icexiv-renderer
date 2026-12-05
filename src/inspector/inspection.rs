@@ -2,7 +2,7 @@ use super::{
     resources::Model,
     viewport::{CHANNELS, Output, Viewport},
 };
-use crate::PapPose;
+use crate::animation::PapPose;
 use eframe::egui::{self, Color32, TextureHandle, Ui};
 use crate::render::model::PipelineInspection;
 

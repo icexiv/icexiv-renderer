@@ -1,5 +1,5 @@
 use super::resources::{Model, Skeleton};
-use crate::PapPose;
+use crate::animation::PapPose;
 use eframe::{
     egui::{self, Color32, Rect, Sense, Stroke, TextureId, Ui, pos2, vec2},
     egui_wgpu::RenderState,

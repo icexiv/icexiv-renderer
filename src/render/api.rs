@@ -1,37 +1,36 @@
 //! Public CPU/GPU boundary: `Scene` owns runtime state, `Assets` owns immutable
 //! CPU content, and `Renderer` owns the device plus reusable GPU caches.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
-use anyhow::{Result, ensure};
 use glam::Mat4;
 
-use crate::assets::{Assets, SkeletonInverseBindCache};
+use crate::assets::formats::havok::skeleton::SkeletonInverseBindCache;
+use crate::assets::{AssetError, Assets};
 use crate::scene::{InstanceId, Scene, SceneId};
 
+use super::capabilities::{RenderCapabilities, RenderSettingValue, default_render_capabilities};
 use super::model::{
     GpuModelAsset, ModelCacheKey, ModelInstance, ModelRenderContext, ModelRenderOptions,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Camera {
-    pub yaw: f32,
-    pub pitch: f32,
-    pub zoom: f32,
-    pub pan: [f32; 2],
-    pub roll: f32,
-}
+pub use crate::scene::protocol::CameraState as Camera;
 
-impl Default for Camera {
-    fn default() -> Self {
-        Self {
-            yaw: 0.,
-            pitch: 0.,
-            zoom: 1.,
-            pan: [0.; 2],
-            roll: 0.,
-        }
-    }
+/// Typed error returned by [`Renderer`].
+#[derive(Debug, thiserror::Error)]
+pub enum RenderError {
+    #[error("MSAA sample count must be 1 or 4 (got {0})")]
+    UnsupportedMsaa(u32),
+    #[error("asset cache budget must be non-zero")]
+    InvalidCacheBudget,
+    #[error("invalid render frame (zero viewport or non-finite camera parameter)")]
+    InvalidFrame,
+    #[error("unknown render setting: {0}")]
+    UnknownSetting(String),
+    #[error("invalid value for render setting `{id}`: {reason}")]
+    InvalidSettingValue { id: String, reason: String },
+    #[error(transparent)]
+    Asset(#[from] AssetError),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +97,9 @@ struct InstanceState {
 /// Long-lived GPU renderer. It borrows a CPU scene for each frame and caches
 /// immutable model assets by content identity across scene switches.
 pub struct Renderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    format: wgpu::TextureFormat,
     context: ModelRenderContext,
     options: RendererOptions,
     asset_cache: HashMap<ModelCacheKey, CacheEntry>,
@@ -109,23 +111,33 @@ pub struct Renderer {
 }
 
 impl Renderer {
+    /// Minimum WebGPU limits required by [`Renderer`], clamped to `adapter_limits`.
+    pub fn required_limits(adapter_limits: wgpu::Limits) -> wgpu::Limits {
+        ModelRenderContext::required_limits(adapter_limits)
+    }
+
     pub fn new(
         device: wgpu::Device,
         queue: wgpu::Queue,
         format: wgpu::TextureFormat,
         options: RendererOptions,
-    ) -> Result<Self> {
-        ensure!(
-            matches!(options.msaa_samples, 1 | 4),
-            "MSAA sample count must be 1 or 4"
+    ) -> Result<Self, RenderError> {
+        if !matches!(options.msaa_samples, 1 | 4) {
+            return Err(RenderError::UnsupportedMsaa(options.msaa_samples));
+        }
+        if options.asset_cache_budget_bytes == 0 {
+            return Err(RenderError::InvalidCacheBudget);
+        }
+        let context = ModelRenderContext::new_with_msaa(
+            device.clone(),
+            queue.clone(),
+            format,
+            options.msaa_samples,
         );
-        ensure!(
-            options.asset_cache_budget_bytes > 0,
-            "asset cache budget must be non-zero"
-        );
-        let context =
-            ModelRenderContext::new_with_msaa(device, queue, format, options.msaa_samples);
         Ok(Self {
+            device,
+            queue,
+            format,
             context,
             options,
             asset_cache: HashMap::new(),
@@ -135,6 +147,60 @@ impl Renderer {
             depth: None,
             stats: RendererStats::default(),
         })
+    }
+
+    pub fn capabilities() -> RenderCapabilities {
+        default_render_capabilities()
+    }
+
+    pub fn options(&self) -> RendererOptions {
+        self.options
+    }
+
+    pub fn msaa_samples(&self) -> u32 {
+        self.options.msaa_samples
+    }
+
+    /// Switch MSAA sample count at runtime (1 or 4), rebuilding GPU pipelines and depth target.
+    pub fn set_msaa_samples(&mut self, samples: u32) -> Result<(), RenderError> {
+        if !matches!(samples, 1 | 4) {
+            return Err(RenderError::UnsupportedMsaa(samples));
+        }
+        if self.options.msaa_samples == samples {
+            return Ok(());
+        }
+        self.options.msaa_samples = samples;
+        self.context = ModelRenderContext::new_with_msaa(
+            self.device.clone(),
+            self.queue.clone(),
+            self.format,
+            samples,
+        );
+        self.depth = None;
+        self.clear_asset_cache();
+        Ok(())
+    }
+
+    /// Read a renderer-owned runtime setting advertised by [`Renderer::capabilities`].
+    pub fn get_setting(&self, id: &str) -> Result<RenderSettingValue, RenderError> {
+        match id {
+            "msaa" => Ok(RenderSettingValue::Int(i64::from(self.options.msaa_samples))),
+            other => Err(RenderError::UnknownSetting(other.to_owned())),
+        }
+    }
+
+    /// Validate and apply a renderer-owned runtime setting advertised by [`Renderer::capabilities`].
+    pub fn set_setting(&mut self, id: &str, value: RenderSettingValue) -> Result<(), RenderError> {
+        match id {
+            "msaa" => {
+                let samples = value.as_u32().ok_or_else(|| RenderError::InvalidSettingValue {
+                    id: id.to_owned(),
+                    reason: "expected integer 1 or 4".to_owned(),
+                })?;
+                self.set_msaa_samples(samples)
+            }
+            other => Err(RenderError::UnknownSetting(other.to_owned())),
+        }
     }
 
     pub fn context(&self) -> &ModelRenderContext {
@@ -160,16 +226,16 @@ impl Renderer {
         scene: &Scene,
         assets: &Assets,
         frame: RenderFrame,
-    ) -> Result<()> {
-        ensure!(
-            !frame.viewport.contains(&0)
-                && frame.camera.yaw.is_finite()
-                && frame.camera.pitch.is_finite()
-                && frame.camera.zoom.is_finite()
-                && frame.camera.roll.is_finite()
-                && frame.camera.pan.iter().all(|v| v.is_finite()),
-            "invalid render frame"
-        );
+    ) -> Result<(), RenderError> {
+        if frame.viewport.contains(&0)
+            || !frame.camera.yaw.is_finite()
+            || !frame.camera.pitch.is_finite()
+            || !frame.camera.zoom.is_finite()
+            || !frame.camera.roll.is_finite()
+            || !frame.camera.pan.iter().all(|v| v.is_finite())
+        {
+            return Err(RenderError::InvalidFrame);
+        }
 
         if self.active_scene != Some(scene.id()) {
             self.instances.clear();
@@ -208,7 +274,11 @@ impl Renderer {
         Ok(())
     }
 
-    fn sync_scene(&mut self, scene: &Scene, assets: &Assets) -> Result<()> {
+    fn sync_scene(&mut self, scene: &Scene, assets: &Assets) -> Result<(), RenderError> {
+        let live_ids: HashSet<InstanceId> = scene.entities().iter().map(|e| e.id).collect();
+        self.instances
+            .retain(|&(scene_id, instance_id), _| scene_id == scene.id() && live_ids.contains(&instance_id));
+
         for entity in scene.entities() {
             let key = ModelCacheKey {
                 asset: entity.model,
@@ -317,7 +387,7 @@ impl Renderer {
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
-                sample_count: 1,
+                sample_count: self.options.msaa_samples,
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Depth24Plus,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
@@ -338,13 +408,14 @@ mod tests {
         assert!(frame.camera.yaw.is_finite());
         assert_eq!(frame.options.msaa_samples, 1);
         assert!(RendererOptions::default().asset_cache_budget_bytes > 0);
+        assert_eq!(Renderer::capabilities().version, 1);
     }
 }
 
 #[cfg(all(test, feature = "gpu-tests"))]
 mod gpu_tests {
     use super::*;
-    use crate::assets::WeaponModelData;
+    use crate::assets::ModelAsset;
     use crate::scene::EntitySpec;
 
     #[test]
@@ -379,10 +450,24 @@ mod gpu_tests {
                 view_formats: &[],
             });
             let target_view = target.create_view(&Default::default());
-            let mut renderer =
-                Renderer::new(device, queue, format, RendererOptions::default()).unwrap();
+            let mut renderer = Renderer::new(
+                device.clone(),
+                queue,
+                format,
+                RendererOptions {
+                    msaa_samples: 4,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(renderer.context().msaa_samples(), 4);
+            assert_eq!(
+                renderer.get_setting("msaa").unwrap(),
+                RenderSettingValue::Int(4)
+            );
+            let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let mut assets = Assets::default();
-            let model: WeaponModelData = crate::scene::empty_model_data();
+            let model = ModelAsset::default();
             let model_id = assets.insert_model(model);
             let mut first = Scene::new();
             first
@@ -433,6 +518,8 @@ mod gpu_tests {
             assert_eq!(after_switch.asset_cache_misses, 1);
             assert_eq!(after_switch.asset_cache_hits, 4);
             assert_eq!(after_switch.uploaded_bytes, after_first.uploaded_bytes);
+            pollster::block_on(validation.pop())
+                .expect("4x MSAA scene and depth attachments must have matching sample counts");
         });
     }
 }

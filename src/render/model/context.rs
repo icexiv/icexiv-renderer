@@ -741,7 +741,28 @@ impl ModelRenderer {
         prepared_options: PreparedModelOptions,
         skeleton: Option<&crate::assets::ModelSkeleton>,
     ) -> Self {
-        let context = ModelRenderContext::new(device, queue, format);
+        Self::new_with_skeleton_and_prepared_options_and_msaa(
+            device,
+            queue,
+            format,
+            model,
+            prepared_options,
+            skeleton,
+            1,
+        )
+    }
+
+    /// 骨架实例的 MSAA 变体。深度目标必须使用相同的采样数。
+    pub fn new_with_skeleton_and_prepared_options_and_msaa<M: ModelRenderData + ?Sized>(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        format: wgpu::TextureFormat,
+        model: &M,
+        prepared_options: PreparedModelOptions,
+        skeleton: Option<&crate::assets::ModelSkeleton>,
+        msaa_samples: u32,
+    ) -> Self {
+        let context = ModelRenderContext::new_with_msaa(device, queue, format, msaa_samples);
         Self::from_context_with_skeleton(context, model, prepared_options, skeleton)
     }
 
@@ -769,6 +790,11 @@ impl ModelRenderer {
 
     pub fn context(&self) -> &ModelRenderContext {
         &self.context
+    }
+
+    /// 宿主创建共享深度附件时使用的采样数。
+    pub fn msaa_samples(&self) -> u32 {
+        self.context.msaa_samples()
     }
 
     /// Borrow a renderer's instance for a shared scene pass without rebuilding it.
@@ -1060,6 +1086,11 @@ impl ModelRenderContext {
 
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         Self::new_with_msaa(device, queue, format, 1)
+    }
+
+    /// 当前场景管线与 HDR 附件的采样数；宿主深度附件必须与之匹配。
+    pub fn msaa_samples(&self) -> u32 {
+        self.msaa_samples
     }
 
     /// MSAA 变体：`msaa_samples` 为场景 HDR 目标与全部场景管线的采样数

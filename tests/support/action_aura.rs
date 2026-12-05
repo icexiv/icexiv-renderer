@@ -1,9 +1,11 @@
 //! ModelSkin-only AVFX on a real C012 owner. No billboard can contribute to these comparisons.
 use anyhow::{Result, ensure};
 use icexiv_renderer::{
-    EffectPlayer,
-    resource::SqPackResource,
-    timeline::{ActionPlayer, DrawAssets},
+    assets::SqPackResource,
+    scene::{
+        EffectPlayer,
+        timeline::{ActionPlayer, DrawAssets},
+    },
 };
 use serde_json::json;
 

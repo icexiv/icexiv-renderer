@@ -1,5 +1,5 @@
 use anyhow::Result;
-use icexiv_renderer::timeline::{
+use icexiv_renderer::scene::timeline::{
     ActionPlayer, ControllerInput, ControllerPhase as Phase, Event, Preview,
 };
 use serde_json::json;
@@ -154,7 +154,7 @@ fn detached_controller_queues_one_trigger_and_outlives_its_command() -> Result<(
 #[test]
 #[ignore = "reads original row 3829 TMB and AVFX from XIV_GAME_DIR"]
 fn retail_external_shoot_command_renders_during_its_window_and_detaches() -> Result<()> {
-    use icexiv_renderer::resource::{Resource, SqPackResource};
+    use icexiv_renderer::assets::{Resource, SqPackResource};
     use sha2::{Digest, Sha256};
     let mut game = SqPackResource::from_existing(&std::env::var("XIV_GAME_DIR")?);
     let tmb = game.read("chara/action/ability/2gn_machin/abl001.tmb")?;

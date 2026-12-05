@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>icexiv-renderer 0.1.0-alpha.1 Web SDK Example</title>
+<style>
+  html, body { height: 100%; margin: 0; background: #1c2226; color: #e6edf3; font: 14px/1.5 system-ui, sans-serif; }
+  body { display: grid; grid-template-rows: auto 1fr; }
+  header { display: flex; gap: 12px; align-items: center; padding: 10px 14px; background: #14191c; border-bottom: 1px solid #2b3338; }
+  icexiv-viewport { width: 100%; height: 100%; display: block; }
+  select, button { background: #252c31; color: inherit; border: 1px solid #3c464d; border-radius: 4px; padding: 4px 8px; }
+</style>
+<body>
+  <header>
+    <strong>icexiv-renderer 0.1.0-alpha.1</strong>
+    <div id="settings"></div>
+    <button id="diag">Diagnostics</button>
+  </header>
+  <icexiv-viewport id="viewport"></icexiv-viewport>
+  <script type="module">
+    import "../pkg/icexiv-viewport.js";
+
+    const viewport = document.getElementById("viewport");
+    const settingsRoot = document.getElementById("settings");
+
+    // 1. Discover renderer-owned settings dynamically (no hardcoded MSAA values).
+    const capabilities = await viewport.getRenderCapabilities();
+    for (const setting of capabilities.settings) {
+      if (setting.type !== "enum") continue;
+      const label = document.createElement("label");
+      label.textContent = `${setting.label}: `;
+      const select = document.createElement("select");
+      for (const opt of setting.values ?? []) {
+        const option = document.createElement("option");
+        option.value = JSON.stringify(opt.value);
+        option.textContent = opt.label;
+        option.selected = opt.value === setting.default;
+        select.append(option);
+      }
+      select.addEventListener("change", () => {
+        viewport.setRenderSetting(setting.id, JSON.parse(select.value));
+      });
+      label.append(select);
+      settingsRoot.append(label);
+    }
+
+    // 2. Load a canonical SceneDocument via `loadScene`.
+    // Replace `readGameResource` with your host's VFS / CAS / HTTP loader.
+    async function readGameResource(path, { signal }) {
+      const response = await fetch(`/game-assets/${path}`, { signal });
+      if (response.status === 404) {
+        const err = new Error(`Not found: ${path}`);
+        err.name = "NotFoundError";
+        throw err;
+      }
+      if (!response.ok) throw new Error(`HTTP ${response.status}: ${path}`);
+      return new Uint8Array(await response.arrayBuffer());
+    }
+
+    /** @type {import("../pkg/scene-protocol.d.ts").SceneDocument} */
+    const scene = {
+      entities: [
+        {
+          id: "weapon",
+          asset: {
+            kind: "mesh",
+            model: "chara/weapon/w0201/obj/body/b0001/model/w0201b0001.mdl",
+          },
+        },
+      ],
+      environment: {
+        background: { mode: "studio", color: "#252c31" },
+        lighting: { yaw: 0, key: 1, ambient: 1 },
+      },
+    };
+
+    const params = new URLSearchParams(location.search);
+    if (params.has("autoload")) {
+      await viewport.loadScene(scene, { source: { read: readGameResource } });
+    }
+
+    document.getElementById("diag").addEventListener("click", async () => {
+      console.log(await viewport.getDiagnostics());
+    });
+  </script>
+</body>
+</html>

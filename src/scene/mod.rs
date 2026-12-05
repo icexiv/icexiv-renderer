@@ -1,5 +1,6 @@
-//! Optional weapon-effect player. Assets are supplied by the host; no game installation needed.
-pub use crate::assets::resource;
+//! CPU scene runtime, declarative Native/Web scene protocol, and animation/effect scheduling.
+#[allow(unused_imports)]
+pub(crate) use crate::assets::resource;
 use crate::assets::{
     WeaponModelData, WeaponModelLoadRequest, WeaponVfxAttachments,
     load_weapon_model_from_resource_request, load_weapon_vfx_attachments_from_resource,
@@ -15,12 +16,15 @@ mod damage_circle;
 mod diagnostics;
 pub mod eid;
 pub mod entities;
+pub mod error;
 mod frame;
 pub mod item_vfx;
 pub mod offhand;
 mod particles;
 mod pose;
 pub mod prop;
+pub mod protocol;
+pub mod protocol_ts;
 pub mod runtime;
 pub mod standalone;
 mod territory;
@@ -29,6 +33,20 @@ pub mod timeline;
 mod web;
 #[cfg(all(target_arch = "wasm32", feature = "assembly-audit"))]
 mod assembly_audit;
+
+pub use clock::SceneClock;
+pub use error::SceneError;
+pub use protocol::{
+    ActorAppearanceSpec, AttachmentKind, BackgroundMode, CameraState, CompiledInstance,
+    CompiledLink, CompiledSceneGraph, EntityAssetSpec, EntityMotionClip, EntityMotionSpec,
+    EntityVariantSpec, EquipmentPieceSpec, FurnitureKindSpec, Matrix4, MeshAnimationSpec,
+    MotionClockMode, ObjectAssetSpec, RecordSelector, SceneAttachmentDoc, SceneBackground,
+    SceneDocument, SceneEntityDoc, SceneEnvironment, SceneLighting, SceneSelection,
+    StandaloneAnimationSpec, compile_scene_document,
+};
+pub use runtime::{
+    AnimationBinding, AnimationState, Entity, EntitySpec, InstanceId, Scene, SceneId,
+};
 
 pub struct EffectAssets {
     model: WeaponModelData,
@@ -185,6 +203,13 @@ impl EffectAssets {
             .map(|g| scene_note(&g.message))
             .collect()
     }
+
+    pub fn diagnostic_events(&self) -> Vec<crate::diagnostics::DiagnosticEvent> {
+        self.diagnostics()
+            .into_iter()
+            .map(|msg| crate::diagnostics::DiagnosticEvent::from_avfx_warning(msg, None))
+            .collect()
+    }
 }
 
 // The asset parser describes its upstream draw backend, not this scene fork.
@@ -193,11 +218,7 @@ fn scene_note(note: &str) -> String {
         "bATM=1 requests scene exposure for forward particles and projected decals; setParticleTone supplies the exposure inputs")
 }
 
-pub use clock::SceneClock;
-pub use runtime::{
-    AnimationBinding, AnimationState, Entity, EntitySpec, InstanceId, Scene, SceneId,
-};
-
+#[doc(hidden)]
 pub struct EffectPlayer {
     instances: entities::Instances,
     random: particles::ParticleEnvironment,
@@ -263,14 +284,25 @@ impl EffectPlayer {
         queue: wgpu::Queue,
         format: wgpu::TextureFormat,
     ) -> Self {
+        Self::new_empty_with_msaa(device, queue, format, 1)
+    }
+
+    /// Empty scene 的 MSAA 变体（1x 或 4x）。
+    pub fn new_empty_with_msaa(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        format: wgpu::TextureFormat,
+        msaa_samples: u32,
+    ) -> Self {
         let empty = empty_model_data();
-        let renderer = ModelRenderer::new_with_skeleton_and_prepared_options(
+        let renderer = ModelRenderer::new_with_skeleton_and_prepared_options_and_msaa(
             device,
             queue,
             format,
             &empty,
             PreparedModelOptions::default().with_component_preview_layout(false),
             None,
+            msaa_samples,
         );
         let mut player = Self::from_renderer(renderer, Default::default());
         player.owner_visible = false;
@@ -337,13 +369,25 @@ impl EffectPlayer {
         format: wgpu::TextureFormat,
         assets: EffectAssets,
     ) -> Self {
-        let renderer = ModelRenderer::new_with_skeleton_and_prepared_options(
+        Self::new_with_msaa(device, queue, format, assets, 1)
+    }
+
+    /// 武器与特效场景的 MSAA 变体（1x 或 4x）。
+    pub fn new_with_msaa(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        format: wgpu::TextureFormat,
+        assets: EffectAssets,
+        msaa_samples: u32,
+    ) -> Self {
+        let renderer = ModelRenderer::new_with_skeleton_and_prepared_options_and_msaa(
             device,
             queue,
             format,
             &assets.model,
             assets.options,
             pose::owner_skeleton(&assets.mounts).or(assets.standalone_rig.as_ref()),
+            msaa_samples,
         );
         let mut player = Self::from_renderer(renderer, assets.mounts);
         player.owner_damage_circle = assets.weapon_bounds;
@@ -737,7 +781,7 @@ impl EffectPlayer {
                         depth_or_array_layers: 1,
                     },
                     mip_level_count: 1,
-                    sample_count: 1,
+                    sample_count: self.renderer.msaa_samples(),
                     dimension: wgpu::TextureDimension::D2,
                     format: wgpu::TextureFormat::Depth24Plus,
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT

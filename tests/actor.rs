@@ -2,9 +2,10 @@
 #[path = "support/offhand.rs"]
 mod offhand;
 use anyhow::{Context, Result, ensure};
-use icexiv_renderer::assets::{CharacterCustomize, DressedCharacterLoadRequest, DressedEquipmentPiece};
-use icexiv_renderer::{EffectAssets, EffectPlayer, actor::ActorAssets};
-use icexiv_renderer::resource::{Resource, SqPackResource};
+use icexiv_renderer::assets::chara::assemble::CharacterCustomize;
+use icexiv_renderer::assets::loaders::{DressedCharacterLoadRequest, DressedEquipmentPiece};
+use icexiv_renderer::assets::storage::resource::{self, Resource, SqPackResource};
+use icexiv_renderer::scene::{EffectAssets, EffectPlayer, actor::ActorAssets};
 use std::{collections::BTreeMap, path::PathBuf};
 
 // Optionally record the same actor file closure for the browser acceptance.
@@ -15,7 +16,7 @@ struct Source {
     files: BTreeMap<String, usize>,
 }
 impl Resource for Source {
-    fn read(&mut self, path: &str) -> icexiv_renderer::resource::Result<Vec<u8>> {
+    fn read(&mut self, path: &str) -> resource::Result<Vec<u8>> {
         let bytes = self.game.read(path)?;
         if let Some(out) = &self.out {
             if !self.files.contains_key(path) {
@@ -88,7 +89,7 @@ fn run_fixture() -> Result<()> {
         std::fs::write(dir.join("customize.bin"), customize.to_bytes())?;
     }
     let pap = game.read("chara/human/c0101/animation/a0001/bt_common/resident/idle.pap")?;
-    let set = icexiv_renderer::assets::load_animation_set_from_pap_bytes(&pap, &actor.skeleton)?;
+    let set = icexiv_renderer::assets::formats::havok::animation::load_animation_set_from_pap_bytes(&pap, &actor.skeleton)?;
     let index = set
         .animations
         .iter()
@@ -113,7 +114,7 @@ fn run_fixture() -> Result<()> {
     let inst = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(inst.request_adapter(&Default::default()))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_limits: icexiv_renderer::render::ModelRenderContext::required_limits(adapter.limits()),
+        required_limits: icexiv_renderer::render::Renderer::required_limits(adapter.limits()),
         ..Default::default()
     }))?;
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;

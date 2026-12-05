@@ -2,7 +2,7 @@
 //! Args: game directory, CAS directory, optional --owner (only model+rig).
 //! Input: one packed weapon id, or one JSON owner descriptor per line.
 use anyhow::{Result, ensure};
-use icexiv_renderer::resource::{Resource, SqPackResource};
+use icexiv_renderer::assets::storage::resource::{self, Resource, SqPackResource};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -19,7 +19,7 @@ struct Recording {
     files: BTreeMap<String, Vec<u8>>,
 }
 impl Resource for Recording {
-    fn read(&mut self, path: &str) -> icexiv_renderer::resource::Result<Vec<u8>> {
+    fn read(&mut self, path: &str) -> resource::Result<Vec<u8>> {
         let bytes = self.game.read(path)?;
         self.files
             .entry(path.to_owned())
@@ -83,7 +83,7 @@ fn default_chara_kind() -> String {
     "minion".to_owned()
 }
 
-fn owner_path(model: &icexiv_renderer::assets::WeaponModelData) -> Result<&str> {
+fn owner_path(model: &icexiv_renderer::assets::LoadedModel) -> Result<&str> {
     model
         .loaded_paths
         .iter()
@@ -121,13 +121,15 @@ fn sample_weapon(
     root: &std::path::Path,
     owner_only: bool,
 ) -> Result<Option<Value>> {
-    use icexiv_renderer::assets::{ImcFile, PackedModelId, weapon_vfx_imc_path};
+    use icexiv_renderer::assets::formats::imc::ImcFile;
+    use icexiv_renderer::assets::loaders::weapon_vfx_imc_path;
+    use icexiv_renderer::assets::PackedModelId;
     let key = PackedModelId::from_raw(raw);
     let imc_path = weapon_vfx_imc_path(key.model_id, key.body_id);
     if !owner_only {
         let bytes = match r.game.read(&imc_path) {
             Ok(b) => b,
-            Err(icexiv_renderer::resource::Error::FileNotFound { .. }) => return Ok(None),
+            Err(resource::Error::FileNotFound { .. }) => return Ok(None),
             Err(e) => return Err(e.into()),
         };
         let imc = ImcFile::parse(&bytes)?;
@@ -141,9 +143,9 @@ fn sample_weapon(
     }
     r.files.clear();
     let a = if owner_only {
-        icexiv_renderer::EffectAssets::load_owner(r, raw)?
+        icexiv_renderer::scene::EffectAssets::load_owner(r, raw)?
     } else {
-        icexiv_renderer::EffectAssets::load(r, raw)?
+        icexiv_renderer::scene::EffectAssets::load(r, raw)?
     };
     let mounts = a.mounts();
     let owner = a
@@ -177,9 +179,10 @@ fn sample_equipment(
     model_path: Option<&str>,
     root: &std::path::Path,
 ) -> Result<Option<Value>> {
-    use icexiv_renderer::assets::{EquipmentModelLoadRequest, PackedEquipmentModelId};
+    use icexiv_renderer::assets::loaders::EquipmentModelLoadRequest;
+    use icexiv_renderer::assets::PackedEquipmentModelId;
     if let Some(path) = model_path {
-        if icexiv_renderer::item_vfx::equipment_vfx_id(
+        if icexiv_renderer::scene::item_vfx::equipment_vfx_id(
             r,
             path,
             PackedEquipmentModelId::from_raw(main).variant_id,
@@ -199,7 +202,7 @@ fn sample_equipment(
         stain_ids: [0, 0],
     };
     r.files.clear();
-    let data = icexiv_renderer::assets::load_equipment_model_from_resource(r, &req)?;
+    let data = icexiv_renderer::assets::loaders::load_equipment_model_from_resource(r, &req)?;
     let variant = PackedEquipmentModelId::from_raw(main).variant_id;
     let paths: Vec<String> = data
         .loaded_paths
@@ -207,7 +210,7 @@ fn sample_equipment(
         .filter(|path| model_path.is_none_or(|wanted| path.as_str() == wanted))
         .cloned()
         .collect();
-    let mounts = icexiv_renderer::item_vfx::load_equipment_attachments_from_resource(
+    let mounts = icexiv_renderer::scene::item_vfx::load_equipment_attachments_from_resource(
         r, &paths, variant, None,
     )?;
     let Some(mounts) = mounts else {
@@ -244,12 +247,14 @@ fn sample_equipment(
 
 fn chara_animation(
     r: &mut Recording,
-    model: icexiv_renderer::assets::PackedCharaModelId,
+    model: icexiv_renderer::assets::chara::models::PackedCharaModelId,
     skeleton: &icexiv_renderer::assets::ModelSkeleton,
     animation_variant: u16,
     preferred: Option<&str>,
 ) -> Option<Value> {
-    let paths = icexiv_renderer::assets::pap_path_candidates(icexiv_renderer::assets::AnimationSourceKind::Chara { model });
+    let paths = icexiv_renderer::assets::formats::havok::animation::pap_path_candidates(
+        icexiv_renderer::assets::formats::havok::animation::AnimationSourceKind::Chara { model },
+    );
     let variant = format!("/animation/a{:04}/", animation_variant.max(1));
     let records: Vec<_> = preferred
         .into_iter()
@@ -261,7 +266,7 @@ fn chara_animation(
         let Ok(bytes) = r.game.read(&path) else {
             continue;
         };
-        let Ok(set) = icexiv_renderer::assets::load_animation_set_from_pap_bytes(&bytes, skeleton) else {
+        let Ok(set) = icexiv_renderer::assets::formats::havok::animation::load_animation_set_from_pap_bytes(&bytes, skeleton) else {
             continue;
         };
         if let Some(index) = records.iter().position(|record| {
@@ -293,7 +298,8 @@ fn sample_chara(
     animation_record: Option<&str>,
     root: &std::path::Path,
 ) -> Result<Option<Value>> {
-    use icexiv_renderer::assets::{CharaModelKind, CharaModelLoadRequest, CharaModelType, PackedCharaModelId};
+    use icexiv_renderer::assets::chara::models::{CharaModelKind, CharaModelType, PackedCharaModelId};
+    use icexiv_renderer::assets::loaders::CharaModelLoadRequest;
     let req = CharaModelLoadRequest {
         item_id: 0,
         item_name: String::new(),
@@ -315,12 +321,12 @@ fn sample_chara(
     };
     if animation_variant.is_none()
         && let Some(path) = model_path
-        && icexiv_renderer::item_vfx::chara_vfx_id(r, path, variant.max(1))?.is_none()
+        && icexiv_renderer::scene::item_vfx::chara_vfx_id(r, path, variant.max(1))?.is_none()
     {
         return Ok(None);
     }
     r.files.clear();
-    let (data, skeleton) = icexiv_renderer::assets::load_chara_model_with_skeleton_from_resource(r, &req)?;
+    let (data, skeleton) = icexiv_renderer::assets::loaders::load_chara_model_with_skeleton_from_resource(r, &req)?;
     let animation = animation_variant
         .zip(skeleton.as_ref())
         .and_then(|(variant, skeleton)| {
@@ -332,14 +338,14 @@ fn sample_chara(
         .filter(|path| model_path.is_none_or(|wanted| path.as_str() == wanted))
         .cloned()
         .collect();
-    let mounts = match icexiv_renderer::item_vfx::load_chara_attachments_from_resource(
+    let mounts = match icexiv_renderer::scene::item_vfx::load_chara_attachments_from_resource(
         r,
         &paths,
         variant.max(1),
         skeleton.as_ref(),
     ) {
         Ok(mounts) => mounts,
-        Err(error) if animation.is_some() => Some(icexiv_renderer::assets::WeaponVfxAttachments {
+        Err(error) if animation.is_some() => Some(icexiv_renderer::assets::vfx::WeaponVfxAttachments {
             diagnostics: vec![format!("{error:#}")],
             ..Default::default()
         }),
@@ -371,12 +377,12 @@ fn sample_chara(
     }
     if let Some(sk) = &skeleton {
         // A scene action can query the EID even when the IMC has no resident AVFX.
-        let eid = icexiv_renderer::assets::skeleton_path_for_chara_model(req.model)
+        let eid = icexiv_renderer::assets::formats::havok::skeleton::skeleton_path_for_chara_model(req.model)
             .replace("/skl_", "/eid_")
             .replace(".sklb", ".eid");
         if let Ok(bytes) = r.read(&eid) && chara_kind == "mount" {
             let mut seats = BTreeMap::new();
-            for p in icexiv_renderer::eid::points(&bytes)? {
+            for p in icexiv_renderer::scene::eid::points(&bytes)? {
                 if [79, 89, 90, 91, 99, 100, 101, 102].contains(&p.id)
                     && p.parent_bone.as_deref().and_then(|n| sk.bone_index(n)).is_some()
                 {
@@ -420,11 +426,11 @@ fn sample(
             r.files.clear();
             let bytes = match r.read(&pap) {
                 Ok(v) => v,
-                Err(icexiv_renderer::resource::Error::FileNotFound { .. }) => return Ok(None),
+                Err(resource::Error::FileNotFound { .. }) => return Ok(None),
                 Err(e) => return Err(e.into()),
             };
-            let sk = icexiv_renderer::assets::load_skeleton_from_sklb_bytes(&r.read(&sklb)?)?;
-            let set = icexiv_renderer::assets::load_animation_set_from_pap_bytes(&bytes, &sk)?;
+            let sk = icexiv_renderer::assets::formats::havok::skeleton::load_skeleton_from_sklb_bytes(&r.read(&sklb)?)?;
+            let set = icexiv_renderer::assets::formats::havok::animation::load_animation_set_from_pap_bytes(&bytes, &sk)?;
             let clips: Vec<_> = set
                 .animations
                 .iter()

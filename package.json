@@ -1,6 +1,6 @@
 {
   "name": "@icexiv/renderer",
-  "version": "0.1.0",
+  "version": "0.1.0-alpha.1",
   "private": true,
   "type": "module",
   "exports": {
@@ -9,6 +9,9 @@
       "import": "./pkg/icexiv_renderer.js"
     },
     "./renderer.wasm": "./pkg/icexiv_renderer_bg.wasm",
+    "./protocol": {
+      "types": "./pkg/scene-protocol.d.ts"
+    },
     "./viewport": {
       "types": "./pkg/icexiv-viewport.d.ts",
       "import": "./pkg/icexiv-viewport.js"
@@ -20,6 +23,6 @@
     "pkg"
   ],
   "scripts": {
-    "build": "rm -rf pkg && cargo build --locked --release -j4 --target wasm32-unknown-unknown && wasm-bindgen --target web --out-dir pkg target/wasm32-unknown-unknown/release/icexiv_renderer.wasm && cp web/icexiv-viewport.js web/icexiv-viewport.d.ts web/scene-graph.js web/icexiv-controls.js web/icexiv-timeline.js web/effect-worker.js pkg/"
+    "build": "rm -rf pkg && cargo build --locked --release -j4 --target wasm32-unknown-unknown && wasm-bindgen --target web --out-dir pkg target/wasm32-unknown-unknown/release/icexiv_renderer.wasm && cp web/icexiv-viewport.js web/icexiv-viewport.d.ts web/scene-protocol.d.ts web/scene-graph.js web/icexiv-controls.js web/icexiv-timeline.js web/effect-worker.js pkg/"
   }
 }

@@ -1,6 +1,6 @@
 #![cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
 
-use icexiv_renderer::assets::{
+use icexiv_renderer::assets::avfx::{
     ParticleType, VFX_IDENTITY_BASIS, VfxDrawModel, VfxMeshInstance, VfxModelMorph, VfxQuad,
 };
 use icexiv_renderer::render::test_support::{
@@ -51,7 +51,7 @@ fn quad(x: f32) -> VfxQuad {
         texture1_is_shape_mask: false,
         texture1_enabled: false,
         texture1_use_screen_copy: false,
-        draw_mode: icexiv_renderer::assets::DRAW_MODE_OPACITY,
+        draw_mode: icexiv_renderer::assets::avfx::DRAW_MODE_OPACITY,
         depth_test: false,
         depth_write: false,
         cull_mode: 0,
@@ -73,17 +73,17 @@ fn quad(x: f32) -> VfxQuad {
 }
 
 fn particle_scene() -> (
-    icexiv_renderer::render::ModelData,
+    icexiv_renderer::render::prepared::ModelData,
     VfxDrawModel,
     Vec<VfxMeshInstance>,
     Vec<bool>,
 ) {
     // A degenerate owner triangle defines the camera volume but shades no pixels.
-    let owner = icexiv_renderer::render::ModelData {
+    let owner = icexiv_renderer::render::prepared::ModelData {
         bounds: Default::default(),
         textures: vec![],
         materials: vec![],
-        meshes: vec![icexiv_renderer::render::ModelMesh {
+        meshes: vec![icexiv_renderer::render::prepared::ModelMesh {
             path: "tone-test".into(),
             part_index: 0,
             mesh_category: None,
@@ -96,7 +96,7 @@ fn particle_scene() -> (
             color: [1.; 3],
             bone_table: None,
             vertices: [-1., 0., 1.]
-                .map(|x| icexiv_renderer::render::ModelVertex {
+                .map(|x| icexiv_renderer::render::prepared::ModelVertex {
                     position: [x, 0., 0.],
                     normal: [0., 0., 1.],
                     blend_weights: None,
@@ -119,9 +119,9 @@ fn particle_scene() -> (
     };
     // Two LightModel definitions deliberately share one model ID. Carry the
     // definition gate through real playback, then place the packets for readback.
-    let model = icexiv_renderer::assets::VfxDrawModel {
+    let model = icexiv_renderer::assets::avfx::VfxDrawModel {
         vertices: [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]]
-            .map(|[x, y]| icexiv_renderer::assets::VfxDrawVertex {
+            .map(|[x, y]| icexiv_renderer::assets::avfx::VfxDrawVertex {
                 position: [x, y, 0.],
                 position_w: 1.,
                 normal: [128, 128, 255, 128],
@@ -132,10 +132,10 @@ fn particle_scene() -> (
             .to_vec(),
         indices: vec![0, 1, 2, 0, 2, 3],
     };
-    let file = icexiv_renderer::assets::AvfxFile {
-        timelines: vec![icexiv_renderer::assets::AvfxTimeline {
+    let file = icexiv_renderer::assets::avfx::AvfxFile {
+        timelines: vec![icexiv_renderer::assets::avfx::AvfxTimeline {
             binder_index: -1,
-            items: vec![icexiv_renderer::assets::AvfxTimelineItem {
+            items: vec![icexiv_renderer::assets::avfx::AvfxTimelineItem {
                 enabled: true,
                 start_time: 0,
                 end_time: -1,
@@ -147,10 +147,10 @@ fn particle_scene() -> (
             }],
             ..Default::default()
         }],
-        emitters: vec![icexiv_renderer::assets::AvfxEmitter {
-            emitter_type: Some(icexiv_renderer::assets::EmitterType::Point),
-            create_count: icexiv_renderer::assets::AvfxCurve {
-                keys: vec![icexiv_renderer::assets::AvfxCurveKey {
+        emitters: vec![icexiv_renderer::assets::avfx::AvfxEmitter {
+            emitter_type: Some(icexiv_renderer::assets::avfx::EmitterType::Point),
+            create_count: icexiv_renderer::assets::avfx::AvfxCurve {
+                keys: vec![icexiv_renderer::assets::avfx::AvfxCurveKey {
                     time: 0,
                     interpolation: 1,
                     x: 0.,
@@ -160,7 +160,7 @@ fn particle_scene() -> (
                 ..Default::default()
             },
             particle_items: (0..2)
-                .map(|i| icexiv_renderer::assets::AvfxEmitterItem {
+                .map(|i| icexiv_renderer::assets::avfx::AvfxEmitterItem {
                     enabled: true,
                     target_index: i,
                     create_count: 1,
@@ -171,26 +171,26 @@ fn particle_scene() -> (
                 .collect(),
             ..Default::default()
         }],
-        models: vec![icexiv_renderer::assets::VfxModelGeometry {
+        models: vec![icexiv_renderer::assets::avfx::VfxModelGeometry {
             draw: Some(model.clone()),
             ..Default::default()
         }],
         particles: [true, false]
-            .map(|gate| icexiv_renderer::assets::AvfxParticle {
+            .map(|gate| icexiv_renderer::assets::avfx::AvfxParticle {
                 particle_type: Some(ParticleType::LightModel),
-                data: icexiv_renderer::assets::AvfxParticleData::LightModel { model_index: 0 },
+                data: icexiv_renderer::assets::avfx::AvfxParticleData::LightModel { model_index: 0 },
                 is_apply_tone_map: gate,
                 depth_offset_type: if gate { 0 } else { 1 },
-                draw_mode: icexiv_renderer::assets::DRAW_MODE_OPACITY,
+                draw_mode: icexiv_renderer::assets::avfx::DRAW_MODE_OPACITY,
                 collision_type: -1,
                 ..Default::default()
             })
             .to_vec(),
         ..Default::default()
     };
-    let materials = icexiv_renderer::render::ParticleMaterials::prepare(&file);
+    let materials = icexiv_renderer::render::low_level::ParticleMaterials::prepare(&file);
     let mut meshes = vec![];
-    icexiv_renderer::assets::VfxPlayback::new(icexiv_renderer::assets::VfxRuntime::new(&file))
+    icexiv_renderer::assets::avfx::VfxPlayback::new(icexiv_renderer::assets::avfx::VfxRuntime::new(&file))
         .sample(&mut vec![], &mut meshes);
     assert_eq!(meshes.len(), 2);
     let gates: Vec<_> = meshes
@@ -306,7 +306,7 @@ fn forward_tone_preserves_alpha_and_separates_particle_definitions() {
             color_end: [1.; 4],
         });
     }
-    let normal_map = icexiv_renderer::assets::VfxTextureRgba {
+    let normal_map = icexiv_renderer::assets::avfx::VfxTextureRgba {
         width: 2,
         height: 1,
         rgba: vec![255, 128, 128, 255, 128, 128, 255, 255],
@@ -507,7 +507,7 @@ fn model_morph_matches_baked_geometry_with_per_instance_targets_and_first_stream
         instance.uv_scales[0] = [1.; 2];
         instance.uv_origins[0] = [0.; 2];
     }
-    let texture = icexiv_renderer::assets::VfxTextureRgba {
+    let texture = icexiv_renderer::assets::avfx::VfxTextureRgba {
         width: 2,
         height: 1,
         rgba: vec![255, 255, 255, 255, 0, 0, 0, 255],
@@ -620,7 +620,7 @@ fn submitted_continuous_history_reaches_two_column_polyline_pixels() {
                 width_end: curve(&[(0, 1.0)]),
                 ..Default::default()
             }),
-            draw_mode: icexiv_renderer::assets::DRAW_MODE_OPACITY,
+            draw_mode: icexiv_renderer::assets::avfx::DRAW_MODE_OPACITY,
             ..Default::default()
         }],
         ..Default::default()
@@ -696,10 +696,10 @@ fn water_decals_require_visible_water_at_each_sample() {
     q.size = [-3., 3.];
     q.particle_type = Some(ParticleType::Decal);
     q.orientation = glam::Quat::from_rotation_x(std::f32::consts::FRAC_PI_2).to_array();
-    q.decal = Some(icexiv_renderer::assets::VfxDecal {
+    q.decal = Some(icexiv_renderer::assets::avfx::VfxDecal {
         ring: false, scaling_scale: 1., depth_type: 1, ring_width: 0., ring_fan: 1., scale_z: 3.,
     });
-    let render = |samples, owner: &icexiv_renderer::render::ModelData, decal: Option<&VfxQuad>| {
+    let render = |samples, owner: &icexiv_renderer::render::prepared::ModelData, decal: Option<&VfxQuad>| {
         let options = WeaponModelSnapshotOptions::new("water receiver")
             .with_camera(0., 0., 3., [0.; 2])
             .with_viewport(64, 64)
@@ -768,15 +768,15 @@ fn deferred_decals_change_encoded_albedo_before_model_lighting() {
     decal.texture_indexes[0] = 0;
     decal.combine_mode_tc1 = [1, 1];
     // A derivative-selected level zero would remove the entire decal.
-    let texture = icexiv_renderer::assets::VfxTextureRgba {
+    let texture = icexiv_renderer::assets::avfx::VfxTextureRgba {
         width: 2, height: 2, rgba: vec![0; 16],
         mips: vec![icexiv_renderer::assets::avfx::VfxTextureMipRgba {
             width: 1, height: 1, rgba: vec![255; 4],
         }],
         ..Default::default()
     };
-    decal.draw_mode = icexiv_renderer::assets::DRAW_MODE_BLEND;
-    decal.decal = Some(icexiv_renderer::assets::VfxDecal {
+    decal.draw_mode = icexiv_renderer::assets::avfx::DRAW_MODE_BLEND;
+    decal.decal = Some(icexiv_renderer::assets::avfx::VfxDecal {
         ring: false,
         scaling_scale: 1.,
         depth_type: 3,
@@ -840,9 +840,11 @@ fn deferred_decals_change_encoded_albedo_before_model_lighting() {
 #[ignore = "requires XIV_GAME_DIR, XIV_ALLOW_GPU_TESTS=1 and native wgpu"]
 fn retail_deferred_decal_selects_only_the_submitted_main_view_pass() -> anyhow::Result<()> {
     use icexiv_renderer::{
-        assets::{AvfxFile, AvfxParticleData, VfxPlayback, VfxRuntime, decode_atex_rgba},
-        render::{ModelRenderOptions, VfxTextureInput},
-        resource::{Resource, SqPackResource},
+        assets::{
+            Resource, SqPackResource,
+            avfx::{AvfxFile, AvfxParticleData, VfxPlayback, VfxRuntime, decode_atex_rgba},
+        },
+        render::{ModelRenderOptions, low_level::VfxTextureInput},
     };
 
     let mut game = SqPackResource::from_existing(std::env::var("XIV_GAME_DIR")?);
@@ -933,8 +935,9 @@ fn retail_deferred_decal_selects_only_the_submitted_main_view_pass() -> anyhow::
 #[test]
 #[ignore = "requires XIV_GAME_DIR, XIV_ALLOW_GPU_TESTS=1 and native wgpu"]
 fn directional_blur_uses_the_selected_documents_screen_mask() -> anyhow::Result<()> {
-    use icexiv_renderer::assets::{AvfxFile, WeaponVfxAttachment, WeaponVfxAttachments, WeaponVfxData, decode_atex_rgba};
-    use icexiv_renderer::resource::{Resource, SqPackResource};
+    use icexiv_renderer::assets::avfx::{AvfxFile, decode_atex_rgba};
+    use icexiv_renderer::assets::vfx::{WeaponVfxAttachment, WeaponVfxAttachments, WeaponVfxData};
+    use icexiv_renderer::assets::{Resource, SqPackResource};
 
     const EFFECT: &str = "vfx/cut/mkdqst/mkdqst00220/eff/mkdqst00220_14a.avfx";
     let mut game = SqPackResource::from_existing(std::env::var("XIV_GAME_DIR")?);

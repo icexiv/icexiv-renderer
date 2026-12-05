@@ -1,9 +1,10 @@
 //! Optional real-data GPU acceptance for equipment-owned resident VFX.
 //! Set XIV_GAME_DIR to the client directory and run with --ignored.
 use anyhow::{Context, Result, ensure};
-use icexiv_renderer::assets::{CharacterCustomize, DressedCharacterLoadRequest, DressedEquipmentPiece};
-use icexiv_renderer::{EffectPlayer, actor::ActorAssets};
-use icexiv_renderer::resource::SqPackResource;
+use icexiv_renderer::assets::chara::assemble::CharacterCustomize;
+use icexiv_renderer::assets::loaders::{DressedCharacterLoadRequest, DressedEquipmentPiece};
+use icexiv_renderer::assets::SqPackResource;
+use icexiv_renderer::scene::{EffectPlayer, actor::ActorAssets};
 use std::path::PathBuf;
 
 #[test]
@@ -59,7 +60,7 @@ fn run() -> Result<()> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_limits: icexiv_renderer::render::ModelRenderContext::required_limits(adapter.limits()),
+        required_limits: icexiv_renderer::render::Renderer::required_limits(adapter.limits()),
         ..Default::default()
     }))?;
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;

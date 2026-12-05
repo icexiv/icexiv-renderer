@@ -43,6 +43,35 @@ pub fn wasm_panics() -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Renderer-owned settings schema for host UIs. Hosts should render controls from
+/// this document and apply values through `setRenderSetting`, not duplicate the
+/// supported values or defaults in application code.
+#[wasm_bindgen]
+pub fn render_capabilities() -> String {
+    serde_json::to_string(&crate::render::default_render_capabilities())
+        .expect("render capabilities are serializable")
+}
+
+/// Validate and compile a declarative `SceneDocument` JSON payload using the
+/// canonical Rust scene graph compiler.
+#[wasm_bindgen]
+pub fn compile_scene_document(
+    scene_json: &str,
+    selection_json: Option<String>,
+) -> Result<String, JsError> {
+    if scene_json.len() > 8 << 20 {
+        return Err(err("scene document too large"));
+    }
+    let scene: crate::scene::SceneDocument = serde_json::from_str(scene_json).map_err(err)?;
+    let selection: Option<crate::scene::SceneSelection> = selection_json
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(err)?;
+    let compiled = crate::scene::compile_scene_document(&scene, selection.as_ref()).map_err(err)?;
+    serde_json::to_string(&compiled).map_err(err)
+}
+
 /// Logical files of one owner + its effect closure, filled by a host's asset resolver.
 #[wasm_bindgen]
 #[derive(Default)]
@@ -127,11 +156,11 @@ pub(crate) fn actor_locals(
 }
 
 #[wasm_bindgen]
-pub struct WeaponEffectViewer {
+pub struct SceneViewportEngine {
     actor_motion: Option<js_sys::Function>,
     actor_uses_parent_clock: bool,
     canvas: OffscreenCanvas,
-    owner: crate::assets::WeaponModelData,
+    owner: crate::assets::LoadedModel,
     options: crate::render::PreparedModelOptions,
     surface: w::Surface<'static>,
     device: w::Device,
@@ -169,7 +198,7 @@ pub fn c010_windows(clips: &str, preview: &str) -> Result<String, JsError> {
     .map_err(err)?;
     serde_json::to_string(&result).map_err(err)
 }
-impl WeaponEffectViewer {
+impl SceneViewportEngine {
     fn action_for_endpoint(&mut self, entity: Option<&str>) -> Result<&mut super::timeline::ActionPlayer, JsError> {
         match entity {
             Some(id) => self.player.entity_program(id).map_err(err),
@@ -249,12 +278,50 @@ async fn open_webgpu(canvas: &OffscreenCanvas) -> Result<OpenedWebGpu, JsError> 
     })
 }
 
+#[derive(Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WebEngineOptions {
+    msaa_samples: Option<u32>,
+}
+
 #[wasm_bindgen]
-impl WeaponEffectViewer {
+impl SceneViewportEngine {
+    /// Open an empty unified PBR + VFX scene configured by an optional JSON options object
+    /// (`{ "msaaSamples": 1 | 4 }`).
+    pub async fn create_with_options(
+        canvas: OffscreenCanvas,
+        options_json: Option<String>,
+    ) -> Result<Self, JsError> {
+        let parsed: WebEngineOptions = options_json
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(err)?
+            .unwrap_or_default();
+        let msaa_samples = parsed.msaa_samples.unwrap_or(4);
+        if !matches!(msaa_samples, 1 | 4) {
+            return Err(err("MSAA sample count must be 1 or 4"));
+        }
+        Self::create_scene_with_msaa(canvas, msaa_samples).await
+    }
+
     /// Open an empty unified PBR + VFX scene with no mandatory weapon owner.
     pub async fn create_scene(canvas: OffscreenCanvas) -> Result<Self, JsError> {
+        Self::create_scene_with_msaa(canvas, 1).await
+    }
+
+    /// Empty scene 的 MSAA 变体；浏览器预览默认使用 4x。
+    pub async fn create_scene_with_msaa(
+        canvas: OffscreenCanvas,
+        msaa_samples: u32,
+    ) -> Result<Self, JsError> {
         let gpu = open_webgpu(&canvas).await?;
-        let player = EffectPlayer::new_empty(gpu.device.clone(), gpu.queue, gpu.format);
+        let player = EffectPlayer::new_empty_with_msaa(
+            gpu.device.clone(),
+            gpu.queue,
+            gpu.format,
+            msaa_samples,
+        );
         Ok(Self {
             actor_motion: None,
             actor_uses_parent_clock: false,
@@ -278,6 +345,16 @@ impl WeaponEffectViewer {
         main: u64,
         files: EffectFiles,
     ) -> Result<Self, JsError> {
+        Self::create_with_msaa(canvas, main, files, 1).await
+    }
+
+    /// Weapon scene 的 MSAA 变体；浏览器预览默认使用 4x。
+    pub async fn create_with_msaa(
+        canvas: OffscreenCanvas,
+        main: u64,
+        files: EffectFiles,
+        msaa_samples: u32,
+    ) -> Result<Self, JsError> {
         let mut source = MemoryResource::new(files.files);
         let (owner, options) = EffectAssets::owner(&mut source, main).map_err(err)?;
         use crate::assets::resource::Resource;
@@ -289,13 +366,14 @@ impl WeaponEffectViewer {
         let points =
             crate::scene::pose::mdl_points(&source.read(owner_path).map_err(err)?).map_err(err)?;
         let gpu = open_webgpu(&canvas).await?;
-        let renderer = crate::scene::ModelRenderer::new_with_skeleton_and_prepared_options(
+        let renderer = crate::render::ModelRenderer::new_with_skeleton_and_prepared_options_and_msaa(
             gpu.device.clone(),
             gpu.queue,
             gpu.format,
             &owner,
             options.clone(),
             None,
+            msaa_samples,
         );
         let mut player = EffectPlayer::from_renderer(renderer, Default::default());
         player.standalone_points = points;
@@ -1203,6 +1281,7 @@ impl WeaponEffectViewer {
             },
             "surfaceFormat": format!("{:?}", self.config.format),
             "canvasSize": [self.config.width, self.config.height],
+            "msaaSamples": self.player.renderer.msaa_samples(),
             "bcCompression": self.has_bc_compression(),
             "enabledFeatures": format!("{:?}", self.device.features()),
             "adapterFeatures": format!("{:?}", self.adapter_features),
@@ -1353,7 +1432,7 @@ fn sample_grip(
 
 /// A standalone pose sampler; no DOM, canvas or GPU device is required.
 #[wasm_bindgen]
-pub struct SkeletonClip(crate::PapPose);
+pub struct SkeletonClip(crate::animation::PapPose);
 
 /// Names in PAP record order, including additive records. The index can be
 /// passed directly to SkeletonClip.load, loadLayered or setAnimatedModel.
@@ -1370,12 +1449,12 @@ pub fn animation_records(bytes: &[u8]) -> Result<Vec<String>, JsError> {
 impl SkeletonClip {
     #[wasm_bindgen(js_name = loadNamed)]
     pub fn load_named(sklb: &[u8], pap: Vec<u8>, name: &str) -> Result<SkeletonClip, JsError> {
-        crate::PapPose::named(sklb, pap, name.as_bytes())
+        crate::animation::PapPose::named(sklb, pap, name.as_bytes())
             .map(Self)
             .map_err(err)
     }
     pub fn load(sklb: &[u8], pap: Vec<u8>, record: usize) -> Result<SkeletonClip, JsError> {
-        crate::PapPose::new(sklb, pap, record)
+        crate::animation::PapPose::new(sklb, pap, record)
             .map(Self)
             .map_err(err)
     }
@@ -1390,7 +1469,7 @@ impl SkeletonClip {
         overlay_record: usize,
         weight: f32,
     ) -> Result<SkeletonClip, JsError> {
-        crate::PapPose::with_additive(sklb, base, record, overlay, overlay_record, weight)
+        crate::animation::PapPose::with_additive(sklb, base, record, overlay, overlay_record, weight)
             .map(Self)
             .map_err(err)
     }

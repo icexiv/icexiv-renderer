@@ -6,11 +6,15 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::io;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::assets::{ModelAnimationSet, ModelSkeleton, WeaponModelData};
+use crate::assets::formats::havok::{animation::ModelAnimationSet, skeleton::ModelSkeleton};
+use crate::assets::model::{LoadedModel, ModelAsset};
+use crate::assets::storage::resource::ResourceError;
+use crate::diagnostics::DiagnosticEvent;
 
 /// Stable identity for immutable CPU asset content.
 ///
@@ -49,33 +53,112 @@ impl fmt::Display for AssetId {
     }
 }
 
+/// Typed CPU asset table and loader error.
 #[derive(Debug, thiserror::Error)]
 pub enum AssetError {
     #[error("missing {kind} asset {id}")]
     Missing { id: AssetId, kind: &'static str },
+    #[error(transparent)]
+    Resource(#[from] ResourceError),
+    #[error("failed to load {kind} asset: {reason}")]
+    Load { kind: &'static str, reason: String },
+    #[error("unsupported asset specification: {reason}")]
+    Unsupported { reason: String },
+}
+
+struct Sha256Writer(Sha256);
+
+impl io::Write for Sha256Writer {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Compute a deterministic SHA-256 content hash for a [`ModelAsset`] without
+/// allocating JSON buffers for raw texture payloads.
+pub fn model_asset_content_id(model: &ModelAsset) -> AssetId {
+    let mut writer = Sha256Writer(Sha256::new());
+    let _ = serde_json::to_writer(&mut writer, &model.bounds);
+    let _ = serde_json::to_writer(&mut writer, &model.materials);
+    let _ = serde_json::to_writer(&mut writer, &model.meshes);
+    let _ = serde_json::to_writer(&mut writer, &model.mesh_components);
+
+    writer.0.update((model.textures.len() as u64).to_le_bytes());
+    for texture in &model.textures {
+        writer.0.update((texture.path.len() as u64).to_le_bytes());
+        writer.0.update(texture.path.as_bytes());
+        let _ = serde_json::to_writer(&mut writer, &texture.kind);
+        let _ = serde_json::to_writer(&mut writer, &texture.texel_layout);
+        writer.0.update(texture.width.to_le_bytes());
+        writer.0.update(texture.height.to_le_bytes());
+        writer.0.update(texture.array_size.to_le_bytes());
+        writer.0.update(texture.array_layer_height.to_le_bytes());
+        writer.0.update((texture.rgba.len() as u64).to_le_bytes());
+        writer.0.update(&texture.rgba);
+        match &texture.rgba_f32 {
+            Some(pixels) => {
+                writer.0.update([1]);
+                writer.0.update((pixels.len() as u64).to_le_bytes());
+                writer.0.update(bytemuck::cast_slice(pixels));
+            }
+            None => writer.0.update([0]),
+        }
+        match &texture.bc {
+            Some(bc) => {
+                writer.0.update([1]);
+                let _ = serde_json::to_writer(&mut writer, &bc.format);
+                writer.0.update((bc.mips.len() as u64).to_le_bytes());
+                for mip in &bc.mips {
+                    writer.0.update(mip.width.to_le_bytes());
+                    writer.0.update(mip.height.to_le_bytes());
+                    writer.0.update((mip.data.len() as u64).to_le_bytes());
+                    writer.0.update(&mip.data);
+                }
+            }
+            None => writer.0.update([0]),
+        }
+    }
+
+    AssetId(writer.0.finalize().into())
 }
 
 /// Typed CPU asset tables. GPU resources live exclusively in the renderer.
 #[derive(Debug, Default)]
 pub struct Assets {
-    models: HashMap<AssetId, WeaponModelData>,
+    models: HashMap<AssetId, ModelAsset>,
     skeletons: HashMap<AssetId, ModelSkeleton>,
     animations: HashMap<AssetId, ModelAnimationSet>,
 }
 
 impl Assets {
-    pub fn insert_model(&mut self, model: WeaponModelData) -> AssetId {
-        // Hash visual content, not diagnostics or display metadata, so the
-        // same asset loaded through another probe can still share GPU data.
-        let visual = (model.to_model_data(), model.model_main, model.stain_ids);
-        let bytes = serde_json::to_vec(&visual).expect("model visual content is serializable");
-        let id = AssetId::from_content(&bytes);
-        self.models.insert(id, model);
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Insert a renderable model (`ModelAsset`, `LoadedModel`, or `ModelData`)
+    /// keyed by its visual content hash.
+    pub fn insert_model(&mut self, model: impl Into<ModelAsset>) -> AssetId {
+        let asset = model.into();
+        let id = model_asset_content_id(&asset);
+        self.models.insert(id, asset);
         id
     }
 
-    pub fn insert_model_with_id(&mut self, id: AssetId, model: WeaponModelData) -> AssetId {
-        self.models.insert(id, model);
+    /// Insert a [`LoadedModel`] and return both its visual [`AssetId`] and its
+    /// structured [`DiagnosticEvent`]s.
+    pub fn insert_loaded_model(&mut self, model: LoadedModel) -> (AssetId, Vec<DiagnosticEvent>) {
+        let diagnostics = model.diagnostic_events();
+        let id = self.insert_model(model);
+        (id, diagnostics)
+    }
+
+    pub fn insert_model_with_id(&mut self, id: AssetId, model: impl Into<ModelAsset>) -> AssetId {
+        self.models.insert(id, model.into());
         id
     }
 
@@ -89,7 +172,7 @@ impl Assets {
         id
     }
 
-    pub fn model(&self, id: AssetId) -> Result<&WeaponModelData, AssetError> {
+    pub fn model(&self, id: AssetId) -> Result<&ModelAsset, AssetError> {
         self.models
             .get(&id)
             .ok_or(AssetError::Missing { id, kind: "model" })
@@ -109,6 +192,36 @@ impl Assets {
         })
     }
 
+    pub fn contains_model(&self, id: AssetId) -> bool {
+        self.models.contains_key(&id)
+    }
+
+    pub fn contains_skeleton(&self, id: AssetId) -> bool {
+        self.skeletons.contains_key(&id)
+    }
+
+    pub fn contains_animations(&self, id: AssetId) -> bool {
+        self.animations.contains_key(&id)
+    }
+
+    pub fn remove_model(&mut self, id: AssetId) -> Option<ModelAsset> {
+        self.models.remove(&id)
+    }
+
+    pub fn remove_skeleton(&mut self, id: AssetId) -> Option<ModelSkeleton> {
+        self.skeletons.remove(&id)
+    }
+
+    pub fn remove_animations(&mut self, id: AssetId) -> Option<ModelAnimationSet> {
+        self.animations.remove(&id)
+    }
+
+    pub fn clear(&mut self) {
+        self.models.clear();
+        self.skeletons.clear();
+        self.animations.clear();
+    }
+
     pub fn model_count(&self) -> usize {
         self.models.len()
     }
@@ -126,15 +239,15 @@ impl Assets {
 mod tests {
     use super::*;
 
-    fn model() -> WeaponModelData {
+    fn loaded_model() -> LoadedModel {
         crate::scene::empty_model_data()
     }
 
     #[test]
     fn identical_model_content_gets_the_same_id() {
         let mut assets = Assets::default();
-        let a = assets.insert_model(model());
-        let b = assets.insert_model(model());
+        let a = assets.insert_model(loaded_model());
+        let b = assets.insert_model(loaded_model());
         assert_eq!(a, b);
         assert_eq!(assets.model_count(), 1);
     }
@@ -142,10 +255,10 @@ mod tests {
     #[test]
     fn display_metadata_does_not_break_visual_reuse() {
         let mut assets = Assets::default();
-        let mut first = model();
+        let mut first = loaded_model();
         first.item_name = "first".into();
         let a = assets.insert_model(first);
-        let mut second = model();
+        let mut second = loaded_model();
         second.item_name = "second".into();
         let b = assets.insert_model(second);
         assert_eq!(a, b);

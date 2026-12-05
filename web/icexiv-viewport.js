@@ -71,6 +71,22 @@ export function modelPartScene(manifest, part, basic = false) {
 }
 
 const sdkSearch = new URL(import.meta.url).search;
+let renderCapabilitiesPromise = null;
+function readRenderCapabilities() {
+  if (!renderCapabilitiesPromise) {
+    renderCapabilitiesPromise = new Promise((resolve, reject) => {
+      const worker = new Worker(new URL("./effect-worker.js" + sdkSearch, import.meta.url), {type:"module"});
+      worker.onmessage = ({data}) => {
+        if (data.id !== 0) return;
+        worker.terminate();
+        if (data.error) reject(Error(data.error)); else resolve(data.value);
+      };
+      worker.onerror = event => { worker.terminate(); reject(Error(event.message || "渲染能力查询失败")); };
+      worker.postMessage({type:"renderCapabilities", id:0});
+    }).catch(error => { renderCapabilitiesPromise = null; throw error; });
+  }
+  return renderCapabilitiesPromise;
+}
 function shortAssetName(path) {
   return String(path || "").split("/").at(-1) || path;
 }
@@ -165,6 +181,9 @@ export class IcexivViewport extends HTMLElement {
   #yaw = HOME.yaw; #pitch = HOME.pitch; #roll = HOME.roll; #zoom = HOME.zoom; #pan = [...HOME.pan];
   #bgMode = "studio"; #bgColor = STUDIO_HEX;
   #lighting = { ...DEFAULT_LIGHTING };
+  #msaaSamples = null;
+  #msaaTail = Promise.resolve();
+  #renderCapabilities = null;
   #paused = true; #lastTime; #currentTime = 0; #duration = 0; #loopRange = null;
   #timeline = null; #actionActive = false; #actorPlaying = false; #residentPlaying = false; #reported = false;
   #standaloneMotion = false;
@@ -178,6 +197,15 @@ export class IcexivViewport extends HTMLElement {
   #programs=new Map(); #focus; #actionTimeline = null;
   #prepared=[]; #preparedBytes=0;
   #logs=[]; #depRuns=[]; #lastGpuDiagnostics=null; #lastError=null; #deviceLoss=null;
+  #warnedDeprecated = new Set();
+
+  #warnDeprecated(method, replacement) {
+    if (this.#warnedDeprecated.has(method)) return;
+    this.#warnedDeprecated.add(method);
+    const msg = `[icexiv-viewport] \`${method}()\` is deprecated since 0.1.0-alpha.1 and will be removed before 0.1.0; use \`${replacement}\` instead.`;
+    console.warn(msg);
+    this.#log("warn", msg);
+  }
 
   #pushLog(entry) {
     if (!entry) return;
@@ -239,6 +267,96 @@ export class IcexivViewport extends HTMLElement {
   get timeline() { return this.#timeline; }
   get zoom() { return this.#zoom; }
   get residentEnabled() { return this.#residentPlaying; }
+  /** Scene MSAA sample count; null until the renderer has supplied its default. */
+  get msaaSamples() { return this.#msaaSamples; }
+  set msaaSamples(value) {
+    if (value !== 1 && value !== 4) throw Error("MSAA 采样数必须为 1 或 4");
+    if (value === this.#msaaSamples) return;
+    if (this.#worker || this.#assembling) {
+      this.setMsaaSamples(value).catch(error => this.#emit("error", error));
+    } else {
+      this.#msaaSamples = value;
+    }
+  }
+
+  /** Renderer-owned settings schema; safe to call before opening a scene. */
+  async getRenderCapabilities() {
+    if (!this.#renderCapabilities) {
+      this.#renderCapabilities = this.#worker
+        ? await this.#send("renderCapabilities")
+        : await readRenderCapabilities();
+    }
+    return JSON.parse(JSON.stringify(this.#renderCapabilities));
+  }
+
+  /** Read a setting advertised by getRenderCapabilities(); null means renderer default not resolved yet. */
+  async getRenderSetting(id) {
+    const capabilities = await this.getRenderCapabilities();
+    const setting = capabilities.settings.find(item => item.id === id);
+    if (!setting) throw Error(`Unknown render setting: ${id}`);
+    const read = this[setting.getter];
+    if (typeof read !== "function") throw Error(`Renderer cannot read setting: ${id}`);
+    return read.call(this);
+  }
+
+  /** Validate and apply a setting advertised by getRenderCapabilities(). */
+  async setRenderSetting(id, value) {
+    const capabilities = await this.getRenderCapabilities();
+    const setting = capabilities.settings.find(item => item.id === id);
+    if (!setting) throw Error(`Unknown render setting: ${id}`);
+    if (!setting.runtimeSwitchable) throw Error(`Render setting is not runtime switchable: ${id}`);
+    if (setting.type === "enum" && !setting.values.some(item => Object.is(item.value, value))) {
+      throw Error(`Invalid value for render setting ${id}: ${value}`);
+    }
+    if (setting.type === "boolean" && typeof value !== "boolean") {
+      throw Error(`Render setting ${id} requires a boolean`);
+    }
+    if (setting.type === "number") {
+      if (typeof value !== "number" || !Number.isFinite(value)
+        || setting.min !== undefined && value < setting.min
+        || setting.max !== undefined && value > setting.max
+        || setting.step !== undefined && setting.step > 0 && Math.abs(value / setting.step - Math.round(value / setting.step)) > 1e-7) {
+        throw Error(`Invalid value for render setting ${id}: ${value}`);
+      }
+    }
+    const apply = this[setting.setter];
+    if (typeof apply !== "function") throw Error(`Renderer cannot apply setting: ${id}`);
+    await apply.call(this, value);
+    this.dispatchEvent(new CustomEvent("rendersettingchange", {bubbles:true, detail:{id, value}}));
+  }
+
+  /** Recreate GPU pipelines at runtime, preserving scene selection, camera and playback time. */
+  async setMsaaSamples(value) {
+    if (value !== 1 && value !== 4) throw Error("MSAA 采样数必须为 1 或 4");
+    const change = this.#msaaTail.then(() => this.#changeMsaaSamples(value));
+    this.#msaaTail = change.catch(() => {});
+    return change;
+  }
+
+  async #changeMsaaSamples(value) {
+    if (value === this.#msaaSamples) return;
+    if (!this.#worker) { this.#msaaSamples = value; return; }
+    await this.#loadTail;
+    if (!this.#scene) {
+      this.#msaaSamples = value;
+      await this.openScene();
+      this.dispatchEvent(new CustomEvent("msaachange", {bubbles:true, detail:{msaaSamples:value}}));
+      return;
+    }
+    const scene = this.#scene, source = this.#source, selection = this.#selection;
+    const time = this.#currentTime, duration = this.#duration, paused = this.#paused;
+    const residents = this.#residents.map(r => [r.entity, r.enabled]);
+    this.#loadAbort?.abort();
+    this.#release(true);
+    this.#msaaSamples = value;
+    await this.loadScene(scene, {source, selection, reusePrepared:true});
+    for (const [entity, enabled] of residents) {
+      if (!enabled) await this.setEntityResidentEnabled(entity, false);
+    }
+    if (duration > 0 && time > 0) this.seek(time);
+    if (paused) this.pause(); else this.play();
+    this.dispatchEvent(new CustomEvent("msaachange", {bubbles:true, detail:{msaaSamples:value}}));
+  }
 
   #emit(name, detail) {
     if (name === "error") {
@@ -522,8 +640,9 @@ export class IcexivViewport extends HTMLElement {
     return result;
   }
 
-  /** Open a unified empty PBR + VFX WebGPU scene (no fake weapon required). */
+  /** @deprecated Open a unified empty PBR + VFX WebGPU scene. Prefer `loadScene()`. */
   async openScene() {
+    this.#warnDeprecated("openScene", "loadScene(scene, { source })");
     this.dispose();
     await this.#startScene();
     await this.#syncWorkerEnvironment();
@@ -555,14 +674,21 @@ export class IcexivViewport extends HTMLElement {
       this.#pending.clear();
       this.#emit("error", error);
     };
+    const capabilities = await this.getRenderCapabilities();
+    if (this.#msaaSamples === null) {
+      const msaa = capabilities.settings.find(setting => setting.id === "msaa");
+      if (!msaa) throw Error("Renderer did not advertise MSAA settings");
+      this.#msaaSamples = msaa.default;
+    }
     if (owner) {
       const [w, h] = this.#resize();
       canvas.width = w; canvas.height = h;
       await this.#send("open", { canvas, entries: owner.entries, main: owner.main,
-        yaw: this.#yaw, pitch: this.#pitch, distance: orbitDistance(this.#zoom, w, h) }, [canvas]);
+        yaw: this.#yaw, pitch: this.#pitch, distance: orbitDistance(this.#zoom, w, h),
+        msaaSamples: this.#msaaSamples }, [canvas]);
       if (owner.resident) await this.#send("attach", { entries: [] });
     } else {
-      await this.#send("openScene", { canvas }, [canvas]);
+      await this.#send("openScene", { canvas, msaaSamples: this.#msaaSamples }, [canvas]);
     }
     if (epoch !== this.#epoch) return;
     this.#observeCanvas();
@@ -706,7 +832,7 @@ export class IcexivViewport extends HTMLElement {
 
   /** Parts are alternatives; the actor, bone attachment and selected action
    * coexist. Only the resource source knows storage locations. */
-  async loadScene(scene, { source, signal, selection = scene.initial ?? {} } = {}) {
+  async loadScene(scene, { source, signal, selection = scene.initial ?? {}, reusePrepared = false } = {}) {
     scene = entityScene(scene);
     const pick = (xs, id, what) => {
       if (new Set(xs.map(x => x.id)).size !== xs.length || xs.some(x => !x.id)) throw Error(`Invalid ${what} IDs`);
@@ -762,8 +888,8 @@ export class IcexivViewport extends HTMLElement {
         const key=JSON.stringify([root,plan,required]);
         if(resourceSets.has(key))return resourceSets.get(key);
         const identity=source.identityFor?.(root);
-        if(identity!=null){
-          const hit=this.#prepared.findIndex(e=>e.key===key && e.identity===identity);
+        if(identity!=null || reusePrepared){
+          const hit=this.#prepared.findIndex(e=>e.key===key && (reusePrepared || e.identity===identity));
           if(hit>=0){const [entry]=this.#prepared.splice(hit,1);this.#prepared.push(entry);return entry.entries;}
         }
         this.#progress(phase, 0, required.filter(Boolean).length);
@@ -1063,7 +1189,9 @@ export class IcexivViewport extends HTMLElement {
     this.#emit("scenechange", this.sceneControls);
   }
 
+  /** @deprecated Use `loadScene()` with an `actor` entity. */
   async setActorBundle(manifest, read, overrides = {}) {
+    this.#warnDeprecated("setActorBundle", "loadScene({ entities: [{ id: 'actor', asset: { kind: 'actor', ... } }] }, { source })");
     if (!this.#worker) await this.openScene();
     const { files, customize, equipment, sklb, pap, record } = manifest;
     const mergedFiles = { ...(files ?? {}), ...(overrides.files ?? {}) };
@@ -1088,8 +1216,9 @@ export class IcexivViewport extends HTMLElement {
     this.#wake();
   }
 
-  /** Hot-swap actor equipment, 2-channel dyes, hair, face paint, or colors in place. */
+  /** @deprecated Use `loadScene()` with updated `actor` equipment. */
   async updateActorBundle(manifest, read, overrides = {}) {
+    this.#warnDeprecated("updateActorBundle", "loadScene() with updated actor equipment");
     if (!this.#worker) return this.setActorBundle(manifest, read, overrides);
     const { files, customize, equipment, pap } = manifest;
     const mergedFiles = { ...(files ?? {}), ...(overrides.files ?? {}) };
@@ -1105,8 +1234,9 @@ export class IcexivViewport extends HTMLElement {
     this.frame();
   }
 
-  /** Load a standalone model (equipment, weapon, mount, minion, furniture, or chocobo) in the unified scene. */
+  /** @deprecated Use `loadScene()` with an `object` entity. */
   async setStandalone(spec, files, read, animation) {
+    this.#warnDeprecated("setStandalone", "loadScene({ entities: [{ id, asset: { kind: 'object', ... } }] }, { source })");
     if (!this.#worker) await this.openScene();
     const entries = await this.#entries(Object.entries(files ?? {}), this.#epoch, "model-files", read);
     await this.#send("clearActor");
@@ -1165,7 +1295,9 @@ export class IcexivViewport extends HTMLElement {
     this.frame();
   }
 
+  /** @deprecated Use `loadScene()` or `dispose()`. */
   async clearStandalone() {
+    this.#warnDeprecated("clearStandalone", "loadScene() or dispose()");
     if (!this.#worker) return;
     this.#residentPlaying = false;
     this.#standaloneMotion = false;
@@ -1173,8 +1305,9 @@ export class IcexivViewport extends HTMLElement {
     this.frame();
   }
 
-  /** Attach a 3D prop or weapon directly to an actor bone (e.g. "n_buki_r" for try-on). */
+  /** @deprecated Use `loadScene()` with a `prop` entity and `attachments`. */
   async addProp(propId, modelMain, bone, files, read) {
+    this.#warnDeprecated("addProp", "loadScene() with a prop entity and bone attachment");
     if (!this.#worker) throw Error("场景尚未打开");
     const entries = await this.#entries(Object.entries(files ?? {}), this.#epoch, "model-files", read);
     await this.#send("addProp", { propId, main: String(modelMain), bone: bone || "n_buki_r", grip: IDENTITY, entries });
@@ -1194,7 +1327,9 @@ export class IcexivViewport extends HTMLElement {
     this.frame();
   }
 
+  /** @deprecated Use `loadScene()` with `actions` and `selectEntityAction()`. */
   async playActionBundle(bundle, preview, read) {
+    this.#warnDeprecated("playActionBundle", "loadScene() with actions + selectEntityAction()");
     if (!this.#worker) throw Error("场景尚未打开");
     const epoch = this.#epoch;
     const entries = await this.#entries(Object.entries(bundle.files ?? {}), epoch, "action-files", read);
@@ -1521,12 +1656,12 @@ export class IcexivViewport extends HTMLElement {
   }
 
   dispose() {
-    this.#prepared=[];this.#preparedBytes=0;
     this.#loadAbort?.abort();
     this.#release();
   }
 
-  #release() {
+  #release(preservePrepared = false) {
+    if (!preservePrepared) { this.#prepared=[];this.#preparedBytes=0; }
     this.#programs.clear();this.#focus=undefined;this.#actionTimeline=null;
     this.#assembling=false;this.#aliases=undefined;
     this.#instances=undefined;this.#animations.clear();this.#entitySignatures.clear();

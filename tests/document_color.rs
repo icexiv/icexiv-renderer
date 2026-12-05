@@ -1,7 +1,7 @@
 //! Controlled C012s on Stone's real shared hand effect, through the compositor.
 use anyhow::{Result, ensure};
-use icexiv_renderer::{EffectAssets, EffectPlayer, timeline::ActionPlayer};
-use icexiv_renderer::resource::{Resource, SqPackResource};
+use icexiv_renderer::assets::{Resource, SqPackResource};
+use icexiv_renderer::scene::{EffectAssets, EffectPlayer, timeline::ActionPlayer};
 use serde_json::json;
 use wgpu as w;
 
@@ -44,7 +44,7 @@ fn with_compositor<T>(
     let owner = EffectAssets::load_owner(&mut game, 17180398476)?;
     let instance = w::Instance::new(w::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-    let mut limits = icexiv_renderer::render::ModelRenderContext::required_limits(adapter.limits());
+    let mut limits = icexiv_renderer::render::Renderer::required_limits(adapter.limits());
     match budget {
         TextureBudget::Adapter => (),
         TextureBudget::Minimum => {

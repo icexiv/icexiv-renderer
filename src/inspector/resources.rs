@@ -1,5 +1,6 @@
 use super::game::{Asset, Game, Rig};
-use crate::{PapPose, material_paths};
+use crate::animation::PapPose;
+use crate::paths::material_paths;
 use anyhow::{Context, Result, ensure};
 use crate::assets::{ModelSkeleton, WeaponModelData};
 use icexiv_data::{havok, mdl::Mdl, pap::Pap, tmb::Timeline};

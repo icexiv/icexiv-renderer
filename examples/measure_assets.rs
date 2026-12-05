@@ -7,10 +7,10 @@
 use anyhow::Result;
 use icexiv_renderer::{
     assets::{
-        WeaponModelData, WeaponModelLoadRequest, load_weapon_model_from_resource_request,
-        resource::SqPackResource,
+        LoadedModel, SqPackResource,
+        loaders::{WeaponModelLoadRequest, load_weapon_model_from_resource_request},
     },
-    render::{ModelRenderContext, RenderFrame, Renderer, RendererOptions},
+    render::{RenderFrame, Renderer, RendererOptions},
     scene::{EntitySpec, Scene},
 };
 
@@ -25,7 +25,7 @@ fn main() -> Result<()> {
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_limits: ModelRenderContext::required_limits(adapter.limits()),
+        required_limits: Renderer::required_limits(adapter.limits()),
         ..Default::default()
     }))?;
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -115,7 +115,7 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn estimate_texture_bytes(model: &WeaponModelData) -> u64 {
+fn estimate_texture_bytes(model: &LoadedModel) -> u64 {
     model
         .textures
         .iter()

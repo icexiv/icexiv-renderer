@@ -41,26 +41,51 @@ just lab
 
 `just build` 生成 `pkg/`，其中包含 WASM、浏览器组件和 TypeScript 声明。把目录整体发布到静态站点，或通过 `npm pack` 安装到宿主项目。通过 `viewport.loadScene(scene, {source})` 装配模型、人物、动作或特效。[接入示例](docs/integration.md) · [场景接口](docs/preview-scene.md)
 
+浏览器视口默认使用 **4× MSAA** 改善模型轮廓和衣料边缘的锯齿。宿主 UI 不应硬编码支持哪些设置，应查询 renderer 提供的能力描述：
+
+```js
+const viewport = document.querySelector("icexiv-viewport");
+const { settings } = await viewport.getRenderCapabilities();
+
+// 根据 setting.type / values / min / max / default 动态生成控件
+for (const setting of settings) {
+  const current = await viewport.getRenderSetting(setting.id) ?? setting.default;
+  console.log(setting.id, setting.label, current, setting.values);
+}
+
+// 打开场景前应用默认值或用户选择
+const msaa = settings.find(setting => setting.id === "msaa");
+await viewport.setRenderSetting(msaa.id, 1);
+await viewport.loadScene(scene, { source });
+
+// 运行时切换：短暂重建 GPU 场景，保留场景选择、相机、播放进度和特效开关
+await viewport.setRenderSetting("msaa", 4);
+```
+
+`getRenderCapabilities()` 在打开场景前后都可调用；新增渲染设置时，只需扩展 renderer 的 schema 和对应 setter，DB 的通用设置面板无需修改。MSAA 只平滑几何边缘，不改善贴图本身在低分辨率下的模糊或闪烁；后者需要提高渲染分辨率（DPR）或使用超采样。原生 `Renderer` 可通过 `RendererOptions { msaa_samples: 4, ..Default::default() }` 启用同样的 4× MSAA。
+
 ## CI 与发行
 
 PR 和 `main` 构建执行锁定的 `nix flake check`（native、WASM SDK、Notist），并保存 Web SDK 工件。推送到 `main` 会更新滚动预发布 `dev-build`；推送 `v*` 标签发布对应版本。Release 提供 `icexiv-renderer-web.tgz` 和 `SHA256SUMS`；部署方固定标签及 SDK 摘要，native 宿主可固定同一 Git 修订。SDK 不包含游戏资源。
 
 ## Native 接入
 
-新的原生边界分为三层：
+`0.1.0-alpha.1` 公共边界分为四层（均可通过 `icexiv_renderer::prelude::*` 一站式导入）：
 
-- `assets::Assets`：内容寻址的 CPU 模型、骨架和动画表；不依赖 `wgpu`。
-- `scene::Scene`：实体、变换、骨骼姿势和固定步长时钟；构造与推进不需要 Renderer。
-- `render::Renderer`：宿主的 wgpu device/queue、管线、深度目标和按 `AssetId` 复用的 GPU 模型缓存。
+- `assets`：`Assets`（内容寻址的 `ModelAsset` / 骨架 / 动画表）、`LoadedModel`、`AsyncResource`（主接口）与 `Resource` / `SyncResource`；不依赖 `wgpu`。
+- `scene`：`Scene`（实体、骨骼/原点挂点、动画姿势、环境与固定步长时钟）与声明式协议 `SceneDocument` / `compile_scene_document`。
+- `render`：`Renderer`（`wgpu` 设备/管线、深度目标、按 `AssetId` 复用的 GPU 模型缓存与 `RenderCapabilities` 运行时设置）。
+- `diagnostics`：结构化 `DiagnosticEvent` 与各域类型化错误（`AssetError` / `SceneError` / `RenderError` / `ResourceError`）。
 
 ```rust
-use icexiv_renderer::{assets::Assets, render::{Renderer, RendererOptions, RenderFrame}, scene::{EntitySpec, Scene}};
+use icexiv_renderer::prelude::*;
 
-let mut assets = Assets::default();
-let model_id = assets.insert_model(model); // WeaponModelData，可由现有加载器取得
+let mut assets = Assets::new();
+let model_id = assets.insert_model(model); // 接受 ModelAsset 或 LoadedModel
 
 let mut scene = Scene::new();
 scene.add_entity(EntitySpec {
+    name: Some("weapon".into()),
     model: model_id,
     ..Default::default()
 })?;
@@ -79,8 +104,6 @@ renderer.render(&target_view, &scene, &assets, RenderFrame {
 })?;
 ```
 
-同一个 Renderer 再次渲染同一 Scene，或切换到引用相同 `AssetId` 的另一个 Scene 时，会命中 GPU 模型缓存，不重复上传顶点、索引与纹理。`Renderer::stats()` 报告命中、未命中、淘汰和上传字节数。动态变换与关节矩阵仍按实体更新。默认缓存预算为 2 GiB；`examples/measure_assets.rs` 可输出单件物品的几何字节和纹理估算。
+同一个 Renderer 再次渲染同一 Scene，或切换到引用相同 `AssetId` 的另一个 Scene 时，会命中 GPU 模型缓存，不重复上传顶点、索引与纹理。`Renderer::stats()` 报告命中、未命中、淘汰和上传字节数。默认缓存预算为 2 GiB；端到端示例见 [`examples/scene_renderer.rs`](examples/scene_renderer.rs) 与 [`examples/measure_assets.rs`](examples/measure_assets.rs)。
 
-现有 `EffectPlayer` 与 Web SDK 保留，继续承担动作、常驻 AVFX、附件和旧场景协议；新 API 是后续统一这些功能的 CPU/GPU 主边界。
-
-新宿主推荐从 `icexiv_renderer::prelude` 导入稳定边界；旧类型和入口同时保留在原路径，并可在 `icexiv_renderer::legacy` 中找到。此次整理只增加入口，不删除或修改现有公共路径。
+旧入口（`EffectPlayer`、`WeaponModelData`、`WeaponRenderer` 等）已移入 `icexiv_renderer::legacy` 并标记 `#[deprecated(since = "0.1.0-alpha.1")]`（默认开启 `legacy` feature，编译时加 `--no-default-features` 可验证零旧依赖）。迁移对照见 [`0.1.0-alpha.1` 迁移指南](docs/migration-0.1-alpha.md)。

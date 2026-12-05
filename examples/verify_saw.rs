@@ -3,8 +3,8 @@
 use anyhow::{Context, Result, ensure};
 use icexiv_renderer::assets::{BoneTransform, SkeletonPose};
 use glam::{Mat4, Quat, Vec3};
-use icexiv_renderer::EffectAssets;
-use icexiv_renderer::render::WeaponVfxPlayback;
+use icexiv_renderer::scene::EffectAssets;
+use icexiv_renderer::render::low_level::WeaponVfxPlayback;
 use std::{collections::HashMap, fs, path::PathBuf};
 
 fn main() -> Result<()> {
@@ -26,7 +26,7 @@ fn main() -> Result<()> {
         );
     }
     let assets = EffectAssets::load(
-        &mut icexiv_renderer::assets::resource::MemoryResource::new(files),
+        &mut icexiv_renderer::assets::MemoryResource::new(files),
         17180398476,
     )?;
     let mounts = assets.mounts();

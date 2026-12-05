@@ -1,6 +1,16 @@
 //! Backend-independent resource interfaces built on `icexiv-data`.
+//!
 //! Filesystem, browser handles and network clients belong to callers, not to the parsers.
-use std::{collections::HashMap, fmt, io, sync::Arc};
+//! [`AsyncResource`] is the primary interface; synchronous hosts can implement
+//! [`Resource`] and adapt it via [`SyncResource`].
+
+use std::{
+    collections::HashMap,
+    fmt,
+    future::{Future, ready},
+    io,
+    sync::{Arc, Mutex},
+};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Platform {
@@ -10,55 +20,231 @@ pub enum Platform {
     PS4,
 }
 
-#[derive(Debug)]
-pub enum Error {
+/// Typed resource I/O error shared by synchronous and asynchronous resource backends.
+#[derive(Debug, thiserror::Error)]
+pub enum ResourceError {
+    #[error("file not found: {path}")]
     FileNotFound { path: String },
-    Io(io::Error),
+    #[error("invalid resource path: {path}")]
+    InvalidPath { path: String },
+    #[error("resource read cancelled: {path}")]
+    Cancelled { path: String },
+    #[error("I/O error: {0}")]
+    Io(#[from] io::Error),
+    #[error("{0}")]
     Other(String),
 }
 
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::FileNotFound { path } => write!(f, "file not found: {path}"),
-            Self::Io(err) => write!(f, "I/O error: {err}"),
-            Self::Other(msg) => f.write_str(msg),
+impl ResourceError {
+    pub fn is_not_found(&self) -> bool {
+        matches!(self, Self::FileNotFound { .. })
+    }
+}
+
+/// Compatibility alias within `assets::storage::resource`.
+pub type Error = ResourceError;
+
+pub type Result<T> = std::result::Result<T, ResourceError>;
+
+/// Single logical file fetch request used by [`Resource::read_batch`] and
+/// [`AsyncResource::read_batch`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct AssetRequest {
+    pub path: String,
+    pub optional: bool,
+}
+
+impl AssetRequest {
+    pub fn required(path: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            optional: false,
+        }
+    }
+
+    pub fn optional(path: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            optional: true,
         }
     }
 }
 
-impl std::error::Error for Error {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+/// Single logical file fetch outcome returned from batched resource reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AssetResponse {
+    Found(Vec<u8>),
+    NotFound,
+}
+
+impl AssetResponse {
+    pub fn into_bytes(self) -> Option<Vec<u8>> {
         match self {
-            Self::Io(err) => Some(err),
-            _ => None,
+            Self::Found(bytes) => Some(bytes),
+            Self::NotFound => None,
+        }
+    }
+
+    pub fn as_bytes(&self) -> Option<&[u8]> {
+        match self {
+            Self::Found(bytes) => Some(bytes.as_slice()),
+            Self::NotFound => None,
         }
     }
 }
 
-impl From<io::Error> for Error {
-    fn from(err: io::Error) -> Self {
-        Self::Io(err)
-    }
-}
-
-pub type Result<T> = std::result::Result<T, Error>;
-
+/// Synchronous resource backend (native SqPack, in-memory tables, recording wrappers).
 pub trait Resource {
     fn read(&mut self, path: &str) -> Result<Vec<u8>>;
     fn exists(&mut self, path: &str) -> bool;
+
+    /// Returns `Ok(None)` for known absence, never swallowing I/O or integrity failures.
+    fn read_optional(&mut self, path: &str) -> Result<Option<Vec<u8>>> {
+        match self.read(path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(ResourceError::FileNotFound { .. }) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Read a batch of requests in order.
+    fn read_batch(&mut self, requests: &[AssetRequest]) -> Vec<Result<AssetResponse>> {
+        requests
+            .iter()
+            .map(|req| match self.read(&req.path) {
+                Ok(bytes) => Ok(AssetResponse::Found(bytes)),
+                Err(ResourceError::FileNotFound { .. }) if req.optional => {
+                    Ok(AssetResponse::NotFound)
+                }
+                Err(err) => Err(err),
+            })
+            .collect()
+    }
+
     #[cfg(feature = "assembly-audit")]
     fn assembly_choice(
-        &mut self, _layer: &str, _requested: &str, _selected: Option<&str>, _candidate: Option<usize>,
-    ) {}
+        &mut self,
+        _layer: &str,
+        _requested: &str,
+        _selected: Option<&str>,
+        _candidate: Option<usize>,
+    ) {
+    }
+
+    fn platform(&self) -> Platform {
+        Platform::Win32
+    }
+
+    /// Wrap this synchronous resource as an [`AsyncResource`] with zero runtime overhead.
+    fn into_async(self) -> SyncResource<Self>
+    where
+        Self: Sized,
+    {
+        SyncResource::new(self)
+    }
+}
+
+/// Primary asynchronous resource backend shared by Native async hosts and Web VFS/Worker hosts.
+///
+/// Takes `&self` so callers and [`read_batch`](AsyncResource::read_batch) implementations
+/// can issue concurrent fetches without exclusive borrow conflicts.
+pub trait AsyncResource {
+    fn read<'a>(&'a self, path: &'a str) -> impl Future<Output = Result<Vec<u8>>> + 'a;
+
+    /// `Ok(None)` means known absence, never permission/I/O/decompression failure.
+    fn read_optional<'a>(
+        &'a self,
+        path: &'a str,
+    ) -> impl Future<Output = Result<Option<Vec<u8>>>> + 'a {
+        async move {
+            match self.read(path).await {
+                Ok(bytes) => Ok(Some(bytes)),
+                Err(ResourceError::FileNotFound { .. }) => Ok(None),
+                Err(err) => Err(err),
+            }
+        }
+    }
+
+    /// Fetch a batch of logical paths. Remote/Web hosts should override this to
+    /// issue parallel requests in a single round-trip.
+    fn read_batch<'a>(
+        &'a self,
+        requests: &'a [AssetRequest],
+    ) -> impl Future<Output = Vec<Result<AssetResponse>>> + 'a {
+        async move {
+            let mut results = Vec::with_capacity(requests.len());
+            for req in requests {
+                let res = match self.read(&req.path).await {
+                    Ok(bytes) => Ok(AssetResponse::Found(bytes)),
+                    Err(ResourceError::FileNotFound { .. }) if req.optional => {
+                        Ok(AssetResponse::NotFound)
+                    }
+                    Err(err) => Err(err),
+                };
+                results.push(res);
+            }
+            results
+        }
+    }
+
     fn platform(&self) -> Platform {
         Platform::Win32
     }
 }
 
+/// Synchronous-to-asynchronous wrapper adapting any [`Resource`] to [`AsyncResource`]
+/// without requiring an async executor.
+pub struct SyncResource<R> {
+    inner: Mutex<R>,
+    platform: Platform,
+}
+
+impl<R: Resource> SyncResource<R> {
+    pub fn new(resource: R) -> Self {
+        let platform = resource.platform();
+        Self {
+            inner: Mutex::new(resource),
+            platform,
+        }
+    }
+
+    pub fn into_inner(self) -> R {
+        self.inner.into_inner().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl<R: Resource> AsyncResource for SyncResource<R> {
+    fn read<'a>(&'a self, path: &'a str) -> impl Future<Output = Result<Vec<u8>>> + 'a {
+        let result = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .read(path);
+        ready(result)
+    }
+
+    fn read_batch<'a>(
+        &'a self,
+        requests: &'a [AssetRequest],
+    ) -> impl Future<Output = Vec<Result<AssetResponse>>> + 'a {
+        let result = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .read_batch(requests);
+        ready(result)
+    }
+
+    fn platform(&self) -> Platform {
+        self.platform
+    }
+}
+
+/// Internal/legacy async resource trait consumed by existing `game_data` loaders.
+/// New code should implement [`AsyncResource`] instead.
 pub trait AsyncGameResource {
     type Error: fmt::Display;
-    type ReadFuture<'a>: std::future::Future<Output = std::result::Result<Vec<u8>, Self::Error>> + 'a
+    type ReadFuture<'a>: Future<Output = std::result::Result<Vec<u8>, Self::Error>> + 'a
     where
         Self: 'a;
 
@@ -69,10 +255,7 @@ pub trait AsyncGameResource {
         &'a mut self,
         path: &'a str,
     ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<Output = std::result::Result<Option<Vec<u8>>, Self::Error>>
-                + 'a,
-        >,
+        Box<dyn Future<Output = std::result::Result<Option<Vec<u8>>, Self::Error>> + 'a>,
     > {
         Box::pin(async move { self.read(path).await.map(Some) })
     }
@@ -82,8 +265,36 @@ pub trait AsyncGameResource {
     }
 }
 
+/// Bridges any [`AsyncResource`] into the internal [`AsyncGameResource`] loaders.
+pub(crate) struct AsyncResourceBridge<'a, R: AsyncResource + ?Sized>(pub &'a R);
+
+impl<R: AsyncResource + ?Sized> AsyncGameResource for AsyncResourceBridge<'_, R> {
+    type Error = ResourceError;
+    type ReadFuture<'a>
+        = std::pin::Pin<Box<dyn Future<Output = std::result::Result<Vec<u8>, ResourceError>> + 'a>>
+    where
+        Self: 'a;
+
+    fn read<'a>(&'a mut self, path: &'a str) -> Self::ReadFuture<'a> {
+        Box::pin(self.0.read(path))
+    }
+
+    fn read_optional<'a>(
+        &'a mut self,
+        path: &'a str,
+    ) -> std::pin::Pin<
+        Box<dyn Future<Output = std::result::Result<Option<Vec<u8>>, ResourceError>> + 'a>,
+    > {
+        Box::pin(self.0.read_optional(path))
+    }
+
+    fn platform(&self) -> Platform {
+        self.0.platform()
+    }
+}
+
 /// Immutable bytes usable from native and WASM without an I/O runtime.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct MemoryResource {
     files: Arc<HashMap<String, Vec<u8>>>,
 }
@@ -99,16 +310,20 @@ impl MemoryResource {
             ),
         }
     }
+
+    fn read_shared(&self, path: &str) -> Result<Vec<u8>> {
+        self.files
+            .get(&crate::assets::sqpack::normalize_game_path(path))
+            .cloned()
+            .ok_or_else(|| ResourceError::FileNotFound {
+                path: path.to_owned(),
+            })
+    }
 }
 
 impl Resource for MemoryResource {
     fn read(&mut self, path: &str) -> Result<Vec<u8>> {
-        self.files
-            .get(&crate::assets::sqpack::normalize_game_path(path))
-            .cloned()
-            .ok_or_else(|| Error::FileNotFound {
-                path: path.to_owned(),
-            })
+        self.read_shared(path)
     }
 
     fn exists(&mut self, path: &str) -> bool {
@@ -119,7 +334,7 @@ impl Resource for MemoryResource {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native_sqpack {
-    use super::{Error, Resource, Result};
+    use super::{Resource, ResourceError, Result};
     use icexiv_data::sqpack::{self, PackSource, ReadAt, SqPack};
     use std::collections::HashSet;
     use std::fs::{self, File};
@@ -229,7 +444,7 @@ mod native_sqpack {
         }
     }
 
-    /// Synchronous native SqPack resource backed by `icexiv_data::sqpack::SqPack`.
+    /// Native SqPack resource backed by `icexiv_data::sqpack::SqPack`.
     #[derive(Clone)]
     pub struct SqPackResource {
         sqpack: Arc<SqPack<StdFsPackSource>>,
@@ -251,22 +466,27 @@ mod native_sqpack {
                 sqpack: Arc::new(sqpack),
             }
         }
+
+        fn read_sync(&self, path: &str) -> Result<Vec<u8>> {
+            let normalized = crate::assets::sqpack::normalize_game_path(path);
+            block_on_ready(self.sqpack.read(&normalized)).map_err(|err| match err {
+                sqpack::Error::MissingResource(p) | sqpack::Error::MissingFile(p) => {
+                    ResourceError::FileNotFound { path: p }
+                }
+                sqpack::Error::InvalidResourcePath(p) => ResourceError::InvalidPath { path: p },
+                sqpack::Error::Source(io_err) => ResourceError::Io(io_err),
+                other => ResourceError::Other(other.to_string()),
+            })
+        }
     }
 
     impl Resource for SqPackResource {
         fn read(&mut self, path: &str) -> Result<Vec<u8>> {
-            let normalized = crate::assets::sqpack::normalize_game_path(path);
-            block_on_ready(self.sqpack.read(&normalized)).map_err(|err| match err {
-                sqpack::Error::MissingResource(p)
-                | sqpack::Error::MissingFile(p)
-                | sqpack::Error::InvalidResourcePath(p) => Error::FileNotFound { path: p },
-                sqpack::Error::Source(io_err) => Error::Io(io_err),
-                other => Error::Other(other.to_string()),
-            })
+            self.read_sync(path)
         }
 
         fn exists(&mut self, path: &str) -> bool {
-            self.read(path).is_ok()
+            self.read_sync(path).is_ok()
         }
     }
 }
@@ -285,7 +505,37 @@ mod tests {
         assert_eq!(source.read("chara/test.bin").unwrap(), vec![1, 2]);
         assert!(matches!(
             source.read("missing"),
-            Err(Error::FileNotFound { .. })
+            Err(ResourceError::FileNotFound { .. })
         ));
+        assert_eq!(source.read_optional("missing").unwrap(), None);
+    }
+
+    #[test]
+    fn async_resource_batch_distinguishes_optional_and_required() {
+        let memory =
+            MemoryResource::new(HashMap::from([("chara/a.bin".to_owned(), vec![7, 8, 9])]))
+                .into_async();
+        let requests = [
+            AssetRequest::required("chara/a.bin"),
+            AssetRequest::optional("chara/missing.bin"),
+            AssetRequest::required("chara/required-missing.bin"),
+        ];
+        let results = futures_executor::block_on(memory.read_batch(&requests));
+        assert_eq!(results[0].as_ref().unwrap().as_bytes(), Some(&[7, 8, 9][..]));
+        assert_eq!(results[1].as_ref().unwrap(), &AssetResponse::NotFound);
+        assert!(matches!(
+            results[2],
+            Err(ResourceError::FileNotFound { .. })
+        ));
+    }
+
+    #[test]
+    fn sync_resource_wrapper_implements_async_resource() {
+        let wrapped = SyncResource::new(MemoryResource::new(HashMap::from([(
+            "chara/b.bin".to_owned(),
+            vec![42],
+        )])));
+        let bytes = futures_executor::block_on(wrapped.read("chara/b.bin")).unwrap();
+        assert_eq!(bytes, vec![42]);
     }
 }

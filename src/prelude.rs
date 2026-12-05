@@ -1,14 +1,26 @@
-//! Recommended public API for new hosts.
+//! Recommended public API for `0.1.0-alpha.1+` hosts.
 //!
-//! This prelude is additive: the existing root and module re-exports remain
-//! available for compatibility.
+//! Covers the complete CPU/GPU boundary (`Assets`, `Scene`, `Renderer`),
+//! unified resource traits, declarative scene protocol, and typed diagnostics.
 
-pub use crate::assets::resource::Resource;
-pub use crate::assets::{AssetId, Assets};
-pub use crate::render::{
-    Camera, ModelRenderOptions, RenderFrame, Renderer, RendererOptions, RendererStats,
+pub use crate::assets::{
+    AssetError, AssetId, AssetRequest, AssetResponse, Assets, AsyncResource, LoadedModel,
+    MemoryResource, ModelAsset, ModelSkeleton, Platform, Resource, ResourceError, SkeletonPose,
+    SyncResource,
 };
-pub use crate::scene::{EntitySpec, InstanceId, Scene, SceneClock};
+#[cfg(not(target_arch = "wasm32"))]
+pub use crate::assets::SqPackResource;
+pub use crate::diagnostics::{DiagnosticCode, DiagnosticDomain, DiagnosticEvent, Severity};
+pub use crate::render::{
+    Camera, ModelDebugMode, ModelRenderOptions, RenderCapabilities, RenderError, RenderFrame,
+    RenderSetting, RenderSettingOption, RenderSettingType, RenderSettingValue, Renderer,
+    RendererOptions, RendererStats, default_render_capabilities,
+};
+pub use crate::scene::{
+    AnimationBinding, AnimationState, AttachmentKind, CompiledSceneGraph, Entity, EntityAssetSpec,
+    EntitySpec, InstanceId, Scene, SceneAttachmentDoc, SceneClock, SceneDocument, SceneEntityDoc,
+    SceneEnvironment, SceneError, SceneId, SceneSelection, compile_scene_document,
+};
 
 #[cfg(test)]
 mod tests {
@@ -21,6 +33,7 @@ mod tests {
         let _ = Scene::new();
         let _ = RendererOptions::default();
         let _ = RenderFrame::default();
+        let _ = default_render_capabilities();
         let _: Option<&dyn Resource> = None;
     }
 }

@@ -1,0 +1,289 @@
+// AUTO-GENERATED from Rust protocol definitions (`src/scene/protocol.rs`,
+// `src/render/capabilities.rs`, `src/diagnostics.rs`).
+// Do not edit manually; run:
+//   UPDATE_PROTOCOL_TS=1 cargo test protocol_ts_declarations_are_up_to_date
+
+/** Column-major 4×4 transform matrix. */
+export type Matrix = Float32Array | number[];
+export type XYZ = [number, number, number];
+export type Basis = [XYZ, XYZ, XYZ];
+
+// ---- Diagnostics (`src/diagnostics.rs`) ----
+
+export type DiagnosticSeverity = "info" | "warning" | "error";
+export type DiagnosticDomain =
+  | "asset"
+  | "material"
+  | "skeleton"
+  | "animation"
+  | "avfx"
+  | "scene"
+  | "render"
+  | "webGpu";
+export type DiagnosticCode =
+  | "missing_resource"
+  | "resource_read_failed"
+  | "parse_failed"
+  | "material_fallback"
+  | "missing_bone"
+  | "avfx_unsupported_feature"
+  | "avfx_tone_map_note"
+  | "render_fallback"
+  | "device_lost"
+  | "other";
+
+export interface DiagnosticEvent {
+  severity: DiagnosticSeverity;
+  domain: DiagnosticDomain;
+  code: DiagnosticCode;
+  entity?: string;
+  path?: string;
+  message: string;
+}
+
+// ---- Render Capabilities (`src/render/capabilities.rs`) ----
+
+export type RenderSettingType = "enum" | "boolean" | "number";
+export type RenderSettingValue = number | string | boolean;
+
+export interface RenderSettingOption {
+  value: RenderSettingValue;
+  label: string;
+}
+
+export interface RenderSetting {
+  id: string;
+  label: string;
+  description?: string;
+  type: RenderSettingType;
+  default: RenderSettingValue;
+  values?: RenderSettingOption[];
+  min?: number;
+  max?: number;
+  step?: number;
+  runtimeSwitchable: boolean;
+  getter: string;
+  setter: string;
+}
+
+export interface RenderCapabilities {
+  version: number;
+  settings: RenderSetting[];
+}
+
+// ---- Camera & Environment (`src/scene/protocol.rs`) ----
+
+export interface CameraState {
+  yaw: number;
+  pitch: number;
+  roll: number;
+  zoom: number;
+  pan: [number, number];
+}
+
+export type BackgroundMode = "studio" | "solid" | "transparent";
+
+export interface SceneBackground {
+  mode: BackgroundMode;
+  color: string;
+}
+
+export interface SceneLighting {
+  yaw: number;
+  key: number;
+  ambient: number;
+}
+
+export interface SceneEnvironment {
+  background: SceneBackground;
+  lighting: SceneLighting;
+}
+
+// ---- Scene Protocol (`src/scene/protocol.rs`) ----
+
+export interface StandaloneAnimation {
+  pap: string;
+  record: string;
+}
+
+export interface MeshAnimation {
+  sklb: string;
+  pap: string;
+  record: string | number;
+}
+
+export interface EquipmentPiece {
+  itemId?: number;
+  modelMain: string;
+  modelSub?: string;
+  equipSlotCategory: number;
+  stainIds?: [number, number];
+}
+
+export type ActorAppearance =
+  | { kind: "hair"; feature: number; color?: number; highlight?: number }
+  | { kind: "facePaint"; feature: number; color: number; flip: boolean };
+
+export interface SceneActor {
+  customize: number[];
+  equipment: EquipmentPiece[];
+  sklb: string;
+  pap?: string;
+  poseSklb?: string;
+  record?: string | number;
+  appearance?: ActorAppearance;
+}
+
+export interface WeaponAsset {
+  kind: "weapon";
+  main: string;
+  model: string;
+  resident: boolean;
+}
+
+export interface MeshAsset {
+  kind: "mesh";
+  model: string;
+  materials?: Record<string, string>;
+  variant?: number;
+  sklb?: string;
+  animation?: MeshAnimation;
+}
+
+export type ObjectSpec =
+  | ({ kind: "equipment"; raceId?: number } & EquipmentPiece)
+  | {
+      kind: "weapon";
+      modelMain: string;
+      modelSub?: string;
+      stainIds?: [number, number];
+      itemId?: number;
+    }
+  | {
+      kind: "chara";
+      modelId: number;
+      baseId: number;
+      variantId?: number;
+      charaKind?: string;
+      isDemihuman?: boolean;
+    }
+  | {
+      kind: "furniture";
+      modelKey: number;
+      furnitureKind?: "indoor" | "outdoor";
+    }
+  | {
+      kind: "chocobo";
+      headId?: number;
+      bodyId?: number;
+      feetId?: number;
+      headVariant?: number;
+      bodyVariant?: number;
+      feetVariant?: number;
+    };
+
+export interface ObjectAsset {
+  kind: "object";
+  model: string;
+  spec: ObjectSpec;
+  animation?: StandaloneAnimation;
+}
+
+export interface EquipmentAsset {
+  kind: "equipment";
+  piece: EquipmentPiece;
+  model?: string;
+  raceId?: number;
+}
+
+export interface PropAsset {
+  kind: "prop";
+  model: string;
+  main: string;
+}
+
+export type EntityAsset =
+  | (SceneActor & { kind: "actor" })
+  | WeaponAsset
+  | MeshAsset
+  | ObjectAsset
+  | EquipmentAsset
+  | PropAsset;
+
+export interface EntityMotionClip {
+  pap: string;
+  record: string;
+  sklb?: string;
+}
+
+export interface EntityMotion {
+  clip?: EntityMotionClip;
+  time?: number;
+  paused?: boolean;
+  clock?: "scene" | "parent";
+  followRecords?: Record<string, string>;
+  fallbackRecord?: string;
+}
+
+export interface EntityVariant {
+  id: string;
+  label?: string;
+  asset: EntityAsset;
+}
+
+export type SceneEntity = {
+  id: string;
+  transform?: Matrix;
+  motion?: EntityMotion;
+} & (
+  | { asset: EntityAsset; variants?: never }
+  | { variants: EntityVariant[]; asset?: never }
+);
+
+export type SceneAttachment = { parent: string; child: string } & (
+  | { kind?: "bone"; anchor: string; offset?: Matrix; inheritBoneScale?: boolean }
+  | { kind: "origin"; anchor?: never; offset?: Matrix }
+  | { kind: "wear"; anchor?: never; offset?: never }
+);
+
+export interface SceneSelection {
+  part?: string;
+  variants?: Record<string, string>;
+  action?: string | null;
+  entityActions?: Record<string, string | null>;
+}
+
+export interface SceneDocument {
+  /** TerritoryType row supplying world-space collision to this scene. */
+  territory?: number;
+  entities: SceneEntity[];
+  attachments?: SceneAttachment[];
+  actions?: unknown[];
+  initial?: SceneSelection;
+  environment?: SceneEnvironment;
+}
+
+export interface CompiledLink {
+  id: string;
+  parent?: string;
+  anchor?: string;
+  rigidAnchor: boolean;
+  transform?: number[];
+  time?: number;
+  paused?: boolean;
+  parentClock: boolean;
+}
+
+export interface CompiledInstance {
+  id: string;
+  asset: EntityAsset;
+  motion?: EntityMotion;
+  transform?: number[];
+  link: CompiledLink;
+}
+
+export interface CompiledSceneGraph {
+  instances: CompiledInstance[];
+  variants: Record<string, EntityVariant[]>;
+  aliases: Record<string, string>;
+}

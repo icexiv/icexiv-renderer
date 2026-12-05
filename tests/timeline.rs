@@ -1,5 +1,5 @@
 use anyhow::Result;
-use icexiv_renderer::timeline::{ActionPlayer, Event, Preview};
+use icexiv_renderer::scene::timeline::{ActionPlayer, Event, Preview};
 use serde_json::{Value, json};
 
 fn link(path: &str, command: u16, start: i16, duration: i32, conditions: Value) -> Value {
@@ -160,7 +160,7 @@ fn c012_affine_order_and_visibility_admission() -> Result<()> {
 
 #[test]
 fn named_clips_share_child_windows_and_refuse_ambiguous_overlap() -> Result<()> {
-    use icexiv_renderer::timeline::{NamedClip, clip_windows};
+    use icexiv_renderer::scene::timeline::{NamedClip, clip_windows};
     let clip = |name, chain: Vec<Value>| -> NamedClip {
         serde_json::from_value(json!({"name":name,"chain":chain})).unwrap()
     };
@@ -197,7 +197,7 @@ fn named_clips_share_child_windows_and_refuse_ambiguous_overlap() -> Result<()> 
 #[test]
 #[ignore = "requires extracted Stone TMB/AVFX/ATEX tree and --clips manifest"]
 fn stone_live_element_and_camera() -> Result<()> {
-    use icexiv_renderer::timeline::BindTarget;
+    use icexiv_renderer::scene::timeline::BindTarget;
     let root = std::path::PathBuf::from(std::env::var("ACTION_ROOT")?);
     let manifest: Value =
         serde_json::from_slice(&std::fs::read(std::env::var("STONE_MANIFEST")?)?)?;
@@ -216,7 +216,7 @@ fn stone_live_element_and_camera() -> Result<()> {
                 "stale renderer diagnostic for Stone: {message}"
             );
         }
-        let mut camera = icexiv_renderer::assets::VfxCameraViewSnapshot::from_view_matrices(
+        let mut camera = icexiv_renderer::assets::avfx::VfxCameraViewSnapshot::from_view_matrices(
             glam::Mat4::IDENTITY.to_cols_array(),
             glam::Mat4::IDENTITY.to_cols_array(),
             256,
@@ -231,9 +231,9 @@ fn stone_live_element_and_camera() -> Result<()> {
                             kind: 1,
                             id: -1,
                         },
-                        vec![icexiv_renderer::assets::VfxBinderTargetSnapshot {
+                        vec![icexiv_renderer::assets::avfx::VfxBinderTargetSnapshot {
                             id: 5,
-                            matrix: icexiv_renderer::assets::VfxBinderMatrix {
+                            matrix: icexiv_renderer::assets::avfx::VfxBinderMatrix {
                                 basis: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
                                 position: [7., 0.9, 0.],
                             },

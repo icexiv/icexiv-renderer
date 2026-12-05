@@ -4954,7 +4954,7 @@ fn check_parallel_or_radial_hdr(base: &[[f32; 4]], actual: &[[f32; 4]], parallel
 fn retail_point_light_character_shadow_changes_receiver_hdr() -> anyhow::Result<()> {
     use crate::assets::{resource::{Resource, SqPackResource}, *};
     use crate::render::test_support;
-    use crate::timeline::{ActionPlayer, Preview, Event};
+    use crate::scene::timeline::{ActionPlayer, Preview, Event};
     use serde_json::json;
 
     let path = "vfx/ws/wax_ws_s15/eff/wax_ws_s15c3x.avfx";
