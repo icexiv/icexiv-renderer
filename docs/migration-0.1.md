@@ -1,25 +1,16 @@
-# 迁移指南：升级至 `0.1.0-alpha.1`
+# 升级到 0.1.0
 
-`0.1.0-alpha.1` 对 Native Rust 与 Web SDK 公共接口做了一次显式的 breaking cleanup，收敛了根导出与历史武器优先命名，建立了 `Assets / Scene / Renderer`、`AsyncResource`、`SceneDocument`（单一协议源）与结构化诊断边界。
+Native 宿主从 `prelude` 导入 `Assets`、`Scene` 和 `Renderer`。Web 宿主以 `SceneDocument` 描述实体、挂点与动作，通过 `loadScene` 提交给 viewport。
 
-## 1. 版本与兼容窗口
+## 1. 版本变化
 
-- `legacy` feature 在 `0.1.0-alpha.1` **默认开启**，保留 `icexiv_renderer::legacy::*`（全部标记 `#[deprecated(since = "0.1.0-alpha.1")]`）。
-- 宿主可通过关闭默认 feature 在编译期验证已彻底摆脱旧 API：
-
-```toml
-icexiv-renderer = { git = "...", default-features = false }
-```
-
-- 在正式发布 `0.1.0` 前，将移除 `legacy` feature 及 Web 侧标注 `@deprecated` 的旧方法。
-
----
+`0.1.0-alpha.1` 建立了公共接口。`alpha.2` 将试穿、武器常驻效果、动作与碰撞接入 Native 场景。`beta.1` 让 Web 使用同一套场景运行时，并移除了旧播放器和已弃用的 viewport 方法。`rc.1` 移除了 Cargo 的 `legacy` feature 和历史导出。依赖声明中列出该 feature 的宿主需要删除这一项。
 
 ## 2. Native Rust 迁移对照
 
 ### 模块与导入路径
 
-| 旧写法 | `0.1.0-alpha.1+` 新写法 |
+| 旧写法 | 当前接口 |
 | --- | --- |
 | `use icexiv_renderer::{EffectPlayer, EffectAssets};` | 使用 `icexiv_renderer::prelude::{Assets, Scene, Renderer}`；`0.1.0-beta.1` 已删除旧播放器 |
 | `use icexiv_renderer::resource::{Resource, MemoryResource, SqPackResource};` | `use icexiv_renderer::prelude::*;` 或 `use icexiv_renderer::assets::{Resource, AsyncResource, SyncResource, MemoryResource, SqPackResource};` |
@@ -32,7 +23,7 @@ icexiv-renderer = { git = "...", default-features = false }
 
 ### 异步资源与加载
 
-`0.1.0-alpha.1` 以 `AsyncResource`（支持 `read_optional` 与 `read_batch`）为主接口，`Resource` 保留为同步接口并通过 `.into_async()` / `SyncResource::new(...)` 零开销适配：
+Native 和 Web 共享 `AsyncResource` 加载路径。Native 同步数据源可通过 `.into_async()` 或 `SyncResource::new(...)` 适配。
 
 ```rust
 use icexiv_renderer::assets::load::load_weapon_model;
@@ -77,17 +68,19 @@ rg -l 'WeaponModelData|EquipmentModelData|FurnitureModelData|CharaModelData|Char
 - `web/scene-protocol.d.ts`（打包后可通过 `@icexiv/renderer/protocol` 导入）由 Rust 协议定义生成并在测试中防漂移校验，`icexiv-viewport.d.ts` 直接重新导出其全部类型。
 - 下游 Web 项目（如 `icexiv-db`）可直接通过 GitHub Release 的不可变 `.tgz` URL 安装，由 `bun.lock` / lockfile 自动锁定完整性哈希，无需再手工维护 `RENDERER_SDK_SHA256`：
 
+将 `<RELEASE_TAG>` 换为已经发布的版本标签。
+
 ```json
 {
   "dependencies": {
-    "@icexiv/renderer": "https://github.com/icexiv/icexiv-renderer/releases/download/v0.1.0-alpha.1/icexiv-renderer-web.tgz"
+    "@icexiv/renderer": "https://github.com/icexiv/icexiv-renderer/releases/download/<RELEASE_TAG>/icexiv-renderer-web.tgz"
   }
 }
 ```
 
 ### 方法对照
 
-| 已废弃方法（`@deprecated`） | 推荐用法 |
+| 已删除的方法 | 推荐用法 |
 | --- | --- |
 | `openScene()` + `setActorBundle()` / `updateActorBundle()` | `loadScene({ entities: [{ id: "actor", asset: { kind: "actor", ... } }] }, { source })` |
 | `setStandalone()` / `clearStandalone()` | `loadScene({ entities: [{ id: "item", asset: { kind: "object", ... } }] }, { source })` / `dispose()` |

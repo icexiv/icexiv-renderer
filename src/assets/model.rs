@@ -10,7 +10,7 @@ pub struct WeaponCatalogPackage {
     pub source: String,
     pub counts: WeaponCatalogCounts,
     #[serde(default)]
-    pub stains: Vec<WeaponStain>,
+    pub stains: Vec<Stain>,
     pub items: Vec<WeaponCatalogItem>,
 }
 
@@ -35,9 +35,6 @@ pub struct Stain {
     pub sub_order: u8,
     pub metallic: bool,
 }
-
-/// Legacy alias for [`Stain`].
-pub type WeaponStain = Stain;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -157,9 +154,6 @@ pub struct LoadedModel {
     pub meshes: Vec<ModelMesh>,
 }
 
-/// Historical alias for [`LoadedModel`]. Prefer [`LoadedModel`] or [`ModelAsset`].
-pub type WeaponModelData = LoadedModel;
-
 impl LoadedModel {
     pub fn to_model_data(&self) -> ModelData {
         ModelData {
@@ -254,8 +248,6 @@ pub enum ModelLoadRole {
     Secondary,
 }
 
-pub type WeaponModelLoadRole = ModelLoadRole;
-
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelLoadDiagnostic {
@@ -265,8 +257,6 @@ pub struct ModelLoadDiagnostic {
     pub error: String,
 }
 
-pub type WeaponModelLoadDiagnostic = ModelLoadDiagnostic;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ModelLoadCandidateStatus {
@@ -275,8 +265,6 @@ pub enum ModelLoadCandidateStatus {
     ParseError,
 }
 
-pub type WeaponModelLoadCandidateStatus = ModelLoadCandidateStatus;
-
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelLoadCandidateDiagnostic {
@@ -284,8 +272,6 @@ pub struct ModelLoadCandidateDiagnostic {
     pub status: ModelLoadCandidateStatus,
     pub error: String,
 }
-
-pub type WeaponModelLoadCandidateDiagnostic = ModelLoadCandidateDiagnostic;
 
 impl From<&LoadedModel> for ModelData {
     fn from(value: &LoadedModel) -> Self {
@@ -3274,15 +3260,6 @@ fn default_texture_array_size() -> u16 {
     1
 }
 
-pub type WeaponMaterialRenderMode = MaterialRenderMode;
-pub type WeaponMaterialAlphaMode = MaterialAlphaMode;
-pub type WeaponModelBounds = ModelBounds;
-pub type WeaponModelMaterial = ModelMaterial;
-pub type WeaponModelMesh = ModelMesh;
-pub type WeaponModelTexture = ModelTexture;
-pub type WeaponModelTextureKind = ModelTextureKind;
-pub type WeaponModelVertex = ModelVertex;
-
 pub trait ModelRenderData {
     fn bounds(&self) -> &ModelBounds;
     fn materials(&self) -> &[ModelMaterial];
@@ -3334,7 +3311,7 @@ impl ModelRenderData for ModelAsset {
     }
 }
 
-impl ModelRenderData for WeaponModelData {
+impl ModelRenderData for LoadedModel {
     fn bounds(&self) -> &ModelBounds {
         &self.bounds
     }
@@ -3362,7 +3339,7 @@ impl ModelRenderData for WeaponModelData {
 /// 网格的预览 component 序号。武器/装备按主（0）副（1）模型路径区分；
 /// 无主次之分的多 MDL 合并模型（家具/庭具，model_sub 恒为 None）按 MDL 在
 /// 网格列表中首次出现的顺序编号，单 MDL 模型恒为 0。
-pub fn weapon_model_mesh_component_index(model: &WeaponModelData, mesh: &ModelMesh) -> u16 {
+pub fn weapon_model_mesh_component_index(model: &LoadedModel, mesh: &ModelMesh) -> u16 {
     if let Some(secondary) = model.model_sub {
         let secondary_match = weapon_model_path_matches(&mesh.path, secondary);
         let primary_match = weapon_model_path_matches(&mesh.path, model.model_main);
@@ -3373,7 +3350,7 @@ pub fn weapon_model_mesh_component_index(model: &WeaponModelData, mesh: &ModelMe
 
 /// 按 mesh path 的 MDL 根（`#part-...` 后缀之前的部分）在网格列表中首次
 /// 出现的顺序给出 component 序号。
-fn mdl_mesh_component_ordinal(model: &WeaponModelData, mesh: &ModelMesh) -> u16 {
+fn mdl_mesh_component_ordinal(model: &LoadedModel, mesh: &ModelMesh) -> u16 {
     let target = mdl_mesh_path_root(&mesh.path);
     let mut roots: Vec<&str> = Vec::new();
     for candidate in &model.meshes {
@@ -4328,7 +4305,7 @@ mod color_table_bake_tests {
         primary.path = "chara/weapon/w1801/obj/body/b0123/model/w1801b0123.mdl".to_string();
         let mut secondary = test_model_mesh(Some("normal"), 0);
         secondary.path = "chara/weapon/w1851/obj/body/b0123/model/w1851b0123.mdl".to_string();
-        let model = WeaponModelData {
+        let model = LoadedModel {
             item_id: 45056,
             item_name: "聚餐之幻梦".to_string(),
             model_main: PackedModelId::from_raw(0x0000_0001_007B_0709),
@@ -4353,7 +4330,7 @@ mod color_table_bake_tests {
             mesh.path = path.to_string();
             mesh
         };
-        let model = WeaponModelData {
+        let model = LoadedModel {
             item_id: 19770,
             item_name: "测试家具".to_string(),
             model_main: PackedModelId::from_raw(42),

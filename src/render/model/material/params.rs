@@ -123,16 +123,11 @@ pub(crate) fn model_texture_pair_for_kinds<M: ModelRenderData + ?Sized>(
     model: &M,
     first_kind: ModelTextureKind,
     second_kind: ModelTextureKind,
-) -> Option<(&ModelTexture, &ModelTexture)> {
-    let first = model
-        .textures()
-        .iter()
-        .find(|texture| texture.kind == first_kind)?;
-    let second = model
-        .textures()
-        .iter()
-        .find(|texture| texture.kind == second_kind)?;
-    texture_array_pair_is_compatible(first, second).then_some((first, second))
+) -> Option<[usize; 2]> {
+    let textures = model.textures();
+    let first = textures.iter().position(|texture| texture.kind == first_kind)?;
+    let second = textures.iter().position(|texture| texture.kind == second_kind)?;
+    texture_array_pair_is_compatible(&textures[first], &textures[second]).then_some([first, second])
 }
 
 pub(crate) fn texture_array_pair_is_compatible(

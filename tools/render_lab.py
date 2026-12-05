@@ -3,13 +3,13 @@
 
 The lab is a browser gallery for checking many item previews with the same Web
 SDK used by the site. It reads manifests and content-addressed objects from an
-``icexiv-db`` checkout; the renderer repository itself contains no game data.
+export containing ``game-assets/models``; the renderer repository itself contains no game data.
 
 Typical use from the renderer checkout::
 
     nix develop
     just build             # SDK + effects WASM
-    just lab               # build web/lab/index.json, then miniserve ../
+    ICEXIV_DB=/path/to/export just lab    # build the index and serve the gallery
 
 The lab page fetches both ``pkg/`` and ``game-assets/models/``; serve their
 common parent (``just lab`` does this with miniserve).
@@ -28,7 +28,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 RENDERER = HERE.parent
-DEFAULT_DB = RENDERER.parent / "icexiv-db"
+DEFAULT_DB = Path(os.environ.get("ICEXIV_DB") or RENDERER.parent / "icexiv-db")
 LAB = RENDERER / "web/lab"
 RACES = [
     (1, "人族"),
@@ -200,7 +200,7 @@ def build_index(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="icexiv-db checkout")
+    parser.add_argument("--db", type=Path, default=DEFAULT_DB, help="directory containing exported game-assets/models manifests and objects")
     parser.add_argument("--out", type=Path, default=LAB / "index.json")
     parser.add_argument("--effects-only", action="store_true", help="index only item effects")
     parser.add_argument(

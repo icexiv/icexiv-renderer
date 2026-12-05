@@ -8,10 +8,15 @@ use assembly::ViewportScene;
 use wasm_bindgen::prelude::*;
 use web_sys::OffscreenCanvas;
 use wgpu as w;
-#[path = "web_dependencies.rs"]
-mod dependencies;
-#[cfg(feature = "assembly-audit")]
-pub(super) use dependencies::Probe;
+pub(in crate::scene) mod resource;
+
+fn js_error(value: JsValue) -> JsError {
+    let message = js_sys::Reflect::get(&value, &"message".into())
+        .ok()
+        .and_then(|message| message.as_string())
+        .or_else(|| value.as_string());
+    err(message.unwrap_or_else(|| format!("{value:?}")))
+}
 
 fn err(e: impl std::fmt::Display) -> JsError {
     JsError::new(&e.to_string())
@@ -149,13 +154,9 @@ async fn open_webgpu(canvas: &OffscreenCanvas) -> Result<OpenedWebGpu, JsError> 
     let mut config = surface
         .get_default_config(&adapter, canvas.width().max(1), canvas.height().max(1))
         .ok_or_else(|| err("no WebGPU surface"))?;
-    let caps = surface.get_capabilities(&adapter);
-    if caps
-        .alpha_modes
-        .contains(&w::CompositeAlphaMode::PreMultiplied)
-    {
-        config.alpha_mode = w::CompositeAlphaMode::PreMultiplied;
-    }
+    // Browser WebGPU supports GPUCanvasConfiguration.alphaMode = "premultiplied".
+    // wgpu's browser capability list advertises only Opaque even for this context.
+    config.alpha_mode = w::CompositeAlphaMode::PreMultiplied;
     let format = config.format.add_srgb_suffix();
     if format != config.format {
         config.view_formats.push(format);
@@ -254,15 +255,75 @@ impl SceneViewportEngine {
         })
     }
 
-    /// Commit a complete scene only after all of its logical resources and links resolve.
-    pub fn apply_scene(&mut self, plan: &str, read: js_sys::Function) -> Result<String, JsError> {
-        let world = ViewportScene::build(parse(plan)?, &read).map_err(err)?;
-        let state = world.snapshot().map_err(err)?;
-        self.world = world;
-        Ok(state.to_string())
+    /// Install a document and its selected actions as a single transaction.
+    pub async fn apply_scene(
+        &mut self,
+        plan: &str,
+        read: js_sys::Function,
+        action_read: Option<js_sys::Function>,
+        prepare_sampler: Option<js_sys::Function>,
+    ) -> Result<String, JsError> {
+        let mut plan: assembly::ScenePlan = parse(plan)?;
+        let actions = std::mem::take(&mut plan.actions);
+        let next = ViewportScene::build(plan, &read).await.map_err(err)?;
+        let snapshot = next.snapshot().map_err(err)?;
+        let old_frame = self.frame;
+        let old_world = std::mem::replace(&mut self.world, next);
+        let result = async {
+            for action in actions {
+                let sample = if let Some(prepare) = &prepare_sampler {
+                    let rig = self.world.rig(&action.entity).ok();
+                    let result = prepare
+                        .call2(
+                            &JsValue::UNDEFINED,
+                            &action.entity.as_str().into(),
+                            &rig.map(|rig| JsValue::from_str(&rig.to_string()))
+                                .unwrap_or(JsValue::NULL),
+                        )
+                        .map_err(js_error)?;
+                    let result =
+                        wasm_bindgen_futures::JsFuture::from(js_sys::Promise::resolve(&result))
+                            .await
+                            .map_err(js_error)?;
+                    if result.is_undefined() || result.is_null() {
+                        None
+                    } else {
+                        Some(
+                            result
+                                .dyn_into::<js_sys::Function>()
+                                .map_err(|_| err("expected C010 sampler function"))?,
+                        )
+                    }
+                } else {
+                    None
+                };
+                self.play_action(action, action_read.as_ref().unwrap_or(&read), sample)
+                    .await
+                    .map_err(err)?;
+            }
+            self.frame
+                .scene_options(self.world.scene.environment())
+                .map_err(err)?;
+            self.world
+                .scene
+                .advance(&self.world.assets, 0.)
+                .map_err(err)?;
+            resource::GroupResource::new("", &read)
+                .confirm()
+                .await
+                .map_err(err)?;
+            Ok::<_, JsError>(())
+        }
+        .await;
+        if let Err(error) = result {
+            self.world = old_world;
+            self.frame = old_frame;
+            return Err(error);
+        }
+        Ok(snapshot.to_string())
     }
 
-    pub fn dispatch(
+    pub async fn dispatch(
         &mut self,
         command: &str,
         read: Option<js_sys::Function>,
@@ -270,6 +331,7 @@ impl SceneViewportEngine {
     ) -> Result<String, JsError> {
         let result = self
             .run_command(parse(command)?, read, sample)
+            .await
             .map_err(err)?;
         Ok(result.to_string())
     }
@@ -327,7 +389,13 @@ impl SceneViewportEngine {
             .lock()
             .map(|g| g.iter().cloned().collect())
             .unwrap_or_default();
+        let stats = self.renderer.stats();
         let report = serde_json::json!({
+            "uploadedTextureBytes": stats.uploaded_texture_bytes,
+            "textureCacheHits": stats.texture_cache_hits,
+            "textureCacheMisses": stats.texture_cache_misses,
+            "liveTextures": stats.live_textures,
+            "liveTextureBytes": stats.live_texture_bytes,
             "adapter": {
                 "name": info.name,
                 "vendor": info.vendor,

@@ -5,7 +5,7 @@ use crate::assets::{
         VfxBinderMatrix, VfxBinderTargetSnapshot, VfxDamageCircleBox, VfxDamageCircleGeometry,
         VfxDamageCircleModel,
     },
-    resource::Resource,
+    resource::AsyncResource,
 };
 use anyhow::{Context, Result};
 use glam::{Mat4, Vec3};
@@ -17,14 +17,14 @@ pub(super) struct DamageCircleRig {
 }
 
 impl DamageCircleRig {
-    pub(super) fn load<R: Resource>(
-        source: &mut R,
+    pub(super) async fn load<R: AsyncResource>(
+        source: &R,
         paths: &[String],
         skeleton: &ModelSkeleton,
     ) -> Result<Self> {
         let mut rig = Self::default();
         for path in paths.iter().filter(|p| p.ends_with(".mdl")) {
-            let raw = source.read(path)?;
+            let raw = source.read(path).await?;
             rig.append(&raw, |name| skeleton.bone_index(name))
                 .with_context(|| path.clone())?;
         }
@@ -122,14 +122,14 @@ pub(super) struct StandaloneBindGeometry {
 }
 
 impl StandaloneBindGeometry {
-    pub(super) fn load<R: Resource>(
-        source: &mut R,
+    pub(super) async fn load<R: AsyncResource>(
+        source: &R,
         paths: &[String],
         skeleton: &ModelSkeleton,
         points: Vec<crate::assets::avfx::VfxBindPoint>,
     ) -> Result<Self> {
         Ok(Self {
-            rig: DamageCircleRig::load(source, paths, skeleton)?,
+            rig: DamageCircleRig::load(source, paths, skeleton).await?,
             points,
         })
     }
@@ -140,7 +140,7 @@ mod tests {
     use super::*;
     use crate::assets::{
         CharacterCustomize, DressedCharacterLoadRequest, DressedEquipmentPiece,
-        resource::SqPackResource,
+        resource::{SqPackResource, Resource},
     };
     use crate::scene::{
         Scene, EntitySpec,
@@ -321,7 +321,7 @@ mod tests {
         let spec = serde_json::from_value(
             json!({"kind":"chara", "modelId":29, "baseId":1,"variantId":1}),
         )?;
-        let object = crate::scene::standalone::prepare_object(&mut game, &spec, None, |_, _, skeleton| skeleton.cloned())?;
+        let object = crate::assets::resource::block_on_ready(crate::scene::standalone::prepare_object(&crate::assets::SyncResource::new(&mut game), &spec, None, |_, _, skeleton| skeleton.cloned()))?;
         let skeleton = object.instances.into_iter().flatten().next().context("m0029 skeleton")?;
         let mut pose = crate::assets::SkeletonPose::rest_pose(&skeleton);
         let owner = object

@@ -1,4 +1,4 @@
-//! Measure per-item CPU texture estimates and actual uploaded geometry bytes.
+//! Measure geometry and material texture uploads as successive items share one GPU cache.
 //!
 //! Usage:
 //!   cargo run --example measure_assets -- /path/to/game \
@@ -7,7 +7,7 @@
 use anyhow::Result;
 use icexiv_renderer::{
     assets::{
-        LoadedModel, SqPackResource,
+        SqPackResource,
         loaders::{WeaponModelLoadRequest, load_weapon_model_from_resource_request},
     },
     render::{RenderFrame, Renderer, RendererOptions},
@@ -49,7 +49,7 @@ fn main() -> Result<()> {
     let mut assets = icexiv_renderer::assets::Assets::default();
 
     println!(
-        "item_id,model,meshes,vertices,indices,textures,geometry_bytes,texture_estimate_bytes,renderer_estimated_bytes"
+        "item_id,model,meshes,vertices,indices,textures,uploaded_geometry_bytes,uploaded_texture_bytes,uploaded_bytes,texture_cache_hits,live_texture_bytes"
     );
     for spec in specs {
         let fields = spec.split(':').collect::<Vec<_>>();
@@ -88,7 +88,6 @@ fn main() -> Result<()> {
             .map(|mesh| mesh.indices.len())
             .sum::<usize>();
         let textures = model.textures.len();
-        let texture_bytes = estimate_texture_bytes(&model);
         let model_asset = assets.insert_model(model);
         let mut scene = Scene::new();
         scene.add_entity(EntitySpec {
@@ -107,28 +106,13 @@ fn main() -> Result<()> {
         )?;
         let after = renderer.stats();
         let renderer_bytes = after.uploaded_bytes.saturating_sub(before.uploaded_bytes);
-        let geometry_bytes = renderer_bytes.saturating_sub(texture_bytes);
+        let texture_bytes = after.uploaded_texture_bytes - before.uploaded_texture_bytes;
+        let geometry_bytes = renderer_bytes - texture_bytes;
+        let hits = after.texture_cache_hits - before.texture_cache_hits;
+        let live = after.live_texture_bytes;
         println!(
-            "{item_id},{model_path},{meshes},{vertices},{indices},{textures},{geometry_bytes},{texture_bytes},{renderer_bytes}"
+            "{item_id},{model_path},{meshes},{vertices},{indices},{textures},{geometry_bytes},{texture_bytes},{renderer_bytes},{hits},{live}"
         );
     }
     Ok(())
-}
-
-fn estimate_texture_bytes(model: &LoadedModel) -> u64 {
-    model
-        .textures
-        .iter()
-        .map(|texture| {
-            let layers = u64::from(texture.array_size.max(1));
-            if let Some(bc) = &texture.bc {
-                return bc.mips.iter().map(|mip| mip.data.len() as u64).sum::<u64>() * layers;
-            }
-            let base = u64::from(texture.width)
-                * u64::from(texture.height)
-                * layers
-                * if texture.rgba_f32.is_some() { 16 } else { 4 };
-            base + base / 3
-        })
-        .sum()
 }

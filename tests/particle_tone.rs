@@ -4,7 +4,7 @@ use icexiv_renderer::assets::avfx::{
     ParticleType, VFX_IDENTITY_BASIS, VfxDrawModel, VfxMeshInstance, VfxModelMorph, VfxQuad,
 };
 use icexiv_renderer::render::test_support::{
-    WeaponModelSnapshotOptions, render_model_snapshot_with_options,
+    ModelSnapshotOptions, render_model_snapshot_with_options,
 };
 
 fn quad(x: f32) -> VfxQuad {
@@ -219,7 +219,7 @@ fn particle_scene() -> (
 fn nonfinite_particle_origins_leave_finite_hdr_pixels_unchanged() {
     let (owner, model, finite_meshes, _) = particle_scene();
     let render = |quads: Vec<VfxQuad>, meshes: Vec<VfxMeshInstance>| {
-        let options = WeaponModelSnapshotOptions::new("nonfinite particle origin")
+        let options = ModelSnapshotOptions::new("nonfinite particle origin")
             .with_camera(0., 0., 3., [0.; 2])
             .with_viewport(64, 64)
             .with_vfx_quads(quads)
@@ -249,10 +249,10 @@ fn nonfinite_particle_origins_leave_finite_hdr_pixels_unchanged() {
 fn forward_tone_preserves_alpha_and_separates_particle_definitions() {
     let (owner, model, meshes, gates) = particle_scene();
     let render = |name: &str, particle_tone: [f32; 3]| {
-        let opts = WeaponModelSnapshotOptions {
+        let opts = ModelSnapshotOptions {
             vfx_quad_tone: vec![true, false],
             vfx_mesh_tone: gates.clone(),
-            ..WeaponModelSnapshotOptions::new(name)
+            ..ModelSnapshotOptions::new(name)
                 .with_camera(0., 0., 3., [0.; 2])
                 .with_viewport(64, 64)
                 .with_vfx_quads([quad(-0.5), quad(0.5)])
@@ -312,7 +312,7 @@ fn forward_tone_preserves_alpha_and_separates_particle_definitions() {
         rgba: vec![255, 128, 128, 255, 128, 128, 255, 255],
         ..Default::default()
     };
-    let opts = WeaponModelSnapshotOptions {
+    let opts = ModelSnapshotOptions {
         vfx_textures: vec![Some((&normal_map).into())],
         // Ambient-only lighting has a fixed 0.90 multiplier in the preview.
         vfx_quad_styles: vec![
@@ -322,7 +322,7 @@ fn forward_tone_preserves_alpha_and_separates_particle_definitions() {
             },
             Default::default(),
         ],
-        ..WeaponModelSnapshotOptions::new("VFX normal UV and ambient lighting")
+        ..ModelSnapshotOptions::new("VFX normal UV and ambient lighting")
             .with_camera(0., 0., 3., [0.; 2])
             .with_viewport(64, 64)
             .with_vfx_quads([quad(-0.5), quad(0.5)])
@@ -382,9 +382,9 @@ fn forward_tone_preserves_alpha_and_separates_particle_definitions() {
         });
         q
     });
-    let opts = WeaponModelSnapshotOptions {
+    let opts = ModelSnapshotOptions {
         vfx_quad_tone: vec![true, false],
-        ..WeaponModelSnapshotOptions::new("projected decal exposure")
+        ..ModelSnapshotOptions::new("projected decal exposure")
             .with_camera(0., 0., 3., [0.; 2])
             .with_render_options(icexiv_renderer::render::ModelRenderOptions {
                 particle_tone: [0.5, 2., 7.],
@@ -426,10 +426,10 @@ fn forward_tone_preserves_alpha_and_separates_particle_definitions() {
         scale_z: 0.6,
     });
     let factor = [0.5, 2., 0., 0.5];
-    let opts = WeaponModelSnapshotOptions {
+    let opts = ModelSnapshotOptions {
         vfx_quad_document_colors: vec![factor; 2],
         vfx_mesh_document_colors: vec![factor; 2],
-        ..WeaponModelSnapshotOptions::new("C012-Disc-Quad-LightModel")
+        ..ModelSnapshotOptions::new("C012-Disc-Quad-LightModel")
             .with_camera(0., 0., 3., [0.; 2])
             .with_viewport(64, 64)
             .with_vfx_quads([disc, quad(0.5)])
@@ -514,9 +514,9 @@ fn model_morph_matches_baked_geometry_with_per_instance_targets_and_first_stream
         ..Default::default()
     };
     let render = |meshes: Vec<VfxDrawModel>, packets: &[VfxMeshInstance]| {
-        let opts = WeaponModelSnapshotOptions {
+        let opts = ModelSnapshotOptions {
             vfx_textures: vec![Some((&texture).into())],
-            ..WeaponModelSnapshotOptions::new("Model morph")
+            ..ModelSnapshotOptions::new("Model morph")
                 .with_camera(0., 0., 3., [0.; 2])
                 .with_viewport(64, 64)
                 .with_vfx_meshes(meshes)
@@ -633,7 +633,7 @@ fn submitted_continuous_history_reaches_two_column_polyline_pixels() {
     playback.sample(&mut packets, &mut meshes);
     let capture = |quads: &[VfxQuad]| {
         render_model_snapshot_with_options(
-            WeaponModelSnapshotOptions::new("PositionHistory")
+            ModelSnapshotOptions::new("PositionHistory")
                 .with_camera(0., 0., 3., [0.; 2])
                 .with_viewport(64, 64)
                 .with_vfx_quads(quads.to_vec())
@@ -700,7 +700,7 @@ fn water_decals_require_visible_water_at_each_sample() {
         ring: false, scaling_scale: 1., depth_type: 1, ring_width: 0., ring_fan: 1., scale_z: 3.,
     });
     let render = |samples, owner: &icexiv_renderer::render::prepared::ModelData, decal: Option<&VfxQuad>| {
-        let options = WeaponModelSnapshotOptions::new("water receiver")
+        let options = ModelSnapshotOptions::new("water receiver")
             .with_camera(0., 0., 3., [0.; 2])
             .with_viewport(64, 64)
             .with_vfx_quads(decal.cloned())
@@ -787,7 +787,7 @@ fn deferred_decals_change_encoded_albedo_before_model_lighting() {
     let render = |samples, mode, depth_type| {
         let mut q = decal.clone();
         q.decal.as_mut().unwrap().depth_type = depth_type;
-        let options = WeaponModelSnapshotOptions::new("deferred material decal")
+        let options = ModelSnapshotOptions::new("deferred material decal")
             .with_camera(0., 0., 3., [0.; 2])
             .with_viewport(48, 48)
             .with_vfx_quads([q])
@@ -903,7 +903,7 @@ fn retail_deferred_decal_selects_only_the_submitted_main_view_pass() -> anyhow::
 
     for samples in [1, 4] {
         let render = |quad: Option<&VfxQuad>| -> anyhow::Result<Vec<[f32; 4]>> {
-            let options = WeaponModelSnapshotOptions::new("retail material decal")
+            let options = ModelSnapshotOptions::new("retail material decal")
                 .with_camera(0., 1.25, 2.7, [0.; 2])
                 .with_viewport(128, 128)
                 .with_render_options(ModelRenderOptions {
@@ -994,7 +994,7 @@ fn directional_blur_uses_the_selected_documents_screen_mask() -> anyhow::Result<
     };
     for samples in [1, 4] {
         let render = |effects: &[WeaponVfxData]| -> anyhow::Result<Vec<[f32; 4]>> {
-            let mut opts = WeaponModelSnapshotOptions::new("directional blur screen mask")
+            let mut opts = ModelSnapshotOptions::new("directional blur screen mask")
                 .with_camera(0., 0., 2.6, [0.; 2])
                 .with_viewport(192, 128)
                 .with_render_options(icexiv_renderer::render::ModelRenderOptions {

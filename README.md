@@ -27,15 +27,15 @@ Rust 宿主启用同一 feature 后，可在主线程调用 `icexiv_renderer::in
 
 ## 浏览器渲染检查台
 
-开发时可用浏览器检查大量物品的模型、常驻特效和试穿效果：
+Render Lab 用于批量检查已导出的物品模型、常驻特效和试穿效果。将 `ICEXIV_DB` 设为包含 `game-assets/models/manifests/<物品 ID>.json` 和 `game-assets/models/objects/sha256/` 的导出根目录。
 
 ```sh
 nix develop
 just build
-just lab
+ICEXIV_DB=/path/to/archived-export just lab
 ```
 
-`just lab` 从相邻的 `../icexiv-db` 生成 `web/lab/index.json`；默认合并材质和特效完全相同的物品（行尾显示 `×N`，搜索原 ID/名称仍能定位）。它不会直接暴露整个父目录，而是在临时目录里只链接 `pkg/`、`web/lab/` 和 `game-assets/models/` 后用 `miniserve` 启动；端口被占用会自动往后找，`just lab 9000` 可指定起点。支持按内容分 tab（全部/特效/动作/可试穿）、搜索、类型筛选、单件/试穿、开关与逐帧步进特效。详细说明见 [`web/lab/README.md`](web/lab/README.md)。该页面不进入 SDK 或发布包，需要本地游戏资源清单。
+当前 icexiv-db 使用 `cdn/assets/` 下的 B+Tree 索引和 blob。在 icexiv-db 中运行 `just verify-assets` 校验资源库，要查看物品页面的实时预览，在两个终端分别运行 `just serve-cdn` 和 `GAME_ASSETS_SOURCE=local bun run dev`。[Render Lab 用法](web/lab/README.md) · [数据库站点开发说明](https://github.com/icexiv/icexiv-db#readme)
 
 ## Web SDK
 
@@ -80,4 +80,4 @@ PR 和 `main` 构建执行锁定的 `nix flake check`（native、WASM SDK、Noti
 cargo run --locked --no-default-features --example scene_renderer -- "/path/to/FINAL FANTASY XIV" 5004 8 4
 ```
 
-示例从 SqPack 加载武器、骨架和挂载特效，向离屏纹理绘制一帧，切换 MSAA 后重绘，并打印特效数量与 GPU 缓存统计。宿主每帧调用 `Renderer::step_and_render` 即可保持相机、特效模拟和画面同步。[完整示例](examples/scene_renderer.rs) · [Native 宿主集成](docs/integration.md) · [alpha.1 公共 API 迁移对照](docs/migration-0.1-alpha.md)
+示例从 SqPack 加载武器、骨架和挂载特效，向离屏纹理绘制一帧，切换 MSAA 后重绘，并打印特效数量与 GPU 缓存统计。宿主每帧调用 `Renderer::step_and_render` 即可保持相机、特效模拟和画面同步。[完整示例](examples/scene_renderer.rs) · [Native 宿主集成](docs/integration.md) · [0.1.0 公共 API 迁移对照](docs/migration-0.1.md)

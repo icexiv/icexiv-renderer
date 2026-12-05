@@ -140,8 +140,11 @@ impl Scene {
     }
 
     pub fn set_territory(&mut self, id: u32, source: &mut impl Resource) -> Result<(), SceneError> {
-        let region = crate::scene::territory::Plan::read(source, id)
-            .and_then(|plan| plan.load(source))
+        crate::assets::resource::block_on_ready(self.set_territory_async(id, &crate::assets::SyncResource::new(source)))
+    }
+
+    pub async fn set_territory_async(&mut self, id: u32, source: &impl crate::assets::AsyncResource) -> Result<(), SceneError> {
+        let region = async { crate::scene::territory::Plan::read(source, id).await?.load(source).await }.await
             .map_err(|e| AssetError::Load {
                 kind: "territory",
                 reason: format!("{e:#}"),

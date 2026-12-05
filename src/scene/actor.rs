@@ -1,7 +1,7 @@
 //! Dressed character model, base skeleton, and race-specific partial rigs.
 use anyhow::{Context, Result, ensure};
 use crate::assets::{
-    BoneTransform, DressedCharacterLoadRequest, ModelSkeleton, SkeletonPose, WeaponModelData,
+    BoneTransform, DressedCharacterLoadRequest, ModelSkeleton, SkeletonPose, LoadedModel,
     WeaponVfxAttachments,
 };
 use glam::Quat;
@@ -68,7 +68,7 @@ pub const MAX_FILE_BYTES: usize = 64 << 20;
 pub const MAX_BUNDLE_BYTES: usize = 128 << 20;
 
 pub struct ActorAssets {
-    pub model: WeaponModelData,
+    pub model: LoadedModel,
     pub skeleton: ModelSkeleton,
     pub options: PreparedModelOptions,
     pub(super) partials: Vec<PartialRig>,
@@ -78,12 +78,14 @@ pub struct ActorAssets {
 }
 
 #[inline(never)]
-fn appearance_from_resource<R: crate::assets::resource::Resource>(
-    source: &mut R,
+async fn appearance_from_resource<R: crate::assets::AsyncResource>(
+    source: &R,
     customize: &crate::assets::CharacterCustomize,
-) -> Option<crate::assets::CharacterAppearanceColors> {
-    let bytes = source.read("chara/xls/charamake/human.cmp").ok()?;
-    let cmp = icexiv_data::cmp::Cmp::parse(&bytes).ok()?;
+) -> Result<Option<crate::assets::CharacterAppearanceColors>> {
+    let Some(bytes) = source.read_optional("chara/xls/charamake/human.cmp").await? else {
+        return Ok(None);
+    };
+    let Ok(cmp) = icexiv_data::cmp::Cmp::parse(&bytes) else { return Ok(None) };
     let palette = crate::assets::character_palette_from_cmp(&cmp);
     let mut appearance = crate::assets::appearance_colors_from_palette(customize, &palette);
     // Use the shader parameter palettes (`skin`, `hair.main`) rather than the
@@ -109,12 +111,19 @@ fn appearance_from_resource<R: crate::assets::resource::Resource>(
             ];
         }
     }
-    Some(appearance)
+    Ok(Some(appearance))
 }
 
 impl ActorAssets {
-    pub fn load<R: crate::assets::resource::Resource>(
+    pub fn load<R: crate::assets::Resource>(
         source: &mut R,
+        request: &DressedCharacterLoadRequest,
+    ) -> Result<Self> {
+        crate::assets::resource::block_on_ready(Self::load_async(&crate::assets::SyncResource::new(source), request))
+    }
+
+    pub async fn load_async<R: crate::assets::AsyncResource>(
+        source: &R,
         request: &DressedCharacterLoadRequest,
     ) -> Result<Self> {
         let mut slots = HashSet::new();
@@ -128,7 +137,7 @@ impl ActorAssets {
         }
         let resolved;
         let request = if request.appearance.is_none()
-            && let Some(appearance) = appearance_from_resource(source, &request.customize)
+            && let Some(appearance) = appearance_from_resource(source, &request.customize).await?
         {
             resolved = request.clone().with_appearance(appearance);
             &resolved
@@ -136,7 +145,7 @@ impl ActorAssets {
             request
         };
         let (mut data, skeleton) =
-            crate::assets::load_dressed_character_with_skeleton_from_resource(source, request)?;
+            crate::assets::load_dressed_character_with_skeleton_from_async_resource(source, request).await?;
         for piece in &request.equipment {
             ensure!(
                 data.equipment_material_ranges
@@ -154,7 +163,7 @@ impl ActorAssets {
             &mut data.model,
             &skeleton,
             request.customize.race_code(),
-        )?;
+        ).await?;
         let visible = crate::assets::character_enabled_attribute_names(&request.customize, &data.model);
         let mut damage_bounds = super::damage_circle::DamageCircleRig::default();
         let mut next_joint = skeleton.bone_count();
@@ -166,14 +175,14 @@ impl ActorAssets {
         let actor_eid = crate::assets::character_skeleton_path(request.customize.race_code())
             .replace("/skl_", "/eid_")
             .replace(".sklb", ".eid");
-        let mut bind_points = match source.read(&actor_eid) {
+        let mut bind_points = match source.read(&actor_eid).await {
             Ok(raw) => super::eid::points(&raw).with_context(|| actor_eid.clone())?,
-            Err(crate::assets::resource::Error::FileNotFound { .. }) => Vec::new(),
+            Err(crate::assets::resource::ResourceError::FileNotFound { .. }) => Vec::new(),
             Err(e) => return Err(e.into()),
         };
         let mut seen_points: HashSet<_> = bind_points.iter().map(|p| p.id).collect();
         for path in data.model.loaded_paths.iter().filter(|p| p.ends_with(".mdl")) {
-            let bytes = source.read(path)?;
+            let bytes = source.read(path).await?;
             damage_bounds.append(&bytes, |name| {
                 partials_by_model.get(path).into_iter().flatten().find_map(|candidate| {
                     let (offset, rig) = partial_offsets.get(candidate.as_str())?;
@@ -217,7 +226,7 @@ impl ActorAssets {
                 packed.variant_id,
                 Some(&skeleton),
                 Some(&actor_eid),
-            ) {
+            ).await {
                 Ok(Some(next)) => {
                     vfx_mounts.attachments.extend(next.attachments);
                     vfx_mounts.diagnostics.extend(next.diagnostics);
@@ -247,9 +256,9 @@ impl ActorAssets {
 
 /// Qualify partial bone names by source SKLB. Base-only mesh names remain
 /// unchanged, even when a face or hair contains an identically named joint.
-fn bind_partial_rigs<R: crate::assets::resource::Resource>(
-    source: &mut R,
-    model: &mut WeaponModelData,
+async fn bind_partial_rigs<R: crate::assets::AsyncResource>(
+    source: &R,
+    model: &mut LoadedModel,
     base: &ModelSkeleton,
     actor_race: u16,
 ) -> Result<(Vec<PartialRig>, HashMap<String, Vec<String>>)> {
@@ -263,7 +272,7 @@ fn bind_partial_rigs<R: crate::assets::resource::Resource>(
             && let Some((_, suffix)) = p.split_once("/obj/face/f")
             && let Some(set) = suffix.split('/').next().and_then(|v| v.parse().ok())
         {
-            face_partial = templates.lookup(source, "face", actor_race, set)?.flatten();
+            face_partial = templates.lookup(source, "face", actor_race, set).await?.flatten();
             break;
         }
     }
@@ -292,7 +301,7 @@ fn bind_partial_rigs<R: crate::assets::resource::Resource>(
             && let Ok(set) = set.parse()
             && let Some(kind @ ("met" | "top")) =
                 file.strip_suffix(".mdl").and_then(|s| s.rsplit('_').next())
-            && let Some(Some(p)) = templates.lookup(source, kind, actor_race, set)?
+            && let Some(Some(p)) = templates.lookup(source, kind, actor_race, set).await?
         {
             candidates.push(p);
         }
@@ -307,12 +316,10 @@ fn bind_partial_rigs<R: crate::assets::resource::Resource>(
                     candidates.extend(face_partial.clone());
                 }
                 let id_path = |id: &str| format!("{root}/skeleton/{kind}/{id}/skl_{race}{id}.sklb");
-                if let Some(template) = id
-                    .get(1..)
-                    .and_then(|s| s.parse().ok())
-                    .map(|set| templates.lookup(source, kind, actor_race, set))
-                    .transpose()?
-                    .flatten()
+                let template = if let Some(set) = id.get(1..).and_then(|s| s.parse().ok()) {
+                    templates.lookup(source, kind, actor_race, set).await?
+                } else { None };
+                if let Some(template) = template
                 {
                     candidates.extend(template);
                 } else {
@@ -335,7 +342,7 @@ fn bind_partial_rigs<R: crate::assets::resource::Resource>(
         }
         for p in &candidates {
             if !cache.contains_key(p) {
-                let partial = match source.read(p) {
+                let partial = match source.read(p).await {
                     Ok(bytes) => {
                         if matches!(bytes.get(..8), Some(b"blks0031" | b"blks1031"))
                             && let Some(index) = bytes.get(16..18)
@@ -350,7 +357,7 @@ fn bind_partial_rigs<R: crate::assets::resource::Resource>(
                                 .with_context(|| p.clone())?,
                         )
                     }
-                    Err(crate::assets::resource::Error::FileNotFound { .. }) => None,
+                    Err(crate::assets::resource::ResourceError::FileNotFound { .. }) => None,
                     Err(e) => return Err(e.into()),
                 };
                 cache.insert(p.clone(), partial);

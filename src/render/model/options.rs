@@ -1,5 +1,3 @@
-use super::*;
-
 pub(crate) const DEFAULT_BLOOM_STRENGTH: f32 = 0.68;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -240,6 +238,3 @@ impl ModelRenderOptions {
         }
     }
 }
-
-pub type WeaponRenderOptions = ModelRenderOptions;
-pub type WeaponRenderer = ModelRenderer;

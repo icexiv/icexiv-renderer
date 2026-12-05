@@ -22,11 +22,10 @@ run(async () => {
       sequence("invalid", schedule, {...paps, cbnm_01f_lp0: actor.pap}), sequence("empty", [], {})];
     const graph = target === "main" ? {entities: [weapon(owner)]}
       : {entities: [character(actor), weapon(owner)], attachments: [grip]};
-    await viewport.loadScene({...graph, actions}, {source});
+    await viewport.loadScene({...graph, actions}, {source,selection:{action:"retail"}});
     viewport.pause();
     const state = () => viewport.entityState(target);
-    await viewport.selectEntityAction(target, "retail");
-    assert((await state()).actionClip?.name === realClip.name, "wrong pose at idle birth");
+    assert((await state()).actionClip?.name === realClip.name, "wrong pose at initial action birth");
     await viewport.selectEntityAction(target, "switch");
     await viewport.stepScene(6);
     assert((await state()).actionClip === null, "missing gap");
@@ -36,6 +35,44 @@ run(async () => {
     assert(rejected, "accepted the wrong named PAP");
     await viewport.stepScene(6);
     assert((await state()).actionClip?.name === "cbnm_01f_lp0", "wrong second PAP after failed replacement");
+    if (target === "main") {
+      viewport.pause();
+      const prior = await state();
+      const before = await viewport.entityWorld("main");
+      const image = async () => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
+        await (await viewport.captureScreenshot({type:"image/png"})).arrayBuffer()))).join(",");
+      const pixels = await image();
+      const replacement = {...weapon(owner), id:"replacement"};
+      const missingPap = "chara/tests/absent-initial-action.pap";
+      const candidate = {entities:[replacement], actions:actions.map(a => ({...a, target:"replacement",
+        program:a.id === "invalid" ? {...a.program,paps:{...paps,cbnm_01f_lp0:missingPap}} : a.program}))};
+      async function retained() {
+        const now = await state();
+        assert(now.actionTime === prior.actionTime && now.actionClip?.name === prior.actionClip?.name, "failed load changed active C010");
+        assert(viewport.sceneControls.entityActions.main === "switch", "failed load changed selected action");
+        assert((await viewport.entityWorld("main")).every((v, i) => v === before[i]), "failed load changed entity world");
+        assert(await image() === pixels, "failed load changed rendered pixels");
+      }
+      let invalid = false;
+      try { await viewport.loadScene(candidate, {source,selection:{action:"invalid"}}); }
+      catch (error) { invalid = /C010|PAP|record/i.test(String(error)); }
+      assert(invalid, "accepted invalid initial action");
+      await retained();
+
+      const cancel = new AbortController();
+      const interrupted = {async read(path, options) {
+        if (options.root === actions[0].program.entry && path === movePap) cancel.abort();
+        return source.read(path, options);
+      }};
+      let aborted = false;
+      try { await viewport.loadScene(candidate, {source:interrupted,signal:cancel.signal,selection:{action:"switch"}}); }
+      catch (error) { aborted = error.name === "AbortError"; }
+      assert(aborted, "initial action PAP fetch ignored cancellation");
+      await retained();
+      const {dependencyRuns} = await viewport.getDiagnostics();
+      assert(dependencyRuns.some(r => r.kind === "action" && r.status === "cancelled" && r.batches > 0), "missing cancelled batch diagnostics");
+      assert(dependencyRuns.some(r => r.absentCount > 0 && r.absentPaths.includes(missingPap)), "missing known-absent resource diagnostics");
+    }
     await viewport.stepScene(6);
     assert((await state()).finished, "clip-only action did not finish");
     await viewport.replayScene();

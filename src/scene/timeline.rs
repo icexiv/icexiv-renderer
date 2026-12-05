@@ -451,7 +451,25 @@ impl ActionPlayer {
     pub fn load(
         events: Vec<Event>,
         config: Preview,
-        mut read: impl FnMut(&str) -> Result<Vec<u8>>,
+        read: impl FnMut(&str) -> Result<Vec<u8>>,
+    ) -> Result<(Self, DrawAssets)> {
+        struct Reader<F>(F);
+        impl<F: FnMut(&str) -> Result<Vec<u8>>> crate::assets::Resource for Reader<F> {
+            fn read(&mut self, path: &str) -> crate::assets::resource::Result<Vec<u8>> {
+                (self.0)(path).map_err(|e| crate::assets::ResourceError::Other(format!("{e:#}")))
+            }
+
+            fn exists(&mut self, path: &str) -> bool { (self.0)(path).is_ok() }
+        }
+        crate::assets::resource::block_on_ready(Self::load_async(
+            events, config, &crate::assets::SyncResource::new(Reader(read)),
+        ))
+    }
+
+    pub async fn load_async(
+        events: Vec<Event>,
+        config: Preview,
+        source: &impl crate::assets::AsyncResource,
     ) -> Result<(Self, DrawAssets)> {
         ensure!(
             config.units_per_second.is_finite() && (1.0..=1000.).contains(&config.units_per_second),
@@ -589,7 +607,7 @@ impl ActionPlayer {
             let asset = if let Some(&i) = by_path.get(&e.avfx) {
                 i
             } else {
-                let mut file = AvfxFile::parse(&read(&e.avfx)?).with_context(|| e.avfx.clone())?;
+                let mut file = AvfxFile::parse(&source.read(&e.avfx).await?).with_context(|| e.avfx.clone())?;
                 super::diagnostics::retain_scene_gaps(&mut file);
                 diagnostics.extend(
                     file.warnings
@@ -621,9 +639,9 @@ impl ActionPlayer {
                 let texture_base = draw.textures.len() as i32;
                 let model_base = draw.models.len();
                 let mut aura_textures = file.particles.iter().any(|p| matches!(p.data, crate::assets::AvfxParticleData::ModelSkin(_) | crate::assets::AvfxParticleData::Dissolve(_))).then(Vec::new);
-                for path in &file.texture_paths {
-                    let texture = read(path)
-                        .ok()
+                let requests: Vec<_> = file.texture_paths.iter().map(crate::assets::AssetRequest::optional).collect();
+                for (path, result) in file.texture_paths.iter().zip(source.read_batch(&requests).await) {
+                    let texture = result.ok().and_then(|response| response.into_bytes())
                         .and_then(|bytes| crate::assets::decode_atex_rgba(&bytes));
                     if texture.is_none() {
                         diagnostics.push(format!("missing or invalid texture: {path}"));

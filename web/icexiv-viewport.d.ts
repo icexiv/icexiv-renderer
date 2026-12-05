@@ -117,6 +117,7 @@ export interface SceneAction {
 
 export interface SceneSource {
   identityFor?(root: string): unknown;
+  exists?(path: string, options: {root: string; signal: AbortSignal}): boolean | Promise<boolean>;
   read(path: string, options: { root: string; signal: AbortSignal }): Promise<Uint8Array> | Uint8Array;
 }
 
@@ -133,12 +134,11 @@ export interface DependencyRunSummary {
   t: number;
   kind: string;
   root: string;
-  status: "ok" | "error";
-  rounds: number;
+  status: "ok" | "error" | "cancelled";
+  batches: number;
   fileCount: number;
   bytes: number;
   fetchMs: number;
-  probeMs: number;
   totalMs: number;
   absentCount: number;
   absentPaths: string[];
@@ -146,6 +146,11 @@ export interface DependencyRunSummary {
 }
 
 export interface GpuDiagnostics {
+  uploadedTextureBytes?: number;
+  textureCacheHits?: number;
+  textureCacheMisses?: number;
+  liveTextures?: number;
+  liveTextureBytes?: number;
   adapter?: {
     name: string;
     vendor: number;

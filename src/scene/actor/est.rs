@@ -1,16 +1,16 @@
 //! Extra skeleton template tables: u32 count, packed (set,race) keys,
 //! then the parallel array of u16 skeleton numbers.
+use crate::assets::resource::AsyncResource;
 use anyhow::{Result, ensure};
-use crate::assets::resource::Resource;
 use std::collections::HashMap;
 
 #[derive(Default)]
 pub(super) struct Templates(HashMap<&'static str, Option<Vec<u8>>>);
 
 impl Templates {
-    pub(super) fn lookup<R: Resource>(
+    pub(super) async fn lookup<R: AsyncResource>(
         &mut self,
-        source: &mut R,
+        source: &R,
         kind: &str,
         race: u16,
         set: u16,
@@ -23,7 +23,7 @@ impl Templates {
             _ => return Ok(None),
         };
         if let std::collections::hash_map::Entry::Vacant(entry) = self.0.entry(path) {
-            let bytes = match source.read(path) {
+            let bytes = match source.read(path).await {
                 Ok(b) => {
                     ensure!(b.len() >= 4, "truncated {path}");
                     let n = u32::from_le_bytes(b[..4].try_into()?) as usize;
@@ -40,7 +40,7 @@ impl Templates {
                     );
                     Some(b)
                 }
-                Err(crate::assets::resource::Error::FileNotFound { .. }) => None,
+                Err(crate::assets::resource::ResourceError::FileNotFound { .. }) => None,
                 Err(e) => return Err(e.into()),
             };
             entry.insert(bytes);

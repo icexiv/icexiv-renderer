@@ -63,4 +63,4 @@ lab-effects port="8765": _check
 	miniserve "$root" --index index.html -i 127.0.0.1 -p "$port"
 
 _check:
-	@test -f pkg/icexiv-viewport.js || (echo "missing pkg/icexiv-viewport.js; run `just build` first" >&2; exit 1)
+	@test -f pkg/icexiv-viewport.js || (echo 'missing pkg/icexiv-viewport.js; run `just build` first' >&2; exit 1)

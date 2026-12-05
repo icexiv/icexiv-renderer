@@ -9,7 +9,7 @@ import {once} from "node:events";
 import {createInterface} from "node:readline";
 import {parseArgs} from "node:util";
 import {gunzipSync} from "node:zlib";
-import * as sceneGraph from "../web/scene-recipes.js";
+import * as sceneGraph from "../web/scene-graph.js";
 
 const {values: options} = parseArgs({options: {
   db: {type: "string", default: "../icexiv-db"},
@@ -86,15 +86,15 @@ const dbModule = name => import(pathToFileURL(join(db, "src/client", name + ".js
 const {buildPreviewScene, previewChoices, describeCapabilities, availableGenders, loadEmoteProgram, usesActor}
   = await dbModule("preview-scene-builder");
 const {upperBound, normalizeVfsPath} = await dbModule("vfs-source");
-const {default: init, inspect_scene_assembly, compile_scene_document, c010_windows, wasm_panics}
+const {default: init, inspect_scene_assembly, c010_windows, wasm_panics}
   = await import(pathToFileURL(join(wasm, "icexiv_renderer.js")));
 const wasmBytes = readFileSync(join(wasm, "icexiv_renderer_bg.wasm"));
 await init({module_or_path: wasmBytes});
 
-const data = join(db, "game-assets");
+const data = join(db, "cdn/assets");
 const {vfsRoot, gameVersion} = JSON.parse(readFileSync(join(data, "manifest.json")));
-const routes = JSON.parse(gunzipSync(readFileSync(join(db, "static/item-routes.json.gz"))));
-const itemsBytes = readFileSync(join(db, "data/items.json"));
+const routes = JSON.parse(gunzipSync(readFileSync(join(db, "static/docs/item-routes.json.gz"))));
+const itemsBytes = readFileSync(join(db, "cdn/data/items.json"));
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 if (sha256(itemsBytes) !== routes.source.itemsSha256) throw Error("DB items.json differs from its routing snapshot");
 const items = new Map(JSON.parse(itemsBytes).items.map(item => [item.id, item]));
@@ -157,13 +157,17 @@ function resourceTrace() {
       return bytes;
     } catch (error) {
       paths.set(key, [operation, path, "vfs-error", error.message]);
-      return exists ? false : `VFS ${path}: ${error.message}`;
+      return `VFS ${path}: ${error.message}`;
     }
   };
   return {
     read,
     source: {
-      exists: path => read(path, true),
+      exists(path) {
+        const value = read(path, true);
+        if (typeof value === "string") throw Error(value);
+        return value;
+      },
       readJson(path) {
         const bytes = read(path);
         if (bytes === null) throw new DOMException(`VFS 缺少 ${path}`, "NotFoundError");
@@ -175,11 +179,15 @@ function resourceTrace() {
   };
 }
 
-function inspect(target, plan) {
+async function inspect(target, plan) {
   const trace = resourceTrace();
   let result;
   try {
-    result = JSON.parse(inspect_scene_assembly(JSON.stringify(plan), trace.read));
+    result = JSON.parse(await inspect_scene_assembly(JSON.stringify(plan), (_group, requests) =>
+      requests.map(({path,exists}) => {
+        const value = trace.read(path, exists);
+        return typeof value === "string" ? {error:value} : value;
+      })));
   } catch (error) {
     const trapped = error instanceof WebAssembly.RuntimeError;
     const panic = trapped ? wasm_panics().at(-1) : undefined;
@@ -217,28 +225,28 @@ async function auditItem({id, name, preview}) {
     stage = "db-scene";
     const {scene} = await buildPreviewScene(spec, state, {actors, mountMeta, actionMeta, source: meta.source, sdk: sceneGraph});
     stage = "scene-graph";
-    const {instances, aliases} = JSON.parse(compile_scene_document(JSON.stringify(scene, (_, v) => ArrayBuffer.isView(v) ? Array.from(v) : v)));
+    const {instances, aliases} = sceneGraph.compileScene(scene);
     row.graph = instances.map(({id, asset, link}) => ({
       id, path: asset.model ?? asset.sklb, kind: asset.spec?.kind ?? asset.kind, parent: link.parent, anchor: link.anchor,
     }));
-    row.worn = Object.entries(aliases);
+    row.worn = [...aliases];
     const action = scene.actions?.find(entry => entry.id === scene.initial?.action);
     for (const {id, asset, motion} of instances) {
       const clip = motion?.clip ?? asset;
       if (asset.kind === "actor") {
-        entities.push(inspect(id, {kind: "actor",
+        entities.push(await inspect(id, {kind: "actor",
           actor: {customize: Array.from(sceneGraph.sceneCustomize(asset)), equipment: asset.equipment ?? []},
           clip: clip.pap ? {pap: clip.pap, sklb: motion?.clip?.sklb ?? (motion?.clip ? asset.sklb : asset.poseSklb ?? asset.sklb),
             record: clip.record ?? 0} : null}));
       } else if (asset.kind === "weapon" || asset.kind === "prop") {
-        entities.push(inspect(id, {kind: "prop", main: asset.main}));
+        entities.push(await inspect(id, {kind: "prop", main: asset.main}));
       } else {
         const animation = motion?.clip ?? asset.animation;
         const object = asset.kind === "mesh" ? {
           kind: "mesh", model: asset.model, materials: asset.materials, variant: asset.variant,
           sklb: animation?.sklb ?? asset.sklb,
         } : asset.spec;
-        entities.push(inspect(id, {kind: "object", spec: object,
+        entities.push(await inspect(id, {kind: "object", spec: object,
           animation: animation ? {...animation, record: String(animation.record ?? 0)} : null}));
       }
     }
@@ -250,7 +258,7 @@ async function auditItem({id, name, preview}) {
         pap: program.paps?.[name], sklb: program.papSkeletons?.[name] ?? program.sklb, record: name,
       }));
       const missingClips = clips.filter(clip => !clip.pap || !clip.sklb).map(clip => clip.record);
-      const evidence = inspect(`action:${action.id}`, {kind: "action", effects: program.effects ?? [], preview,
+      const evidence = await inspect(`action:${action.id}`, {kind: "action", effects: program.effects ?? [], preview,
         props: (program.props ?? []).map(prop => prop.modelMain), clips: clips.filter(clip => clip.pap && clip.sklb)});
       if (missingClips.length) evidence.failure ??= {stage: "action-pap", message: `Missing PAP or SKLB mapping: ${missingClips.join(", ")}`};
       if (warnings.length) evidence.steps.unshift({stage: "action-plan", diagnostics: warnings});

@@ -1,6 +1,6 @@
 import init, {
   SceneViewportEngine, SkeletonClip,
-  c010_windows, c198_windows, compile_scene_document, probe_scene_dependencies, render_capabilities, wasm_panics,
+  c010_windows, c198_windows, compile_scene_document, render_capabilities, wasm_panics,
 } from "./icexiv_renderer.js";
 
 const MAX_WORKER_LOGS = 250;
@@ -65,26 +65,33 @@ function metadata(value) {
   return JSON.stringify(value, (_key, field) => ArrayBuffer.isView(field) ? Array.from(field) : field);
 }
 
-function command(payload, read, sample) {
-  return JSON.parse(viewer.dispatch(metadata(payload), read, sample));
+async function command(payload, read, sample) {
+  return JSON.parse(await viewer.dispatch(metadata(payload), read, sample));
 }
 
-function gamePath(path) {
-  return path.replaceAll("\\", "/").toLowerCase();
+let nextBatch = 0;
+const pendingBatches = new Map();
+
+function remoteResources(commandId, scope) {
+  return (group, requests) => new Promise((resolve, reject) => {
+    const batch = ++nextBatch;
+    pendingBatches.set(batch, {resolve, reject});
+    try { self.postMessage({readBatch: {id: commandId, batch, group: scope + "/" + group, requests}}); }
+    catch (error) { pendingBatches.delete(batch); reject(error); }
+  });
 }
 
-function resources(groups) {
-  const indexed = new Map();
-  for (const [entity, entries] of Object.entries(groups)) {
-    const files = new Map();
-    for (const [path, bytes] of entries) files.set(gamePath(path), bytes);
-    indexed.set(entity, files);
-  }
-  return (entity, path, exists) => {
-    const files = indexed.get(entity);
-    const key = gamePath(path);
-    return exists ? Boolean(files?.has(key)) : files?.get(key) ?? null;
-  };
+async function motionResources(motion, entity, read) {
+  if (!motion) return undefined;
+  const paths = [...new Set([motion.sklb, ...Object.values(motion.skeletons ?? {}), ...Object.values(motion.paps ?? {})].filter(Boolean))];
+  const values = await read(entity, paths.map(path => ({path, optional: false})));
+  const files = new Map(paths.map((path, i) => {
+    const bytes = values[i];
+    if (!(bytes instanceof Uint8Array)) throw Error(bytes?.error ?? `Missing C010 motion resource: ${path}`);
+    return [path, bytes];
+  }));
+  const bytesByName = map => Object.fromEntries(Object.entries(map ?? {}).map(([name,path]) => [name, files.get(path)]));
+  return {...motion, sklb: files.get(motion.sklb), paps: bytesByName(motion.paps), skeletons: bytesByName(motion.skeletons)};
 }
 
 function freeSequences() {
@@ -112,15 +119,16 @@ async function open(m) {
 }
 
 // C010 PAP samplers are callbacks invoked by the Scene at its fixed-step action time.
-function prepareSequence(clips, preview, motion, entity, loopRange) {
+async function prepareSequence(clips, preview, motion, entity, loopRange, read, rig) {
   if (!clips.length) return {warnings: []};
   const [windows, warnings] = JSON.parse(c010_windows(metadata(clips), metadata(preview)));
   if (!windows.length) return {warnings};
   if (!motion) throw Error("Active C010 requires a motion resource mapping");
+  motion = await motionResources(motion, entity, read);
   const {sklb, paps, bone, gapHand, grip} = motion;
   const actor = motion.target === "actor";
   if (!actor && motion.target !== "hand") throw Error("Unknown C010 pose target");
-  const {names, restLocals} = actor ? command({type: "rig", entity}) : {};
+  const {names, restLocals} = actor ? (rig === undefined ? await command({type: "rig", entity}) : rig ?? {}) : {};
   const gapLocals = motion.gap === "rest" || motion.gapLocals === undefined ? restLocals : motion.gapLocals;
   const matrix = value => value?.length === 16 && Array.from(value).every(Number.isFinite);
   if (actor && (!names?.length || restLocals?.length !== names.length * 10 || gapLocals?.length !== names.length * 10)) {
@@ -182,18 +190,50 @@ function prepareSequence(clips, preview, motion, entity, loopRange) {
   }
 }
 
-function playAction(m) {
-  const preview = Number.isFinite(m.actionEnd)
-    ? {...m.preview, actionEnd: m.actionEnd, loopRange: m.loopRange}
-    : m.preview;
-  const sequence = prepareSequence(m.events.clips ?? [], preview, m.motion, m.entity, m.loopRange);
-  const [w, h, yaw, pitch, distance] = m.camera ?? [];
+function actionCommand(m) {
+  const preview = Number.isFinite(m.actionEnd) ? {...m.preview, actionEnd: m.actionEnd, loopRange:m.loopRange} : m.preview;
+  const [w,h,yaw,pitch,distance] = m.camera ?? [];
+  return {type:"playAction", entity:m.entity, actionId:m.actionId, events:m.events.effects, preview,
+    endpoints:m.endpoints ?? [], props:m.props ?? [], loopRange:m.loopRange,
+    camera:m.camera && {w,h,yaw,pitch,distance,pan:m.pan,roll:m.roll}};
+}
+
+async function applyScene(m) {
+  const read = remoteResources(m.id, "scene"), actionRead = remoteResources(m.id, "action");
+  const actions = m.actions ?? [];
+  const requests = new Map(actions.map(a => [a.entity, a]));
+  const candidate = new Map();
+  const prepare = async (entity, rig) => {
+    const a = requests.get(entity);
+    const sequence = await prepareSequence(a.events.clips ?? [], actionCommand(a).preview, a.motion,
+      entity, a.loopRange, actionRead, rig === null ? null : JSON.parse(rig));
+    candidate.set(entity, sequence);
+    return sequence.sample;
+  };
   try {
-    command({
-      type: "playAction", entity: m.entity, actionId: m.actionId, events: m.events.effects,
-      preview, endpoints: m.endpoints ?? [], props: m.props ?? [], loopRange: m.loopRange,
-      camera: m.camera && {w, h, yaw, pitch, distance, pan: m.pan, roll: m.roll},
-    }, resources({[m.entity]: m.entries}), sequence.sample);
+    const snapshot = JSON.parse(await viewer.apply_scene(metadata({instances:m.instances,territory:m.territory,
+      environment:m.environment,actions:actions.map(actionCommand)}), read, actionRead, prepare));
+    freeSequences();
+    const warnings = [];
+    for (const [entity, sequence] of candidate) {
+      sequence.warned = 0;
+      sequences.set(entity, sequence);
+      focus = entity;
+      warnings.push(...sequence.warnings);
+    }
+    return {...snapshot, warnings};
+  } catch (error) {
+    for (const sequence of candidate.values()) sequence.free?.();
+    throw error;
+  }
+}
+
+async function playAction(m) {
+  const read = remoteResources(m.id, "action");
+  const payload = actionCommand(m);
+  const sequence = await prepareSequence(m.events.clips ?? [], payload.preview, m.motion, m.entity, m.loopRange, read);
+  try {
+    await command(payload, read, sequence.sample);
   } catch (error) {
     sequence.free?.();
     throw error;
@@ -221,36 +261,20 @@ function captureColor(srgb) {
   return srgb.map((value, i) => i === 3 ? value : value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
 }
 
-const dependencyBytes = new Map();
-const absentDependencies = new Set();
-// Minimal valid 1x1 B8G8R8A8_UNORM .tex stubs returned during dependency probing
-// for already-fetched leaf textures so probe rounds never re-copy or decode MBs
-// of texture data just to discard the pixels.
-function makeTexStub(isArray) {
-  const layers = isArray ? 2 : 1;
-  const out = new Uint8Array(80 + layers * 4);
-  const dv = new DataView(out.buffer);
-  dv.setUint32(0, isArray ? 0x10000000 : 0x00800000, true);
-  dv.setUint32(4, 0x1450, true);
-  dv.setUint16(8, 1, true);
-  dv.setUint16(10, 1, true);
-  dv.setUint16(12, 1, true);
-  out[14] = 1;
-  out[15] = isArray ? 2 : 0;
-  dv.setUint32(28, 80, true);
-  return out;
-}
-const PROBE_TEX_STUB_2D = makeTexStub(false);
-const PROBE_TEX_STUB_ARRAY = makeTexStub(true);
-function probeTexBytes(path, bytes) {
-  if (!bytes || bytes.byteLength < 80) return bytes;
-  if (!path.endsWith(".tex") && !path.endsWith(".atex")) return bytes;
-  const attr = new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true);
-  return (attr & 0x10000000) !== 0 ? PROBE_TEX_STUB_ARRAY : PROBE_TEX_STUB_2D;
-}
-
 let queue = Promise.resolve();
-self.onmessage = ({data}) => { queue = queue.then(() => dispatch(data)); };
+self.onmessage = ({data}) => {
+  // Resource replies must resolve promises while the corresponding engine command is still running.
+  if (data.resourceBatch !== undefined) {
+    const pending = pendingBatches.get(data.resourceBatch);
+    if (pending) {
+      pendingBatches.delete(data.resourceBatch);
+      if (data.error) pending.reject(data.error);
+      else pending.resolve(data.values);
+    }
+    return;
+  }
+  queue = queue.then(() => dispatch(data));
+};
 
 async function dispatch(m) {
   try {
@@ -261,8 +285,7 @@ async function dispatch(m) {
       try { if (wasmReady) panics = wasm_panics(); } catch {}
       self.postMessage({id: m.id, value: {
         deviceLoss: deviceLoss ?? null, gpu: diagnostics.gpu ?? null, events: diagnostics.events ?? [],
-        panics, cachedDependencyFiles: dependencyBytes.size,
-        absentProbeCount: absentDependencies.size, logs: [...workerLogs],
+        panics, logs: [...workerLogs],
       }});
       return;
     }
@@ -281,47 +304,11 @@ async function dispatch(m) {
         await initWasm();
         value = JSON.parse(c198_windows(metadata(m.chains), metadata(m.preview)));
         break;
-      case "probeReset":
-        dependencyBytes.clear();
-        absentDependencies.clear();
-        break;
-      case "probe": {
-        await initWasm();
-        const t0 = performance.now();
-        if (m.reset) {
-          dependencyBytes.clear();
-          absentDependencies.clear();
-        }
-        for (const [path,bytes] of m.added) dependencyBytes.set(gamePath(path),bytes);
-        for (const path of m.absent) absentDependencies.add(gamePath(path));
-        const missing = new Set();
-        const read = (name, exists) => {
-          const path = gamePath(name);
-          const bytes = dependencyBytes.get(path);
-          if (exists) {
-            if (!bytes && !absentDependencies.has(path)) missing.add(path);
-            return Boolean(bytes);
-          }
-          if (bytes) return probeTexBytes(path, bytes);
-          if (absentDependencies.has(path)) return null;
-          missing.add(path);
-          return false;
-        };
-        try {probe_scene_dependencies(m.plan,read);}
-        catch (e) {if (!missing.size) throw e;}
-        value = [...missing];
-        console.log(`[icexiv-worker] probe: added=${m.added.length} absent=${m.absent.length} cached=${dependencyBytes.size} -> missing=${value.length} (${(performance.now() - t0).toFixed(1)}ms)`);
-        break;
-      }
-
       case "openScene":
         await open(m);
         break;
       case "applyScene":
-        value = JSON.parse(viewer.apply_scene(metadata({
-          instances: m.instances, territory: m.territory, environment: m.environment,
-        }), resources(m.entriesByEntity)));
-        freeSequences();
+        value = await applyScene(m);
         break;
       case "graphTransport":
         transport = m.entity;
@@ -330,28 +317,28 @@ async function dispatch(m) {
         focus = m.entity;
         break;
       case "play-action":
-        value = playAction(m);
+        value = await playAction(m);
         break;
       case "stopEntityAction":
-        command({type: m.type, entity: m.entity});
+        await command({type: m.type, entity: m.entity});
         sequences.get(m.entity)?.free?.();
         sequences.delete(m.entity);
         if (focus === m.entity) focus = undefined;
         break;
       case "entityState": {
-        value = command({type: m.type, entity: m.entity});
+        value = await command({type: m.type, entity: m.entity});
         const sequence = sequences.get(m.entity);
         value.actionClip = sequence?.windowAt?.(value.actionTime) ?? null;
         if (value.finished && sequence?.end) value.finished = value.actionTime >= sequence.end;
         break;
       }
       case "reset":
-        command({type: m.type, seed: m.seed});
+        await command({type: m.type, seed: m.seed});
         for (const sequence of sequences.values()) sequence.warned = 0;
         break;
       case "setActorPartialClip":
-        value = command({type: m.type, entity: m.entity, path: m.path, pap: "clip.pap", name: m.name, looping: m.looping ?? true},
-          resources({[m.entity]: [["clip.pap", m.pap]]}));
+        value = await command({type: m.type, entity: m.entity, path: m.path, pap: "clip.pap", name: m.name, looping: m.looping ?? true},
+          (_group, requests) => requests.map(req => req.path === "clip.pap" ? m.pap : null));
         break;
       case "action-controller":
       case "controller-status":
@@ -364,7 +351,7 @@ async function dispatch(m) {
       case "directional-goal":
       case "action-target": {
         const {id, ...payload} = m;
-        value = command({...payload, entity: m.entity ?? focus});
+        value = await command({...payload, entity: m.entity ?? focus});
         break;
       }
       case "graphResidents":
@@ -383,7 +370,7 @@ async function dispatch(m) {
       case "setRenderSetting":
       case "sceneEnvironment": {
         const {id, ...payload} = m;
-        value = command(payload);
+        value = await command(payload);
         break;
       }
       case "frame": {

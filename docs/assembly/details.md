@@ -73,10 +73,10 @@ flowchart TB
 #pele.diagram(r#"""
 flowchart TB
     scene["物品场景或直接打开模型"] --> need["加载器请求游戏逻辑路径"]
-    need -->|"网页"| web["Worker 探测 → 主线程查 VFS"]
+    need -->|"网页"| web["Worker 异步读取 → 主线程查 VFS"]
     sq["游戏 SqPack"] -->|"db-assets 发布索引与文件"| web
     web -->|"索引命中 → 读取 blob"| bytes["Rust 加载器取得文件字节"]
-    web -->|"索引无条目"| miss["探测缺失"]
+    web -->|"索引无条目"| miss["路径不存在"]
     miss -->|"有后续候选"| need
     miss -->|"必需资源耗尽"| fail["当前资源装配失败"]
     need -->|"本机按路径读取"| sq

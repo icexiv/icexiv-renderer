@@ -40,6 +40,8 @@ pub enum RenderError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RendererOptions {
     pub msaa_samples: u32,
+    /// Budget for cached geometry and unique material textures. The newest model
+    /// stays cached even when it exceeds the budget. Live instances retain their assets.
     pub asset_cache_budget_bytes: u64,
 }
 
@@ -114,22 +116,26 @@ impl RenderFrame {
     }
 }
 
-/// Cache and upload counters. Byte counts include uploaded vertex/index
-/// buffers and a conservative texture estimate (BC mips when available,
-/// otherwise RGBA/F32 plus the mip chain).
+/// Geometry and material texture counters. Sizes include each resident mip level
+/// and compressed block; driver allocation padding is implementation-specific.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RendererStats {
     pub asset_cache_hits: u64,
     pub asset_cache_misses: u64,
     pub asset_cache_evictions: u64,
+    /// Geometry and material texture bytes uploaded over this renderer's lifetime.
     pub uploaded_bytes: u64,
+    /// Material texture bytes uploaded on cache misses, including each mip level.
+    pub uploaded_texture_bytes: u64,
+    /// Geometry and unique texture bytes retained by the model LRU.
     pub cached_gpu_bytes: u64,
     pub live_instances: u64,
-}
-
-struct CacheEntry {
-    asset: std::sync::Arc<GpuModelAsset>,
-    bytes: u64,
+    /// Material texture lookups that reused an existing device upload.
+    pub texture_cache_hits: u64,
+    pub texture_cache_misses: u64,
+    /// Unique material textures held by live bindings or cached models.
+    pub live_textures: u64,
+    pub live_texture_bytes: u64,
 }
 
 struct InstanceState {
@@ -149,7 +155,9 @@ pub struct Renderer {
     format: wgpu::TextureFormat,
     context: ModelRenderContext,
     options: RendererOptions,
-    asset_cache: HashMap<ModelCacheKey, CacheEntry>,
+    asset_cache: HashMap<ModelCacheKey, std::sync::Arc<GpuModelAsset>>,
+    // An address is indexed only while at least one cached model owns its Arc.
+    cached_texture_references: HashMap<usize, usize>,
     lru: VecDeque<ModelCacheKey>,
     instances: HashMap<(SceneId, InstanceId), InstanceState>,
     action_batches: HashMap<InstanceId, (u64, Option<u64>, super::action::ActionGpuBatch)>,
@@ -202,6 +210,7 @@ impl Renderer {
             context,
             options,
             asset_cache: HashMap::new(),
+            cached_texture_references: HashMap::new(),
             lru: VecDeque::new(),
             instances: HashMap::new(),
             active_scene: None,
@@ -232,6 +241,7 @@ impl Renderer {
             return Ok(());
         }
         self.options.msaa_samples = samples;
+        self.stats = self.stats();
         self.context = ModelRenderContext::new_with_msaa(
             self.device.clone(),
             self.queue.clone(),
@@ -279,15 +289,26 @@ impl Renderer {
     }
 
     pub fn stats(&self) -> RendererStats {
-        self.stats
+        let textures = self.context.material_textures.lock().unwrap();
+        let (live_textures, live_texture_bytes) = textures.live_usage();
+        RendererStats {
+            texture_cache_hits: self.stats.texture_cache_hits + textures.hits,
+            texture_cache_misses: self.stats.texture_cache_misses + textures.misses,
+            uploaded_bytes: self.stats.uploaded_bytes + textures.uploaded_bytes,
+            uploaded_texture_bytes: self.stats.uploaded_texture_bytes + textures.uploaded_bytes,
+            live_textures, live_texture_bytes,
+            ..self.stats
+        }
     }
 
     pub fn clear_asset_cache(&mut self) {
         self.asset_cache.clear();
+        self.cached_texture_references = HashMap::new();
         self.lru.clear();
         self.instances.clear();
         self.active_scene = None;
         self.action_batches.clear();
+        self.context.material_textures.lock().unwrap().prune();
         self.stats.cached_gpu_bytes = 0;
         self.stats.live_instances = 0;
     }
@@ -480,7 +501,7 @@ impl Renderer {
                 self.touch(&key);
             } else {
                 // An evicted entry may still be in use by another live entity.
-                let asset = self.asset_cache.get(&key).map(|entry| entry.asset.clone())
+                let asset = self.asset_cache.get(&key).cloned()
                     .or_else(|| self.instances.values().find(|state| state.key == key)
                         .map(|state| state.instance.shared_asset().clone()));
                 let asset = if let Some(asset) = asset {
@@ -491,13 +512,10 @@ impl Renderer {
                     let asset = self.context.create_model_asset(
                         assets.model(key.asset)?, key.prepared.clone(), skeleton,
                     );
-                    let bytes = asset.estimated_gpu_bytes();
+                    let bytes = asset.geometry_bytes();
                     self.stats.asset_cache_misses += 1;
                     self.stats.uploaded_bytes += bytes;
-                    self.stats.cached_gpu_bytes += bytes;
-                    self.asset_cache.insert(key.clone(), CacheEntry { asset: asset.clone(), bytes });
-                    self.lru.push_back(key.clone());
-                    self.evict_overflow();
+                    self.cache_asset(key.clone(), asset.clone());
                     asset
                 };
                 self.instances.insert(state_key, InstanceState {
@@ -539,15 +557,33 @@ impl Renderer {
         }
     }
 
-    fn evict_overflow(&mut self) {
-        while self.stats.cached_gpu_bytes > self.options.asset_cache_budget_bytes
-            && self.lru.len() > 1
-        {
-            let key = self.lru.pop_front().unwrap();
-            if let Some(entry) = self.asset_cache.remove(&key) {
-                self.stats.cached_gpu_bytes -= entry.bytes;
-                self.stats.asset_cache_evictions += 1;
+    fn cache_asset(&mut self, key: ModelCacheKey, asset: std::sync::Arc<GpuModelAsset>) {
+        self.stats.cached_gpu_bytes += asset.geometry_bytes();
+        for texture in &asset.textures {
+            let address = std::sync::Arc::as_ptr(texture).addr();
+            let count = self.cached_texture_references.entry(address).or_default();
+            if *count == 0 {
+                self.stats.cached_gpu_bytes += texture.bytes;
             }
+            *count += 1;
+        }
+        self.lru.push_back(key.clone());
+        self.asset_cache.insert(key, asset);
+
+        while self.stats.cached_gpu_bytes > self.options.asset_cache_budget_bytes && self.lru.len() > 1 {
+            let oldest = self.lru.pop_front().unwrap();
+            let asset = self.asset_cache.remove(&oldest).unwrap();
+            self.stats.cached_gpu_bytes -= asset.geometry_bytes();
+            for texture in &asset.textures {
+                let address = std::sync::Arc::as_ptr(texture).addr();
+                let count = self.cached_texture_references.get_mut(&address).unwrap();
+                *count -= 1;
+                if *count == 0 {
+                    self.stats.cached_gpu_bytes -= texture.bytes;
+                    self.cached_texture_references.remove(&address);
+                }
+            }
+            self.stats.asset_cache_evictions += 1;
         }
     }
 
@@ -759,6 +795,57 @@ mod gpu_tests {
             renderer.render(&target_view, &second, &assets, frame).unwrap();
             assert_eq!(renderer.stats().uploaded_bytes, before.uploaded_bytes);
             assert_eq!(renderer.stats().asset_cache_misses, before.asset_cache_misses);
+            // Different mesh assets and lookup paths bind the same immutable material bytes.
+            renderer.clear_asset_cache();
+            renderer.options.asset_cache_budget_bytes = u64::MAX;
+            let mut textured = assets.model(other).unwrap().clone();
+            textured.materials.push(serde_json::from_value(serde_json::json!({
+                "slot":0, "materialIndex":0, "name":"shared skin", "shaderPackageName":"skin.shpk",
+                "fallbackColor":[1,1,1], "diffuseColor":[1,1,1], "specularColor":[0,0,0],
+                "emissiveColor":[0,0,0], "roughness":1, "metalness":0, "baseColorTexture":0
+            })).unwrap());
+            textured.textures.push(serde_json::from_value(serde_json::json!({
+                "kind":"baseColor", "path":"first/common.tex", "width":4, "height":4,
+                "rgba":vec![127_u8;64]
+            })).unwrap());
+            let first_model = assets.insert_model(textured.clone());
+            textured.textures[0].path = "second/common.tex".into();
+            textured.meshes[0].vertices[0].position[1] += 0.25;
+            let second_model = assets.insert_model(textured);
+            assert_ne!(first_model, second_model);
+            let mut scene = Scene::new();
+            let first_entity = scene.add_entity(EntitySpec { model: first_model, ..Default::default() }).unwrap();
+            renderer.render(&target_view, &scene, &assets, frame).unwrap();
+            let one = renderer.stats();
+            assert!(one.live_texture_bytes >= (16 + 4 + 1) * 4);
+            let geometry = renderer.instances[&(scene.id(), first_entity)].instance.shared_asset().geometry_bytes();
+            assert_eq!(one.cached_gpu_bytes, geometry + one.live_texture_bytes);
+
+            // Two geometries fit exactly when their shared texture allocation is counted once.
+            renderer.options.asset_cache_budget_bytes = one.cached_gpu_bytes + geometry;
+            scene.add_entity(EntitySpec { model: second_model, ..Default::default() }).unwrap();
+            renderer.render(&target_view, &scene, &assets, frame).unwrap();
+            let two = renderer.stats();
+            assert_eq!(two.asset_cache_evictions, one.asset_cache_evictions);
+            assert_eq!(two.texture_cache_misses, one.texture_cache_misses);
+            assert!(two.texture_cache_hits > one.texture_cache_hits);
+            assert_eq!(two.live_texture_bytes, one.live_texture_bytes);
+            assert_eq!(two.uploaded_texture_bytes, one.uploaded_texture_bytes);
+            assert_eq!(two.uploaded_bytes - one.uploaded_bytes, geometry);
+            assert_eq!(two.cached_gpu_bytes, one.cached_gpu_bytes + geometry);
+            renderer.options.asset_cache_budget_bytes = 1;
+            scene.add_entity(EntitySpec { model: other, ..Default::default() }).unwrap();
+            renderer.render(&target_view, &scene, &assets, frame).unwrap();
+            let evicted = renderer.stats();
+            assert_eq!(evicted.asset_cache_evictions, two.asset_cache_evictions + 2);
+            assert!(evicted.cached_gpu_bytes < geometry + evicted.live_texture_bytes);
+            assert!(evicted.live_texture_bytes >= two.live_texture_bytes);
+            assert_eq!(evicted.live_instances, 3);
+
+            renderer.clear_asset_cache();
+            let empty = renderer.stats();
+            assert_eq!((empty.cached_gpu_bytes, empty.live_texture_bytes, empty.live_textures), (0,0,0));
+            assert_eq!(empty.uploaded_bytes, evicted.uploaded_bytes);
             let error = validation.pop().await;
             assert!(error.is_none(), "renderer GPU validation failed: {error:?}");
         });

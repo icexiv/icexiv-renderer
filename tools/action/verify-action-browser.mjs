@@ -79,6 +79,21 @@ try {
     return data;
   })()`);
   const baseline = await image();
+  const corners = await evaluate(`(async () => {
+    const result = [];
+    for (const background of ["transparent", "#2762a9"]) {
+      const bitmap = await createImageBitmap(await v.captureScreenshot({type: "image/png", background}));
+      const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d", {willReadFrequently: true});
+      context.drawImage(bitmap, 0, 0);
+      result.push(Array.from(context.getImageData(0, 0, 1, 1).data));
+      bitmap.close();
+    }
+    return result;
+  })()`);
+  assert.deepEqual(corners[0], [0, 0, 0, 0], "transparent screenshot background");
+  assert.equal(corners[1][3], 255, "solid screenshot alpha");
+  assert.ok([39, 98, 169].every((v, i) => Math.abs(corners[1][i] - v) <= 1), "solid sRGB screenshot background");
+  assert.equal(await image(), baseline, "screenshot override changed the next frame");
   await evaluate("v.stepScene(1)");
   const at31 = await image();
   assert.deepEqual(await replay(),state);

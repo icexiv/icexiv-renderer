@@ -94,37 +94,48 @@ pub fn model_asset_content_id(model: &ModelAsset) -> AssetId {
         writer.0.update(texture.path.as_bytes());
         let _ = serde_json::to_writer(&mut writer, &texture.kind);
         let _ = serde_json::to_writer(&mut writer, &texture.texel_layout);
-        writer.0.update(texture.width.to_le_bytes());
-        writer.0.update(texture.height.to_le_bytes());
-        writer.0.update(texture.array_size.to_le_bytes());
-        writer.0.update(texture.array_layer_height.to_le_bytes());
-        writer.0.update((texture.rgba.len() as u64).to_le_bytes());
-        writer.0.update(&texture.rgba);
-        match &texture.rgba_f32 {
-            Some(pixels) => {
-                writer.0.update([1]);
-                writer.0.update((pixels.len() as u64).to_le_bytes());
-                writer.0.update(bytemuck::cast_slice(pixels));
-            }
-            None => writer.0.update([0]),
-        }
-        match &texture.bc {
-            Some(bc) => {
-                writer.0.update([1]);
-                let _ = serde_json::to_writer(&mut writer, &bc.format);
-                writer.0.update((bc.mips.len() as u64).to_le_bytes());
-                for mip in &bc.mips {
-                    writer.0.update(mip.width.to_le_bytes());
-                    writer.0.update(mip.height.to_le_bytes());
-                    writer.0.update((mip.data.len() as u64).to_le_bytes());
-                    writer.0.update(&mip.data);
-                }
-            }
-            None => writer.0.update([0]),
-        }
+        hash_texture_payload(&mut writer, texture);
     }
 
     AssetId(writer.0.finalize().into())
+}
+
+/// Identity of texture pixels and mip layout, independent of the assigning material or path.
+pub(crate) fn texture_payload_id(texture: &crate::assets::ModelTexture) -> AssetId {
+    let mut writer = Sha256Writer(Sha256::new());
+    hash_texture_payload(&mut writer, texture);
+    AssetId(writer.0.finalize().into())
+}
+
+fn hash_texture_payload(writer: &mut Sha256Writer, texture: &crate::assets::ModelTexture) {
+    writer.0.update(texture.width.to_le_bytes());
+    writer.0.update(texture.height.to_le_bytes());
+    writer.0.update(texture.array_size.to_le_bytes());
+    writer.0.update(texture.array_layer_height.to_le_bytes());
+    writer.0.update((texture.rgba.len() as u64).to_le_bytes());
+    writer.0.update(&texture.rgba);
+    match &texture.rgba_f32 {
+        Some(pixels) => {
+            writer.0.update([1]);
+            writer.0.update((pixels.len() as u64).to_le_bytes());
+            writer.0.update(bytemuck::cast_slice(pixels));
+        }
+        None => writer.0.update([0]),
+    }
+    match &texture.bc {
+        Some(bc) => {
+            writer.0.update([1]);
+            let _ = serde_json::to_writer(&mut *writer, &bc.format);
+            writer.0.update((bc.mips.len() as u64).to_le_bytes());
+            for mip in &bc.mips {
+                writer.0.update(mip.width.to_le_bytes());
+                writer.0.update(mip.height.to_le_bytes());
+                writer.0.update((mip.data.len() as u64).to_le_bytes());
+                writer.0.update(&mip.data);
+            }
+        }
+        None => writer.0.update([0]),
+    }
 }
 
 /// Typed CPU asset tables. GPU resources live exclusively in the renderer.

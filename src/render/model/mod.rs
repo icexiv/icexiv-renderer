@@ -39,7 +39,7 @@ pub use context::{
     BatchInspection, FrameAttachments, ModelInstance, ModelRenderContext, ModelRenderer, SurfaceDraw, VfxDissolveResource,
 };
 pub use options::{
-    ModelDebugMode, ModelGlassBlendMode, ModelRenderOptions, WeaponRenderOptions, WeaponRenderer,
+    ModelDebugMode, ModelGlassBlendMode, ModelRenderOptions,
 };
 pub use pipelines::PipelineInspection;
 pub use vfx::{

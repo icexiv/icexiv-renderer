@@ -35,7 +35,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::assets::model::{ModelAttributeOption, ModelMesh, WeaponModelData, model_attribute_options};
+use crate::assets::model::{ModelAttributeOption, ModelMesh, LoadedModel, model_attribute_options};
 
 /// 捏脸数据（ActorCustomize）字节长度。
 pub const CHARACTER_CUSTOMIZE_LEN: usize = 26;
@@ -837,7 +837,7 @@ fn push_unique(paths: &mut Vec<String>, path: String) {
 ///   开关：bit k ↔ atr_fv_{a+k}（bit0→fv_a … bit7→fv_h）。
 pub fn character_enabled_attribute_names(
     customize: &CharacterCustomize,
-    assembly: &WeaponModelData,
+    assembly: &LoadedModel,
 ) -> Vec<String> {
     let mut names = Vec::new();
     for mesh in &assembly.meshes {
@@ -879,7 +879,7 @@ pub fn character_enabled_attribute_names(
 /// mask = 0，无 attribute 的 submesh 不受影响），角色显隐按名判定见
 /// [`character_enabled_attribute_names`]。
 pub fn character_assembly_attribute_options(
-    assembly: &WeaponModelData,
+    assembly: &LoadedModel,
 ) -> Vec<ModelAttributeOption> {
     model_attribute_options(assembly)
 }
@@ -1160,7 +1160,7 @@ mod tests {
     #[test]
     fn enabled_attribute_names_follow_facial_features_with_lod_on() {
         use crate::assets::PackedModelId;
-        use crate::assets::model::{ModelMesh, ModelSubmeshInfo, WeaponModelData};
+        use crate::assets::model::{ModelMesh, ModelSubmeshInfo, LoadedModel};
 
         fn mesh(mask: u32, names: &[&str]) -> ModelMesh {
             ModelMesh {
@@ -1187,7 +1187,7 @@ mod tests {
                 indices: Vec::new(),
             }
         }
-        let assembly = WeaponModelData {
+        let assembly = LoadedModel {
             item_id: 0,
             item_name: "test".to_string(),
             model_main: PackedModelId::from_raw(101),

@@ -4,6 +4,7 @@
 mod bind_groups;
 mod params;
 mod textures;
+mod texture_cache;
 mod uniforms;
 
 use super::*;
@@ -11,4 +12,5 @@ use super::*;
 pub(crate) use bind_groups::*;
 pub(crate) use params::*;
 pub(crate) use textures::*;
+pub(crate) use texture_cache::*;
 pub(crate) use uniforms::*;

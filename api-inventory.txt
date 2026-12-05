@@ -1,4 +1,4 @@
-# Public API inventory snapshot for icexiv-renderer (0.1.0-alpha.1+).
+# Public API inventory snapshot for icexiv-renderer (0.1.x).
 # Run `UPDATE_API_INVENTORY=1 cargo test --test public_api` after intentional API changes.
 
 [src/lib.rs]
@@ -9,7 +9,6 @@ pub mod paths;
 pub mod prelude;
 pub mod render;
 pub mod scene;
-pub mod legacy;
 pub use wgpu;
 pub mod inspector;
 
@@ -81,20 +80,3 @@ pub use clock::SceneClock;
 pub use error::SceneError;
 pub use protocol::{ ActorAppearanceSpec, AttachmentKind, BackgroundMode, CameraState, CompiledInstance, CompiledLink, CompiledSceneGraph, EntityAssetSpec, EntityMotionClip, EntityMotionSpec, EntityVariantSpec, EquipmentPieceSpec, FurnitureKindSpec, Matrix4, MeshAnimationSpec, MotionClockMode, ObjectAssetSpec, RecordSelector, SceneAttachmentDoc, SceneBackground, SceneDocument, SceneEntityDoc, SceneEnvironment, SceneLighting, SceneSelection, StandaloneAnimationSpec, compile_scene_document, };
 pub use runtime::{ AnimationBinding, AnimationState, Entity, EntitySpec, InstanceId, Scene, SceneId, };
-
-[src/legacy.rs]
-pub use crate::animation::AnimationError;
-pub use crate::animation::PapPose;
-pub use crate::assets::storage::resource;
-pub use crate::paths::material_paths;
-pub type WeaponModelData = crate::assets::LoadedModel;
-pub type EquipmentModelData = crate::assets::LoadedModel;
-pub type FurnitureModelData = crate::assets::LoadedModel;
-pub type CharaModelData = crate::assets::LoadedModel;
-pub type CharacterAssemblyData = crate::assets::LoadedModel;
-pub type WeaponRenderOptions = crate::render::ModelRenderOptions;
-pub type WeaponRenderer = crate::render::model::ModelRenderer;
-pub use crate::render::model::ModelRenderer;
-pub use crate::render::model::ModelInstance;
-pub use crate::render::model::ModelRenderContext;
-pub use crate::render::ModelRenderOptions;

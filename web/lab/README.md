@@ -1,47 +1,35 @@
 # Render Lab
 
-本地检查台，用来连续查看大量物品的模型、常驻特效和试穿效果。它不是文档站的一部分，也不会被 `just build` 复制进 SDK。
+Render Lab 在浏览器中批量检查既有导出的物品模型、常驻特效和试穿效果。它是独立的开发工具。
 
 ## 使用
 
-```sh
-# 在 renderer 目录
-nix develop
-just build           # 首次或 SDK 变更后
-just lab             # 生成 index.json，并用 miniserve 启动服务
-```
-
-`just lab` 会从相邻的 `../icexiv-db` 读取清单和对象，并创建一个最小临时目录，只链接以下三项，然后用 `miniserve` 启动并打印地址：
-
-- `icexiv-renderer/pkg/`
-- `icexiv-renderer/web/lab/`
-- `icexiv-db/game-assets/models/`
-
-例如：
+先准备已有的逐件物品导出目录。设置的路径是包含 `game-assets/` 的目录。单件预览使用数字物品 ID 的 JSON 清单，其中 `parts` 列出模型与材质，`files` 将游戏逻辑路径映射到 SHA-256。字节存放在 `objects/sha256/<哈希前两位>/<剩余哈希>`。试穿还需要角色清单及其引用的对象。
 
 ```text
-Render lab: http://127.0.0.1:8765/icexiv-renderer/web/lab/
+export-root/
+  game-assets/models/
+    manifests/<item-id>.json
+    objects/sha256/<prefix>/<rest>
+    actions/actors/<actor>.json
 ```
 
-端口被占用时会自动往后找。也可以指定起点：
+在 renderer 目录运行以下命令。省略环境变量时，这些命令都从 `../icexiv-db` 查找上述导出。
 
 ```sh
-just lab 9000
+nix develop
+just build
+export ICEXIV_DB=/path/to/archived-export
+just lab                 # 建索引并启动检查台
+just lab 9000            # 从指定端口开始查找空闲端口
+just lab-effects         # 只列有常驻特效的物品
+just lab-index           # 只生成 web/lab/index.json
+just lab-effects-index   # 只生成特效物品索引
 ```
 
-只看带常驻特效的物品：
+`just lab` 将 `pkg/`、`web/lab/` 和导出的 `game-assets/models/` 链接到临时目录，再用 `miniserve` 在 localhost 提供内容。服务启动后打开终端打印的地址，默认是 `http://127.0.0.1:8765/icexiv-renderer/web/lab/`。
 
-```sh
-just lab-effects 8765
-```
-
-只生成索引、不启动服务：
-
-```sh
-just lab-index
-```
-
-不要在 renderer 根目录直接 `miniserve .`：页面还需要读取 `icexiv-db` 的模型清单。`just lab` 已经处理好了这个最小目录结构。
+当前 icexiv-db 发布的资源库使用 `cdn/assets/manifest.json`、`index/` 和 `blobs/`。在该仓库运行 `just verify-assets` 校验索引与对象。要用这套资源检查实际网页的物品预览，分别运行 `just serve-cdn` 和 `GAME_ASSETS_SOURCE=local bun run dev`，打开开发服务器上的物品页。[icexiv-db 开发说明](https://github.com/icexiv/icexiv-db#readme)
 
 ## 功能
 
@@ -53,31 +41,12 @@ just lab-index
 - 打开多部件物品时，若清单没有指定默认部件，会自动选中有常驻特效的部件。
 - 单件模式：
   - 静态模型与材质；
-  - 有特效的物品走 `openItem()`，支持开关、重播、暂停、1/6 帧步进；
+  - 特效通过 `loadScene()` 装配，支持开关、重播、暂停和逐帧步进；
   - 有动作的物品可播放/暂停/拖动。
-- 试穿模式：复用站点相同的角色/陆行鸟清单，合并物品 `effect.files` 后装配，能检查防具和武器特效是否跟随角色。
-- 显示清单资源数、特效挂载路径、加载缺口、实际限制（`diagnostics`）和预览近似说明（`notes`）；当前特效清单的 `diagnostics` 已清零。
+- 试穿模式：读取导出中的角色/陆行鸟清单，合并物品 `effect.files` 后装配，能检查防具和武器特效是否跟随角色。
+- 显示清单资源数、特效挂载路径、加载缺口、实际限制（`diagnostics`）和预览近似说明（`notes`）。
 - URL hash 保存当前物品，`↑`/`↓` 切换，`/` 聚焦搜索。
 
-## 数据来源
+## 索引选项
 
-`tools/render_lab.py` 读取：
-
-- `../icexiv-db/game-assets/models/manifests/*.json`
-- `../icexiv-db/game-assets/models/objects/sha256/`
-- `../icexiv-db/game-assets/models/actions/actors/*.json`
-- 物品名称优先来自 `inputs/game-export/items.json`，回退到审计文件或 ID。
-
-如果 db 不在默认位置：
-
-```sh
-ICEXIV_DB=/path/to/icexiv-db just lab
-```
-
-只生成索引时可以直接传：
-
-```sh
-python3 tools/render_lab.py --db /path/to/icexiv-db --effects-only
-```
-
-`--effects-only` 只把带特效的物品写入索引，适合快速检查 VFX。
+物品名称优先来自导出根目录中的 `inputs/game-export/items.json`，其次使用 `audit/render-check/model-audit.json` 或物品 ID。使用 `python3 tools/render_lab.py --db /path/to/archived-export --effects-only --keep-duplicates` 可以仅索引常驻特效并保留全部重复条目。

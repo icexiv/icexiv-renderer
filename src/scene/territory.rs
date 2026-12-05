@@ -1,6 +1,6 @@
 //! Static world collision selected by the scene's TerritoryType row.
 use super::timeline::ground::hit_triangles;
-use crate::assets::{VfxGroundHit, VfxGroundRaycast, formats::pcb, resource::Resource};
+use crate::assets::{VfxGroundHit, VfxGroundRaycast, formats::pcb, resource::AsyncResource};
 use anyhow::{Context, Result, anyhow, ensure};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use icexiv_data::excel::{ColumnType, Exd, Exh, Value};
@@ -78,8 +78,8 @@ fn game_path(path: &str) -> Result<()> {
     Ok(())
 }
 
-fn lvb_path(source: &mut impl Resource, id: u32) -> Result<String> {
-    let header = Exh::parse(&source.read("exd/territorytype.exh")?)?;
+async fn lvb_path(source: &impl AsyncResource, id: u32) -> Result<String> {
+    let header = Exh::parse(&source.read("exd/territorytype.exh").await?)?;
     ensure!(
         header
             .columns()
@@ -91,7 +91,7 @@ fn lvb_path(source: &mut impl Resource, id: u32) -> Result<String> {
         .page_for_row(id)
         .context("unknown TerritoryType row")?;
     let suffix = header.languages().first().map_or("", |l| l.suffix());
-    let bytes = source.read(&format!("exd/territorytype_{}{suffix}.exd", page.start_id))?;
+    let bytes = source.read(&format!("exd/territorytype_{}{suffix}.exd", page.start_id)).await?;
     let rows = Exd::parse(&bytes, &header)?;
     let row = rows.row(id)?.context("missing TerritoryType row")?;
     let Value::String(bg) = row.field(1)? else {
@@ -218,14 +218,9 @@ impl Plan {
         Ok(())
     }
 
-    #[cfg(target_arch = "wasm32")]
-    pub(super) fn paths(&self) -> impl Iterator<Item = &str> {
-        self.models.keys().map(String::as_str)
-    }
-
-    pub(super) fn read(source: &mut impl Resource, id: u32) -> Result<Self> {
-        let path = lvb_path(source, id)?;
-        let lvb = source.read(&path)?;
+    pub(super) async fn read(source: &impl AsyncResource, id: u32) -> Result<Self> {
+        let path = lvb_path(source, id).await?;
+        let lvb = source.read(&path).await?;
         let s = Bytes(&lvb);
         s.chunk(b"LVB1", b"SCN1")?;
         let scene = 20;
@@ -239,7 +234,7 @@ impl Plan {
         let mut plan = Self::default();
         if !root.is_empty() {
             game_path(root)?;
-            let list = source.read(&list)?;
+            let list = source.read(&list).await?;
             let count = Bytes(&list).u32(0)? as usize;
             ensure!(
                 count <= 16_384 && list.len() == (count + 1) * 32,
@@ -273,7 +268,7 @@ impl Plan {
             let path = s.path(table, table + i * 4)?;
             if path.ends_with(".lgb") {
                 game_path(path)?;
-                let bytes = source.read(path)?;
+                let bytes = source.read(path).await?;
                 plan.background(&bytes, key)?;
             }
         }
@@ -351,11 +346,11 @@ impl Plan {
         Ok(())
     }
 
-    pub(super) fn load(self, source: &mut impl Resource) -> Result<Territory> {
+    pub(super) async fn load(self, source: &impl AsyncResource) -> Result<Territory> {
         let mut instances = Vec::with_capacity(self.count);
         let mut face_count = 0usize;
         for (path, matrices) in self.models {
-            let bytes = source.read(&path).with_context(|| path.clone())?;
+            let bytes = source.read(&path).await.with_context(|| path.clone())?;
             let mesh = Arc::new(Mesh::decode(&bytes).with_context(|| path.clone())?);
             face_count += mesh.faces.len();
             ensure!(

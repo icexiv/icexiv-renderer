@@ -3,14 +3,14 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
+use super::resource::GroupResource;
 use anyhow::{Context, Result, ensure};
 use glam::Mat4;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use wasm_bindgen::{JsCast, JsValue};
 
 use crate::animation::PapPose;
-use crate::assets::{Assets, Resource, ResourceError};
+use crate::assets::{Assets, AsyncResource};
 use crate::scene::actor::{ActorAssets, ActorPiece, ActorRequest};
 use crate::scene::prop::PropAssets;
 use crate::scene::protocol::*;
@@ -19,56 +19,10 @@ use crate::scene::{EntitySpec, InstanceId, Scene, SceneError};
 
 use super::FrameInput;
 
-/// A resource group can have a different origin even when logical paths coincide.
-#[derive(Clone)]
-pub(super) struct GroupResource {
-    group: String,
-    read: js_sys::Function,
-}
-
-impl GroupResource {
-    pub(super) fn new(group: &str, read: &js_sys::Function) -> Self {
-        Self {
-            group: group.into(),
-            read: read.clone(),
-        }
-    }
-
-    fn request(&self, path: &str, exists: bool) -> Result<JsValue, ResourceError> {
-        self.read
-            .call3(
-                &JsValue::UNDEFINED,
-                &self.group.as_str().into(),
-                &path.into(),
-                &exists.into(),
-            )
-            .map_err(|e| ResourceError::Other(format!("{} / {path}: {e:?}", self.group)))
-    }
-}
-
-impl Resource for GroupResource {
-    fn read(&mut self, path: &str) -> Result<Vec<u8>, ResourceError> {
-        let v = self.request(path, false)?;
-        if v.is_null() || v.is_undefined() {
-            return Err(ResourceError::FileNotFound {
-                path: path.to_owned(),
-            });
-        }
-        v.dyn_into::<js_sys::Uint8Array>()
-            .map(|bytes| bytes.to_vec())
-            .map_err(|_| ResourceError::Other(format!("expected resource bytes for {path}")))
-    }
-
-    fn exists(&mut self, path: &str) -> bool {
-        self.request(path, true)
-            .ok()
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-    }
-}
-
 #[derive(Deserialize)]
 pub(super) struct ScenePlan {
+    #[serde(default)]
+    pub(super) actions: Vec<super::commands::PlayAction>,
     instances: Vec<CompiledInstance>,
     territory: Option<u32>,
     environment: Option<SceneEnvironment>,
@@ -101,7 +55,7 @@ pub(super) struct ViewportScene {
 }
 
 impl ViewportScene {
-    pub(super) fn build(plan: ScenePlan, read: &js_sys::Function) -> Result<Self> {
+    pub(super) async fn build(plan: ScenePlan, read: &js_sys::Function) -> Result<Self> {
         ensure!(
             !plan.instances.is_empty() && plan.instances.len() <= MAX_SCENE_ENTITIES,
             "invalid compiled scene entity count"
@@ -113,10 +67,11 @@ impl ViewportScene {
         if let Some(id) = plan.territory {
             world
                 .scene
-                .set_territory(id, &mut GroupResource::new("", read))?;
+                .set_territory_async(id, &GroupResource::new("", read))
+                .await?;
         }
         for n in plan.instances {
-            world.add_instance(n, read)?;
+            world.add_instance(n, read).await?;
         }
         world.scene.advance(&world.assets, 0.)?;
         Ok(world)
@@ -130,9 +85,9 @@ impl ViewportScene {
             .id)
     }
 
-    fn add_instance(&mut self, n: CompiledInstance, read: &js_sys::Function) -> Result<()> {
+    async fn add_instance(&mut self, n: CompiledInstance, read: &js_sys::Function) -> Result<()> {
         let name = n.id;
-        let mut source = GroupResource::new(&name, read);
+        let source = GroupResource::new(&name, read);
         let parent = n.link.parent.as_deref().map(|p| self.id(p)).transpose()?;
         let motion = n.motion.unwrap_or_default();
         let spec = EntitySpec {
@@ -199,14 +154,15 @@ impl ViewportScene {
                         stain_ids: p.stain_ids.unwrap_or_default(),
                     })
                     .collect();
-                let actor = ActorAssets::load(
-                    &mut source,
+                let actor = ActorAssets::load_async(
+                    &source,
                     &ActorRequest {
                         customize,
                         equipment,
                     }
                     .dressed()?,
-                )?;
+                )
+                .await?;
                 let names = actor.skeleton.bone_names.clone();
                 let rest = rest_locals(&actor.skeleton);
                 let id = self.scene.add_actor(&mut self.assets, spec, actor)?;
@@ -224,8 +180,8 @@ impl ViewportScene {
                     )
                 };
                 if let Some(pap) = pap {
-                    let rig = source.read(&rig)?;
-                    let pap = source.read(&pap)?;
+                    let rig = source.read(&rig).await?;
+                    let pap = source.read(&pap).await?;
                     let name = record_name(&record);
                     let base = match record {
                         RecordSelector::Name(s) => PapPose::named(&rig, pap.clone(), s.as_bytes())?,
@@ -269,10 +225,12 @@ impl ViewportScene {
                 }
             }
             EntityAssetSpec::Weapon { main, resident, .. } => {
-                self.add_weapon(spec, &mut source, &main, resident, motion_clip.as_ref())?;
+                self.add_weapon(spec, &source, &main, resident, motion_clip.as_ref())
+                    .await?;
             }
             EntityAssetSpec::Prop { main, .. } => {
-                self.add_weapon(spec, &mut source, &main, true, motion_clip.as_ref())?;
+                self.add_weapon(spec, &source, &main, true, motion_clip.as_ref())
+                    .await?;
             }
             EntityAssetSpec::Object {
                 spec: object,
@@ -286,13 +244,9 @@ impl ViewportScene {
                         record: a.record,
                     })
                 });
-                self.scene.add_object(
-                    &mut self.assets,
-                    spec,
-                    &mut source,
-                    &object,
-                    clip.as_ref(),
-                )?;
+                self.scene
+                    .add_object_async(&mut self.assets, spec, &source, &object, clip.as_ref())
+                    .await?;
             }
             EntityAssetSpec::Mesh {
                 model,
@@ -318,13 +272,9 @@ impl ViewportScene {
                         record: record_name(&a.record),
                     })
                 });
-                self.scene.add_object(
-                    &mut self.assets,
-                    spec,
-                    &mut source,
-                    &object,
-                    clip.as_ref(),
-                )?;
+                self.scene
+                    .add_object_async(&mut self.assets, spec, &source, &object, clip.as_ref())
+                    .await?;
             }
             EntityAssetSpec::Equipment { .. } => {
                 anyhow::bail!("unresolved equipment in compiled scene")
@@ -333,18 +283,19 @@ impl ViewportScene {
         Ok(())
     }
 
-    fn add_weapon(
+    async fn add_weapon(
         &mut self,
         mut spec: EntitySpec,
-        source: &mut impl Resource,
+        source: &impl AsyncResource,
         main: &str,
         resident: bool,
         clip: Option<&StandaloneAnimation>,
     ) -> Result<()> {
-        let data = PropAssets::load(source, main.parse()?, resident)?;
+        let data = PropAssets::load_async(source, main.parse()?, resident).await?;
         if let Some(clip) = clip {
             let skeleton = data.skeleton.as_ref().context("weapon motion needs SKLB")?;
-            let motion = StandaloneMotion::load(skeleton, &source.read(&clip.pap)?, &clip.record)?;
+            let motion =
+                StandaloneMotion::load(skeleton, &source.read(&clip.pap).await?, &clip.record)?;
             let rig = self.assets.intern_skeleton(skeleton.clone());
             spec.animation = Some(motion.into_binding(&mut self.assets, rig));
         }

@@ -1,5 +1,4 @@
 import {projectFfxivTimeline} from "./icexiv-timeline.js";
-import {sceneCustomize} from "./scene-recipes.js";
 export {heldAttachment, mountedScene} from "./scene-recipes.js";
 const STUDIO_RGB=[37,44,49];
 const STUDIO_HEX="#252c31";
@@ -81,85 +80,139 @@ const MAX_VIEWPORT_LOGS = 400;
 const MAX_DEP_RUNS = 24;
 const MAX_RECORDED_ABSENT_PATHS = 64;
 
-// CPU-only discovery via the viewport's shared worker (one 4.5MB WASM instance total).
-// A missing candidate is not an I/O failure. The source does not enumerate a manifest:
-// it only answers actual loader reads.
-async function readDependencies(plan, root, required, source, signal, progress, probeRpc, onRecord) {
-  signal.throwIfAborted();
-  const tStart = performance.now();
-  let fetchMs = 0, probeMs = 0, rounds = 0;
-  const entries = new Map(), absent = new Set(), request = JSON.stringify(plan);
-  const maxFiles = plan.kind === "territory" ? 16384 : 1024;
-  const maxBytes = plan.kind === "territory" ? 256 << 20 : 128 << 20;
-  let size = 0, count = 0;
-  let pending = [...new Set(required.filter(Boolean))];
-  const finishRecord = (status, error) => {
-    const totalMs = performance.now() - tStart;
-    onRecord?.({
-      t: Number(performance.now().toFixed(1)),
-      kind: String(plan.kind ?? "unknown"),
-      root: String(root ?? ""),
-      status,
-      rounds,
-      fileCount: entries.size,
-      bytes: size,
-      fetchMs: Number(fetchMs.toFixed(1)),
-      probeMs: Number(probeMs.toFixed(1)),
-      totalMs: Number(totalMs.toFixed(1)),
-      absentCount: absent.size,
-      absentPaths: [...absent].slice(0, MAX_RECORDED_ABSENT_PATHS),
-      ...(error ? { error: String(error?.message ?? error) } : {}),
-    });
-  };
-  try {
-    for (let n = 0; n < 256; n++) {
-      rounds = n + 1;
-      signal.throwIfAborted();
-      if ((count += pending.length) > 16384) throw Error("Scene dependency probe budget exceeded");
-      const added = [], notFound = [], paths = pending.values();
-      let remaining = pending.length;
-      const roundTotal = entries.size + remaining;
-      if (remaining > 0) progress(entries.size, roundTotal, shortAssetName(pending[0]));
-      const tf0 = performance.now();
-      await Promise.all(Array.from({ length: Math.min(8, pending.length) }, async () => {
-        for (const path of paths) {
-          signal.throwIfAborted();
-          try {
-            const bytes = await source.read(path, { root, signal });
-            if (!(bytes instanceof Uint8Array) || bytes.byteLength > 64 << 20 ||
-              (size += bytes.byteLength) > maxBytes || entries.size >= maxFiles) throw Error(`Invalid or oversized resource: ${path}`);
-            entries.set(path, bytes);
-            added.push([path, bytes]);
-          } catch (e) {
-            if (e.name !== "NotFoundError" || required.includes(path)) throw e;
-            absent.add(path);
-            notFound.push(path);
-          } finally {
-            remaining--;
-            progress(entries.size, entries.size + remaining, shortAssetName(path));
-          }
-        }
-      }));
-      fetchMs += performance.now() - tf0;
-      signal.throwIfAborted();
-      const tp0 = performance.now();
-      pending = await probeRpc({ plan: request, added, absent: notFound, reset: n === 0 });
-      probeMs += performance.now() - tp0;
-      signal.throwIfAborted();
-      if (!pending.length) {
-        finishRecord("ok");
-        return [...entries];
-      }
-      if (pending.some(p => absent.has(p) || entries.has(p))) throw Error("Dependency discovery made no progress");
+// Persist completed source bytes only while the host's resource identity is stable.
+class ResourceCache {
+  groups = [];
+  bytes = 0;
+
+  scope(root, identity) {
+    if (identity == null) return undefined;
+    const index = this.groups.findIndex(scope => scope.root === root && Object.is(scope.identity, identity));
+    const scope = index < 0 ? {root, identity, files:new Map(), bytes:0} : this.groups.splice(index, 1)[0];
+    this.groups.push(scope);
+    this.trim();
+    return scope;
+  }
+
+  put(scope, path, value) {
+    if (!scope || !this.groups.includes(scope)) return;
+    const difference = (value?.byteLength ?? 0) - (scope.files.get(path)?.byteLength ?? 0);
+    if (!scope.files.has(path) && scope.files.size >= 16384) {
+      const [oldPath,oldValue] = scope.files.entries().next().value;
+      scope.files.delete(oldPath);
+      const size = oldValue?.byteLength ?? 0;
+      scope.bytes -= size;
+      this.bytes -= size;
     }
-    throw Error("Scene dependency depth exceeded");
-  } catch (err) {
-    if (!signal.aborted) finishRecord("error", err);
-    throw err;
+    scope.files.set(path, value);
+    scope.bytes += difference;
+    this.bytes += difference;
+    this.trim();
+  }
+
+  trim() {
+    while (this.bytes > 192 * 1024 * 1024 || this.groups.length > 32) {
+      this.bytes -= this.groups.shift().bytes;
+    }
   }
 }
 
-/** Unified PBR + VFX + Actor WebGPU scene viewport. Pair with <icexiv-controls>. */
+function resourceReads(source, groups, signal, cache, progress, onRecord) {
+  const states = new Map();
+  function stateFor(group) {
+    if (!groups.has(group)) throw Error(`Unknown resource scope: ${group}`);
+    if (!states.has(group)) {
+      const {root, kind} = groups.get(group);
+      states.set(group, {root,kind, started: performance.now(), scope:cache.scope(root, source.identityFor?.(root)),
+        files:new Map(), exists:new Map(), absent:new Set(), batches:0, count:0, bytes:0, fetchMs:0});
+    }
+    return states.get(group);
+  }
+
+  async function getFile(state, path) {
+    if (state.files.has(path)) return state.files.get(path);
+    if (state.files.size >= 16384) throw Error("Resource path budget exceeded");
+    const promise = (async () => {
+      let value = state.scope?.files.get(path);
+      if (value === undefined) {
+        try {
+          value = await source.read(path, {root:state.root, signal});
+          if (!(value instanceof Uint8Array)) throw Error(`Expected Uint8Array: ${path}`);
+        }
+        catch (error) {
+          if (error?.name !== "NotFoundError") throw error;
+          value = null;
+        }
+        signal.throwIfAborted();
+      }
+      if (value === null) state.absent.add(path);
+      else {
+        const territory = state.kind === "territory";
+        state.count++;
+        state.bytes += value.byteLength;
+        if (value.byteLength > 64 << 20 || state.count > (territory ? 16384 : 1024)
+          || state.bytes > (territory ? 256 << 20 : 128 << 20)) throw Error(`Resource budget exceeded: ${path}`);
+      }
+      cache.put(state.scope, path, value);
+      return value;
+    })();
+    state.files.set(path, promise);
+    return promise;
+  }
+
+  async function get(state, request) {
+    const path = request.path.replaceAll("\\", "/").toLowerCase();
+    signal.throwIfAborted();
+    if (request.exists && source.exists && !state.files.has(path)) {
+      if (!state.exists.has(path)) {
+        state.exists.set(path, Promise.resolve().then(() => source.exists(path, {root:state.root,signal})).then(found => {
+          if (typeof found !== "boolean") throw Error(`Expected boolean: ${path}`);
+          if (!found) { state.absent.add(path); state.files.set(path, Promise.resolve(null)); }
+          return Boolean(found);
+        }));
+      }
+      return state.exists.get(path);
+    }
+    const bytes = await getFile(state, path);
+    return request.exists ? bytes !== null : bytes;
+  }
+
+  return {
+    async readBatch(group, requests) {
+      signal.throwIfAborted();
+      if (!requests.length) return [];
+      const state = stateFor(group);
+      state.batches++;
+      const started = performance.now();
+      const results = new Array(requests.length), indices = requests.keys();
+      let remaining = requests.length;
+      await Promise.all(Array.from({length:Math.min(8, requests.length)}, async () => {
+        for (const index of indices) {
+          try {
+            results[index] = await get(state, requests[index]);
+            signal.throwIfAborted();
+          } catch (error) {
+            results[index] = {error: String(error?.message ?? error), cancelled: signal.aborted || error?.name === "AbortError"};
+          }
+          remaining--;
+          progress(state.kind, state.count, state.count + remaining, shortAssetName(requests[index].path));
+        }
+      }));
+      state.fetchMs += performance.now() - started;
+      return results;
+    },
+    finish(error) {
+      for (const state of states.values()) onRecord({
+        t: performance.now(), kind: state.kind, root: state.root, status:signal.aborted ? "cancelled" : error ? "error" : "ok",
+        batches: state.batches, fileCount: state.count, bytes: state.bytes, fetchMs: state.fetchMs,
+        totalMs: performance.now() - state.started, absentCount: state.absent.size,
+        absentPaths: [...state.absent].slice(0, MAX_RECORDED_ABSENT_PATHS),
+        ...(error && {error:String(error?.message ?? error)}),
+      });
+    },
+  };
+}
+
 export class IcexivViewport extends HTMLElement {
   #worker; #observer; #visibility; #raf = 0; #epoch = 0; #drag = null;
   #onScreen = true; #canvasUsed = false; #loaded = false;
@@ -180,7 +233,7 @@ export class IcexivViewport extends HTMLElement {
   #compiled; #animations = new Map();
   #assembling = false;
   #actionTimelines=new Map(); #focus; #actionTimeline = null;
-  #prepared=[]; #preparedBytes=0;
+  #resourceCache = new ResourceCache();
   #logs=[]; #depRuns=[]; #lastGpuDiagnostics=null; #lastError=null; #deviceLoss=null;
   #pushLog(entry) {
     if (!entry) return;
@@ -207,9 +260,9 @@ export class IcexivViewport extends HTMLElement {
     if (this.#depRuns.length >= MAX_DEP_RUNS) this.#depRuns.shift();
     this.#depRuns.push(rec);
     if (rec.status === "ok") {
-      this.#log("info", `[icexiv-viewport] readDependencies(${rec.kind}, ${shortAssetName(rec.root)}): rounds=${rec.rounds} files=${rec.fileCount} absent=${rec.absentCount} (${(rec.bytes / (1024 * 1024)).toFixed(2)}MB) fetch=${rec.fetchMs}ms probe=${rec.probeMs}ms total=${rec.totalMs}ms`);
+      this.#log("info", `[icexiv-viewport] readBatch(${rec.kind}, ${shortAssetName(rec.root)}): batches=${rec.batches} files=${rec.fileCount} absent=${rec.absentCount} (${(rec.bytes / (1024 * 1024)).toFixed(2)}MB) fetch=${rec.fetchMs}ms total=${rec.totalMs}ms`);
     } else {
-      this.#log("error", `[icexiv-viewport] readDependencies(${rec.kind}, ${shortAssetName(rec.root)}) failed after ${rec.rounds} rounds: ${rec.error}`);
+      this.#log(rec.status === "cancelled" ? "info" : "error", `[icexiv-viewport] readBatch(${rec.kind}, ${shortAssetName(rec.root)}) ${rec.status} after ${rec.batches} batches: ${rec.error}`);
     }
   };
 
@@ -538,11 +591,25 @@ export class IcexivViewport extends HTMLElement {
     return [Math.max(1, Math.round(box.width * ratio)), Math.max(1, Math.round(box.height * ratio))];
   }
 
-  #send(type, args = {}, transfer = []) {
+  async #withResources(type, args, groups, source, signal) {
+    const reader = resourceReads(source, groups, signal, this.#resourceCache,
+      (kind, done, total, detail) => this.#progress(kind, done, total, detail), this.#recordDepRun);
+    try {
+      const result = await this.#send(type, args, [], reader.readBatch);
+      reader.finish();
+      return result;
+    } catch (error) {
+      reader.finish(error);
+      signal.throwIfAborted();
+      throw error;
+    }
+  }
+
+  #send(type, args = {}, transfer = [], readBatch) {
     if (!this.#worker) return Promise.reject(Error("场景尚未打开"));
     return new Promise((resolve, reject) => {
       const id = ++this.#seq;
-      this.#pending.set(id, { resolve, reject });
+      this.#pending.set(id, { resolve, reject, readBatch });
       this.#worker.postMessage({ ...args, type, id }, transfer);
     });
   }
@@ -560,6 +627,16 @@ export class IcexivViewport extends HTMLElement {
     const worker = this.#worker = new Worker(new URL("./effect-worker.js" + sdkSearch, import.meta.url), { type: "module" });
     this.#deviceLoss = null;
     worker.onmessage = ({ data }) => {
+      if (data.readBatch) {
+        const {id, batch, group, requests} = data.readBatch;
+        const call = this.#pending.get(id);
+        (async () => {
+          if (!call?.readBatch) throw Error("Resource operation is no longer active");
+          const values = await call.readBatch(group, requests);
+          worker.postMessage({resourceBatch: batch, values});
+        })().catch(error => worker.postMessage({resourceBatch:batch, error:{error:String(error?.message ?? error), cancelled:error?.name === "AbortError"}}));
+        return;
+      }
       if (data.log) { this.#pushLog(data.log); return; }
       if (data.gpuDiagnostics) { this.#lastGpuDiagnostics = data.gpuDiagnostics; return; }
       const { id, value, error, phase, deviceLost } = data;
@@ -734,29 +811,6 @@ export class IcexivViewport extends HTMLElement {
     const run = async () => {
       active.throwIfAborted();
       const startedFresh = !this.#worker;
-      const probeRpc = args => this.#send("probe", args);
-      const resourceSets = new Map();
-      const collect = async (root, phase, plan, required = []) => {
-        const key=JSON.stringify([root,plan,required]);
-        if(resourceSets.has(key))return resourceSets.get(key);
-        const identity=source.identityFor?.(root);
-        if(identity!=null){
-          const hit=this.#prepared.findIndex(e=>e.key===key && e.identity===identity);
-          if(hit>=0){const [entry]=this.#prepared.splice(hit,1);this.#prepared.push(entry);return entry.entries;}
-        }
-        this.#progress(phase, 0, required.filter(Boolean).length);
-        const entries = await readDependencies(plan,root,required,source,active,(done,total,detail)=>this.#progress(phase,done,total,detail),probeRpc,this.#recordDepRun);
-        active.throwIfAborted();
-        resourceSets.set(key,entries);
-        if(identity!=null){
-          const bytes=entries.reduce((sum,[,b])=>sum+b.byteLength,0);
-          this.#prepared.push({key,identity,entries,bytes});this.#preparedBytes+=bytes;
-          while(this.#preparedBytes>192*1024*1024 || this.#prepared.length>32)this.#preparedBytes-=this.#prepared.shift().bytes;
-        }
-        return entries;
-      };
-
-
       try {
         if (startedFresh) {
           this.#assembling = true;
@@ -773,30 +827,10 @@ export class IcexivViewport extends HTMLElement {
         const owner = action && actionOwner(action, instances);
         if (action && !owner) throw Error("Action needs an unambiguous actor or weapon target ID");
 
-        const entriesByEntity = Object.create(null);
-        if (scene.territory != null) {
-          entriesByEntity[""] = await collect("exd/territorytype.exh", "territory-collision",
-            {kind: "territory", id: scene.territory});
-        }
-        for (const {id, asset, motion} of instances) {
-          active.throwIfAborted();
-          if (asset.kind === "actor") {
-            const clip = motion?.clip ?? asset;
-            const sourceRig = motion?.clip?.sklb ?? (motion?.clip ? asset.sklb : asset.poseSklb ?? asset.sklb);
-            entriesByEntity[id] = await collect(asset.sklb, "actor-files", {
-              kind: "actor", actor: {customize: Array.from(sceneCustomize(asset)), equipment: asset.equipment},
-            }, [asset.sklb, sourceRig, clip.pap]);
-          } else if (asset.kind === "weapon" || asset.kind === "prop") {
-            entriesByEntity[id] = await collect(asset.model, "model-files", {kind: "prop", main: asset.main},
-              [motion?.clip?.pap, motion?.clip?.sklb]);
-          } else {
-            const animation = motion?.clip ?? asset.animation;
-            const spec = asset.kind === "mesh" ? {kind: "mesh", model: asset.model, materials: asset.materials,
-              variant: asset.variant, sklb: animation?.sklb ?? asset.sklb} : asset.spec;
-            entriesByEntity[id] = await collect(asset.model, "model-files", {kind: "object", spec,
-              animation: animation && {...animation, record: String(animation.record ?? 0)}});
-          }
-        }
+        const groups = new Map(instances.map(({id, asset}) => ["scene/" + id, {
+          root: asset.kind === "actor" ? asset.sklb : asset.model, kind:asset.kind,
+        }]));
+        if (scene.territory != null) groups.set("scene/", {root:"exd/territorytype.exh",kind:"territory"});
         const selectedActions = new Map();
         if (owner) selectedActions.set(owner.id, action.id);
         for (const [entity, id] of Object.entries(selection.entityActions ?? {})) {
@@ -808,21 +842,21 @@ export class IcexivViewport extends HTMLElement {
           const instance = instances.find(n => n.id === entity);
           const action = actions.find(a => a.id === id && (!a.target || a.target === entity));
           if (!instance || !action) throw Error(`No action ${id} for ${entity}`);
-          const p = action.program;
-          const entries = await collect(p.entry, "action-files", this.#actionResources(action), this.#motionPaths(p));
-          programs.push({instance, action, entries});
+          const plan = await this.#prepareAction(action, instance, compiled);
+          groups.set("action/" + entity, {root:action.program.entry,kind:"action"});
+          programs.push(plan);
         }
 
         active.throwIfAborted();
         this.#assembling = true;
         const environment = scene.environment ?? this.getSceneEnvironment();
-        const snapshot = await this.#send("applyScene", {instances, entriesByEntity, territory: scene.territory, environment});
+        const snapshot = await this.#withResources("applyScene", {instances, territory:scene.territory, environment, actions:programs.map(p => p.payload)}, groups, source, active);
         this.#compiled = compiled;
         this.#animations = new Map(Object.entries(snapshot.animations));
         this.#actionTimelines.clear();
         this.#actionTimeline = this.#focus = undefined;
         this.#actionActive = false;
-        this.#warnings = [];
+        this.#warnings = snapshot.warnings;
         this.#pendingSeek = this.#loopRange = null;
         this.#currentTime = 0;
         this.#residents = snapshot.residents;
@@ -843,10 +877,7 @@ export class IcexivViewport extends HTMLElement {
         }
         this.#variantGroups = new Map(Object.entries(variants));
         this.#selection = {variants: compiled.selectedVariants, action: action?.id ?? null};
-        for (const {instance, action, entries} of programs) {
-          active.throwIfAborted();
-          await this.#playPreparedAction(action, instance, entries);
-        }
+        for (const {payload, timeline} of programs) this.#adoptAction(payload, timeline);
         this.#selection.entityActions = Object.fromEntries(selectedActions);
         this.#selection.action = this.#actionTimelines.get(this.#focus)?.id ?? null;
         this.#paused = !(this.#actorPlaying || this.#residentPlaying || this.#actionActive || this.#playback);
@@ -856,6 +887,7 @@ export class IcexivViewport extends HTMLElement {
         active.throwIfAborted();
         this.#assembling = false;
         this.#wake();
+        this.#emit("timeupdate", {currentTime: this.#currentTime, duration: this.#duration});
         this.#emit("scenechange", this.sceneControls);
         return this.sceneControls;
       } catch (error) {
@@ -872,17 +904,6 @@ export class IcexivViewport extends HTMLElement {
     const pending = this.#loadTail.then(run);
     this.#loadTail = pending.catch(() => {});
     return pending;
-  }
-
-  #actionResources(action) {
-    return {kind: "action", effects: action.program.effects ?? [],
-      props: (action.program.props ?? []).map(p => p.modelMain),
-      preview: action.preview ?? {units_per_second: 30, bindings: []}};
-  }
-
-  #motionPaths(program) {
-    return program.clips?.length ? [program.sklb, ...Object.values(program.paps ?? {}),
-      ...Object.values(program.papSkeletons ?? {})] : [];
   }
 
   async setEntityResidentEnabled(entity, enabled) {
@@ -1008,16 +1029,10 @@ export class IcexivViewport extends HTMLElement {
     this.frame();
   }
 
-  async #playPreparedAction(action, instance, entries) {
+  async #prepareAction(action, instance, compiled) {
     const {program: bundle, preview} = action;
     const {id: entity, asset} = instance;
     const target = asset.kind === "actor" ? "actor" : "hand";
-    const epoch = this.#epoch;
-    const papPaths = new Set(Object.values(bundle.paps ?? {}));
-    const rigs=new Set(Object.values(bundle.papSkeletons??{}));
-    const isMotion = (p) => p === bundle.sklb || papPaths.has(p) || rigs.has(p);
-    const byPath = new Map(entries);
-
     // Mount any C198 3D props onto their target actor bones.
     const windows=bundle.props?.length?await this.#send("propWindows",{chains:bundle.props.map(p=>p.chain),preview:preview??{units_per_second:30,bindings:[]}}):[];
     const props = [];
@@ -1035,32 +1050,31 @@ export class IcexivViewport extends HTMLElement {
 
     const motion = bundle.clips?.length ? {
       target, entity, gap: "rest", bone: "n_buki_r", grip: IDENTITY,
-      sklb: byPath.get(bundle.sklb),
-      skeletons:Object.fromEntries(Object.entries(bundle.papSkeletons??{}).map(([n,p])=>[n,byPath.get(p)])),
-      paps: Object.fromEntries(Object.entries(bundle.paps).map(([n, p]) => [n, byPath.get(p)])),
+      sklb: bundle.sklb, skeletons: bundle.papSkeletons, paps: bundle.paps,
     } : undefined;
-    const endpoints = actionEndpoints(action, instance).map(e => ({...e, entity: this.#entityId(e.entity)}));
+    const endpoints = actionEndpoints(action, instance).map(e => ({...e, entity: Object.hasOwn(compiled.aliases, e.entity) ? compiled.aliases[e.entity] : e.entity}));
     const selectors = new Set();
     for (const endpoint of endpoints) {
       const t = endpoint.target;
       const key = t && JSON.stringify([t.origin, t.kind, t.id]);
-      if (!key || selectors.has(key) || !this.#compiled.instances.some(n => n.id === endpoint.entity)) {
+      if (!key || selectors.has(key) || !compiled.instances.some(n => n.id === endpoint.entity)) {
         throw Error(`Invalid action endpoint: ${endpoint.entity}`);
       }
       selectors.add(key);
     }
     const tl = projectFfxivTimeline({...bundle,props:displayedProps}, preview);
     const [w,h]=this.#resize();
-    const warnings = await this.#send("play-action", {
+    return {timeline:tl, payload:{
       events: { effects: bundle.effects ?? [], clips: bundle.clips ?? [] },
       preview: preview ?? { units_per_second: 30, bindings: [], enabled_tracks: [] },
-      entries: entries.filter(([p]) => !isMotion(p)),
       motion, entity, actionId: action.id, props, endpoints,
       loopRange:tl.loopRange,actionEnd:tl.duration,pan:this.#pan,roll:this.#roll,camera:[w,h,this.#yaw,this.#pitch,orbitDistance(this.#zoom,w,h)],
-    });
-    if (epoch !== this.#epoch) return warnings;
+    }};
+  }
 
-    this.#actionTimelines.set(entity, {id: action.id, timeline: tl});
+  #adoptAction({entity,actionId}, tl) {
+
+    this.#actionTimelines.set(entity, {id: actionId, timeline: tl});
     this.#focus = entity;
     this.#actionTimeline = tl;
     this.#duration = tl.duration;
@@ -1069,6 +1083,15 @@ export class IcexivViewport extends HTMLElement {
     this.#actionActive = true;
     this.#paused = false;
     this.#reported = false;
+  }
+
+  async #playPreparedAction(action, instance, source, signal) {
+    const epoch = this.#epoch;
+    const {payload, timeline} = await this.#prepareAction(action, instance, this.#compiled);
+    const groups = new Map([["action/" + payload.entity, {root:action.program.entry,kind:"action"}]]);
+    const warnings = await this.#withResources("play-action", payload, groups, source, signal);
+    if (epoch !== this.#epoch) return warnings;
+    this.#adoptAction(payload, timeline);
     this.#rebuildTimeline();
     this.#warnings = warnings ?? [];
     if (this.#warnings.length) this.#emit("renderwarning", this.#warnings);
@@ -1083,19 +1106,13 @@ export class IcexivViewport extends HTMLElement {
     if(!scene||!inst)throw Error(`Unknown action entity ${entity}`);
     const action=id==null?null:scene.actions?.find(a=>a.id===id&&(!a.target||a.target===entity));
     if(id!=null && !action)throw Error(`No action ${id} for ${entity}`);
-    let entries;
-    if(action){
-      const p=action.program;
-      const active=signal?AbortSignal.any([this.#loadAbort.signal,signal]):this.#loadAbort.signal;
-      entries = await readDependencies(this.#actionResources(action), p.entry, this.#motionPaths(p),
-        this.#source, active, () => {}, args => this.#send("probe", args), this.#recordDepRun);
-      active.throwIfAborted();
-    }
+    const active = signal ? AbortSignal.any([this.#loadAbort.signal, signal]) : this.#loadAbort.signal;
+    active.throwIfAborted();
     if(!action && this.#actionTimelines.has(entity)){
       await this.#send("stopEntityAction",{entity});this.#actionTimelines.delete(entity);
     }
     if(action){
-      await this.#playPreparedAction(action, inst, entries);
+      await this.#playPreparedAction(action, inst, this.#source, active);
     }else if(this.#focus===entity){
       this.#focus=this.#actionTimelines.keys().next().value;this.#actionTimeline=this.#actionTimelines.get(this.#focus)?.timeline??null;
       this.#duration=this.#actionTimeline?.duration??(this.#playback?.clips.find(c=>c.name===this.#playback.record)?.duration ?? 0);
@@ -1309,7 +1326,7 @@ export class IcexivViewport extends HTMLElement {
   }
 
   #release() {
-    this.#prepared=[];this.#preparedBytes=0;
+    this.#resourceCache = new ResourceCache();
     this.#actionTimelines.clear();this.#focus=undefined;this.#actionTimeline=null;
     this.#assembling=false;
     this.#compiled=undefined;this.#animations.clear();

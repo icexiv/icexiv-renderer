@@ -1,7 +1,8 @@
 //! Entity commands for the Web viewport. Runtime state stays on the native Scene.
 use super::SceneViewportEngine;
-use super::assembly::{ActionMeta, GroupResource, ViewportScene};
-use crate::assets::{AssetId, Resource, VfxBinderMatrix, VfxBinderTargetSnapshot};
+use super::assembly::{ActionMeta, ViewportScene};
+use super::resource::GroupResource;
+use crate::assets::{AssetId, AsyncResource, VfxBinderMatrix, VfxBinderTargetSnapshot};
 use crate::render::{Camera, RenderFrame, RenderSettingValue};
 use crate::scene::prop::PropAssets;
 use crate::scene::timeline::{
@@ -159,7 +160,7 @@ pub(super) enum Command {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct PlayAction {
-    entity: String,
+    pub(super) entity: String,
     action_id: Option<String>,
     events: Vec<Event>,
     preview: Preview,
@@ -256,7 +257,7 @@ impl ViewportScene {
 }
 
 impl SceneViewportEngine {
-    pub(super) fn run_command(
+    pub(super) async fn run_command(
         &mut self,
         command: Command,
         read: Option<Function>,
@@ -325,11 +326,14 @@ impl SceneViewportEngine {
                 return world.select_animation(&entity, &record);
             }
             Command::SeekMotion { seconds } => world.scene.seek_motion(&world.assets, seconds)?,
-            Command::PlayAction(action) => self.play_action(
-                *action,
-                &read.context("playAction requires a resource reader")?,
-                sample,
-            )?,
+            Command::PlayAction(action) => {
+                self.play_action(
+                    *action,
+                    &read.context("playAction requires a resource reader")?,
+                    sample,
+                )
+                .await?
+            }
             Command::StopEntityAction { entity } => {
                 let id = world.id(&entity)?;
                 world.stop_entity_action(id);
@@ -447,11 +451,11 @@ impl SceneViewportEngine {
                 name,
                 looping,
             } => {
-                let mut resource = GroupResource::new(
+                let resource = GroupResource::new(
                     &entity,
                     read.as_ref().context("partial PAP requires a reader")?,
                 );
-                let pap = resource.read(&pap)?;
+                let pap = resource.read(&pap).await?;
                 return Ok(json!(world.scene.set_actor_partial_clip(
                     world.id(&entity)?,
                     &path,
@@ -482,7 +486,7 @@ impl SceneViewportEngine {
             .with_context(|| format!("entity {entity} has no action"))
     }
 
-    fn play_action(
+    pub(super) async fn play_action(
         &mut self,
         action: PlayAction,
         read: &Function,
@@ -502,8 +506,8 @@ impl SceneViewportEngine {
         let end = preview.action_end;
         let loop_range = loop_range.or(preview.loop_range);
         preview.loop_range = loop_range;
-        let mut resource = GroupResource::new(&entity, read);
-        let (player, draws) = ActionPlayer::load(events, preview, |path| Ok(resource.read(path)?))?;
+        let resource = GroupResource::new(&entity, read);
+        let (player, draws) = ActionPlayer::load_async(events, preview, &resource).await?;
 
         let existing_props: HashSet<_> = self
             .world
@@ -556,13 +560,16 @@ impl SceneViewportEngine {
                 ..Default::default()
             };
             self.world.scene.validate_entity_spec(&spec)?;
-            let model = PropAssets::load(
-                &mut resource,
+            let model = PropAssets::load_async(
+                &resource,
                 prop.main.parse().context("invalid ModelMain")?,
                 true,
-            )?;
+            )
+            .await?;
             loaded.push((link.id, spec, model));
         }
+
+        resource.confirm().await?;
 
         // Props stay anonymous until every binding and GPU camera input has been verified.
         // The old action, its named props and its motion callback remain live during staging.

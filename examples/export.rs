@@ -129,7 +129,7 @@ fn sample_weapon(
     if !owner_only {
         let bytes = match r.game.read(&imc_path) {
             Ok(b) => b,
-            Err(resource::Error::FileNotFound { .. }) => return Ok(None),
+            Err(resource::ResourceError::FileNotFound { .. }) => return Ok(None),
             Err(e) => return Err(e.into()),
         };
         let imc = ImcFile::parse(&bytes)?;
@@ -423,7 +423,7 @@ fn sample(
             r.files.clear();
             let bytes = match r.read(&pap) {
                 Ok(v) => v,
-                Err(resource::Error::FileNotFound { .. }) => return Ok(None),
+                Err(resource::ResourceError::FileNotFound { .. }) => return Ok(None),
                 Err(e) => return Err(e.into()),
             };
             let sk = icexiv_renderer::assets::formats::havok::skeleton::load_skeleton_from_sklb_bytes(&r.read(&sklb)?)?;
