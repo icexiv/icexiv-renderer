@@ -407,4 +407,28 @@ mod tests {
         scene.stop_action(owner);
         assert!(scene.entity(child).is_none());
     }
+
+    #[test]
+    fn graceful_action_end_removes_finished_player_and_props() {
+        let assets = Assets::new();
+        let mut scene = Scene::new();
+        let owner = scene.add_entity(EntitySpec::default()).unwrap();
+        let child = scene
+            .add_entity(EntitySpec {
+                name: Some("@timeline/owner/prop".into()),
+                parent: Some(owner),
+                ..Default::default()
+            })
+            .unwrap();
+        let preview =
+            serde_json::from_str(include_str!("../../../examples/stone-preview.json")).unwrap();
+        let (program, draw) =
+            crate::scene::timeline::ActionPlayer::load(vec![], preview, |_| unreachable!())
+                .unwrap();
+        scene.play_action(owner, program, draw).unwrap();
+        scene.end_action(owner).unwrap();
+        scene.advance(&assets, 0.).unwrap();
+        assert!(scene.action(owner).is_none());
+        assert!(scene.entity(child).is_none());
+    }
 }

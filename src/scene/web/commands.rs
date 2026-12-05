@@ -195,7 +195,7 @@ impl ViewportScene {
             .collect()
     }
 
-    fn release_prop_assets(&mut self, assets: Vec<(AssetId, Option<AssetId>)>) {
+    pub(super) fn release_prop_assets(&mut self, assets: Vec<(AssetId, Option<AssetId>)>) {
         for (model, skeleton) in assets {
             if !self.scene.entities().iter().any(|e| e.model == model) {
                 self.assets.remove_model(model);
@@ -212,7 +212,7 @@ impl ViewportScene {
         }
     }
 
-    fn stop_entity_action(&mut self, owner: InstanceId) {
+    fn discard_entity_action(&mut self, owner: InstanceId) {
         let props = self
             .scene
             .entities()
@@ -228,6 +228,25 @@ impl ViewportScene {
         self.scene.stop_action(owner);
         self.release_prop_assets(removed);
         self.actions.remove(&owner);
+        self.stopping_actions.remove(&owner);
+    }
+
+    fn end_entity_action(&mut self, owner: InstanceId) -> Result<()> {
+        let props = self
+            .scene
+            .entities()
+            .iter()
+            .filter(|e| {
+                e.parent == Some(owner)
+                    && e.name
+                        .as_deref()
+                        .is_some_and(|name| name.starts_with("@timeline/"))
+            })
+            .map(|e| e.id);
+        let removed = self.action_prop_assets(props);
+        self.scene.end_action(owner)?;
+        self.stopping_actions.insert(owner, removed);
+        Ok(())
     }
 }
 
@@ -311,7 +330,7 @@ impl SceneViewportEngine {
             }
             Command::StopEntityAction { entity } => {
                 let id = world.id(&entity)?;
-                world.stop_entity_action(id);
+                world.end_entity_action(id)?;
             }
             Command::SeekAction { entity, seconds } => {
                 world
@@ -362,7 +381,9 @@ impl SceneViewportEngine {
                     self.player_mut(&entity)?.controller_status(occurrence)
                 ));
             }
-            Command::EndActionCommands { entity } => self.player_mut(&entity)?.end_commands(),
+            Command::EndActionCommands { entity } => {
+                world.end_entity_action(world.id(&entity)?)?;
+            }
             Command::Reset { seed } => match seed {
                 Some(words) => world.scene.replay_with_random_seed(words),
                 None => world.scene.reset(),
@@ -588,10 +609,11 @@ impl SceneViewportEngine {
             }
         };
 
-        self.world.stop_entity_action(owner);
+        self.world.discard_entity_action(owner);
         for (name, id) in staged {
             self.world.scene.name_entity(id, name)?;
         }
+        let persistent_loop = player.has_persistent_loop();
         self.world.scene.play_action(owner, player, draws)?;
         for (target, host, anchor) in bindings {
             self.world
@@ -621,6 +643,7 @@ impl SceneViewportEngine {
                 id: action_id,
                 loop_range,
                 end,
+                persistent_loop,
             },
         );
         Ok(())

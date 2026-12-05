@@ -104,6 +104,14 @@ impl EquipmentParameterEntry {
     pub fn flag(&self, bit: u8) -> bool {
         bit < 64 && self.raw & (1 << bit) != 0
     }
+
+    /// Native head-hair mode stored in EQP byte 5. Bit 0 enables the mode;
+    /// bits 1..=3 select it. Mode 1 is the verified e0395 hood rule: hide
+    /// `atr_kam` and enable the `shp_hib` hair shape.
+    pub fn head_hair_mode(self) -> Option<u8> {
+        let byte5 = (self.raw >> 40) as u8;
+        (byte5 & 1 != 0).then_some((byte5 >> 1) & 7)
+    }
 }
 
 #[cfg(test)]
@@ -118,6 +126,17 @@ mod tests {
         let set1 = 8_usize;
         bytes[set1..set1 + 8].copy_from_slice(&[0x01, 0x3f, 0x61, 0x73, 0x03, 0xe0, 0x3f, 0x00]);
         bytes
+    }
+
+    #[test]
+    fn head_hair_mode_reads_native_byte5_selector() {
+        let entry = EquipmentParameterEntry { raw: 0x0b70_2308_7860_270d };
+        assert_eq!(entry.head_hair_mode(), Some(1));
+        assert!(entry.flag(EquipmentParameterEntry::HEAD_HIDE_SCALP));
+        assert!(entry.flag(EquipmentParameterEntry::HEAD_SHOW_EAR_AURA));
+
+        let disabled = EquipmentParameterEntry { raw: entry.raw & !(1 << 40) };
+        assert_eq!(disabled.head_hair_mode(), None);
     }
 
     #[test]

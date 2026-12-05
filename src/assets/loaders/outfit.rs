@@ -29,6 +29,7 @@ use crate::assets::model::{
     PackedEquipmentModelId, PackedModelId, ModelLoadCandidateStatus,
     ModelLoadDiagnostic, ModelLoadRole, ModelMesh, calculate_model_bounds,
     equipment_slot_info, is_weapon_equip_slot_category,
+    model_mesh_vertices_with_shape_mask,
 };
 use crate::assets::resource::{AsyncResource, SyncResource, block_on_ready};
 use crate::assets::skeleton::{ModelSkeleton, character_skeleton_path};
@@ -1170,7 +1171,8 @@ pub async fn load_dressed_piece_model_from_async_resource<R: AsyncResource + ?Si
 /// [`EquipmentParameterEntry`]），以隐藏标签表达——身体整网格隐藏记
 /// `body_hidden_meshes` 下标，top/dwn 皮肤、头发 atr_top、脸部耳/角遮蔽记
 /// `body_hidden_attributes` 名单（从默认启用名集合去除后按名过滤，网格粒
-/// 度与"任一所需名被隐藏即整网格隐藏"等价），耳饰件整件隐藏记
+/// 度与"任一所需名被隐藏即整网格隐藏"等价；含 EQP byte5 mode 1 的
+/// `atr_kam`），`shp_hib` 以 `hair:shape:shp_hib` 诊断记录，耳饰件整件隐藏记
 /// `hidden_pieces`，各件的 IMC 变体位映射回该件 MDL 本地 attribute 名得到
 /// 启用名单（`sho` 在身时另去除 `dwn` 件的 `atr_leg`）。
 ///
@@ -1266,6 +1268,9 @@ pub fn plan_dressed_concealment(
 
     let mut hair_hide_scalp = false;
     let mut hair_hide_all = false;
+    let hair_mode = head_eqp.and_then(EquipmentParameterEntry::head_hair_mode);
+    let hair_hide_kam = hair_mode == Some(1);
+    let hair_enable_hib = hair_mode == Some(1);
     let mut face_hide_attributes: Vec<&'static str> = Vec::new();
     let mut zear_hide = false;
     let mut earring_hide = false;
@@ -1369,6 +1374,13 @@ pub fn plan_dressed_concealment(
                 {
                     push_hidden_attribute(&mut plan, "atr_top");
                     record_note(&mut plan, "hair:atr_top".to_string());
+                } else if hair_hide_kam
+                    && submesh_zipped_attribute_names(mesh).contains(&"atr_kam")
+                {
+                    push_hidden_attribute(&mut plan, "atr_kam");
+                    record_note(&mut plan, "hair:atr_kam".to_string());
+                } else if hair_enable_hib && mesh_has_named_shape(mesh, "shp_hib") {
+                    record_note(&mut plan, "hair:shape:shp_hib".to_string());
                 }
             }
             DressedBodyRegion::Face => {
@@ -1527,6 +1539,25 @@ fn submesh_zipped_attribute_names(mesh: &ModelMesh) -> Vec<&str> {
     zipped
 }
 
+fn mesh_has_named_shape(mesh: &ModelMesh, name: &str) -> bool {
+    mesh.shape_targets
+        .iter()
+        .any(|target| target.shape.name.as_deref() == Some(name))
+}
+
+fn apply_named_shape(mesh: &mut ModelMesh, name: &str) -> bool {
+    let mask = mesh
+        .shape_targets
+        .iter()
+        .filter(|target| target.shape.name.as_deref() == Some(name))
+        .fold(0_u32, |mask, target| mask | target.shape.shape_index_mask);
+    if mask == 0 {
+        return false;
+    }
+    mesh.vertices = model_mesh_vertices_with_shape_mask(mesh, Some(mask));
+    true
+}
+
 /// 着装可见性落地：按网格过滤（合并后 attribute 名在装备/身体间全局冲突
 /// ——如 atr_ude 两边都有——按名启用表是全局的、无法表达槽位差异），返回
 /// 身体遮蔽诊断记录。
@@ -1549,7 +1580,8 @@ fn submesh_zipped_attribute_names(mesh: &ModelMesh) -> Vec<&str> {
 ///   BodyShowLeg 关闭时改读 top 条目）LegShowTail 关闭影响；top/腿任一
 ///   关闭即隐藏。
 /// - sho 装备：丢弃全部 e0001_sho/e0000_sho 网格。
-/// - met 装备：身体不动；HeadHideScalp→丢弃带 atr_top 的头发子网格，
+/// - met 装备：身体不动；HeadHideScalp→丢弃带 atr_top 的头发子网格；
+///   EQP byte5 mode 1→丢弃带 atr_kam 的头发子网格并启用 shp_hib；
 ///   HeadHideHair 且无 HeadShowHairOverride→丢弃全部头发网格，
 ///   HeadHideNeck→top 皮肤 atr_nek；耳饰位（46-49，按种族分组）关闭时丢弃
 ///   耳饰件（slot 9 饰品）网格；耳部位（50-53）关闭时按种族机制丢弃脸部
@@ -1649,6 +1681,9 @@ pub(super) fn apply_dressed_visibility(
 
     let mut hair_hide_scalp = false;
     let mut hair_hide_all = false;
+    let hair_mode = head_eqp.and_then(EquipmentParameterEntry::head_hair_mode);
+    let hair_hide_kam = hair_mode == Some(1);
+    let hair_enable_hib = hair_mode == Some(1);
     let mut face_hide_attributes: Vec<&'static str> = Vec::new();
     let mut zear_hide = false;
     let mut earring_hide = false;
@@ -1695,6 +1730,7 @@ pub(super) fn apply_dressed_visibility(
             || !leg_eqp.is_none_or(|eqp| eqp.flag(E::LEG_SHOW_TAIL)));
 
     let mut dropped = vec![false; meshes.len()];
+    let mut hib_meshes = Vec::new();
     let mut hidden: Vec<String> = Vec::new();
     let record = |hidden: &mut Vec<String>, entry: String| {
         if !hidden.contains(&entry) {
@@ -1744,6 +1780,13 @@ pub(super) fn apply_dressed_visibility(
                 {
                     dropped[index] = true;
                     record(&mut hidden, "hair:atr_top".to_string());
+                } else if hair_hide_kam
+                    && submesh_zipped_attribute_names(mesh).contains(&"atr_kam")
+                {
+                    dropped[index] = true;
+                    record(&mut hidden, "hair:atr_kam".to_string());
+                } else if hair_enable_hib && mesh_has_named_shape(mesh, "shp_hib") {
+                    hib_meshes.push(index);
                 }
             }
             DressedBodyRegion::Face => {
@@ -1768,6 +1811,11 @@ pub(super) fn apply_dressed_visibility(
                 record(&mut hidden, "tail:all".to_string());
             }
             _ => {}
+        }
+    }
+    for index in hib_meshes {
+        if apply_named_shape(&mut meshes[index], "shp_hib") {
+            record(&mut hidden, "hair:shape:shp_hib".to_string());
         }
     }
     if ear_unsupported {

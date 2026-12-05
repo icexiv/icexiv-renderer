@@ -25,6 +25,7 @@ pub(crate) struct SceneAction {
     pub(crate) draw: DrawAssets,
     // An action may seek ahead of the host clock.
     pub(super) origin: i128,
+    pub(super) stopping: bool,
     endpoints: HashMap<BindTarget, (InstanceId, Option<String>)>,
 }
 
@@ -203,6 +204,7 @@ impl Scene {
                 player,
                 draw,
                 origin: i128::from(self.clock.host_tick),
+                stopping: false,
                 endpoints: Default::default(),
             },
         );
@@ -242,6 +244,19 @@ impl Scene {
     pub fn action_age(&self, owner: InstanceId) -> Option<f64> {
         Some(self.actions.get(&owner)?.tick(self.clock.host_tick) as f64 / 60.)
     }
+    /// Request one graceful command teardown. External AVFX receives its
+    /// stop trigger and remains live until its Document and tails finish.
+    pub fn end_action(&mut self, owner: InstanceId) -> Result<(), SceneError> {
+        let action = self
+            .actions
+            .get_mut(&owner)
+            .ok_or_else(|| action_error(owner, "no active action"))?;
+        action.stopping = true;
+        action.player.end_commands();
+        Ok(())
+    }
+
+    /// Immediately discard an action and its timeline props.
     pub fn stop_action(&mut self, owner: InstanceId) {
         self.actions.remove(&owner);
         let props: Vec<_> = self
@@ -317,11 +332,19 @@ impl Scene {
         if self.actions.is_empty() {
             return Ok(());
         }
+        let mut finished = Vec::new();
         for i in 0..self.entities.len() {
             let id = self.entities[i].id;
             if self.actions.contains_key(&id) {
                 self.advance_action(assets, id)?;
+                let action = &self.actions[&id];
+                if action.stopping && action.player.finished() {
+                    finished.push(id);
+                }
             }
+        }
+        for owner in finished {
+            self.stop_action(owner);
         }
         Ok(())
     }

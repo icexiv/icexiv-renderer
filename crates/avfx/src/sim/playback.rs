@@ -838,6 +838,13 @@ impl VfxPlayback {
         self.fallback_reason.as_deref()
     }
 
+    /// True only after the Document ended and all retained particle tails retired.
+    pub fn is_finished(&self) -> bool {
+        self.state
+            .as_ref()
+            .is_some_and(|state| state.document_ended && state.instances.is_empty())
+    }
+
     /// Current explicit TLS snapshot, including Binder and connected
     /// Polyline/model/Trigger consumers. None retains legacy preview seeding.
     pub fn client_binder_random_state(&self) -> Option<super::VfxClientRandomState> {

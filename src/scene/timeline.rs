@@ -329,6 +329,7 @@ struct Cue {
     end: f64,
     repeat_interval: Option<f64>,
     repeat_until: f64,
+    persistent_loop: bool,
     asset: usize,
     hosts: [usize; 2],
     event: usize,
@@ -388,6 +389,27 @@ fn avfx_has_infinite_timeline(file: &AvfxFile) -> bool {
             .iter()
             .any(|item| item.enabled && item.end_time < 0)
     })
+}
+
+fn cue_lifetime(
+    infinite: bool,
+    command_start: f64,
+    command_end: f64,
+    action_end: Option<f64>,
+    loop_range: Option<[f64; 2]>,
+) -> (f64, bool) {
+    let persistent_loop = infinite
+        && loop_range.is_some_and(|[start, end]| command_start >= start && command_start < end);
+    let end = if persistent_loop {
+        f64::INFINITY
+    } else if infinite {
+        action_end
+            .filter(|end| end.is_finite() && *end > command_end)
+            .unwrap_or(command_end)
+    } else {
+        command_end
+    };
+    (end, persistent_loop)
 }
 
 struct Asset {
@@ -690,28 +712,19 @@ impl ActionPlayer {
             let command_start = lower as f64 / config.units_per_second;
             let command_end = upper as f64 / config.units_per_second;
             let infinite = avfx_has_infinite_timeline(&asset_ref.file);
-            let end = if infinite {
-                config
-                    .action_end
-                    .filter(|end| end.is_finite() && *end > command_end)
-                    .unwrap_or(command_end)
-            } else {
-                command_end
-            };
-            let (repeat_interval, repeat_until) = if infinite {
-                if let Some([loop_start, loop_end]) = config.loop_range {
-                    let interval = command_end - command_start;
-                    if command_start >= loop_start && command_start < loop_end && interval > 0.0 {
-                        (Some(interval), loop_end)
-                    } else {
-                        (None, loop_end)
-                    }
-                } else {
-                    (None, command_end)
-                }
-            } else {
-                (None, command_end)
-            };
+            // The command window owns birth, not the lifetime of an infinite
+            // Document. Persistent loops keep it alive until end_commands().
+            let (end, persistent_loop) =
+                cue_lifetime(
+                    infinite,
+                    command_start,
+                    command_end,
+                    config.action_end,
+                    config.loop_range,
+                );
+            // Infinite AVFX already advances its own Document age. Rebuilding
+            // it at the C012 command interval created visible empty frames.
+            let (repeat_interval, repeat_until) = (None, command_end);
             cues.push(Cue {
                 target_count: 1,
                 simple_slot_captures,
@@ -727,6 +740,7 @@ impl ActionPlayer {
                 end,
                 repeat_interval,
                 repeat_until,
+                persistent_loop,
                 event,
                 document,
                 document_scale: frames.get(&event).map(|f| f.1),
@@ -755,6 +769,11 @@ impl ActionPlayer {
             draw,
         ))
     }
+    /// True when an infinite Document must survive ordinary skeletal loops.
+    pub fn has_persistent_loop(&self) -> bool {
+        self.cues.iter().any(|cue| cue.persistent_loop)
+    }
+
     pub fn reset(&mut self) {
         self.controllers.reset();
         self.live.clear();

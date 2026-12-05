@@ -7,9 +7,10 @@ import {dirname, join, resolve} from "node:path";
 import {pathToFileURL} from "node:url";
 import {once} from "node:events";
 import {createInterface} from "node:readline";
-import {parseArgs} from "node:util";
+import {isDeepStrictEqual, parseArgs} from "node:util";
 import {gunzipSync} from "node:zlib";
-import * as sceneGraph from "../web/scene-graph.js";
+import {DatabaseSync} from "node:sqlite";
+import * as sceneGraph from "../web/scene-recipes.js";
 
 const {values: options} = parseArgs({options: {
   db: {type: "string", default: "../icexiv-db"},
@@ -86,21 +87,40 @@ const dbModule = name => import(pathToFileURL(join(db, "src/client", name + ".js
 const {buildPreviewScene, previewChoices, describeCapabilities, availableGenders, loadEmoteProgram, usesActor}
   = await dbModule("preview-scene-builder");
 const {upperBound, normalizeVfsPath} = await dbModule("vfs-source");
-const {default: init, inspect_scene_assembly, c010_windows, wasm_panics}
+const {default: init, inspect_scene_assembly, compile_scene_document, c010_windows, wasm_panics}
   = await import(pathToFileURL(join(wasm, "icexiv_renderer.js")));
 const wasmBytes = readFileSync(join(wasm, "icexiv_renderer_bg.wasm"));
 await init({module_or_path: wasmBytes});
 
 const data = join(db, "cdn/assets");
 const {vfsRoot, gameVersion} = JSON.parse(readFileSync(join(data, "manifest.json")));
-const routes = JSON.parse(gunzipSync(readFileSync(join(db, "static/docs/item-routes.json.gz"))));
-const itemsBytes = readFileSync(join(db, "cdn/data/items.json"));
+const routesBytes = readFileSync(join(db, "static/docs/item-routes.json.gz"));
+const routes = JSON.parse(gunzipSync(routesBytes));
+const dataManifestBytes = readFileSync(join(db, "cdn/data/manifest.json"));
+const dataManifest = JSON.parse(dataManifestBytes);
+const database = dataManifest.files?.database;
+if (!database?.path || !database.sha256) throw Error("DB manifest is missing files.database");
+const databaseBytes = readFileSync(join(db, "cdn/data", database.path));
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
-if (sha256(itemsBytes) !== routes.source.itemsSha256) throw Error("DB items.json differs from its routing snapshot");
-const items = new Map(JSON.parse(itemsBytes).items.map(item => [item.id, item]));
+const databaseSha256 = sha256(databaseBytes);
+if (databaseSha256 !== database.sha256) throw Error("icexiv.sqlite differs from its manifest");
+const routesSha256 = sha256(routesBytes);
+const databaseDb = new DatabaseSync(join(db, "cdn/data", database.path), {readOnly: true});
+const items = new Map(databaseDb.prepare("SELECT id, name, preview_json FROM items ORDER BY id").all()
+  .map(({id, name, preview_json}) => [id, {id, name, preview: preview_json ? JSON.parse(preview_json) : null}]));
+databaseDb.close();
+if (items.size !== routes.rows.length) throw Error("SQLite items differ from the routing snapshot count");
+for (const row of routes.rows) {
+  const item = items.get(row.id);
+  if (!item || item.name !== row.name || !isDeepStrictEqual(item.preview, row.preview)) {
+    throw Error(`SQLite item ${row.id} differs from its routing snapshot`);
+  }
+}
 const nodes = new Map(), blobs = new Map();
 let cachedBytes = 0;
-const blobLimit = (options.shard ? 64 : 384) * 1024 * 1024;
+// Shards are long-lived WASM processes; keep the JS blob cache small so a
+// late high-resolution material cannot cumulative-OOM the whole audit.
+const blobLimit = (options.shard ? 8 : 384) * 1024 * 1024;
 function casPath(kind, hash, suffix = "") {
   if (!/^[0-9a-f]{64}$/.test(hash)) throw Error(`Invalid VFS digest: ${hash}`);
   return join(data, kind, hash.slice(0, 2), hash + suffix);
@@ -225,11 +245,12 @@ async function auditItem({id, name, preview}) {
     stage = "db-scene";
     const {scene} = await buildPreviewScene(spec, state, {actors, mountMeta, actionMeta, source: meta.source, sdk: sceneGraph});
     stage = "scene-graph";
-    const {instances, aliases} = sceneGraph.compileScene(scene);
+    const {instances, aliases} = JSON.parse(compile_scene_document(JSON.stringify(scene, (_, value) =>
+      ArrayBuffer.isView(value) ? Array.from(value) : value)));
     row.graph = instances.map(({id, asset, link}) => ({
       id, path: asset.model ?? asset.sklb, kind: asset.kind, parent: link.parent, anchor: link.anchor,
     }));
-    row.worn = [...aliases];
+    row.worn = Object.entries(aliases);
     const action = scene.actions?.find(entry => entry.id === scene.initial?.action);
     for (const {id, asset, motion} of instances) {
       const clip = motion?.clip ?? asset;
@@ -317,7 +338,8 @@ const selected = options.interleave
 const temp = out + ".tmp";
 await mkdir(dirname(out), {recursive: true});
 const header = {source: {vfsRoot, gameVersion, csvCommit: routes.source.csvCommit,
-  itemsSha256: routes.source.itemsSha256, wasmSha256: sha256(wasmBytes), items: selected.length, runItems: run.length,
+  resolverSha256: routes.source.resolverSha256, databaseSha256, routesSha256,
+  wasmSha256: sha256(wasmBytes), items: selected.length, runItems: run.length,
   selection: "first target, default mode, first part/form, no dye", boundary: "CPU assembly"}};
 const counts = {};
 let offset = 0;
@@ -350,7 +372,7 @@ async function previousRows(path, finished) {
   if (lastNewline < 0) return 0;
   const lines = bytes.subarray(0, lastNewline).toString().split("\n");
   const {source} = JSON.parse(lines[0]);
-  for (const key of ["wasmSha256", "vfsRoot", "itemsSha256", "items", "runItems"]) {
+  for (const key of ["wasmSha256", "vfsRoot", "databaseSha256", "routesSha256", "items", "runItems"]) {
     if (source[key] !== header.source[key]) throw Error(`Cannot resume ${path}: ${key} changed`);
   }
   for (let index = 1; index < lines.length; index++) {

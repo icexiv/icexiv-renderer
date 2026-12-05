@@ -3545,6 +3545,11 @@ pub struct BakedColorTableMaps {
 /// 到奇数 B 行的线性插值因子。
 /// Dawntrail 通常是 32 行、16 个行对，R 通道以 17 为步长；Legacy 是 16 行、8 个行对。
 /// `rows` 为 ColorTable 全部行；`id_rgba` 为索引贴图 RGBA8 数据。
+/// 超大型索引贴图（常见于 2048² 服装）会同时产生二十余张 RGBA/float
+/// 烘焙图，Web 端可能直接 OOM；超过预算时返回 None，让调用方保留未烘焙
+/// 材质而不是终止整个 WASM 进程。
+pub const MAX_COLOR_TABLE_BAKE_PIXELS: usize = 1024 * 1024;
+
 pub fn bake_color_table_maps(
     rows: &[ColorTableRowColors],
     id_rgba: &[u8],
@@ -3555,6 +3560,9 @@ pub fn bake_color_table_maps(
 
     let pair_count = rows.len() / 2;
     let pixel_count = id_rgba.len() / 4;
+    if pixel_count > MAX_COLOR_TABLE_BAKE_PIXELS {
+        return None;
+    }
     let mut diffuse_rgba = Vec::with_capacity(pixel_count * 4);
     let mut diffuse_rgba_f32 = Vec::with_capacity(pixel_count);
     let mut diffuse_ab_rgba = Vec::with_capacity(pixel_count * 8);
@@ -6949,6 +6957,12 @@ mod color_table_bake_tests {
                 ..Default::default()
             },
         ]
+    }
+
+    #[test]
+    fn color_table_bake_rejects_oversized_index_texture() {
+        let pixels = MAX_COLOR_TABLE_BAKE_PIXELS + 1;
+        assert!(bake_color_table_maps(&rows_with_two_pairs(), &vec![0; pixels * 4]).is_none());
     }
 
     #[test]

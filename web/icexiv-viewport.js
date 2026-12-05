@@ -41,6 +41,20 @@ function actionOwner(action, instances) {
   return actors.length === 1 ? actors[0] : available.length === 1 ? available[0] : undefined;
 }
 
+function applyActionTiming(timeline, timing) {
+  if (!timing?.loopRange) return timeline;
+  const [start, end] = timing.loopRange;
+  const duration = start === 0 ? end : (timing.actionEnd ?? timeline.duration);
+  const roots = (timeline.roots ?? []).map(root => {
+    if (root.kind !== "children" || !String(root.name).includes("骨骼动画")) return root;
+    const children = (root.children ?? []).map(child => child.kind === "anim"
+      ? {...child, range: [0, duration], contentDuration: duration}
+      : child);
+    return {...root, range: [0, duration], contentDuration: duration, children};
+  });
+  return {...timeline, duration, loopRange: timing.loopRange, roots};
+}
+
 function actionEndpoints(action,instance) {
   const explicit=action?.endpoints??[];
   if(!action)return [];
@@ -876,7 +890,10 @@ export class IcexivViewport extends HTMLElement {
         }
         this.#variantGroups = new Map(Object.entries(variants));
         this.#selection = {variants: compiled.selectedVariants, action: action?.id ?? null};
-        for (const {payload, timeline} of programs) this.#adoptAction(payload, timeline);
+        for (const program of programs) {
+          program.timeline = applyActionTiming(program.timeline, snapshot.actionTiming?.[program.payload.entity]);
+          this.#adoptAction(program.payload, program.timeline);
+        }
         this.#selection.entityActions = Object.fromEntries(selectedActions);
         this.#selection.action = this.#actionTimelines.get(this.#focus)?.id ?? null;
         this.#paused = !(this.#actorPlaying || this.#residentPlaying || this.#actionActive || this.#playback);
@@ -1080,11 +1097,12 @@ export class IcexivViewport extends HTMLElement {
     const epoch = this.#epoch;
     const {payload, timeline} = await this.#prepareAction(action, instance, this.#compiled);
     const groups = new Map([["action/" + payload.entity, {root:action.program.entry,kind:"action"}]]);
-    const warnings = await this.#withResources("playAction", payload, groups, source, signal);
-    if (epoch !== this.#epoch) return warnings;
-    this.#adoptAction(payload, timeline);
+    const result = await this.#withResources("playAction", payload, groups, source, signal);
+    if (epoch !== this.#epoch) return result?.warnings ?? [];
+    const warnings = result?.warnings ?? [];
+    this.#adoptAction(payload, applyActionTiming(timeline, result?.timing));
     this.#rebuildTimeline();
-    this.#warnings = warnings ?? [];
+    this.#warnings = warnings;
     if (this.#warnings.length) this.#emit("renderwarning", this.#warnings);
     this.#emit("ready");
     this.#emit("play");

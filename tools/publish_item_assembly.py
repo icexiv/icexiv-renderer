@@ -123,8 +123,11 @@ def merge_retry(original, retry, output):
     temporary = output.with_suffix(".tmp")
     with original.open() as stream, temporary.open("w") as merged:
         source = json.loads(next(stream))["source"]
-        for field in ("itemsSha256", "vfsRoot", "wasmSha256", "selection", "boundary"):
-            if source[field] != retry_source[field]:
+        for field in (
+            "databaseSha256", "routesSha256", "vfsRoot", "wasmSha256",
+            "selection", "boundary",
+        ):
+            if source.get(field) != retry_source.get(field):
                 raise ValueError(f"Retry inputs differ: {field}")
         source.setdefault("wasmRetryPasses", []).append(len(retry_rows))
         merged.write(json.dumps({"source": source}, ensure_ascii=False) + "\n")

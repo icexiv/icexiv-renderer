@@ -1252,6 +1252,27 @@ fn preview_accepts_host_action_end_and_loop_range() {
 }
 
 #[test]
+fn persistent_infinite_cue_lives_across_skeletal_loops() {
+    let (end, persistent) =
+        super::cue_lifetime(true, 0.0333, 1.0, Some(2.8667), Some([0., 2.8667]));
+    assert!(end.is_infinite());
+    assert!(persistent);
+
+    let (end, persistent) = super::cue_lifetime(true, 0.0333, 1.0, Some(2.8667), None);
+    assert_eq!(end, 2.8667);
+    assert!(!persistent);
+
+    let (finite_end, finite_persistent) =
+        super::cue_lifetime(false, 0.0333, 1.0, Some(2.8667), Some([0., 2.8667]));
+    assert_eq!(finite_end, 1.0);
+    assert!(!finite_persistent);
+
+    let (end, persistent) = super::cue_lifetime(true, 3.0, 4.0, Some(5.0), Some([0., 2.8667]));
+    assert_eq!(end, 5.0);
+    assert!(!persistent);
+}
+
+#[test]
 fn infinite_avfx_timeline_is_detected_for_action_lifetime() {
     let mut file = AvfxFile::default();
     assert!(!super::avfx_has_infinite_timeline(&file));

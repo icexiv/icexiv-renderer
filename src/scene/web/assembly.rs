@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::animation::PapPose;
-use crate::assets::{Assets, AsyncResource};
+use crate::assets::{AssetId, Assets, AsyncResource};
 use crate::scene::protocol::*;
 use crate::scene::standalone::StandaloneAnimation;
 use crate::scene::{EntityBundle, EntitySpec, InstanceId, Scene, SceneError};
@@ -30,6 +30,7 @@ pub(super) struct ActionMeta {
     pub id: Option<String>,
     pub loop_range: Option<[f64; 2]>,
     pub end: Option<f64>,
+    pub persistent_loop: bool,
 }
 
 struct ActorClips {
@@ -50,6 +51,7 @@ pub(super) struct ViewportScene {
     actor_clips: HashMap<InstanceId, Rc<RefCell<ActorClips>>>,
     follow: HashMap<InstanceId, FollowRecords>,
     pub(super) actions: HashMap<InstanceId, ActionMeta>,
+    pub(super) stopping_actions: HashMap<InstanceId, Vec<(AssetId, Option<AssetId>)>>,
 }
 
 impl ViewportScene {
@@ -285,6 +287,11 @@ impl ViewportScene {
     pub(super) fn finish_frame(&mut self, frame: &FrameInput) -> Result<Value> {
         if frame.dt > 0. {
             for (&id, meta) in &self.actions {
+                // Persistent Documents keep a monotonic age across skeletal
+                // wraps. Rewinding the Scene here would reset their particles.
+                if meta.persistent_loop {
+                    continue;
+                }
                 let range = meta.loop_range.or_else(|| {
                     meta.end
                         .filter(|end| frame.playing && *end > 0.)
@@ -296,6 +303,18 @@ impl ViewportScene {
                     self.scene.seek_action(&self.assets, id, start)?;
                 }
             }
+        }
+        let stopped: Vec<_> = self
+            .stopping_actions
+            .keys()
+            .copied()
+            .filter(|id| self.scene.action(*id).is_none())
+            .collect();
+        for id in stopped {
+            if let Some(assets) = self.stopping_actions.remove(&id) {
+                self.release_prop_assets(assets);
+            }
+            self.actions.remove(&id);
         }
         if let Some(name) = &frame.entity {
             let id = self.id(name)?;

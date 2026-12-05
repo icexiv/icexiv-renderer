@@ -1,6 +1,6 @@
 use crate::assets::chara_assemble::CharacterCustomize;
 use crate::assets::equipment_params::{EQUIPMENT_PARAMETER_PATH, EquipmentParameterEntry, EquipmentParameterTable};
-use crate::assets::model::{ColorTableRowColors, LoadedModel, ModelBounds, ModelColorDyeTable, ModelLegacyColorDyeTableRow, ModelMesh, ModelSubmeshInfo, ModelTextureTexelLayout, PackedModelId, ModelMaterial, ModelTexture, ModelTextureKind};
+use crate::assets::model::{ColorTableRowColors, LoadedModel, ModelBounds, ModelColorDyeTable, ModelLegacyColorDyeTableRow, ModelMesh, ModelShapeInfo, ModelShapeTarget, ModelShapeVertexDelta, ModelSubmeshInfo, ModelTextureTexelLayout, PackedModelId, ModelMaterial, ModelTexture, ModelTextureKind};
 use std::collections::{HashMap, HashSet};
 use super::chara::{CharacterAssemblyLoadRequest, DressedEquipmentPiece, load_character_assembly_from_resource};
 use super::mesh::meshes_from_mdl_bytes;
@@ -234,6 +234,47 @@ fn visibility_hair_rules_follow_met_eqp() {
     let hidden = apply_dressed_visibility(&mut meshes, 2, &pieces, &customize(6));
     assert_eq!(meshes.len(), 2);
     assert!(hidden.is_empty());
+
+    // e0395 的 EQP byte5 mode 1：隐藏 atr_kam，并在剩余头发上启用 shp_hib。
+    let mut plain = mesh(HAIR, "mt_c1301h0001_a.mtrl", 0, &[]);
+    plain.vertices.push(crate::assets::ModelVertex {
+        position: [0., 0., 0.],
+        normal: [0., 1., 0.],
+        blend_weights: None,
+        blend_indices: None,
+        uv0: [0.; 2],
+        uv1: [0.; 2],
+        uv2: [0.; 2],
+        uv3: [0.; 2],
+        bitangent: [0.; 4],
+        normal1: None,
+        bitangent1: None,
+        color: [0.; 4],
+        color1: None,
+        flow0: None,
+        flow1: None,
+    });
+    plain.shape_targets.push(ModelShapeTarget {
+        shape: ModelShapeInfo {
+            index: 0,
+            name: Some("shp_hib".to_string()),
+            shape_index_mask: 1,
+            shape_index_mask_hex: "0x00000001".to_string(),
+            shape_mesh_index: 0,
+            shape_value_count: 1,
+        },
+        vertex_deltas: vec![ModelShapeVertexDelta {
+            vertex_index: 0,
+            position: [0., 1., 0.],
+            normal: [0., 0., 0.],
+        }],
+    });
+    let mut meshes = vec![mesh(HAIR, "mt_c1301h0001_a.mtrl", 0x1, &["atr_kam"]), plain];
+    let pieces = [piece(3, 2, 2, None, 0x0b70_2308_7860_270d)];
+    let hidden = apply_dressed_visibility(&mut meshes, 2, &pieces, &customize(6));
+    assert_eq!(meshes.len(), 1);
+    assert_eq!(meshes[0].vertices[0].position, [0., 1., 0.]);
+    assert_eq!(hidden, ["hair:atr_kam", "hair:shape:shp_hib"]);
 
     // HeadHideNeck → top 皮肤 atr_nek。
     let mut meshes = vec![mesh(TOP_SKIN, SKIN_MAT, 0x1, &["atr_nek"])];

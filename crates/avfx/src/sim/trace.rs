@@ -2471,6 +2471,11 @@ impl RootPreparation<'_, '_> {
 }
 
 impl Instances {
+    /// True after the document and every retained particle tail have retired.
+    pub fn is_empty(&self) -> bool {
+        self.retained == 0
+    }
+
     fn context<'a>(&self, file: &'a AvfxFile) -> Context<'a> {
         Context {
             remaining_line_prewarm: super::powder::PREWARM_SLOT_LIMIT,

@@ -1068,8 +1068,8 @@ pub(super) fn bake_weapon_color_table_textures(
     let width = index_texture.width;
     let height = index_texture.height;
     let tile_ramp_width = width.checked_mul(2)?;
-    let id_rgba = index_texture.decoded_rgba().into_owned();
-    let baked = bake_color_table_maps(rows, &id_rgba)?;
+    let id_rgba = index_texture.decoded_rgba();
+    let baked = bake_color_table_maps(rows, id_rgba.as_ref())?;
     let material_key = normalize_game_resource_path(material_path);
 
     let base_path = format!("baked://{material_key}#colorset-diffuse");

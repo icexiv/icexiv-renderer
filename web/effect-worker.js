@@ -174,13 +174,23 @@ async function prepareSequence(clips, preview, motion, entity, loopRange, read, 
     }
     const gap = actor ? Float32Array.from(gapLocals) : gapHand === undefined
       ? decoded.values().next().value.restBoneWorld(bone) : Float32Array.from(gapHand);
+    const loopWindow = loopRange && windows.find(window =>
+      window.end > loopRange[0] && window.start < loopRange[1]);
+    const loopDuration = loopWindow && decoded.get(loopWindow.name).durationSeconds();
+    const poseLoopRange = loopRange && loopDuration > 0
+      ? [loopRange[0], loopRange[0] + loopDuration]
+      : loopRange;
     const clipTime = (clip, window, time) => {
       const duration = clip.durationSeconds();
       const age = time - window.start;
-      const looping = loopRange && window.end > loopRange[0] && window.start < loopRange[1];
+      const looping = poseLoopRange && window.end > poseLoopRange[0] && window.start < poseLoopRange[1];
       return looping && duration > 0 ? age % duration : Math.min(age, duration);
     };
     function sample(time) {
+      if (poseLoopRange && time >= poseLoopRange[1]) {
+        const [start, end] = poseLoopRange;
+        time = start + (time - start) % (end - start);
+      }
       const i = windows.findIndex(window => window.start <= time && time < window.end);
       if (i < 0) return gap;
       const window = windows[i], next = windows[i + 1];
@@ -193,7 +203,9 @@ async function prepareSequence(clips, preview, motion, entity, loopRange, read, 
       }
       return actor ? clip.currentRetargetedLocalPose(names, restLocals) : clip.currentBoneWorld(bone);
     }
-    return {warnings, sample, free, end: windows.at(-1).end, windowAt: time => windows.find(w => w.start <= time && time < w.end) ?? null};
+    return {warnings, sample, free, end: windows.at(-1).end,
+      windowAt: time => windows.find(w => w.start <= time && time < w.end) ?? null,
+      timing: {loopRange: poseLoopRange, actionEnd: windows.at(-1).end}};
   } catch (error) {
     free();
     throw error;
@@ -225,13 +237,15 @@ async function applyScene(m) {
       environment:m.environment,actions:actions.map(actionCommand)}), read, actionRead, prepare));
     freeSequences();
     const warnings = [];
+    const actionTiming = {};
     for (const [entity, sequence] of candidate) {
       sequence.warned = 0;
       sequences.set(entity, sequence);
       focus = entity;
       warnings.push(...sequence.warnings);
+      if (sequence.timing) actionTiming[entity] = sequence.timing;
     }
-    return {...snapshot, warnings};
+    return {...snapshot, warnings, actionTiming};
   } catch (error) {
     for (const sequence of candidate.values()) sequence.free?.();
     throw error;
@@ -252,16 +266,21 @@ async function playAction(m) {
   sequence.warned = 0;
   sequences.set(m.entity, sequence);
   focus = m.entity;
-  return sequence.warnings;
+  return {warnings: sequence.warnings, timing: sequence.timing};
 }
 
 function draw(m, background) {
   const {w, h, yaw, pitch, roll, distance, pan, dt, enabled} = m;
   const entity = m.entity ?? focus;
   const sequence = sequences.get(entity);
-  return JSON.parse(viewer.step_and_render(metadata({
+  const result = JSON.parse(viewer.step_and_render(metadata({
     w, h, yaw, pitch, roll, distance, pan, dt, enabled, background, entity, transport: m.transport ?? transport, since: sequence?.warned, playing: m.playing ?? false,
   })));
+  if (sequence?.timing?.loopRange && Number.isFinite(result.age)) {
+    const [start, end] = sequence.timing.loopRange;
+    if (end > start && result.age >= end) result.age = start + (result.age - start) % (end - start);
+  }
+  return result;
 }
 
 function captureColor(srgb) {

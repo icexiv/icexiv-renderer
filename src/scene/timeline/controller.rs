@@ -165,7 +165,9 @@ impl Controllers {
             let f = self.input[event];
             let s = &mut self.state[event];
             if let Some(at) = l.detached_at {
-                if f.manager_ready && seconds > at {
+                // The manager reclaims an external controller only after the
+                // triggered KILL document and its particle tails complete.
+                if f.manager_ready && seconds > at && l.playback.is_finished() {
                     s.phase = ControllerPhase::Released;
                     return false;
                 }
