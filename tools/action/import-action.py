@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory() as temp:
     manifest.write_text(f"""
 [package]
 name = "icexiv-import-action"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 [dependencies]
 icexiv-data = {{ path = {json.dumps(str(data))} }}

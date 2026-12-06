@@ -330,7 +330,7 @@ export class TimelinePanel {
         .zoom button { height: 24px; min-width: 25px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: var(--muted); }
         .zoom button:hover:not(:disabled) { background: var(--hover); color: var(--text); }
         .zoom-level { min-width: 38px; text-align: center; font: 10px var(--mono); color: var(--muted); }
-        .tracks { overflow: auto; max-height: 280px; overscroll-behavior: contain; scrollbar-color: var(--border) var(--subtle); scrollbar-width: thin; }
+        .tracks { overflow-x: hidden; overflow-y: auto; max-height: 280px; overscroll-behavior: contain; scrollbar-color: var(--border) var(--subtle); scrollbar-width: thin; }
         .sheet { position: relative; min-width: 100%; width: calc(var(--label-width) + var(--chart-width)); background: var(--surface); }
         .ruler, .row { display: grid; grid-template-columns: var(--label-width) var(--chart-width); }
         .ruler { position: sticky; top: 0; z-index: 6; height: 28px; }
@@ -666,6 +666,9 @@ export class TimelinePanel {
     this._chartWidth = Math.max(180, this._scroller.clientWidth - this._labelWidth) * (finite ? this._zoom : 1);
     this._sheet.style.setProperty("--label-width", `${this._labelWidth}px`);
     this._sheet.style.setProperty("--chart-width", `${this._chartWidth}px`);
+    // At fit width the sheet already matches the viewport. Keeping the
+    // horizontal axis hidden avoids a transient scrollbar at the loop seam.
+    this._scroller.style.overflowX = this._zoom > 1 ? "auto" : "hidden";
     if (!finite) {
       this._sheet.style.setProperty("--grid-step", "100%");
       this._rulerCursor = null;
