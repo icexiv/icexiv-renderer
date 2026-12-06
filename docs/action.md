@@ -22,6 +22,7 @@ echo 17180398476 | target/release/examples/export "$GAME/game" objects > weapon.
 - `paps`：PAP 名称映射。
 - `timeline`、`entry`：时间线和入口。
 - `effects`、`clips`：C012 特效与 C010 动作引用。
+- `props`：C198 与 PAP 内 `C043 type=8` 的手持道具窗口；两者按原始时间轴拼接。
 
 只写入输出 CAS，不修改游戏。
 

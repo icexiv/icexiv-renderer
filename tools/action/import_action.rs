@@ -19,6 +19,26 @@ use std::{
 use tmb::{ResourceKind, Timeline, TimelineLimits};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
+fn c043_prop_fields(payload: &[u8]) -> Option<(u16, i16, i32, u16, u16, u16)> {
+    if payload.len() != 24 {
+        return None;
+    }
+    let word = |o: usize| u32::from_le_bytes(payload[o..o + 4].try_into().unwrap());
+    if word(12) != 8 {
+        return None;
+    }
+    let model_word = word(16);
+    let variant_word = word(20);
+    Some((
+        u16::from_le_bytes(payload[0..2].try_into().unwrap()),
+        i16::from_le_bytes(payload[2..4].try_into().unwrap()),
+        word(4) as i32,
+        (model_word & 0xffff) as u16,
+        (model_word >> 16) as u16,
+        (variant_word & 0xffff) as u16,
+    ))
+}
+
 fn walk(
     read: &mut impl FnMut(&str) -> Result<Vec<u8>>,
     path: &str,
@@ -75,6 +95,29 @@ fn walk_timeline(
 ) -> Result<()> {
     for l in t.command_links(4 << 20, 1_000_000)? {
         let entry = &t.entries[l.command];
+        if entry.tag == *b"C043" {
+            // Type 8 is the PAP-local held-prop command. It uses the same
+            // packed model/variant words as C198 but has no slot/ATCH bytes.
+            if let Some((id, start, duration, model_id, body_id, variant_id)) =
+                c043_prop_fields(entry.payload)
+            {
+                if model_id != 0 && body_id != 0 {
+                    let actor = t.actor(l.actor)?;
+                    let track = t.track(l.track)?;
+                    let conditions = track.conditions().map(|cs| {
+                        cs.map(|c| [c.operation, c.value, c.float_value.to_bits()])
+                            .collect::<Vec<_>>()
+                    });
+                    calls.push(json!({"tmb":path,"actor":actor.id,"actor_start":actor.start,"ability_delay":actor.ability_delay,"track":track.id,"track_start":track.start,"conditions":conditions,"command":id,"start":start,"duration":duration}));
+                    let packed =
+                        ((variant_id as u64) << 32) | ((body_id as u64) << 16) | (model_id as u64);
+                    props.push(json!({"chain":calls,"modelMain":packed.to_string(),"modelId":model_id,"bodyId":body_id,"variantId":variant_id,
+                        "summonId":0,"atchState":0,"source":"c043","commandType":8}));
+                    calls.pop();
+                }
+            }
+            continue;
+        }
         if entry.tag == *b"C198" && entry.payload.len() == 32 {
             let word = |o: usize| u32::from_le_bytes(entry.payload[o..o + 4].try_into().unwrap());
             let id = (word(0) & 0xffff) as u16;
@@ -155,6 +198,27 @@ fn walk_timeline(
     }
     Ok(())
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn c043_type8_payload_decodes_loop_prop_window() {
+        let payload = [
+            0x1d, 0x00, 0x00, 0x00, 0x3c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x08, 0x00, 0x00, 0x00, 0xad, 0x26, 0x29, 0x00, 0x01, 0x00, 0x00, 0x00,
+        ];
+        assert_eq!(
+            c043_prop_fields(&payload),
+            Some((29, 0, 60, 9901, 41, 1))
+        );
+        assert_eq!(c043_prop_fields(&payload[..20]), None);
+        let mut other_type = payload;
+        other_type[12] = 7;
+        assert_eq!(c043_prop_fields(&other_type), None);
+    }
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     #[cfg(feature = "pack")]
