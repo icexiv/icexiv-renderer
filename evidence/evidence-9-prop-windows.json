@@ -1,0 +1,17 @@
+{
+  "item": 52294,
+  "emote": 331,
+  "windows": [
+    {"source":"c198","range":[0,14]},
+    {"source":"c043","range":[14,16]},
+    {"source":"c198","range":[16,28]}
+  ],
+  "visibility": [
+    {"time":13.97,"visible":["c198-0"]},
+    {"time":14.0,"visible":["c198-2"]},
+    {"time":15.97,"visible":["c198-2"]},
+    {"time":16.0,"visible":["c198-1"]},
+    {"time":18.8,"visible":["c198-1"]}
+  ],
+  "wrap": {"before":["c198-1"],"after":["c198-2"]}
+}
