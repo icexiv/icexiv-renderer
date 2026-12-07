@@ -38,8 +38,8 @@ def compare(baseline, candidate):
         row = new[item_id]
         counts[(original["status"], row["status"])] += 1
         # The current DB contract additionally records the chosen actor and action.
-        original.pop("selection", None)
-        row.pop("selection", None)
+        if "selection" not in original:
+            row.pop("selection", None)
         old_evidence, new_evidence = evidence(original), evidence(row)
         if original != row:
             # Independent skeleton probes may run in hash-map iteration order.
@@ -48,7 +48,7 @@ def compare(baseline, candidate):
             for record in (original, row):
                 for entity in record.get("entities", []):
                     entity["resources"].sort()
-            fields = sorted(k for k in original.keys() | row.keys() if original.get(k) != row.get(k))
+            fields = sorted(k for k in original.keys() | row.keys() if k not in original or k not in row or original[k] != row[k])
             if fields or old_evidence != new_evidence:
                 differences.append({"id": item_id, "fields": fields, "evidenceChanged": old_evidence != new_evidence})
             else:

@@ -38,3 +38,5 @@ python tools/publish_item_assembly.py --html target/item-assembly-report.html
 分片自动在 `<out>.parts` 续跑，也可以用 `--resume-dir` 指定目录。`--jobs` 控制并行线程数，每个线程独立保存有上限的资源缓存。`--interleave` 按轮询分配条目，`--shard 0/8` 可单独执行某个分片。续跑会校验可执行文件、配方模块、数据库、routes、VFS 根和所选 ID。切换输入后请使用新的输出路径与分片目录。
 
 JSONL 首行的 `nativeSha256` 标识实际运行的二进制，`recipeSha256` 分别标识 DB 配方和随程序编入的 SDK/审计模块。复现时须保存对应 DB 代码、数据和 renderer 构建。QuickJS 和 SQLite 随可执行文件链接；运行时需要 DB 的 `src/client` 模块，不需要 Node、浏览器、GPU 或 WASM。
+
+历史版本差分使用同一 SQLite、routes 和 VFS 根，在各自的 renderer 和 DB 配方版本上运行相同的 ID 集合，再执行 `python tools/compare_item_assembly.py old.jsonl native.jsonl`。它逐个核对状态、失败阶段、完成步骤、几何、候选和资源事件，并用发布脚本再次核对八列证据。只改变顺序的资源探测会单列 ID。新入口要求 DB 的 `preview-scene-builder.js` 提供网页共用的 `selectPreviewActor`；角色、动作目标与时间轴选择记录在行级 `selection` 中。
