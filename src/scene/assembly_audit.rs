@@ -36,6 +36,7 @@ enum Request {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Clip {
     sklb: String,
     pap: String,

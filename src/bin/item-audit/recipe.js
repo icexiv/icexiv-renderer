@@ -1,6 +1,6 @@
 // The DB owns preview recipes. The native host owns VFS I/O, scene compilation,
 // clip scheduling and CPU preparation. Only JSON crosses this boundary.
-import {buildPreviewScene, previewChoices, describeCapabilities, availableGenders,
+import {buildPreviewScene, previewChoices, describeCapabilities, selectPreviewActor,
   loadEmoteProgram, usesActor} from "./preview-scene-builder.js";
 import * as sceneGraph from "./scene-recipes.js";
 
@@ -42,16 +42,17 @@ async function auditItem({id, name, preview, members}) {
       return {...member.preview, itemId, name: member.name};
     });
     const {spec} = previewChoices(original)[0];
+    row.selection = {kind: spec.kind, emote: spec.emote, timelines: spec.timelines};
     stage = "db-metadata";
     const actors = usesActor(spec.kind) ? (optionalJson("_actors.json") ?? {}) : {};
     const mountMeta = spec.kind === "mount" ? optionalJson(`_mounts/${id}.json`) : null;
     const actionMeta = spec.kind === "emote" ? await loadEmoteProgram(source, spec) : null;
-    const caps = describeCapabilities(spec, {actors, mountMeta});
-    const race = caps.availRaces.some(([id]) => id === "6") ? "6" : (caps.availRaces[0]?.[0] ?? "1");
-    const genders = availableGenders(race, {actors, mountMeta});
-    const state = {mode: caps.actorOnly ? "actor" : "standalone", race,
-      gender: genders.includes(1) ? 1 : (genders[0] ?? 0), subIndex: 0,
+    const context = {actors, mountMeta, actionMeta};
+    const caps = describeCapabilities(spec, context);
+    const {race, gender} = selectPreviewActor(spec, context);
+    const state = {mode: caps.actorOnly ? "actor" : "standalone", race, gender, subIndex: 0,
       stainIds: [0, 0], colorIdx: null, extraOn: false};
+    Object.assign(row.selection, {mode: state.mode, race, gender});
     stage = "db-scene";
     const {scene} = await buildPreviewScene(spec, state, {actors, mountMeta, actionMeta, source, sdk: sceneGraph});
     stage = "scene-graph";
@@ -83,9 +84,18 @@ async function auditItem({id, name, preview, members}) {
     if (action) {
       stage = "action-plan";
       const program = action.program, preview = action.preview ?? blankPreview;
-      const [windows, warnings] = JSON.parse(scheduleClips(JSON.stringify(program.clips ?? []), JSON.stringify(preview)));
+      Object.assign(row.selection, {timeline: program.timeline, entry: program.entry});
+      const {bodyClips, faceClips} = sceneGraph.actionClipLayers(program);
+      const windows = [], warnings = [];
+      for (const group of [bodyClips, faceClips]) {
+        if (!group.length) continue;
+        const [active, notes] = JSON.parse(scheduleClips(JSON.stringify(group), JSON.stringify(preview)));
+        windows.push(...active);
+        warnings.push(...notes);
+      }
       const clips = [...new Set(windows.map(window => window.name))].map(name => ({
-        pap: program.paps?.[name], sklb: program.papSkeletons?.[name] ?? program.sklb, record: name,
+        pap: program.paps?.[name], sklb: program.papSkeletons?.[name] ?? program.sklb,
+        record: name, layer: program.papLayers?.[name],
       }));
       const missingClips = clips.filter(clip => !clip.pap || !clip.sklb).map(clip => clip.record);
       const evidence = inspect(`action:${action.id}`, {kind: "action", effects: program.effects ?? [], preview,
