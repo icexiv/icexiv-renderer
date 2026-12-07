@@ -359,6 +359,20 @@ pub async fn load_dressed_character_with_skeleton_from_async_resource<R: AsyncRe
     resource: &R,
     request: &DressedCharacterLoadRequest,
 ) -> anyhow::Result<(DressedCharacterData, Option<ModelSkeleton>)> {
+    load_dressed_model(resource, request, DressedBindSpace::Wearer).await
+}
+
+pub(crate) enum DressedBindSpace {
+    Wearer,
+    /// Keep the MDL bind space until the scene has resolved the partial palettes.
+    Model,
+}
+
+pub(crate) async fn load_dressed_model<R: AsyncResource + ?Sized>(
+    resource: &R,
+    request: &DressedCharacterLoadRequest,
+    space: DressedBindSpace,
+) -> anyhow::Result<(DressedCharacterData, Option<ModelSkeleton>)> {
     let mut load_diagnostics = Vec::new();
     let mut loaded_paths = Vec::new();
     let mut materials = Vec::new();
@@ -576,13 +590,14 @@ pub async fn load_dressed_character_with_skeleton_from_async_resource<R: AsyncRe
     if let Some(skeleton) = &mut skeleton {
         attach_body_scaling_from_async_resource(resource, &request.customize, skeleton).await;
     }
-    if let Some(target) = &skeleton {
+    if let (DressedBindSpace::Wearer, Some(target)) = (space, &skeleton) {
         bake_assembly_race_deforms_from_async_resource(
             resource,
             &mut meshes,
             request.customize.race_code(),
             target,
             &request.name,
+            &HashMap::new(),
         )
         .await;
     }
@@ -987,6 +1002,7 @@ async fn load_dressed_piece_from_async_resource<R: AsyncResource + ?Sized>(
             context.race_code,
             target,
             &piece.item_name,
+            &HashMap::new(),
         )
         .await;
     }
@@ -1166,6 +1182,19 @@ pub async fn load_dressed_piece_model_from_async_resource<R: AsyncResource + ?Si
     loaded
 }
 
+/// A glove cuff is controlled by the body EQP for that glove length.
+fn glove_cuff_visible(top: Option<EquipmentParameterEntry>, hand: Option<EquipmentParameterEntry>) -> bool {
+    use EquipmentParameterEntry as E;
+    let (Some(top), Some(hand)) = (top, hand) else { return true };
+    let flag = match (hand.flag(E::HAND_HIDE_ELBOW), hand.flag(E::HAND_HIDE_FOREARM)) {
+        (true, false) => E::BODY_HIDE_SHORT_GLOVES,
+        (false, true) => E::BODY_HIDE_MID_GLOVES,
+        (true, true) => E::BODY_HIDE_LONG_GLOVES,
+        (false, false) => return true,
+    };
+    !top.flag(flag)
+}
+
 /// 计算逐件着装场景的遮蔽计划（纯函数，不动模型数据）：规则与合并版
 /// [`DressedCharacterData`] 的加载期网格过滤一致（EQP 位语义见
 /// [`EquipmentParameterEntry`]），以隐藏标签表达——身体整网格隐藏记
@@ -1231,6 +1260,7 @@ pub fn plan_dressed_concealment(
     } else {
         top_eqp
     };
+    let show_cuff = glove_cuff_visible(top_eqp, hand_source);
     if let Some(source) = hand_source {
         if source.flag(E::HAND_HIDE_FOREARM) {
             top_skin_hide.push("atr_ude");
@@ -1434,10 +1464,11 @@ pub fn plan_dressed_concealment(
                 let Some(name) = names.next() else {
                     break;
                 };
-                let visible = piece
-                    .imc_mask
-                    .map(|mask| u32::from(mask) & (1 << bit) != 0)
-                    .unwrap_or(true);
+                let visible = if piece.equip_slot_category == 5 && name == "atr_arm" {
+                    show_cuff
+                } else {
+                    piece.imc_mask.is_none_or(|mask| u32::from(mask) & (1 << bit) != 0)
+                };
                 if visible && !enabled.iter().any(|existing| existing == name) {
                     enabled.push(name.clone());
                 }
@@ -1644,6 +1675,7 @@ pub(super) fn apply_dressed_visibility(
     } else {
         top_eqp
     };
+    let show_cuff = glove_cuff_visible(top_eqp, hand_source);
     if let Some(source) = hand_source {
         if source.flag(E::HAND_HIDE_FOREARM) {
             top_skin_hide.push("atr_ude");
@@ -1831,14 +1863,17 @@ pub(super) fn apply_dressed_visibility(
             record(&mut hidden, "ear:gear".to_string());
             continue;
         }
-        if let Some(mask) = piece.imc_mask {
-            for index in piece.mesh_start..piece.mesh_end {
-                let Some(submesh) = &meshes[index].submesh else {
-                    continue;
-                };
-                if submesh.attribute_index_mask & !u32::from(mask) != 0 {
-                    dropped[index] = true;
-                }
+        for index in piece.mesh_start..piece.mesh_end {
+            let Some(submesh) = &meshes[index].submesh else {
+                continue;
+            };
+            let mut mask = piece.imc_mask.map_or(u32::MAX, u32::from);
+            if piece.equip_slot_category == 5 {
+                let cuff = submesh.attribute_bit("atr_arm");
+                mask = if show_cuff { mask | cuff } else { mask & !cuff };
+            }
+            if submesh.attribute_index_mask & !mask != 0 {
+                dropped[index] = true;
             }
         }
         if piece.equip_slot_category == 7 && sho.is_some() {

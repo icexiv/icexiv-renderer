@@ -120,7 +120,7 @@ impl StandaloneMotion {
 }
 
 /// Filter standalone equipment submeshes by IMC variant bits while keeping
-/// default-visible cross-slot parts (`atr_ude`/`atr_hij`/`atr_nek`/`atr_tls`),
+/// the glove cuff visible in the absence of a covering body piece,
 /// and strip embedded bare-body skin filler (`b0001`) when garment meshes exist.
 async fn apply_equipment_standalone_visibility<R: AsyncResource>(
     source: &R,
@@ -147,16 +147,23 @@ async fn apply_equipment_standalone_visibility<R: AsyncResource>(
                         || mdl.contains(&format!("/a{:04}/", sec.set_id)))
             })
             .map_or(primary.variant_id, |sec| sec.variant_id);
-        if let std::collections::hash_map::Entry::Vacant(entry) = masks.entry(mdl.to_owned()) {
-            let enabled = match super::item_vfx::equipment_attribute_mask(source, mdl, variant).await {
-                Ok(Some(mask)) => mask,
-                Ok(None) => u32::MAX,
-                Err(error) => {
-                    mounts.diagnostics.push(format!("{mdl}: {error:#}"));
-                    u32::MAX
-                }
-            };
-            entry.insert(enabled);
+        use std::collections::hash_map::Entry;
+        let mask = match masks.entry(mdl.to_owned()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let enabled = match super::item_vfx::equipment_attribute_mask(source, mdl, variant).await {
+                    Ok(Some(mask)) => mask,
+                    Ok(None) => u32::MAX,
+                    Err(error) => {
+                        mounts.diagnostics.push(format!("{mdl}: {error:#}"));
+                        u32::MAX
+                    }
+                };
+                entry.insert(enabled)
+            }
+        };
+        if mdl.ends_with("_glv.mdl") && let Some(submesh) = &mesh.submesh {
+            *mask |= submesh.attribute_bit("atr_arm");
         }
     }
     retain_visible_meshes(&mut data.meshes, &masks);
@@ -562,7 +569,7 @@ pub(super) async fn prepare_object<R: AsyncResource, T>(
             let data = crate::assets::load_weapon_model_from_async_resource(source, &req).await?;
             let path = crate::assets::weapon_skeleton_path(data.model_main.model_id);
             let sk = match source.read(&path).await {
-                Ok(b) => Some(crate::assets::load_skeleton_from_sklb_bytes(&b)?),
+                Ok(b) => Some(crate::assets::load_skeleton_from_sklb_bytes(&b).with_context(|| path.clone())?),
                 Err(crate::assets::resource::ResourceError::FileNotFound { .. }) => None,
                 Err(e) => return Err(e.into()),
             };
@@ -805,7 +812,7 @@ mod tests {
         let mut imc_bytes = vec![1, 0, 0x1F, 0x00];
         for _subset in 0..=1 {
             for slot in 0..5 {
-                let mask: u16 = if slot == 1 { 0x0003 } else { 0x03FF };
+                let mask: u16 = match slot { 1 => 0x0003, 2 => 0, _ => 0x03ff };
                 imc_bytes.push(1); // material_set
                 imc_bytes.push(0); // decal
                 imc_bytes.extend_from_slice(&mask.to_le_bytes());
@@ -842,6 +849,26 @@ mod tests {
             ]
         );
         assert!((data.bounds.max[0] - 0.5).abs() < 1e-6);
+
+        // Glove IMC is zero. Its cuff is visible, but a second, disabled
+        // attribute on the same submesh must still suppress that submesh.
+        let path = "chara/equipment/e0160/model/c0101e0160_glv.mdl";
+        let mut cuff = mesh(path, "/mt_c0101e0160_glv_a.mtrl", 4, 0.4);
+        cuff.submesh.as_mut().unwrap().attribute_names = vec!["atr_arm".into()];
+        let mut gated = cuff.clone();
+        let attrs = gated.submesh.as_mut().unwrap();
+        attrs.attribute_index_mask |= 8;
+        attrs.attribute_names.push("atr_gv_a".into());
+        data.meshes = vec![gated, cuff];
+        crate::assets::resource::block_on_ready(apply_equipment_standalone_visibility(
+            &crate::assets::SyncResource::new(&mut source),
+            &mut data,
+            PackedEquipmentModelId::from_raw((1 << 16) | 160),
+            None,
+            &mut mounts,
+        ));
+        assert_eq!(data.meshes.len(), 1);
+        assert_eq!(data.meshes[0].submesh.as_ref().unwrap().attribute_index_mask, 4);
 
         // Pure bare-body items (only b0001 meshes) keep their geometry instead of emptying.
         let mut bare_only = crate::scene::empty_model_data();

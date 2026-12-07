@@ -335,6 +335,18 @@ pub struct ModelSubmeshInfo {
     pub bone_count: u16,
 }
 
+impl ModelSubmeshInfo {
+    /// MDL names are stored only for the set bits, in ascending bit order.
+    pub(crate) fn attribute_bit(&self, name: &str) -> u32 {
+        (0..u32::BITS)
+            .map(|bit| 1u32 << bit)
+            .filter(|bit| self.attribute_index_mask & bit != 0)
+            .zip(&self.attribute_names)
+            .find_map(|(bit, candidate)| (candidate == name).then_some(bit))
+            .unwrap_or(0)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelShapeInfo {

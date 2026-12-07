@@ -43,7 +43,7 @@ bytemuck = { version = "1.22", features = ["derive"] }
 glam = "0.30"
 half = "2.7.1"
 icexiv-avfx = { path = "crates/avfx" }
-icexiv-data = { git = "https://github.com/icexiv/icexiv-data.git", rev = "eeffb96caf45b95200a62b95ad7bf3951be48d5b" }
+icexiv-data = { git = "https://github.com/icexiv/icexiv-data.git", rev = "eab4984c0d515029ae8ac349f92dde2b878a3980" }
 self_cell = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

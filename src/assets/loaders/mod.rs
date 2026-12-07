@@ -84,6 +84,8 @@ pub use chara::{
     load_character_assembly_with_skeleton_from_resource,
 };
 
+pub(crate) use chara::bake_assembly_race_deforms_from_async_resource;
+pub(crate) use outfit::{DressedBindSpace, load_dressed_model};
 mod outfit;
 #[cfg(not(target_arch = "wasm32"))]
 pub use outfit::load_dressed_character_from_game_dir;

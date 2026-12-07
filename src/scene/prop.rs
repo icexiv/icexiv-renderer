@@ -2,7 +2,7 @@
 use super::pose;
 use crate::assets::{LoadedModel, ModelSkeleton, WeaponVfxAttachments};
 use crate::render::PreparedModelOptions;
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 async fn load_weapon_geometry(
     source: &impl crate::assets::AsyncResource,
@@ -58,7 +58,7 @@ impl PropAssets {
         let (model, options) = load_weapon_geometry(source, main).await?;
         let sk_path = crate::assets::weapon_skeleton_path(model.model_main.model_id);
         let skeleton = match source.read(&sk_path).await {
-            Ok(bytes) => Some(crate::assets::load_skeleton_from_sklb_bytes(&bytes)?),
+            Ok(bytes) => Some(crate::assets::load_skeleton_from_sklb_bytes(&bytes).with_context(|| sk_path.clone())?),
             Err(crate::assets::resource::ResourceError::FileNotFound { .. }) => None,
             Err(e) => return Err(e.into()),
         };

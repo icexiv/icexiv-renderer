@@ -195,6 +195,26 @@ fn concealment_plan_maps_imc_variant_bits_to_enabled_names() {
 }
 
 #[test]
+fn glove_cuff_uses_body_eqp_for_its_length_independently_of_imc() {
+    use EquipmentParameterEntry as E;
+    let glove = piece(
+        5,
+        eqp_bits(&[E::HAND_HIDE_ELBOW]),
+        Some(0),
+        vec![mesh_with_attributes("glv.mdl", "glove", &["atr_arm", "atr_gv_a"])],
+    );
+    for (hide, shown) in [(E::BODY_HIDE_SHORT_GLOVES, false), (E::BODY_HIDE_LONG_GLOVES, true)] {
+        let top = piece(4, eqp_bits(&[E::BODY_SHOW_HAND, hide]), None, vec![]);
+        let plan = plan_dressed_concealment(
+            &customize(6), &piece_model(vec![]), &[glove.clone(), top],
+        );
+        let enabled = &plan.piece_enabled_attributes[0].1;
+        assert_eq!(enabled.iter().any(|name| name == "atr_arm"), shown);
+        assert!(!enabled.iter().any(|name| name == "atr_gv_a"));
+    }
+}
+
+#[test]
 fn concealment_plan_hides_all_hair_when_head_piece_demands_it() {
     let body = piece_model(vec![
         body_mesh("chara/human/c0101/obj/hair/h0001/h0001.mdl", "b0001"),

@@ -7,7 +7,7 @@ publish = false
 
 [dependencies]
 half = "2.7.1"
-icexiv-data = { git = "https://github.com/icexiv/icexiv-data.git", rev = "eeffb96caf45b95200a62b95ad7bf3951be48d5b" }
+icexiv-data = { git = "https://github.com/icexiv/icexiv-data.git", rev = "eab4984c0d515029ae8ac349f92dde2b878a3980" }
 serde = { version = "1.0.228", features = ["derive"] }
 
 [dev-dependencies]

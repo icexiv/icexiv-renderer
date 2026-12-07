@@ -16,6 +16,7 @@ pub(in crate::scene) struct PartialRig {
     pub path: String,
     pub skeleton: ModelSkeleton,
     pub anchors: Vec<usize>,
+    pub(super) model_to_actor: Vec<Mat4>,
     bind: Vec<Mat4>,
     inverse: Vec<Mat4>,
     delta: Vec<Mat4>,
@@ -27,6 +28,7 @@ impl PartialRig {
         skeleton: ModelSkeleton,
         base: &ModelSkeleton,
         connection: Option<usize>,
+        donor: bool,
     ) -> Result<Self> {
         let n = skeleton.bone_count();
         ensure!(
@@ -44,7 +46,7 @@ impl PartialRig {
                         let (mut pi, mut bi) = (i, b);
                         loop {
                             let Ok(parent) = usize::try_from(skeleton.parent_indices[pi]) else {
-                                return Ok(b);
+                                return Ok((b, i));
                             };
                             let Ok(bp) = usize::try_from(base.parent_indices[bi]) else {
                                 break;
@@ -63,7 +65,7 @@ impl PartialRig {
                             .zip(parent)
                             .all(|(x, y)| (x - y).abs() < 1e-4)
                     {
-                        return Ok(b);
+                        return Ok((b, i));
                     }
                     i = usize::try_from(skeleton.parent_indices[i]).with_context(|| {
                         format!("no base anchor for {} in {path}", skeleton.bone_names[i])
@@ -72,6 +74,18 @@ impl PartialRig {
             })
             .collect::<Result<Vec<_>>>()?;
         let bind: Vec<_> = bind.iter().map(Mat4::from_cols_array).collect();
+        // Each branch has its own shared joint. Preserve the donor's offset
+        // from that joint when moving the branch into the wearer's bind space.
+        let model_to_actor: Vec<_> = anchors.iter().map(|&(base_joint, partial_joint)| {
+            if donor {
+                Mat4::from_cols_array(&base_bind[base_joint]) * bind[partial_joint].inverse()
+            } else {
+                Mat4::IDENTITY
+            }
+        }).collect();
+        let anchors = anchors.into_iter().map(|(base_joint, _)| base_joint).collect();
+        let bind: Vec<_> = bind.into_iter().zip(&model_to_actor)
+            .map(|(world, transform)| *transform * world).collect();
         let inverse: Vec<_> = bind.iter().map(|m| m.inverse()).collect();
         ensure!(
             inverse.iter().all(|m| m.is_finite()),
@@ -81,6 +95,7 @@ impl PartialRig {
             path,
             skeleton,
             anchors,
+            model_to_actor,
             bind,
             inverse,
             delta: vec![Mat4::IDENTITY; n],
@@ -139,8 +154,9 @@ impl PartialRig {
     fn pose(&mut self, pose: &SkeletonPose) -> Result<()> {
         let d = crate::assets::world_matrices(&self.skeleton, pose)
             .iter()
+            .zip(&self.model_to_actor)
             .zip(&self.inverse)
-            .map(|(m, inv)| Mat4::from_cols_array(m) * *inv)
+            .map(|((m, transform), inv)| *transform * Mat4::from_cols_array(m) * *inv)
             .collect::<Vec<_>>();
         ensure!(d.iter().all(|m| m.is_finite()), "partial joint overflow");
         self.delta = d;
