@@ -49,7 +49,7 @@ def evidence(row):
         target = entity["target"]
         if failure := entity["failure"]:
             issues.append(["blocked", failure_stage(failure), target, failure["message"]])
-            if failure["stage"] == "wasm-trap":
+            if failure["stage"] in {"native-panic", "wasm-trap"}:
                 loaded = [path for _, path, status, *_ in entity["resources"] if status == "loaded"]
                 if loaded:
                     issues.append(["last-read", "vfs", target, loaded[-1]])
@@ -124,24 +124,24 @@ def merge_retry(original, retry, output):
     with original.open() as stream, temporary.open("w") as merged:
         source = json.loads(next(stream))["source"]
         for field in (
-            "databaseSha256", "routesSha256", "vfsRoot", "wasmSha256",
+            "databaseSha256", "routesSha256", "vfsRoot", "nativeSha256", "recipeSha256", "wasmSha256",
             "selection", "boundary",
         ):
             if source.get(field) != retry_source.get(field):
                 raise ValueError(f"Retry inputs differ: {field}")
-        source.setdefault("wasmRetryPasses", []).append(len(retry_rows))
+        source.setdefault("nativeRetryPasses" if "nativeSha256" in source else "wasmRetryPasses", []).append(len(retry_rows))
         merged.write(json.dumps({"source": source}, ensure_ascii=False) + "\n")
         for line in stream:
             row = json.loads(line)
             errors = [{"target": entity["target"], **entity["failure"]}
                       for entity in row.get("entities", [])
-                      if (entity.get("failure") or {}).get("stage") == "wasm-trap"]
+                      if (entity.get("failure") or {}).get("stage") in {"native-panic", "wasm-trap"}]
             replacement = retry_rows.pop(row["id"], None)
             if not errors and replacement is None:
                 merged.write(line)
                 continue
             if not errors or replacement is None or replacement["route"] != row["route"]:
-                raise ValueError(f'Retry does not match first-pass WASM trap: {row["id"]}')
+                raise ValueError(f'Retry does not match first-pass runtime failure: {row["id"]}')
             replacement["auditRetry"] = row.get("auditRetry", []) + errors
             merged.write(json.dumps(replacement, ensure_ascii=False, separators=(",", ":")) + "\n")
         if retry_rows:
@@ -182,8 +182,8 @@ if __name__ == "__main__":
     parser.add_argument("input", type=Path, nargs="?", default=Path("target/item-assembly.jsonl"))
     parser.add_argument("output", type=Path, nargs="?", default=Path("docs/item-assembly.json.gz"))
     parser.add_argument("--html", type=Path, help="Also write a self-contained interactive HTML report")
-    parser.add_argument("--retry", type=Path, help="Results of rerunning first-pass WASM traps in fresh processes")
-    parser.add_argument("--verified-jsonl", type=Path, help="Write the first pass with its WASM retries applied")
+    parser.add_argument("--retry", type=Path, help="Results of rerunning first-pass runtime failures in fresh processes")
+    parser.add_argument("--verified-jsonl", type=Path, help="Write the first pass with its runtime retries applied")
     args = parser.parse_args()
     if bool(args.retry) != bool(args.verified_jsonl):
         parser.error("--retry and --verified-jsonl must be supplied together")

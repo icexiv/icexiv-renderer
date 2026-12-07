@@ -7,53 +7,12 @@ use super::{
 };
 use crate::{
     animation::PapPose,
-    assets::{
-        AssetRequest, AssetResponse, AsyncResource, ModelSkeleton, ResourceError, LoadedModel,
-        WeaponVfxAttachments,
-    },
+    assets::{AsyncResource, LoadedModel, ModelSkeleton, WeaponVfxAttachments},
     render::{PreparedModelOptions, model::flatten_model_with_options_and_skeleton},
 };
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{cell::RefCell, rc::Rc};
-use wasm_bindgen::prelude::*;
-
-#[derive(Clone)]
-struct AuditResource {
-    resource: super::web::resource::GroupResource,
-    choices: Rc<RefCell<Vec<Value>>>,
-}
-
-impl AsyncResource for AuditResource {
-    async fn read(&self, path: &str) -> Result<Vec<u8>, ResourceError> {
-        self.resource.read(path).await
-    }
-
-    async fn read_batch(
-        &self,
-        requests: &[AssetRequest],
-    ) -> Vec<Result<AssetResponse, ResourceError>> {
-        self.resource.read_batch(requests).await
-    }
-
-    async fn exists(&self, path: &str) -> Result<bool, ResourceError> {
-        self.resource.exists(path).await
-    }
-
-    fn assembly_choice(
-        &self,
-        layer: &str,
-        requested: &str,
-        selected: Option<&str>,
-        candidate: Option<usize>,
-    ) {
-        self.choices
-            .borrow_mut()
-            .push(json!([layer, requested, selected, candidate]));
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum Request {
@@ -142,7 +101,7 @@ fn effects(mounts: &WeaponVfxAttachments) -> Value {
 
 async fn audit(
     plan: Request,
-    source: &AuditResource,
+    source: &impl AsyncResource,
     stage: &mut &'static str,
     steps: &mut Vec<Value>,
 ) -> Result<()> {
@@ -233,24 +192,24 @@ async fn audit(
 }
 
 /// Returns completed CPU stages even when a later loader fails.
-#[wasm_bindgen]
-pub async fn inspect_scene_assembly(
-    request: &str,
-    read: js_sys::Function,
-) -> Result<String, JsError> {
+pub fn inspect_scene_assembly(request: &str, source: &impl AsyncResource) -> Value {
     let mut stage = "request";
     let mut steps = Vec::new();
-    let source = AuditResource {
-        resource: super::web::resource::GroupResource::new("", &read),
-        choices: Rc::default(),
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let plan = serde_json::from_str(request)?;
+        pollster::block_on(audit(plan, source, &mut stage, &mut steps))
+    }));
+    let failure = match result {
+        Ok(Ok(())) => None,
+        Ok(Err(error)) => Some(json!({"stage": stage, "message": format!("{error:#}")})),
+        Err(payload) => {
+            let message = payload
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| payload.downcast_ref::<&str>().copied())
+                .unwrap_or("loader panicked");
+            Some(json!({"stage": "native-panic", "message": format!("{stage}: {message}")}))
+        }
     };
-    let result = match serde_json::from_str(request) {
-        Ok(plan) => audit(plan, &source, &mut stage, &mut steps).await,
-        Err(error) => Err(error.into()),
-    };
-    Ok(json!({
-        "steps": steps,
-        "choices": *source.choices.borrow(),
-        "failure": result.err().map(|error| json!({"stage": stage, "message": format!("{error:#}")})),
-    }).to_string())
+    json!({"steps": steps, "failure": failure})
 }

@@ -26,7 +26,7 @@ const stages = {
   "cpu-batches": "CPU 绘制批次", vfs: "VFS",
   "resident-vfx": "常驻 AVFX", mdl: "MDL", "mdl-parse": "MDL 解析",
   mtrl: "MTRL", "mtrl-parse": "MTRL 解析", sgb: "SGB", tex: "TEX", "tex-decode": "TEX 解码",
-  "wasm-trap": "WASM 运行异常", "audit-bridge": "审计接口", request: "审计请求",
+  "native-panic": "原生加载器异常", "wasm-trap": "WASM 运行异常", "audit-bridge": "审计接口", request: "审计请求",
 };
 const issueLabels = {
   blocked: "中断", "vfs-error": "读取错误", absent: "查无路径", candidate: "后续候选",
@@ -244,7 +244,8 @@ export default class AssemblyReport extends HTMLElement {
     stageList.hidden = this.#chartMode !== "stages";
     routeList.hidden = this.#chartMode !== "routes";
     this.#get("chart").replaceChildren(stageList, routeList);
-    this.#get("source").textContent = `国服 CSV ${source.csvCommit.slice(0, 7)} · 资源 ${source.gameVersion} · VFS ${source.vfsRoot.slice(0, 12)} · WASM ${source.wasmSha256.slice(0, 12)}`;
+    const runtime = source.nativeSha256 ? `native ${source.nativeSha256.slice(0, 12)}` : `WASM ${source.wasmSha256.slice(0, 12)}`;
+    this.#get("source").textContent = `国服 CSV ${source.csvCommit.slice(0, 7)} · 资源 ${source.gameVersion} · VFS ${source.vfsRoot.slice(0, 12)} · ${runtime}`;
   }
 
   #render() {

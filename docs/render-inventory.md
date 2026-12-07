@@ -9,29 +9,32 @@
 
 ## 怎么统计的
 
-用 `assembly-audit` 构建的 WASM 实际运行 renderer 加载器。脚本逐件取网页的默认模式、首选目标和首件或首形态，保持未染色。`tools/audit_item_assembly.mjs`
+原生程序 `icexiv-item-audit` 取网页的默认模式、首选目标和首件或首形态，保持未染色。它用随程序链接的 QuickJS 执行指定 DB 工作树的纯场景配方，用 Rust 的生产场景图、资源加载器、PAP 采样和 CPU 装配实现生成证据。SQLite、压缩 routes 和 VFS 均由原生代码读取。
 
 #pele.diagram(r#"""
 flowchart LR
     db_recipe["DB 默认配方"] --> scene_compile["编译场景"]
-    scene_compile --> wasm_loaders["WASM 加载器"]
-    vfs_read["VFS 实际字节"] --> wasm_loaders
-    wasm_loaders --> audit_rows["逐件记录阶段和结果"]
+    scene_compile --> native_loaders["原生加载器"]
+    vfs_read["VFS 实际字节"] --> native_loaders
+    native_loaders --> audit_rows["逐件记录阶段和结果"]
 """#)
 
 - **运行时记录。** VFS 回调记录查找和文件读取，加载器的审计钩子记录 MDL、MTRL、TEX 的候选选择与 SGB 读取，审计入口记录完成的阶段和原始错误。`src/scene/assembly_audit.rs`
 - **输入指纹。** 物品读取自 DB 的权威 `cdn/data/icexiv.sqlite`，分流表读取自 `static/docs/item-routes.json.gz`；两者分别用 `cdn/data/manifest.json` 的数据库 SHA-256 和分流表自身 SHA-256 校验，避免混用不同快照。
-- **报告归类。** “有提示”包括后续候选命中、回退或加载器诊断。“中断位置”先取失败的加载阶段，再用明确的错误文本细分。例如“角色局部 SKLB”来自加载器的 `matching partial SKLB required`。缺文件按本次 VFS 快照记录。WASM 运行异常换进程复跑，并保留首轮记录。`tools/publish_item_assembly.py`
+- **报告归类。** “有提示”包括后续候选命中、回退或加载器诊断。“中断位置”先取失败的加载阶段，再用明确的错误文本细分。例如“角色局部 SKLB”来自加载器的 `matching partial SKLB required`。缺文件按本次 VFS 快照记录。原生加载器 panic 会保留实体、阶段、已完成步骤和资源读取记录；可用发布工具的 `--retry` 合并针对异常 ID 单独复跑的结果。`tools/publish_item_assembly.py`
 
 ## 复跑
 
 在 renderer 仓库的 Nix 开发环境中运行。默认读取相邻的 `icexiv-db` 和它的本地 VFS。
 
 ```sh
-cargo build --locked --release --target wasm32-unknown-unknown --features assembly-audit -j 4
-wasm-bindgen --target web --out-dir target/assembly-wasm target/wasm32-unknown-unknown/release/icexiv_renderer.wasm
-node tools/audit_item_assembly.mjs --jobs 8 --shards 8
+cargo build --locked --release --features assembly-audit --bin icexiv-item-audit
+target/release/icexiv-item-audit --db ../icexiv-db --jobs 8 --shards 8
 python tools/publish_item_assembly.py --html target/item-assembly-report.html
 ```
 
-同一输出路径可从分片续跑。长审计建议使用多个短分片，降低单个 WASM 进程的内存累积；超大型颜色表索引贴图会跳过烘焙并保留未烘焙材质，而不是让进程 OOM。用 `--items 45048,51778 --out target/assembly-sample.jsonl` 查指定物品。全量 JSONL 按实体保留资源检查；文档快照提供实际模型路径、失败、回退与诊断。
+用 `--items 45048,51778` 指定 ID，或用 `--min-id`、`--max-id` 限定闭区间。用 `--out` 指定 JSONL 路径。发布样本时请同时指定临时快照输出，例如 `python tools/publish_item_assembly.py target/sample.jsonl target/sample.json.gz`。
+
+分片自动在 `<out>.parts` 续跑，也可以用 `--resume-dir` 指定目录。`--jobs` 控制并行线程数，每个线程独立保存有上限的资源缓存。`--interleave` 按轮询分配条目，`--shard 0/8` 可单独执行某个分片。续跑会校验可执行文件、配方模块、数据库、routes、VFS 根和所选 ID。切换输入后请使用新的输出路径与分片目录。
+
+JSONL 首行的 `nativeSha256` 标识实际运行的二进制，`recipeSha256` 分别标识 DB 配方和随程序编入的 SDK/审计模块。复现时须保存对应 DB 代码、数据和 renderer 构建。QuickJS 和 SQLite 随可执行文件链接；运行时需要 DB 的 `src/client` 模块，不需要 Node、浏览器、GPU 或 WASM。

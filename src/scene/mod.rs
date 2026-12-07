@@ -19,8 +19,8 @@ mod territory;
 pub mod timeline;
 #[cfg(target_arch = "wasm32")]
 mod web;
-#[cfg(all(target_arch = "wasm32", feature = "assembly-audit"))]
-mod assembly_audit;
+#[cfg(all(not(target_arch = "wasm32"), feature = "assembly-audit"))]
+pub mod assembly_audit;
 
 pub use bundle::{ActionPoseMode, EntityBundle, EntityPiece};
 pub use clock::SceneClock;

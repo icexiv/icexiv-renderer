@@ -79,7 +79,7 @@ impl StandaloneMotion {
         };
         Ok(m)
     }
-    #[cfg(all(target_arch = "wasm32", feature = "assembly-audit"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "assembly-audit"))]
     pub(super) fn playback(&self) -> StandalonePlayback<'_> {
         StandalonePlayback {
             record: &self.animations.animations[self.record].name,
