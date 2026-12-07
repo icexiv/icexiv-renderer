@@ -482,11 +482,38 @@ mod tests {
     }
 
     #[test]
+    fn donor_joint_preserves_its_offset_from_a_moving_wearer_anchor() {
+        let mut base = bones(&["head"]);
+        base.rest_pose[0].translation = [0., 1., 0.];
+        let mut donor = bones(&["head", "strand"]);
+        donor.rest_pose[0].translation = [0., 2., 0.];
+        donor.rest_pose[1].translation = [1., 0., 0.];
+        let mut rig = PartialRig::new("donor".into(), donor.clone(), &base, None, true).unwrap();
+        let base_bind = Mat4::from_translation(Vec3::Y);
+        let pose = Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2) * base_bind;
+        let mut worlds = vec![pose.to_cols_array()];
+        rig.append_bone_worlds(&mut worlds, &[base_bind.inverse()]);
+        let point = |m| Mat4::from_cols_array(&m).transform_point3(Vec3::ZERO);
+        assert!(point(worlds[1]).abs_diff_eq(pose.transform_point3(Vec3::ZERO), 1e-5));
+        assert!(point(worlds[2]).abs_diff_eq(pose.transform_point3(Vec3::X), 1e-5));
+
+        // Rotate the donor about its own anchor. The same skin matrix used by
+        // the GPU must give the posed joint position for a unit-weight vertex.
+        let mut animated = locals(&donor);
+        animated[3..7].copy_from_slice(&glam::Quat::from_rotation_z(0.5).to_array());
+        rig.set_locals(&animated).unwrap();
+        let skin = pose * base_bind.inverse() * rig.skin_delta(1);
+        let bind_vertex = Vec3::X + Vec3::Y;
+        let expected = pose.transform_point3(glam::Quat::from_rotation_z(0.5) * Vec3::X);
+        assert!(skin.transform_point3(bind_vertex).abs_diff_eq(expected, 1e-5));
+    }
+
+    #[test]
     fn changing_outfit_preserves_grip_pose_and_partial_layers() {
         use crate::scene::{actor::ActorAssets, prop::PropAssets};
         let outfit = |base: ModelSkeleton| {
             let partial =
-                PartialRig::new("hair".into(), bones(&["root", "strand"]), &base, None).unwrap();
+                PartialRig::new("hair".into(), bones(&["root", "strand"]), &base, None, false).unwrap();
             ActorAssets {
                 model: crate::scene::empty_model_data(),
                 options: Default::default(),

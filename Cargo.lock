@@ -1347,7 +1347,7 @@ dependencies = [
 [[package]]
 name = "icexiv-data"
 version = "0.1.0"
-source = "git+https://github.com/icexiv/icexiv-data.git?rev=eeffb96caf45b95200a62b95ad7bf3951be48d5b#eeffb96caf45b95200a62b95ad7bf3951be48d5b"
+source = "git+https://github.com/icexiv/icexiv-data.git?rev=eab4984c0d515029ae8ac349f92dde2b878a3980#eab4984c0d515029ae8ac349f92dde2b878a3980"
 dependencies = [
  "bcdec_rs",
  "binrw",

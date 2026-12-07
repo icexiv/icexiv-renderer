@@ -603,9 +603,20 @@ pub fn bake_race_deform(
     source: &ModelSkeleton,
     deform: &RaceDeform,
 ) -> usize {
+    bake_mesh_deform(mesh, |name| deform.matrix_for_name(source, name))
+}
+
+/// Resolve a transform once per palette entry before blending the vertices.
+pub(crate) fn bake_mesh_deform(
+    mesh: &mut crate::assets::model::ModelMesh,
+    matrix: impl Fn(&str) -> [f32; 16],
+) -> usize {
     let Some(bone_table) = &mesh.bone_table else {
         return mesh.vertices.len();
     };
+    let matrices: Vec<_> = bone_table.bone_names.iter()
+        .map(|name| name.as_deref().map_or(IDENTITY_MAT4, &matrix))
+        .collect();
     let mut skipped = 0usize;
     for vertex in &mut mesh.vertices {
         let (Some(weights), Some(indices)) = (vertex.blend_weights, vertex.blend_indices) else {
@@ -621,12 +632,7 @@ pub fn bake_race_deform(
         let mut blended = [0.0f32; 16];
         for slot in 0..count {
             let bone = usize::from(indices.values[slot]);
-            let deform = bone_table
-                .bone_names
-                .get(bone)
-                .and_then(|name| name.as_deref())
-                .map(|name| deform.matrix_for_name(source, name))
-                .unwrap_or(IDENTITY_MAT4);
+            let deform = matrices.get(bone).unwrap_or(&IDENTITY_MAT4);
             let weight = weights.values[slot] / weight_sum;
             for lane in 0..16 {
                 blended[lane] += weight * deform[lane];
@@ -726,7 +732,7 @@ impl fmt::Display for SkeletonError {
             Self::Truncated { len } => write!(f, "sklb file too short (len={len})"),
             Self::BadMagic => write!(f, "bad sklb magic (expected blks/sklb)"),
             Self::UnknownVersion { version } => {
-                write!(f, "unknown sklb version {version:#010x}, no tagfile magic")
+                write!(f, "unknown sklb version {version:#010x}")
             }
             Self::TagfileMagicMissing { offset } => {
                 write!(f, "havok tagfile magic missing at offset {offset}")

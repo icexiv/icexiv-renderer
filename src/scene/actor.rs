@@ -145,7 +145,7 @@ impl ActorAssets {
             request
         };
         let (mut data, skeleton) =
-            crate::assets::load_dressed_character_with_skeleton_from_async_resource(source, request).await?;
+            crate::assets::load_dressed_model(source, request, crate::assets::DressedBindSpace::Model).await?;
         for piece in &request.equipment {
             ensure!(
                 data.equipment_material_ranges
@@ -164,6 +164,17 @@ impl ActorAssets {
             &skeleton,
             request.customize.race_code(),
         ).await?;
+        let mut deforms = HashMap::new();
+        for rig in &partials {
+            for (i, transform) in rig.model_to_actor.iter().enumerate() {
+                deforms.insert(partial::key(&rig.path, i), transform.to_cols_array());
+            }
+        }
+        crate::assets::bake_assembly_race_deforms_from_async_resource(
+            source, &mut data.model.meshes, request.customize.race_code(),
+            &skeleton, &request.name, &deforms,
+        ).await;
+        data.model.bounds = crate::assets::calculate_model_bounds(&data.model.meshes);
         let visible = crate::assets::character_enabled_attribute_names(&request.customize, &data.model);
         let mut damage_bounds = super::damage_circle::DamageCircleRig::default();
         let mut next_joint = skeleton.bone_count();
@@ -269,10 +280,11 @@ async fn bind_partial_rigs<R: crate::assets::AsyncResource>(
     let mut face_partial = None;
     for p in &model.loaded_paths {
         if p.ends_with("_fac.mdl")
+            && let Some(owner) = crate::assets::race_code_from_character_model_path(p)
             && let Some((_, suffix)) = p.split_once("/obj/face/f")
             && let Some(set) = suffix.split('/').next().and_then(|v| v.parse().ok())
         {
-            face_partial = templates.lookup(source, "face", actor_race, set).await?.flatten();
+            face_partial = templates.lookup(source, "face", owner, set).await?.flatten();
             break;
         }
     }
@@ -301,12 +313,14 @@ async fn bind_partial_rigs<R: crate::assets::AsyncResource>(
             && let Ok(set) = set.parse()
             && let Some(kind @ ("met" | "top")) =
                 file.strip_suffix(".mdl").and_then(|s| s.rsplit('_').next())
-            && let Some(Some(p)) = templates.lookup(source, kind, actor_race, set).await?
+            && let Some(owner) = crate::assets::race_code_from_character_model_path(path)
+            && let Some(Some(p)) = templates.lookup(source, kind, owner, set).await?
         {
             candidates.push(p);
         }
         if let Some((root, rest)) = path.split_once("/obj/")
             && let Some(race) = root.strip_prefix("chara/human/")
+            && let Some(owner) = crate::assets::race_code_from_character_model_path(path)
         {
             let mut parts = rest.split('/');
             if let (Some(kind @ ("face" | "hair" | "zear" | "tail")), Some(id)) =
@@ -317,7 +331,7 @@ async fn bind_partial_rigs<R: crate::assets::AsyncResource>(
                 }
                 let id_path = |id: &str| format!("{root}/skeleton/{kind}/{id}/skl_{race}{id}.sklb");
                 let template = if let Some(set) = id.get(1..).and_then(|s| s.parse().ok()) {
-                    templates.lookup(source, kind, actor_race, set).await?
+                    templates.lookup(source, kind, owner, set).await?
                 } else { None };
                 if let Some(template) = template
                 {
@@ -410,7 +424,8 @@ async fn bind_partial_rigs<R: crate::assets::AsyncResource>(
             && (0..sk.bone_count()).any(|i| joints.contains(&partial::key(&path, i)))
         {
             let connection = connections.get(&path).copied();
-            rigs.push(PartialRig::new(path, sk, base, connection)?);
+            let donor = crate::assets::race_code_from_character_model_path(&path) != Some(actor_race);
+            rigs.push(PartialRig::new(path, sk, base, connection, donor)?);
         }
     }
     rigs.sort_by(|a, b| a.path.cmp(&b.path));

@@ -26,7 +26,7 @@ use crate::assets::model::{
 use crate::assets::racial_scaling::{BodyScaling, HUMAN_CMP_PATH, RacialScalingTable};
 use crate::assets::resource::{AsyncResource, SyncResource, block_on_ready};
 use crate::assets::skeleton::{
-    ModelSkeleton, RaceDeform, bake_race_deform, character_skeleton_path,
+    ModelSkeleton, RaceDeform, bake_mesh_deform, character_skeleton_path,
     load_skeleton_from_sklb_bytes, skeleton_path_for_chara_model,
 };
 use std::collections::HashMap;
@@ -394,6 +394,7 @@ pub async fn load_character_assembly_with_skeleton_from_async_resource<
             request.customize.race_code(),
             target,
             &request.name,
+            &HashMap::new(),
         )
         .await;
     }
@@ -419,13 +420,14 @@ pub async fn load_character_assembly_with_skeleton_from_async_resource<
 /// 角色装配的种族骨变形烘焙：回退文件（mesh.path 的 race code ≠ 角色自身）
 /// 的网格从回退族骨架 rest 烘焙到自身骨架 rest——离线近似游戏的 PBD 骨变形
 /// （维埃拉/硌狮女小衣来自中原女文件、裸肤手来自中原/鲁加/拉拉男文件等）。
-/// 源族骨架缺失时跳过该族（保持回退族比例，与未烘焙一致），不作为加载错误。
-pub(super) async fn bake_assembly_race_deforms_from_async_resource<R: AsyncResource + ?Sized>(
+/// 局部骨使用已解析的锚点变换；源基础骨架缺失时，其余骨名保持原始比例。
+pub(crate) async fn bake_assembly_race_deforms_from_async_resource<R: AsyncResource + ?Sized>(
     resource: &R,
     meshes: &mut Vec<crate::assets::model::ModelMesh>,
     race_code: u16,
     target_skeleton: &ModelSkeleton,
     owner: &str,
+    partial_deforms: &HashMap<String, [f32; 16]>,
 ) {
     let mut meshes_by_source_race: HashMap<u16, Vec<usize>> = HashMap::new();
     for (index, mesh) in meshes.iter().enumerate() {
@@ -441,17 +443,22 @@ pub(super) async fn bake_assembly_race_deforms_from_async_resource<R: AsyncResou
     }
     for (source_race, indices) in meshes_by_source_race {
         let source_path = character_skeleton_path(source_race);
-        let Some(source_skeleton) =
-            load_optional_skeleton_from_async_resource(resource, &source_path, owner).await
-        else {
-            eprintln!(
-                "race deform skipped for {owner}: {indices:?} meshes from c{source_race:04} (skeleton unavailable)"
-            );
-            continue;
-        };
-        let deform = RaceDeform::new(&source_skeleton, target_skeleton);
+        let source_skeleton =
+            load_optional_skeleton_from_async_resource(resource, &source_path, owner).await;
+        let base_deform = source_skeleton.as_ref().map(|sk| RaceDeform::new(sk, target_skeleton));
+        if source_skeleton.is_none() {
+            eprintln!("base race deform unavailable for {owner}: c{source_race:04}");
+        }
         for index in indices {
-            let skipped = bake_race_deform(&mut meshes[index], &source_skeleton, &deform);
+            let skipped = bake_mesh_deform(&mut meshes[index], |name| {
+                if let Some(matrix) = partial_deforms.get(name) {
+                    return *matrix;
+                }
+                match (&base_deform, &source_skeleton) {
+                    (Some(deform), Some(sk)) => deform.matrix_for_name(sk, name),
+                    _ => crate::assets::IDENTITY_MAT4,
+                }
+            });
             if skipped > 0 {
                 eprintln!(
                     "race deform for {owner}: {} keeps {} unskinned vertices (c{source_race:04})",
