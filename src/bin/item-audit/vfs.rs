@@ -182,3 +182,48 @@ impl AsyncResource for Trace {
             .push(json!([layer, requested, selected, candidate]));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store(dir: &Path, kind: &str, suffix: &str, bytes: &[u8]) -> Result<String> {
+        let digest = crate::sha256(bytes);
+        let bucket = dir.join(kind).join(&digest[..2]);
+        fs::create_dir_all(&bucket)?;
+        fs::write(bucket.join(format!("{digest}{suffix}")), bytes)?;
+        Ok(digest)
+    }
+
+    #[test]
+    fn probes_distinguish_indexed_missing_and_corrupt_blobs() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = "dir/asset";
+        let bytes = b"original";
+        let digest = store(dir.path(), "blobs", "", bytes)?;
+        let leaf = json!({"kind":"leaf", "entries":{path:digest}});
+        let leaf = store(dir.path(), "index", ".json", &serde_json::to_vec(&leaf)?)?;
+        let root = json!({"kind":"node","keys":[],"children":[leaf]});
+        let root = store(dir.path(), "index", ".json", &serde_json::to_vec(&root)?)?;
+        let trace = Trace::new(Rc::new(RefCell::new(Vfs::new(dir.path(), &root))));
+        assert!(trace.contains(" DIR\\Asset ")?);
+        assert!(trace.bytes("missing")?.is_none());
+        fs::write(
+            dir.path().join("blobs").join(&digest[..2]).join(&digest),
+            b"damaged",
+        )?;
+        assert!(
+            trace
+                .bytes(path)
+                .unwrap_err()
+                .to_string()
+                .contains("SHA-256")
+        );
+        let events = trace.take_events();
+        assert_eq!(events[0], json!(["exists", path, "indexed"]));
+        assert_eq!(events[1], json!(["read", "missing", "absent"]));
+        assert_eq!(events[2][2], "vfs-error");
+        assert!(trace.take_events().is_empty());
+        Ok(())
+    }
+}
