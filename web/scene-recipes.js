@@ -43,3 +43,16 @@ export function sceneCustomize(actor) {
   }
   return bytes;
 }
+
+/** C010 body and face clips have independent schedules and skeletons. */
+export function actionClipLayers(program) {
+  const bodyClips = [], faceClips = [];
+  for (const clip of program.clips ?? []) {
+    const layer = program.papLayers?.[clip.name];
+    if (!layer) bodyClips.push(clip);
+    else if (layer === "face") {
+      faceClips.push({...clip, sklb: program.papSkeletons?.[clip.name], pap: program.paps?.[clip.name]});
+    } else throw Error(`Unknown PAP layer: ${layer}`);
+  }
+  return {bodyClips, faceClips};
+}

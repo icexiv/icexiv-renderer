@@ -85,12 +85,15 @@ export interface ActionCommands {
   clips: { name: string; chain: Link[] }[];
 }
 export interface ActionBundle extends ActionCommands {
-  action: number;
+  action: number | null;
   timeline: number;
   entry: string;
   files: Files;
   sklb: string | null;
   paps: Record<string, string>;
+  papSkeletons?: Record<string, string>;
+  papLayers?: Record<string, "face">;
+  weaponStyle?: string | null;
   unresolvedClips: string[];
 }
 export interface SceneAction {
@@ -101,7 +104,6 @@ export interface SceneAction {
   program: Omit<ActionBundle, "files" | "action" | "timeline"> & {
     action?: number | null;
     timeline?: number | null;
-    papSkeletons?: Record<string, string>;
     props?: {
       modelMain: string;
       bone?: string;

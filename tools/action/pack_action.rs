@@ -189,11 +189,34 @@ impl Bundle<'_> {
     }
 }
 
+// EST stores parallel arrays of packed (clade, model set) keys and skeleton IDs.
+fn face_template(bytes: &[u8], race: u16, face: u16) -> Result<u16> {
+    let count =
+        u32::from_le_bytes(bytes.get(..4).ok_or("truncated face EST")?.try_into()?) as usize;
+    if count > 1 << 20 || bytes.len() != 4 + count * 6 {
+        return Err("invalid face EST length".into());
+    }
+    let (keys, values) = bytes[4..].split_at(count * 4);
+    let key = ((u32::from(race) << 16) | u32::from(face)).to_le_bytes();
+    let mut found = None;
+    for (k, v) in keys.chunks_exact(4).zip(values.chunks_exact(2)) {
+        if k == key {
+            let id = u16::from_le_bytes(v.try_into()?);
+            if found.replace(id).is_some_and(|other| other != id) {
+                return Err("ambiguous face EST entry".into());
+            }
+        }
+    }
+    found
+        .filter(|&id| id != 0)
+        .ok_or_else(|| format!("no face skeleton for c{race:04}/f{face:04}").into())
+}
+
 /// Resolve a sheet ID to its TMB and archive the exact resources the preview consumes.
 pub(super) fn run(args: &[String]) -> Result<()> {
     if args.len() < 3 {
         return Err(
-            "expected SQPACK (ACTION_ID | --timeline TIMELINE_ID) CAS [--actor RACE] [PAP ...]"
+            "expected SQPACK (ACTION_ID | --timeline ID | --timelines CSV) CAS [--actor RACE [--weapon-style bt_STYLE] [--face FACE_SET]] [PAP ...]"
                 .into(),
         );
     }
@@ -201,7 +224,11 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         .enable_all()
         .build()?;
     let sq = SqPack::new(rt.block_on(Local::new(&args[0]))?).with_max_read_bytes(Some(64 << 20));
+    let mut timelines = std::collections::BTreeSet::new();
     let mut read = |p: &str| -> Result<Vec<u8>> {
+        if p.ends_with(".tmb") {
+            timelines.insert(p.to_owned());
+        }
         Ok(rt.block_on(sq.read(p)).map_err(|e| format!("{p}: {e}"))?)
     };
     // Emote items reference ActionTimeline rows directly; live actions go
@@ -301,13 +328,17 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     let entry = entries[0].clone();
     let key = keys[0].as_str();
     let mut bundle = Bundle {
-        cas: Path::new(&args[cas_index]),
+        cas: Path::new(args.get(cas_index).ok_or("missing CAS directory")?),
         files: BTreeMap::new(),
         size: 0,
     };
     let mut paps = BTreeMap::new();
     let mut packages = args[cas_index + 1..].to_vec();
     let mut sklb = None;
+    let mut face_rig = None;
+    let mut pap_skeletons = BTreeMap::new();
+    let mut pap_layers = BTreeMap::new();
+    let mut weapon_style = None;
     let probe = packages.first().is_some_and(|a| a == "--actor");
     let mut discovery = false;
     if probe {
@@ -317,6 +348,33 @@ pub(super) fn run(args: &[String]) -> Result<()> {
             .parse::<u16>()?;
         packages.drain(..2);
         let base = format!("chara/human/c{race:04}");
+        while packages.first().is_some_and(|arg| arg.starts_with("--")) {
+            let value = packages.get(1).ok_or("missing actor option value")?;
+            match packages[0].as_str() {
+                "--weapon-style"
+                    if weapon_style.is_none()
+                        && value.starts_with("bt_")
+                        && value
+                            .bytes()
+                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_') =>
+                {
+                    weapon_style = Some(value.clone());
+                }
+                "--face" if face_rig.is_none() => {
+                    let template = face_template(
+                        &read("chara/xls/charadb/faceSkeletonTemplate.est")?,
+                        race,
+                        value.parse()?,
+                    )?;
+                    let folder = format!("f{template:04}");
+                    let id = format!("c{race:04}{folder}");
+                    let rig = format!("{base}/skeleton/face/{folder}/skl_{id}.sklb");
+                    face_rig = Some((format!("{base}/animation/{folder}/"), id, rig));
+                }
+                option => return Err(format!("invalid or repeated actor option {option}").into()),
+            }
+            packages.drain(..2);
+        }
         let sk = format!("{base}/skeleton/base/b0001/skl_c{race:04}b0001.sklb");
         bundle.store(&sk, &read(&sk)?)?;
         sklb = Some(sk);
@@ -326,9 +384,9 @@ pub(super) fn run(args: &[String]) -> Result<()> {
             // Mirror each reachable clip's actual command path in the
             // weapon-style tree. Presence is only a probe; the PAP record name
             // below is authoritative. A child TMB can supply a second package.
-            let style = key
-                .split('/')
-                .find(|part| part.starts_with("bt_"))
+            let style = weapon_style
+                .as_deref()
+                .or_else(|| key.split('/').find(|part| part.starts_with("bt_")))
                 .unwrap_or("bt_common");
             for clip in &clips {
                 let chain = clip["chain"].as_array().ok_or("invalid C010 chain")?;
@@ -338,7 +396,13 @@ pub(super) fn run(args: &[String]) -> Result<()> {
                         .and_then(|p| p.strip_prefix("chara/action/"))
                         .and_then(|p| p.strip_suffix(".tmb"))
                     {
-                        let path = format!("{animation}/{style}/{k}.pap");
+                        let path = if let Some((folder, _, _)) = &face_rig
+                            && let Some(name) = k.strip_prefix("facial/pose/")
+                        {
+                            format!("{folder}nonresident/{name}.pap")
+                        } else {
+                            format!("{animation}/{style}/{k}.pap")
+                        };
                         if !packages.contains(&path) {
                             packages.push(path);
                         }
@@ -371,6 +435,31 @@ pub(super) fn run(args: &[String]) -> Result<()> {
             if clips.iter().any(|c| c["name"] == n) {
                 if paps.insert(n.to_owned(), path).is_some() {
                     return Err(format!("ambiguous PAP record: {n}").into());
+                }
+                if sklb.is_some() && path.contains("/animation/f") {
+                    let (_, id, rig) = face_rig
+                        .as_ref()
+                        .filter(|(prefix, _, _)| path.starts_with(prefix))
+                        .ok_or_else(|| {
+                            format!("facial PAP requires its matching --actor and --face: {path}")
+                        })?;
+                    let binding = parsed.binding(r.havok_index)?;
+                    let owner =
+                        std::str::from_utf8(binding.original_skeleton_name.unwrap_or_default())?;
+                    if binding.blend_hint != 1
+                        || owner.split_once("_0:mdl:").map(|(o, _)| o) != Some(id.as_str())
+                    {
+                        return Err(
+                            format!("facial record {n} has unexpected binding {owner}").into()
+                        );
+                    }
+                    if !bundle.files.contains_key(rig) {
+                        bundle.store(rig, &read(rig)?)?;
+                    }
+                    pap_skeletons.insert(n.to_owned(), rig.clone());
+                    pap_layers.insert(n.to_owned(), "face");
+                } else if let Some(rig) = &sklb {
+                    pap_skeletons.insert(n.to_owned(), rig.clone());
                 }
                 matched = true;
                 if let Some(tl) = pap_timelines.get(rec_idx) {
@@ -426,13 +515,16 @@ pub(super) fn run(args: &[String]) -> Result<()> {
             store_weapon_prop(&sq, &rt, &mut bundle, mid as u16, bid as u16, vid as u16)?;
         }
     }
+    for path in timelines {
+        bundle.store(&path, &rt.block_on(sq.read(&path))?)?;
+    }
     let unresolved: Vec<_> = clips
         .iter()
         .filter_map(|c| c["name"].as_str())
         .filter(|n| !paps.contains_key(*n))
         .collect();
     let manifest: Value = json!({"action":id,"timeline":row,"entry":entry,"phases":phases,"effects":events,"clips":clips,"props":props,"sounds":sounds,
-        "files":bundle.files,"sklb":sklb,"paps":paps,"unresolvedClips":unresolved});
+        "files":bundle.files,"sklb":sklb,"papSkeletons":pap_skeletons,"papLayers":pap_layers,"weaponStyle":weapon_style,"paps":paps,"unresolvedClips":unresolved});
     serde_json::to_writer(std::io::stdout().lock(), &manifest)?;
     Ok(())
 }

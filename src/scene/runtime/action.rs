@@ -18,6 +18,7 @@ use crate::scene::{
 static NEXT_ACTION: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) struct SceneAction {
+    pub(super) face_layer: crate::scene::actor::face::FaceLayer,
     pub(super) sampler: Option<super::motion::PoseSampler>,
     pub(crate) generation: u64,
     pub(crate) surfaces: Option<crate::scene::timeline::surfaces::ActionSurfacePlan>,
@@ -198,6 +199,7 @@ impl Scene {
         self.actions.insert(
             owner,
             SceneAction {
+                face_layer: Default::default(),
                 sampler: None,
                 surfaces: None,
                 generation: NEXT_ACTION.fetch_add(1, Ordering::Relaxed),
@@ -208,6 +210,18 @@ impl Scene {
                 endpoints: Default::default(),
             },
         );
+        Ok(())
+    }
+
+    /// Attach prepared facial C010 windows to the owner's active action clock.
+    pub fn set_action_face_layer(
+        &mut self,
+        owner: InstanceId,
+        layer: crate::scene::actor::face::FaceLayer,
+    ) -> Result<(), SceneError> {
+        let action = self.actions.get_mut(&owner)
+            .ok_or_else(|| action_error(owner, "no active action"))?;
+        action.face_layer = layer;
         Ok(())
     }
 
@@ -253,6 +267,10 @@ impl Scene {
             .ok_or_else(|| action_error(owner, "no active action"))?;
         action.stopping = true;
         action.player.end_commands();
+        action.face_layer = Default::default();
+        if action.player.finished() {
+            self.stop_action(owner);
+        }
         Ok(())
     }
 

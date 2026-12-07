@@ -79,6 +79,7 @@ impl ActorRig {
         pose: &SkeletonPose,
         tick: u64,
         base_changed: bool,
+        face: Option<(&crate::scene::actor::face::FaceLayer, f64)>,
     ) -> Result<bool, SceneError> {
         if base_changed {
             self.pose(skeleton, pose)?;
@@ -86,6 +87,8 @@ impl ActorRig {
         let mut changed = false;
         for rig in &mut self.partials {
             changed |= rig.sample_at(tick).map_err(actor_error)?;
+            let sample = face.and_then(|(layer, time)| layer.active(&rig.path, time));
+            changed |= rig.sample_action(sample).map_err(actor_error)?;
         }
         Ok(changed)
     }

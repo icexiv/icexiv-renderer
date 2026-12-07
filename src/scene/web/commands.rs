@@ -143,6 +143,8 @@ pub(super) struct PlayAction {
     endpoints: Vec<Endpoint>,
     #[serde(default)]
     props: Vec<Prop>,
+    #[serde(default)]
+    face_clips: Vec<crate::scene::actor::face::FaceClip>,
     loop_range: Option<[f64; 2]>,
     camera: Option<ActionCamera>,
 }
@@ -463,6 +465,7 @@ impl SceneViewportEngine {
             entity,
             action_id,
             events,
+            face_clips,
             mut preview,
             endpoints,
             props,
@@ -474,6 +477,9 @@ impl SceneViewportEngine {
         let loop_range = loop_range.or(preview.loop_range);
         preview.loop_range = loop_range;
         let resource = GroupResource::new(&entity, read);
+        let face_layer = crate::scene::actor::face::FaceLayer::load(
+            self.world.scene.entity(owner).unwrap(), face_clips, &preview, &resource,
+        ).await?;
         let (player, draws) = ActionPlayer::load_async(events, preview, &resource).await?;
 
         let existing_props: HashSet<_> = self
@@ -615,6 +621,7 @@ impl SceneViewportEngine {
         }
         let persistent_loop = player.has_persistent_loop();
         self.world.scene.play_action(owner, player, draws)?;
+        self.world.scene.set_action_face_layer(owner, face_layer)?;
         for (target, host, anchor) in bindings {
             self.world
                 .scene

@@ -16,9 +16,20 @@ echo 17180398476 | target/release/examples/export "$GAME/game" objects > weapon.
 
 `--actor 101` 选择 c0101 的基础 SKLB。导出器沿 TMB 路径探测 PAP，并检查 `bt_common/resident/action.pap`；只有包含请求记录名时才采用。缺失记录列入 `unresolvedClips`。也可以在 `--actor` 后显式列出 PAP 路径。
 
+道具解锁的表情可直接指定 ActionTimeline。职业动作传入预览装备对应的武器姿态目录。面部动作传入角色实际脸部模型的文件号（例如 `f0002` 对应 `--face 2`）。导出器用角色代码和脸部文件号查 `faceSkeletonTemplate.est`，再核对所选 PAP 记录的加法绑定与骨架身份。
+
+```sh
+cargo build --release --locked --manifest-path tools/action/Cargo.toml
+tool=tools/action/target/release/icexiv-action
+"$tool" --pack "$GAME/game/sqpack" --timeline 741 objects --actor 101 --weapon-style bt_swd_sld > victory.json
+"$tool" --pack "$GAME/game/sqpack" --timeline 6226 objects --actor 1401 --face 2 > grin.json
+```
+
+`--timelines 4784,4785` 按给定顺序拼接多个阶段。宿主按每个目标及实际角色选择程序，保留 `papSkeletons[记录名]` 和 `papLayers[记录名]`。值为 `face` 的记录在角色已装配的同路径脸部骨架上播放，身体继续使用其待机或同时活动的身体 C010。脸部和身体都跟随动作定位、回放和结束窗口。
+
 导出结果包含：
 
-- `files`：逻辑路径到 SHA-256 的映射。
+- `files`：逻辑路径到 SHA-256 的映射，包含递归读取的 TMB 原件。
 - `paps`：PAP 名称映射。
 - `timeline`、`entry`：时间线和入口。
 - `effects`、`clips`：C012 特效与 C010 动作引用。

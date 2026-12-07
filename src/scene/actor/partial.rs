@@ -19,6 +19,8 @@ pub(in crate::scene) struct PartialRig {
     bind: Vec<Mat4>,
     inverse: Vec<Mat4>,
     delta: Vec<Mat4>,
+    local_pose: Option<SkeletonPose>,
+    action_delta: Option<Vec<Mat4>>,
     playback: Option<(Arc<PartialClip>, u64, bool)>,
 }
 impl PartialRig {
@@ -84,17 +86,19 @@ impl PartialRig {
             bind,
             inverse,
             delta: vec![Mat4::IDENTITY; n],
+            local_pose: None,
+            action_delta: None,
             playback: None,
         })
     }
     pub(in crate::scene) fn append_bone_worlds(&self, bones: &mut Vec<[f32; 16]>, base_inverse: &[Mat4]) {
         for (i, &anchor) in self.anchors.iter().enumerate() {
             let anchor_skin = Mat4::from_cols_array(&bones[anchor]) * base_inverse[anchor];
-            bones.push((anchor_skin * self.delta[i] * self.bind[i]).to_cols_array());
+            bones.push((anchor_skin * self.skin_delta(i) * self.bind[i]).to_cols_array());
         }
     }
     pub(in crate::scene) fn skin_delta(&self, bone: usize) -> Mat4 {
-        self.delta[bone]
+        self.action_delta.as_ref().unwrap_or(&self.delta)[bone]
     }
 
     pub(in crate::scene) fn set_locals(&mut self, trs: &[f32]) -> Result<()> {
@@ -103,7 +107,7 @@ impl PartialRig {
         if rest.eq(trs.iter().copied()) {
             self.clear();
         } else {
-            self.pose(&super::decode_actor_locals(&self.skeleton, trs)?)?;
+            self.pose(super::decode_actor_locals(&self.skeleton, trs)?)?;
             self.playback = None;
         }
         Ok(())
@@ -114,15 +118,16 @@ impl PartialRig {
     }
 
     pub(in crate::scene) fn clear(&mut self) {
+        self.local_pose = None;
         self.delta.fill(Mat4::IDENTITY);
         self.playback = None;
     }
 
     pub(in crate::scene) fn play(&mut self, pap: &[u8], name: &str, looping: bool, tick: u64) -> Result<f32> {
-        let clip = PartialClip::load(self, pap, name)?;
+        let clip = PartialClip::load(&self.path, &self.skeleton, pap, name)?;
         let duration = clip.duration();
         ensure!(duration.is_finite() && duration > 0., "invalid partial clip duration");
-        self.pose(&clip.sample(&self.skeleton, 0.)?)?;
+        self.pose(clip.sample(&self.skeleton, 0.)?)?;
         self.playback = Some((Arc::new(clip), tick, looping));
         Ok(duration)
     }
@@ -132,19 +137,34 @@ impl PartialRig {
         let t = tick.saturating_sub(*start) as f64 / 60.;
         let d = f64::from(clip.duration());
         let pose = clip.sample(&self.skeleton, if *looping { t % d } else { t.min(d) } as f32)?;
-        self.pose(&pose)?;
+        self.pose(pose)?;
         Ok(true)
     }
 
-    fn pose(&mut self, pose: &SkeletonPose) -> Result<()> {
+    pub(in crate::scene) fn sample_action(&mut self, sample: Option<(&PartialClip, f32)>) -> Result<bool> {
+        let Some((clip, time)) = sample else {
+            return Ok(self.action_delta.take().is_some());
+        };
+        let base = self.local_pose.clone().unwrap_or_else(|| SkeletonPose::rest_pose(&self.skeleton));
+        let pose = clip.sample_over(base, time)?;
+        self.action_delta = Some(self.pose_delta(&pose)?);
+        Ok(true)
+    }
+
+    fn pose(&mut self, pose: SkeletonPose) -> Result<()> {
+        self.delta = self.pose_delta(&pose)?;
+        self.local_pose = Some(pose);
+        Ok(())
+    }
+
+    fn pose_delta(&self, pose: &SkeletonPose) -> Result<Vec<Mat4>> {
         let d = crate::assets::world_matrices(&self.skeleton, pose)
             .iter()
             .zip(&self.inverse)
             .map(|(m, inv)| Mat4::from_cols_array(m) * *inv)
             .collect::<Vec<_>>();
         ensure!(d.iter().all(|m| m.is_finite()), "partial joint overflow");
-        self.delta = d;
-        Ok(())
+        Ok(d)
     }
 }
 
@@ -164,7 +184,7 @@ self_cell::self_cell! {
 
 /// Look up the actual named PAP record and follow its Havok container binding.
 /// Only accept transform maps explicitly authored for this partial SKLB.
-pub(super) struct PartialClip(OwnedPartialClip);
+pub(in crate::scene) struct PartialClip(OwnedPartialClip);
 
 impl std::fmt::Debug for PartialClip {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -173,17 +193,28 @@ impl std::fmt::Debug for PartialClip {
 }
 
 impl PartialClip {
-    fn duration(&self) -> f32 {
+    pub(in crate::scene) fn duration(&self) -> f32 {
         self.0.borrow_dependent().spline.duration_seconds
     }
 
-    fn load(r: &PartialRig, pap: &[u8], name: &str) -> Result<Self> {
+    pub(in crate::scene) fn load_face(path: &str, sk: &ModelSkeleton, pap: &[u8], name: &str) -> Result<Self> {
+        ensure!(path.contains("/skeleton/face/"), "expected a facial skeleton: {path}");
+        let clip = Self::load(path, sk, pap, name)?;
+        ensure!(clip.0.borrow_dependent().additive, "facial C010 requires an additive record");
+        Ok(clip)
+    }
+
+    #[cfg(feature = "assembly-audit")]
+    pub(in crate::scene) fn frame_count(&self) -> usize {
+        self.0.borrow_dependent().spline.num_frames
+    }
+
+    fn load(path: &str, sk: &ModelSkeleton, pap: &[u8], name: &str) -> Result<Self> {
         ensure!(
             (26..=super::MAX_FILE_BYTES).contains(&pap.len()),
             "invalid partial PAP size"
         );
-        let id = r
-            .path
+        let id = path
             .rsplit('/')
             .next()
             .unwrap_or("")
@@ -213,11 +244,11 @@ impl PartialClip {
                 .context("partial clip has no qualified rig identity")?;
             ensure!(
                 owner == id
-                    && r.skeleton
+                    && sk
                         .bone_index(root)
-                        .is_some_and(|i| r.skeleton.parent_indices[i] < 0),
+                        .is_some_and(|i| sk.parent_indices[i] < 0),
                 "PAP targets {original}, not {}",
-                r.path
+                path
             );
             ensure!(
                 matches!(binding.blend_hint, 0 | 1),
@@ -247,7 +278,7 @@ impl PartialClip {
                     }
                     let i = usize::try_from(v)?;
                     ensure!(
-                        i < r.skeleton.bone_count() && used.insert(i),
+                        i < sk.bone_count() && used.insert(i),
                         "invalid partial track destination"
                     );
                     Ok(Some(i))
@@ -262,9 +293,12 @@ impl PartialClip {
         Ok(Self(owned))
     }
 
-    fn sample(&self, sk: &ModelSkeleton, t: f32) -> Result<SkeletonPose> {
+    pub(in crate::scene) fn sample(&self, sk: &ModelSkeleton, t: f32) -> Result<SkeletonPose> {
+        self.sample_over(SkeletonPose::rest_pose(sk), t)
+    }
+
+    fn sample_over(&self, mut pose: SkeletonPose, t: f32) -> Result<SkeletonPose> {
         let clip = self.0.borrow_dependent();
-        let mut pose = SkeletonPose::rest_pose(sk);
         let values = clip.spline.sample(f64::from(t) * 1000., 8 << 20, 8 << 20)?;
         ensure!(
             values.len() == clip.tracks.len(),
@@ -284,10 +318,10 @@ impl PartialClip {
                 q,
             );
             if clip.additive {
-                let rest = sk.rest_pose[i];
-                t += q * Vec3::from(rest.translation);
-                scale *= Vec3::from(rest.scale);
-                rot = q * Quat::from_array(rest.rotation).normalize();
+                let base = pose.transform(i).context("partial track outside target pose")?;
+                t += q * Vec3::from(base.translation);
+                scale *= Vec3::from(base.scale);
+                rot = q * Quat::from_array(base.rotation).normalize();
             }
             ensure!(
                 t.is_finite() && scale.is_finite() && rot.is_finite(),

@@ -9,6 +9,7 @@ use crate::render::PreparedModelOptions;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 mod est;
+pub mod face;
 pub(super) mod partial;
 use partial::PartialRig;
 

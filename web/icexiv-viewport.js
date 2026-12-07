@@ -1,3 +1,4 @@
+import {actionClipLayers} from "./scene-recipes.js";
 import {projectFfxivTimeline} from "./icexiv-timeline.js";
 export {heldAttachment, mountedScene} from "./scene-recipes.js";
 const STUDIO_RGB=[37,44,49];
@@ -1057,7 +1058,8 @@ export class IcexivViewport extends HTMLElement {
         parent: entity, anchor, transform: binding?.offset, window: range, summonId: prop.summonId}});
     }
 
-    const motion = bundle.clips?.length ? {
+    const {bodyClips, faceClips} = actionClipLayers(bundle);
+    const motion = bodyClips.length ? {
       target, entity, gap: "rest", bone: "n_buki_r", grip: IDENTITY,
       sklb: bundle.sklb, skeletons: bundle.papSkeletons, paps: bundle.paps,
     } : undefined;
@@ -1074,7 +1076,7 @@ export class IcexivViewport extends HTMLElement {
     const tl = projectFfxivTimeline({...bundle,props:displayedProps}, preview);
     const [w,h]=this.#resize();
     return {timeline:tl, payload:{
-      events: { effects: bundle.effects ?? [], clips: bundle.clips ?? [] },
+      events: { effects: bundle.effects ?? [], clips: bodyClips }, faceClips,
       preview: preview ?? { units_per_second: 30, bindings: [], enabled_tracks: [] },
       motion, entity, actionId: action.id, props, endpoints,
       loopRange:tl.loopRange,actionEnd:tl.duration,pan:this.#pan,roll:this.#roll,camera:[w,h,this.#yaw,this.#pitch,orbitDistance(this.#zoom,w,h)],

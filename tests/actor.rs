@@ -282,6 +282,45 @@ fn run_fixture() -> Result<()> {
             pixels()? == original,
             "partial clear failed to restore original pixels"
         );
+        // Hold the same body pose while seeking the independently timed face layer.
+        for expression in ["grin", "meditate"] {
+            use icexiv_renderer::scene::actor::face::{FaceClip, FaceLayer};
+            use icexiv_renderer::scene::timeline::{ActionPlayer, Preview};
+            let record = format!("cfxf_{expression}");
+            let clip: FaceClip = serde_json::from_value(serde_json::json!({
+                "name": record, "sklb": face,
+                "pap": format!("chara/human/c0101/animation/f0002/nonresident/{expression}.pap"),
+                "chain":[{"tmb":format!("chara/action/facial/pose/{expression}.tmb"),
+                    "actor":2,"track":3,"command":4,"actor_start":0,"track_start":0,
+                    "start":3,"duration":150,"ability_delay":0}]
+            }))?;
+            let preview: Preview = serde_json::from_str(r#"{"units_per_second":30,"bindings":[]}"#)?;
+            let layer = pollster::block_on(FaceLayer::load(
+                player.scene.entity(actor).unwrap(), vec![clip], &preview,
+                &icexiv_renderer::assets::SyncResource::new(game.clone()),
+            ))?;
+            let (action, draws) = ActionPlayer::load(vec![], preview, |_| anyhow::bail!("unexpected VFX"))?;
+            player.scene.play_action(actor, action, draws)?;
+            player.scene.set_action_face_layer(actor, layer)?;
+            player.scene.seek_action(&player.assets, actor, 0.45)?;
+            draw(&mut player)?;
+            let active = pixels()?;
+            ensure!(changed(&original, &active) > 0, "{expression} did not affect face pixels");
+            player.scene.seek_action(&player.assets, actor, 0.0)?;
+            draw(&mut player)?;
+            ensure!(original == pixels()?, "{expression} leaked before its C010 window");
+            player.scene.seek_action(&player.assets, actor, 0.45)?;
+            draw(&mut player)?;
+            ensure!(active == pixels()?, "{expression} failed to replay");
+            let blink = game.read("chara/human/c0101/animation/f0002/resident/face.pap")?;
+            player.scene.set_actor_partial_clip(actor, face, &blink, "cfxb_blink1", false)?;
+            player.draw(0., 0., 3.2, 0.1, false)?;
+            ensure!(changed(&active, &pixels()?) > 0, "held {expression} hid the moving blink");
+            player.scene.clear_actor_partial(actor, face)?;
+            player.scene.end_action(actor)?;
+            draw(&mut player)?;
+            ensure!(original == pixels()?, "{expression} leaked past action teardown");
+        }
         let pap = game.read("chara/human/c0101/animation/f0002/resident/face.pap")?;
         if let Some(dir) = &out {
             std::fs::write(dir.join("face.pap"), &pap)?;
