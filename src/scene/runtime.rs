@@ -613,7 +613,8 @@ impl Scene {
             let entity = &mut self.entities[index];
             let base_changed = entity.pose.as_ref() != Some(&pose);
             let partials_changed = if let Some(actor) = &mut entity.actor {
-                actor.sample(skeleton, &pose, self.clock.host_tick, base_changed)?
+                let face = self.actions.get(&id).map(|a| &a.face_layer).zip(action_time);
+                actor.sample(skeleton, &pose, self.clock.host_tick, base_changed, face)?
             } else {
                 false
             };

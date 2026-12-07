@@ -41,6 +41,13 @@ struct Clip {
     sklb: String,
     pap: String,
     record: Record,
+    layer: Option<Layer>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Layer {
+    Face,
 }
 
 #[derive(Deserialize)]
@@ -54,6 +61,24 @@ impl Clip {
     async fn sample(self, source: &impl AsyncResource) -> Result<Value> {
         let sklb = source.read(&self.sklb).await?;
         let pap = source.read(&self.pap).await?;
+        if let Some(Layer::Face) = self.layer {
+            let Record::Name(name) = &self.record else {
+                anyhow::bail!("expected facial C010 name");
+            };
+            let rig = crate::assets::load_skeleton_from_sklb_bytes(&sklb)?;
+            let clip = super::actor::partial::PartialClip::load_face(&self.sklb, &rig, &pap, name)?;
+            let first = clip.sample(&rig, 0.)?;
+            let mid = clip.sample(&rig, clip.duration() * 0.5)?;
+            let posed = (0..rig.bone_count())
+                .filter(|&i| mid.transform(i).as_ref() != rig.rest_pose.get(i))
+                .count();
+            let changed = (0..rig.bone_count())
+                .filter(|&i| first.transform(i) != mid.transform(i))
+                .count();
+            return Ok(json!({"pap":self.pap, "sklb":self.sklb, "record":name, "layer":"face",
+                "frames":clip.frame_count(), "duration":clip.duration(),
+                "posedBonesAtMidpoint":posed, "changedBonesAtMidpoint":changed}));
+        }
         let mut pose = match self.record {
             Record::Name(name) => PapPose::named(&sklb, pap, name.as_bytes()),
             Record::Index(index) => PapPose::new(&sklb, pap, index),

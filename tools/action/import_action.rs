@@ -226,7 +226,7 @@ fn main() -> Result<()> {
         return pack::run(&args[2..]);
     }
     if !matches!(args.len(), 3 | 4) || args.get(3).is_some_and(|s| s != "--clips") {
-        return Err("usage: icexiv-action EXTRACTED_ROOT LOGICAL_TMB [--clips] | --pack SQPACK ACTION_ID CAS [--actor RACE] [PAP ...]".into());
+        return Err("usage: icexiv-action EXTRACTED_ROOT LOGICAL_TMB [--clips] | --pack SQPACK (ACTION_ID | --timeline ID | --timelines CSV) CAS [--actor RACE [--weapon-style bt_STYLE] [--face FACE_SET]] [PAP ...]".into());
     }
     let root = Path::new(&args[1]);
     let mut events = vec![];

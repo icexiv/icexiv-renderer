@@ -91,16 +91,16 @@ function remoteResources(commandId, scope) {
   });
 }
 
-async function motionResources(motion, entity, read) {
+async function motionResources(motion, names, entity, read) {
   if (!motion) return undefined;
-  const paths = [...new Set([motion.sklb, ...Object.values(motion.skeletons ?? {}), ...Object.values(motion.paps ?? {})].filter(Boolean))];
+  const paths = [...new Set([motion.sklb, ...names.flatMap(name => [motion.skeletons?.[name], motion.paps?.[name]])].filter(Boolean))];
   const values = await read(entity, paths.map(path => ({path, optional: false})));
   const files = new Map(paths.map((path, i) => {
     const bytes = values[i];
     if (!(bytes instanceof Uint8Array)) throw Error(bytes?.error ?? `Missing C010 motion resource: ${path}`);
     return [path, bytes];
   }));
-  const bytesByName = map => Object.fromEntries(Object.entries(map ?? {}).map(([name,path]) => [name, files.get(path)]));
+  const bytesByName = map => Object.fromEntries(names.filter(name => map?.[name]).map(name => [name, files.get(map[name])]));
   return {...motion, sklb: files.get(motion.sklb), paps: bytesByName(motion.paps), skeletons: bytesByName(motion.skeletons)};
 }
 
@@ -134,7 +134,7 @@ async function prepareSequence(clips, preview, motion, entity, loopRange, read, 
   const [windows, warnings] = JSON.parse(c010_windows(metadata(clips), metadata(preview)));
   if (!windows.length) return {warnings};
   if (!motion) throw Error("Active C010 requires a motion resource mapping");
-  motion = await motionResources(motion, entity, read);
+  motion = await motionResources(motion, [...new Set(windows.map(w => w.name))], entity, read);
   const {sklb, paps, bone, gapHand, grip} = motion;
   const actor = motion.target === "actor";
   if (!actor && motion.target !== "hand") throw Error("Unknown C010 pose target");
@@ -216,7 +216,7 @@ function actionCommand(m) {
   const preview = Number.isFinite(m.actionEnd) ? {...m.preview, actionEnd: m.actionEnd, loopRange:m.loopRange} : m.preview;
   const [w,h,yaw,pitch,distance] = m.camera ?? [];
   return {type:"playAction", entity:m.entity, actionId:m.actionId, events:m.events.effects, preview,
-    endpoints:m.endpoints ?? [], props:m.props ?? [], loopRange:m.loopRange,
+    endpoints:m.endpoints ?? [], props:m.props ?? [], faceClips:m.faceClips ?? [], loopRange:m.loopRange,
     camera:m.camera && {w,h,yaw,pitch,distance,pan:m.pan,roll:m.roll}};
 }
 
