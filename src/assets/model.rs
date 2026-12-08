@@ -718,6 +718,10 @@ pub struct ModelMaterial {
     pub glass_ior: f32,
     #[serde(default = "default_material_glass_thickness_max")]
     pub glass_thickness_max: f32,
+    #[serde(default)]
+    pub vertex_color_emissive: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bg_surface: Option<BgSurfaceParameters>,
     /// crystal.shpk material buffer byte 356 (0xEEF5665F).
     #[serde(default)]
     pub crystal_env_blend: f32,
@@ -917,6 +921,16 @@ pub struct ModelMaterial {
     pub water_whitecap_texture: Option<usize>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BgSurfaceParameters {
+    pub specular: [f32; 3],
+    pub multi_specular: [f32; 3],
+    #[serde(default)]
+    pub alpha_multi_param: [f32; 4],
+    pub emissive_glare_power: f32,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelMaterialTextureArrays {
@@ -1081,6 +1095,16 @@ pub enum MaterialShaderFamily {
 }
 
 impl MaterialShaderFamily {
+    pub(crate) fn has_vertex_color_mode(self) -> bool {
+        matches!(
+            self,
+            Self::Character
+                | Self::CharacterScroll
+                | Self::CharacterStockings
+                | Self::CharacterTransparency
+        )
+    }
+
     pub(crate) fn has_cloth_lighting(self) -> bool {
         matches!(
             self,
@@ -2517,7 +2541,7 @@ pub fn prepared_texture_bindings(material: Option<&ModelMaterial>) -> PreparedTe
 }
 
 pub fn prepared_material_uv_sources(
-    _material: Option<&ModelMaterial>,
+    material: Option<&ModelMaterial>,
     shader_family: MaterialShaderFamily,
     texture_bindings: PreparedTextureBindings,
 ) -> PreparedMaterialUvSources {
@@ -2527,12 +2551,16 @@ pub fn prepared_material_uv_sources(
         sources.scroll.base_color = texture_bindings.base_color.is_some();
         sources.scroll.normal = texture_bindings.normal.is_some();
         sources.scroll.specular = texture_bindings.specular.is_some();
-        sources.textures.secondary_base_color = PreparedUvSource::Uv1;
-        sources.textures.secondary_normal = PreparedUvSource::Uv1;
-        sources.textures.secondary_specular = PreparedUvSource::Uv1;
         sources.scroll.secondary_base_color = texture_bindings.secondary_base_color.is_some();
         sources.scroll.secondary_normal = texture_bindings.secondary_normal.is_some();
         sources.scroll.secondary_specular = texture_bindings.secondary_specular.is_some();
+    }
+    if shader_family == MaterialShaderFamily::BgUvScroll
+        || material.is_some_and(|m| m.bg_surface.is_some())
+    {
+        sources.textures.secondary_base_color = PreparedUvSource::Uv1;
+        sources.textures.secondary_normal = PreparedUvSource::Uv1;
+        sources.textures.secondary_specular = PreparedUvSource::Uv1;
     }
     sources
 }
@@ -2601,11 +2629,10 @@ pub fn prepared_material_feature_flags(
         uses_tile: texture_bindings.tile_properties.is_some(),
         uses_detail: texture_bindings.multi_map.is_some(),
         uses_environment_map: texture_bindings.environment.is_some(),
-        uses_secondary_maps: (matches!(shader_family, MaterialShaderFamily::BgUvScroll)
-            && matches!(
-                material.map(|material| material.value_mode),
-                Some(MaterialValueMode::Multi)
-            )
+        uses_secondary_maps: (material.is_some_and(|m| {
+            (shader_family == MaterialShaderFamily::BgUvScroll && m.value_mode == MaterialValueMode::Multi)
+                || (m.bg_surface.is_some() && matches!(m.value_mode, MaterialValueMode::Multi | MaterialValueMode::AlphaMulti))
+        })
             && (texture_bindings.secondary_base_color.is_some()
                 || texture_bindings.secondary_normal.is_some()
                 || texture_bindings.secondary_specular.is_some()))
@@ -2618,7 +2645,7 @@ pub fn prepared_material_feature_flags(
         return flags;
     };
 
-    flags.uses_vertex_color = material.apply_vertex_color;
+    flags.uses_vertex_color = material.apply_vertex_color || shader_family.has_vertex_color_mode();
     flags.uses_dye = material_has_color_dye_table(material);
     flags.uses_tile |= material_scalar_differs(material.tile_index, 0.0)
         || material_scalar_differs(material.tile_alpha, 1.0)
@@ -2744,7 +2771,7 @@ pub fn prepared_material_unsupported_inputs(
             !matches!(material.decal_color_mode, MaterialDecalColorMode::Off)
         }),
         alpha_multi_values: material.is_some_and(|material| {
-            matches!(
+            !(material.bg_surface.is_some() && material.value_mode == MaterialValueMode::AlphaMulti && feature_flags.uses_secondary_maps) && matches!(
                 material.value_mode,
                 MaterialValueMode::AlphaMulti
                     | MaterialValueMode::AlphaMulti2
@@ -3085,7 +3112,13 @@ fn material_has_unverified_multi_color_inputs(
         material.shader_multi_emissive_color,
         default_material_shader_emissive_color(),
     );
-    (has_multi_diffuse && !verified_multi_diffuse) || has_multi_emissive
+    let verified_bg_layers = material.bg_surface.is_some()
+        && matches!(
+            material.value_mode,
+            MaterialValueMode::Multi | MaterialValueMode::AlphaMulti
+        )
+        && texture_bindings.secondary_base_color.is_some();
+    !verified_bg_layers && ((has_multi_diffuse && !verified_multi_diffuse) || has_multi_emissive)
 }
 
 fn prepared_render_pass(
@@ -4808,6 +4841,7 @@ mod color_table_bake_tests {
                 texture_sampling: PreparedTextureSamplingSet::default(),
                 uv_sources: PreparedMaterialUvSources::default(),
                 feature_flags: PreparedMaterialFeatureFlags {
+                    uses_vertex_color: true,
                     uses_toon: true,
                     ..PreparedMaterialFeatureFlags::default()
                 },
@@ -5015,6 +5049,7 @@ mod color_table_bake_tests {
             prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
                 .feature_flags,
             PreparedMaterialFeatureFlags {
+                uses_vertex_color: true,
                 uses_toon: true,
                 ..PreparedMaterialFeatureFlags::default()
             }
@@ -7018,6 +7053,8 @@ mod color_table_bake_tests {
             glass_ior: 1.0,
             glass_thickness_max: 0.01,
             vertical_fog: None,
+            vertex_color_emissive: false,
+            bg_surface: None,
             crystal_env_blend: 0.0,
             normal_scale: 1.0,
             multi_normal_scale: 1.0,

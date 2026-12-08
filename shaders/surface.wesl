@@ -136,6 +136,13 @@ fn resolve_surface_samples(input: VertexOutput, color_table_weight: f32) -> Surf
         secondary_normal_uv,
     );
     out.secondary_blend = clamp(input.color.a, 0.0, 1.0) * material.secondary_map_params.w;
+    if material.bg_alpha_multi.z > 0.5 && material.secondary_map_params.w > 0.5 {
+        // BG PS7 uses both normal-map alphas and a signed COLOR0.a offset.
+        let edge = input.color.a * 2.0 - 1.0;
+        let normal_alpha = mix(out.normal.a, out.secondary_normal.a, material.bg_alpha_multi.y);
+        out.secondary_blend = saturate(normal_alpha
+            + sign(edge) * saturate(abs(edge) - material.bg_alpha_multi.x) * material.bg_alpha_multi.w);
+    }
     out.specular = sample_color_table_specular(specular_uv, color_table_weight);
     out.secondary_specular = textureSample(
         sphere_properties_texture,
@@ -170,6 +177,7 @@ struct SurfaceState {
     mask: vec3<f32>,
     properties: vec4<f32>,
     material_specular: vec3<f32>,
+    bg_specular_weight: vec3<f32>,
     anisotropy: f32,
     emissive: vec3<f32>,
     emissive_texture_term: vec3<f32>,
@@ -197,6 +205,18 @@ fn river_whitecap_weight(input: VertexOutput, world_normal: vec3<f32>) -> f32 {
         textureSample(mask_texture, mask_sampler, c).b,
     );
     return clamp(dot(layers, input.color.rgb), 0.0, 1.0);
+}
+
+// bg.shpk reserves GBuffer1.x = 1 for separately encoded RGB specular.
+fn bg_specular_weight(tint: vec3<f32>, mask: f32, emitting: bool) -> vec3<f32> {
+    if all(tint == tint.rrr) {
+        let gray = mask * saturate(tint.r);
+        return vec3<f32>(select(gray, gray * (254.0 / 255.0), emitting));
+    }
+    // When emission takes the RGB slot, only the GBuffer1 coefficient survives.
+    if emitting { return vec3<f32>(1.0); }
+    let encoded = mask * tint;
+    return saturate(encoded * encoded);
 }
 
 fn resolve_surface_state(
@@ -282,6 +302,12 @@ fn resolve_surface_state(
     var ring_emission = vec3<f32>(0.0);
     out.base = resolve_character_family_base(input, out.base, samples, &ring_emission);
     out.ring_emission = ring_emission;
+    if material.multi_specular_vertex_mode.w > 0.5 {
+        out.base *= input.color.g;
+        out.material_specular *= input.color.b;
+    } else if material.multi_specular_vertex_mode.w < 0.0 {
+        out.base *= input.color.rgb;
+    }
 
     let opacity_vertex_alpha = select(
         input.color.a,
@@ -302,6 +328,22 @@ fn resolve_surface_state(
         // crystal PS writes sqrt(mixedBase² * emissiveRGB * instanceWeight * specular.a)
         // to the deferred emission target. Use identity instance weight for the preview.
         out.emissive = primary_texture * primary_texture * material.shader_emissive_color.rgb * samples.specular.a;
+    }
+    out.bg_specular_weight = vec3<f32>(1.0);
+    if material.bg_specular_glare.w >= 0.0 {
+        let blend = samples.secondary_blend;
+        let base_emission = primary_texture * material.shader_emissive_color.rgb;
+        // Single-map BG programs mask emission with specular alpha. In the
+        // two-color-map programs each layer supplies its own emissive color.
+        let spec_alpha = select(1.0, samples.specular.a, material.properties.y > 0.5);
+        out.emissive = mix(base_emission * select(spec_alpha, 1.0, material.secondary_map_params.x > 0.5),
+            samples.secondary_base.rgb * material.shader_multi_emissive_color.rgb, secondary_color_weight);
+        let tint = mix(material.bg_specular_glare.rgb, material.multi_specular_vertex_mode.rgb, blend);
+        let mask = mix(select(1.0, samples.specular.r, material.properties.y > 0.5),
+            samples.secondary_specular.r, blend * material.secondary_map_params.z);
+        let emitting = dot(out.emissive, vec3<f32>(0.29891, 0.58661, 0.11448)) > 0.0;
+        out.bg_specular_weight = bg_specular_weight(tint, mask, emitting);
+        out.material_specular = vec3<f32>(1.0);
     }
     out.emissive_texture_term = samples.emissive * material.emissive_color.a;
     out.color_table_emissive =

@@ -280,6 +280,8 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     let fog = material.vertical_fog.as_ref().unwrap_or(&default_fog);
     let fog_range = fog.radial_fade.unwrap_or_default();
     let fog_flags = u32::from(fog.vertex_alpha) | (u32::from(fog.radial_fade.is_some()) << 1);
+    let (bg_specular_glare, multi_specular_vertex_mode) =
+        material_specular_and_vertex_params(material, prepared_material.shader_family);
     let uniform = MaterialUniform {
         dissolve_slots: [
             noise_slot, distortion_slot, u32::from(has_multi_map), u32::from(separate_aura),
@@ -294,6 +296,17 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         movement_shaft: material_movement_and_shaft(material, prepared_material.shader_family),
         fog_color: fog.color,
         fog_params: [fog.density, fog_range[0], fog_range[1], fog_flags as f32],
+        bg_alpha_multi: material.bg_surface.map_or([0.; 4], |bg| {
+            let [threshold, normal_blend, _, strength] = bg.alpha_multi_param;
+            [
+                threshold,
+                normal_blend,
+                f32::from(material.value_mode == MaterialValueMode::AlphaMulti),
+                strength,
+            ]
+        }),
+        bg_specular_glare,
+        multi_specular_vertex_mode,
         crystal_params: if cube.is_some() {
             [material.crystal_env_blend, 1.0, 0.0, 0.0]
         } else { [0.0; 4] },
@@ -1187,6 +1200,9 @@ pub(crate) fn sampler_filter_mode(filter: PreparedTextureFilter) -> wgpu::Filter
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct MaterialUniform {
+    pub(crate) bg_alpha_multi: [f32; 4],
+    pub(crate) bg_specular_glare: [f32; 4],
+    pub(crate) multi_specular_vertex_mode: [f32; 4],
     pub(crate) crystal_params: [f32; 4],
     pub(crate) diffuse_color: [f32; 4],
     pub(crate) emissive_color: [f32; 4],

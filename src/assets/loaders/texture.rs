@@ -606,6 +606,8 @@ pub(super) fn fallback_weapon_material(
         glass_ior: 1.0,
         glass_thickness_max: 0.01,
         vertical_fog: None,
+        vertex_color_emissive: false,
+        bg_surface: None,
         crystal_env_blend: 0.0,
         normal_scale: 1.0,
         multi_normal_scale: 1.0,

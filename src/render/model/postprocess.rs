@@ -25,6 +25,8 @@ pub(crate) struct PostProcessState {
     /// `scene_view`（bloom/compose 仍读单采样 `scene_view`）。
     pub(crate) msaa_scene_view: Option<wgpu::TextureView>,
     parallel_mask_view: Option<wgpu::TextureView>,
+    glare_delta: wgpu::TextureView,
+    msaa_glare_delta: Option<wgpu::TextureView>,
     pub(crate) blur_a_view: wgpu::TextureView,
     pub(crate) blur_b_view: wgpu::TextureView,
     pub(crate) blur_scene_bind_group: wgpu::BindGroup,
@@ -86,10 +88,10 @@ impl PostProcessState {
         );
         let previous_scene_view =
             previous_scene_texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let msaa_scene_view = (msaa_samples > 1).then(|| {
+        let multisampled = |label| (msaa_samples > 1).then(|| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
-                    label: Some("weapon msaa scene texture"),
+                    label: Some(label),
                     size: wgpu::Extent3d {
                         width,
                         height,
@@ -104,6 +106,9 @@ impl PostProcessState {
                 })
                 .create_view(&wgpu::TextureViewDescriptor::default())
         });
+        let msaa_scene_view = multisampled("weapon msaa scene texture");
+        let msaa_glare_delta = multisampled("multisampled material glare");
+        let glare_delta = create_post_texture_view(device, "material glare", width, height);
         let blur_a_view = create_post_texture_view(device, "weapon-bloom-pass a", width, height);
         let blur_b_view = create_post_texture_view(device, "weapon-bloom-pass b", width, height);
 
@@ -132,7 +137,7 @@ impl PostProcessState {
             &scene_view,
             sampler,
             &blur_horizontal_buffer,
-            &scene_view,
+            &glare_delta,
             &scene_view,
             "weapon-bloom-pass scene bind group",
         );
@@ -168,6 +173,8 @@ impl PostProcessState {
             previous_scene_view,
             soft_depth_view: None,
             msaa_scene_view,
+            glare_delta,
+            msaa_glare_delta,
             parallel_mask_view: None,
             blur_a_view,
             blur_b_view,
@@ -302,6 +309,21 @@ impl PostProcessState {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &effect.bindings, &[]);
             pass.draw(0..3, 0..1);
+        }
+    }
+
+    pub(crate) fn glare_attachment(
+        &self,
+        load: wgpu::LoadOp<wgpu::Color>,
+    ) -> wgpu::RenderPassColorAttachment<'_> {
+        wgpu::RenderPassColorAttachment {
+            view: self.msaa_glare_delta.as_ref().unwrap_or(&self.glare_delta),
+            resolve_target: self.msaa_glare_delta.as_ref().map(|_| &self.glare_delta),
+            ops: wgpu::Operations {
+                load,
+                store: wgpu::StoreOp::Store,
+            },
+            depth_slice: None,
         }
     }
 
@@ -450,5 +472,45 @@ pub(crate) fn create_post_bind_group(
                 resource: wgpu::BindingResource::TextureView(mask_view),
             },
         ],
+    })
+}
+
+pub(super) fn load_scene_pass<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    color: &wgpu::TextureView,
+    resolve: Option<&wgpu::TextureView>,
+    depth: &wgpu::TextureView,
+    read_only: bool,
+    glare: Option<wgpu::RenderPassColorAttachment<'_>>,
+) -> wgpu::RenderPass<'a> {
+    let has_glare = glare.is_some();
+    let attachments = [
+        Some(wgpu::RenderPassColorAttachment {
+            view: color,
+            resolve_target: resolve,
+            depth_slice: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            },
+        }),
+        glare,
+    ];
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(if read_only {
+            "vertical fog"
+        } else {
+            "translucent scene"
+        }),
+        color_attachments: &attachments[..if has_glare { 2 } else { 1 }],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: depth,
+            depth_ops: (!read_only).then_some(wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        ..Default::default()
     })
 }

@@ -3166,7 +3166,7 @@ impl ModelRenderContext {
                         }),
                         store: wgpu::StoreOp::Store,
                     },
-                })],
+                }), Some(post.glare_attachment(wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)))],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: depth_view,
                     depth_ops: Some(wgpu::Operations {
@@ -3278,8 +3278,14 @@ impl ModelRenderContext {
 
             if let (Some(fog), Some(depth)) = (&self.vertical_fog, &fog_depth) {
                 drop(render_pass);
-                let mut fog_pass =
-                    vertical_fog::load_scene(&mut encoder, scene_target, None, depth_view, true);
+                let mut fog_pass = postprocess::load_scene_pass(
+                    &mut encoder,
+                    scene_target,
+                    None,
+                    depth_view,
+                    true,
+                    Some(post.glare_attachment(wgpu::LoadOp::Load)),
+                );
                 fog_pass.set_bind_group(0, &self.camera_bind_group, &[]);
                 fog.draw_meshes(&mut fog_pass, Some(depth), instances, &lods, &mut self.surface_draws);
                 drop(fog_pass);
@@ -3288,8 +3294,14 @@ impl ModelRenderContext {
                 } else {
                     scene_resolve_target
                 };
-                render_pass =
-                    vertical_fog::load_scene(&mut encoder, scene_target, resolve, depth_view, false);
+                render_pass = postprocess::load_scene_pass(
+                    &mut encoder,
+                    scene_target,
+                    resolve,
+                    depth_view,
+                    false,
+                    Some(post.glare_attachment(wgpu::LoadOp::Load)),
+                );
                 render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
                 fog.draw_meshes(&mut render_pass, None, instances, &lods, &mut self.surface_draws);
             }
@@ -3395,6 +3407,16 @@ impl ModelRenderContext {
             }
 
             if !draws.is_empty() && !has_screen_copy && !has_segmented_vfx {
+                drop(render_pass);
+                let mut render_pass = postprocess::load_scene_pass(
+                    &mut encoder,
+                    scene_target,
+                    scene_resolve_target,
+                    depth_view,
+                    false,
+                    None,
+                );
+                render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
                 render_pass.set_bind_group(2, &scene_copy_bind_group, &[]);
                 self.draw_nonsoft_vfx(&mut render_pass, batches, &draws);
             }

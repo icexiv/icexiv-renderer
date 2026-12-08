@@ -20,7 +20,7 @@ pub(crate) struct SurfacePipeline {
 
 impl SurfacePipeline {
     pub(crate) fn new(device: &wgpu::Device, desc: &wgpu::RenderPipelineDescriptor<'_>) -> Self {
-        // Surface and post-process pipelines have one color attachment and at most one vertex buffer.
+        // Inspection exposes the scene-color target and the model vertex layout.
         let fragment = desc.fragment.as_ref().expect("surface fragment stage");
         let buffer = desc.vertex.buffers.first();
         Self {
@@ -63,7 +63,13 @@ pub(crate) fn create_sky_pipeline(
         fragment: Some(wgpu::FragmentState {
             module: shader,
             entry_point: Some("fs_weather_sky"),
-            targets: &[Some(POST_FORMAT.into())],
+            targets: &[
+                Some(POST_FORMAT.into()),
+                Some(wgpu::ColorTargetState {
+                    write_mask: wgpu::ColorWrites::empty(),
+                    ..POST_FORMAT.into()
+                }),
+            ],
             compilation_options: Default::default(),
         }),
         primitive: Default::default(),
@@ -115,6 +121,16 @@ pub(crate) fn create_model_pipeline_with_fragment_entry(
     sample_count: u32,
 ) -> SurfacePipeline {
     let blend = blend_mode.blend_state();
+    let target = Some(wgpu::ColorTargetState {
+        format: POST_FORMAT,
+        blend,
+        write_mask: blend_mode.color_write_mask(),
+    });
+    let model_targets = [target.clone(), target];
+    let targets = match fragment_entry {
+        "fs_decal_material_seed" => &model_targets[..1],
+        _ => &model_targets[..],
+    };
     let descriptor = wgpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(layout),
@@ -127,11 +143,7 @@ pub(crate) fn create_model_pipeline_with_fragment_entry(
         fragment: Some(wgpu::FragmentState {
             module: shader,
             entry_point: Some(fragment_entry),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: POST_FORMAT,
-                blend,
-                write_mask: blend_mode.color_write_mask(),
-            })],
+            targets,
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         }),
         primitive: wgpu::PrimitiveState {
@@ -179,11 +191,7 @@ pub(crate) fn create_outline_pipeline(
         fragment: Some(wgpu::FragmentState {
             module: shader,
             entry_point: Some("fs_outline"),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: POST_FORMAT,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
+            targets: &[Some(POST_FORMAT.into()), Some(POST_FORMAT.into())],
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         }),
         primitive: wgpu::PrimitiveState {

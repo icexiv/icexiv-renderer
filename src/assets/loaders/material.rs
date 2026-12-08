@@ -181,6 +181,12 @@ pub(super) const G_DIFFUSE_COLOR: u32 = 0x2C2A_34DD;
 
 pub(super) const G_MULTI_DIFFUSE_COLOR: u32 = 0x3F8A_C211;
 
+const CATEGORY_VERTEX_COLOR_MODE: u32 = 0xF52C_CF05;
+const VERTEX_COLOR_EMISSIVE: u32 = 0xA7D2_FF60;
+const G_SPECULAR_COLOR: u32 = 0x1417_22D5;
+const G_ALPHA_MULTI_PARAM: u32 = 0x07ED_A444;
+const G_MULTI_SPECULAR_COLOR: u32 = 0x86D6_0CB8;
+const G_EMISSIVE_GLARE_POWER: u32 = 0xBFE9_D12D;
 pub(super) const G_EMISSIVE_COLOR: u32 = 0x38A6_4362;
 
 pub(super) const G_MULTI_EMISSIVE_COLOR: u32 = 0xAA67_6D0F;
@@ -435,6 +441,11 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
         loaded_paths,
     );
     let sampler_roles = parse_material_sampler_roles(&bytes, &semantics);
+    let family = material_shader_family(Some(&shader_package_name));
+    let vertex_color_emissive = composed_vertex_color_emissive(&semantics, family);
+    let bg_surface = shader_package_name
+        .eq_ignore_ascii_case("bg.shpk")
+        .then(|| composed_bg_surface(&semantics));
     let shader_flags = parse_material_shader_flags(&bytes);
     let alpha_test = semantics.has_material_key(APPLY_ALPHA_TEST, APPLY_ALPHA_TEST_ON);
     let apply_vertex_color = semantics.has_material_key(APPLY_VERTEX_COLOR, APPLY_VERTEX_COLOR_ON);
@@ -588,7 +599,11 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
         shadow_alpha_threshold,
         glass_ior,
         glass_thickness_max,
-        crystal_env_blend: semantics.material_constant_first_f32(CRYSTAL_ENV_BLEND).unwrap_or(0.0),
+        bg_surface,
+        vertex_color_emissive,
+        crystal_env_blend: semantics
+            .material_constant_first_f32(CRYSTAL_ENV_BLEND)
+            .unwrap_or(0.0),
         normal_scale,
         multi_normal_scale,
         detail_normal_scale,
@@ -1666,6 +1681,37 @@ pub(super) fn composed_material_multi_detail_color(
     composed_material_finite_vec4_constant(semantics, G_MULTI_DETAIL_COLOR, [0.5, 0.5, 0.5, 1.0])
 }
 
+fn composed_vertex_color_emissive(
+    semantics: &ComposedMaterialSemantics,
+    family: MaterialShaderFamily,
+) -> bool {
+    family.has_vertex_color_mode()
+        && semantics.has_material_key(CATEGORY_VERTEX_COLOR_MODE, VERTEX_COLOR_EMISSIVE)
+}
+
+fn composed_bg_surface(
+    semantics: &ComposedMaterialSemantics,
+) -> crate::assets::model::BgSurfaceParameters {
+    let rgb = |id| {
+        let [r, g, b, _] = composed_material_finite_vec4_constant(semantics, id, [1.; 4]);
+        [r, g, b]
+    };
+    crate::assets::model::BgSurfaceParameters {
+        specular: rgb(G_SPECULAR_COLOR),
+        multi_specular: rgb(G_MULTI_SPECULAR_COLOR),
+        alpha_multi_param: composed_material_finite_vec4_constant(
+            semantics,
+            G_ALPHA_MULTI_PARAM,
+            [0.; 4],
+        ),
+        emissive_glare_power: composed_material_finite_constant(
+            semantics,
+            G_EMISSIVE_GLARE_POWER,
+            1.,
+        ),
+    }
+}
+
 pub(super) fn composed_material_shader_diffuse_color(
     semantics: &ComposedMaterialSemantics,
 ) -> [f32; 4] {
@@ -2692,5 +2738,51 @@ pub(super) fn push_loaded_path(paths: &mut Vec<String>, path: String) {
 pub(super) fn push_unique_path(paths: &mut Vec<String>, path: String) {
     if !path.is_empty() && !paths.iter().any(|existing| existing == &path) {
         paths.push(path);
+    }
+}
+
+#[cfg(test)]
+mod specular_and_emissive_tests {
+    use super::*;
+
+    #[test]
+    fn character_vertex_mode_follows_the_composed_key() {
+        let mut semantics = ComposedMaterialSemantics::default();
+        let character = MaterialShaderFamily::Character;
+        assert!(!composed_vertex_color_emissive(&semantics, character));
+        semantics.apply_shader_package_key_default(CATEGORY_VERTEX_COLOR_MODE, 0xDFE7_4BAC);
+        assert!(!composed_vertex_color_emissive(&semantics, character));
+        semantics.apply_material_key(CATEGORY_VERTEX_COLOR_MODE, VERTEX_COLOR_EMISSIVE);
+        assert!(composed_vertex_color_emissive(&semantics, character));
+        assert!(!composed_vertex_color_emissive(
+            &semantics,
+            MaterialShaderFamily::Bg
+        ));
+    }
+
+    #[test]
+    fn bg_specular_and_glare_use_identity_defaults_and_keep_hdr_overrides() {
+        let mut semantics = ComposedMaterialSemantics::default();
+        let default = composed_bg_surface(&semantics);
+        assert_eq!(default.specular, [1.; 3]);
+        assert_eq!(default.multi_specular, [1.; 3]);
+        assert_eq!(default.emissive_glare_power, 1.);
+        for (id, value) in [
+            (G_SPECULAR_COLOR, vec![1.76, 2.83, 4.]),
+            (G_MULTI_SPECULAR_COLOR, vec![0.25, f32::NAN, 0.5]),
+            (G_EMISSIVE_GLARE_POWER, vec![0.1]),
+        ] {
+            semantics.material_constants.insert(
+                id,
+                ResolvedMaterialValue {
+                    value,
+                    source: "material",
+                },
+            );
+        }
+        let bg = composed_bg_surface(&semantics);
+        assert_eq!(bg.specular, [1.76, 2.83, 4.]);
+        assert_eq!(bg.multi_specular, [0.25, 1., 0.5]);
+        assert_eq!(bg.emissive_glare_power, 0.1);
     }
 }
