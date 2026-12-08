@@ -6,8 +6,30 @@ from collections import Counter
 from record import INPUTS, MODEL, PACK, UNSEEN, described, read, row
 from schema import members
 
+VERTEX_REPORT = "docs/verification/mdl-extra-uv/README.md"
+VERTEX_CASES = {
+    "4.2/type-13": (
+        "河流白浪坐标 TEXCOORD2",
+        "river.shpk 以独立 half2 坐标采白浪图蓝通道；占用 mask 槽的材质保留原绑定。",
+        (
+            "#40675 庭院小溪 LOD0 mesh1 的首顶点为 (0.572265625, −3.24609375)。"
+            "坐标清零在 RTX / llvmpipe 改变 9,782 / 9,819 个像素；蓝通道固定或解绑时均为 0。"
+        ),
+        "对照客户端水体时钟、法线、深度衰减与最终反射折射。",
+    ),
+    "4.5/type-8": (
+        "地形板块边缘权重 TEXCOORD5",
+        "四个 UNORM8 权重配合宿主提供的 X/Z 行向量和法线偏移，在顶点阶段移动板块边缘；默认系数为零。",
+        (
+            "原包 0186.mdl 的 mesh9/16 分别在 LOD1/2 声明该输入。RTX 上 LOD0/1/2 的边缘开关差为 "
+            "0/3,451/3,678 像素；llvmpipe 为 0/3,451/3,681。隔离 mesh9 的 GPU 与 CPU 求值画面两端均零差。"
+        ),
+        "采集客户端板块邻接、运行时选程和每帧边缘系数。",
+    ),
+}
 
-def asset_rows(inputs, items, pack):
+
+def asset_rows(inputs, items, pack, include_study):
     entries = inputs["entries"]
     known_entities = {v.lower() for v in members(read("src/scene/protocol.rs"), "EntityAssetSpec")}
     material = read("src/assets/loaders/material.rs")
@@ -92,7 +114,19 @@ def asset_rows(inputs, items, pack):
                 kind = int(encoding.removeprefix("type-"))
                 label = names_by_usage[usage] if usage < len(names_by_usage) else "未知用途"
                 r["title"] = f"{label} · usage {fields} / type {kind}"
-                if usage >= 8:
+                if val in VERTEX_CASES:
+                    title, condition, proof, next_step = VERTEX_CASES[val]
+                    r.update(
+                        title=f"{title} · usage {fields} / type {kind}",
+                        status="部分",
+                        condition=condition,
+                        next=next_step,
+                    )
+                    if include_study and pack["version"] == "2026.11.25.0000.0000":
+                        r["level"] = "CPU + GPU + 客户端程序"
+                        r["proof"] = " ".join(filter(None, (r["proof"], "7369330 定向复测：" + proof)))
+                        r["source"] += " · " + VERTEX_REPORT
+                elif usage >= 8:
                     r.update(condition="未知顶点用途；预览语义和实现要求待确认。")
                 elif usage >= 3 and index > 1:
                     r.update(status="缺失", condition="当前适配器忽略此用途或用途索引。")
@@ -106,7 +140,7 @@ def asset_rows(inputs, items, pack):
                     )
             if group == "lod":
                 r["status"] = "部分" if val == "0" else "缺失"
-                r["condition"] += " 当前提取器固定使用 LOD0。"
+                r["condition"] += " 旧基线只提取 LOD0；4db78e2 已接入多级选择，各级绘制的专项评级待复核。"
         elif group in ("model-root", "part", "equip-slot"):
             r.update(stage="模型与部件")
             if group == "equip-slot":

@@ -25,7 +25,7 @@ test("canonical tree contains each inventory ID once, with reconstructible count
   }
   assert.deepEqual(visit(root), statuses.map((s) => data.statuses[s]));
   assert.deepEqual(seen, new Set(data.rows.map((r) => r.id)));
-  assert.equal(seen.size, 2917);
+  assert.equal(seen.size, 2921);
   assert.throws(() => buildTree([data.rows[0], data.rows[0]]), /重复/);
 });
 

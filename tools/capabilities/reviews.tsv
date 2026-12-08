@@ -6,7 +6,7 @@ eid-only	依赖	VFS / 端点	角色 EID 独有端点	部分	生产代码优先 E
 pcb	场景	家具 / 碰撞	SGB 引用的 PCB 三角面	部分	文件型碰撞依赖受 VFS 收录范围限制。	CPU	#6479 原包 PCB 可解出 88 面，默认场景只装配可见模型。	src/assets/furniture/collision.rs	对照同一射线、贴地粒子和实例世界矩阵。
 track	动作	TMB / 条件轨	C012 轨道激活	部分	TMTR 变量依赖演员、动作、宿主和覆盖选项。	CPU	#22378 默认取 track 4；#40359 取 track 3。两者都有未激活轨。	src/scene/timeline.rs	切换演员重跑相反条件，比较实际创建的 occurrence。
 avfx-union	AVFX	常驻 / 诊断过滤	常驻文件警告汇入物品审计	部分	场景会过滤宿主已处理的警告，CPU 摘要仅提取部分诊断。	CPU	2033 件实际装载 1427 个路径，其中 25 文件涉及 37 件；#21990 有越界纹理索引，仍有 GPU 输出。	src/scene/assembly_audit.rs	保存到达的时间、粒子和宿主过滤后的原因。
-lod	模型与部件	模型 / MDL	LOD1 与 LOD2 的模型绘制	缺失	模型提取固定使用 lod(0) 和 geometry(0, …)。	无逐项观测	挑一个声明多个 LOD 的 MDL，检查各级几何范围。	src/assets/formats/mdl/geometry.rs	分别快照远近相机下的索引、三角数和选择阈值。
+lod	模型与部件	模型 / MDL	LOD1 与 LOD2 的模型绘制	缺失	旧审计基线只提取 LOD0；4db78e2 的多级选择已合入，此项沿用旧评级，等待 LOD 专项验收。	无逐项观测	0186 强制档位用于隔离 TEXCOORD5，自动选择、各绘制 pass 与稳定阈值另行验证。	src/assets/formats/mdl/geometry.rs	分别快照远近相机下的索引、三角数和选择阈值。
 weights	骨架与蒙皮	模型 / 姿势	骨名调色板与蒙皮矩阵	部分	带权骨骼需有对应 SKLB，局部骨架需匹配；GPU joint 缓冲有上限。	无逐项观测	CPU 快照记录骨数及几何；权重、矩阵和顶点误差需独立对照。	src/assets/formats/havok/skeleton.rs	固定骨帧，对比四权重及扩展权重顶点的变换。
 deform	骨架与蒙皮	角色 / 装备	客户端种族形变	部分	装备借用祖先模型时按 rest pose 及局部变形烘焙；完整 race_deformer 待接入。	CPU	#13692 与 #21305 使用祖先资源；默认装配的批次数分别为 5 和 3。	src/assets/loaders/chara.rs	对照 PBD、源目标骨架和同服装同姿势的顶点位置。
 motion-blend	动作	PAP / 动作混合	普通与 additive 层、整身与子树交叉淡化	部分	blend_current 要求骨名、父索引和 bind pose 相同；权重在 0–1 间。	无逐项观测	独立 Rig 接口按局部 T/R/S 求值，重建世界姿势；默认装配未扫混合权重。	src/animation.rs	固定骨名、两段 PAP 和混合权重序列，对照局部及世界矩阵。

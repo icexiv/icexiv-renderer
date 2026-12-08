@@ -80,7 +80,7 @@ def schemas(schema, entries, study):
             elif name == "MeshRole":
                 r.update(
                     status="缺失" if member == "VerticalFog" else "部分",
-                    condition="仅 LOD0；VerticalFog 转 Ignored，水面与阴影另有绘制条件。",
+                    condition="VerticalFog 转 Ignored，水面与阴影另有绘制条件；不同 LOD 的验收见模型分项。",
                     source=r["source"] + " · src/assets/formats/mdl/geometry.rs · src/assets/model.rs",
                 )
             elif name == "Format":

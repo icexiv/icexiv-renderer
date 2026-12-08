@@ -12,6 +12,7 @@
   - [物品装配审计](render-inventory.md)
   - [Renderer 能力覆盖审计](capabilities.md)
     - [晶体材质的环境立方图验证](verification/model-cube/README.md)
+    - [河流白浪与地形板块顶点输入验证](verification/mdl-extra-uv/README.md)
 - [特效](effects.md)
   - [AVFX 能力与诊断](avfx-capabilities.md)
   - [AVFX 资源扫描](avfx-audit.md)

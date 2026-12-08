@@ -60,7 +60,7 @@ def build(include_study=True):
     for collection in [
         schemas(schema, inputs["entries"], study),
         pack_rows(pack, schema, inputs),
-        asset_rows(inputs, items, pack),
+        asset_rows(inputs, items, pack, include_study),
         implementation_rows(),
         native_issues(items),
     ]:
