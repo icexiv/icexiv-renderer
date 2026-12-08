@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "water_depth.rs"]
+mod water_depth;
+
 pub(crate) struct FlattenedModel {
     pub vertices: Vec<GpuVertex>,
     pub indices: Vec<u32>,
@@ -55,8 +58,7 @@ pub(crate) fn flatten_model_with_options_and_skeleton<M: ModelRenderData + ?Size
         }
         let mut prepared_material = prepared_mesh.prepared_material;
         if matches!(prepared_material.shader_family, MaterialShaderFamily::Skin) {
-            // skin.shpk is always an opaque G-buffer surface: its base-color
-            // alpha channel carries lip/face mask data, not surface opacity.
+            // skin.shpk writes opaque G-buffer surfaces, including lip regions.
             // Routing face skin through the transparent pass disables depth
             // writes and sorts triangles by bind-pose centroids, causing the
             // inner mouth/gums/teeth to draw over the lips during animations.
@@ -151,6 +153,8 @@ pub(crate) fn flatten_model_with_options_and_skeleton<M: ModelRenderData + ?Size
             transparent_triangles,
         });
     }
+
+    water_depth::bake_columns(&mut vertices, &indices, &draw_batches);
 
     let mdl_preview_offsets = model
         .meshes()

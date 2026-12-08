@@ -172,6 +172,8 @@ pub(crate) fn fallback_material() -> ModelMaterial {
         water_refraction_color: [0.4117, 0.4313, 0.4509, 1.0],
         water_whitecap_color: [0.4509, 0.4705, 0.4901, 0.3],
         river_whitecap: None,
+        water_optics: None,
+        lip_roughness_scale: 0.7,
         alpha_aperture: 2.0,
         alpha_offset: 0.0,
         vertex_alpha_to_one: 0.0,
@@ -904,7 +906,7 @@ pub(crate) fn material_character_color_channels(
     match material_shader_family(material.shader_package_name.as_deref()) {
         MaterialShaderFamily::Skin => {
             channels.skin = with_flag(colors.skin, 1.0);
-            // LipColor 只落在脸材质（唇形遮罩只在脸漫反射 alpha 上有意义）；
+            // LipColor 只落在脸材质（脸部法线 A 通道给出唇形遮罩）；
             // GetMaterialValue=Face 或路径在 obj/face 下的 skin 材质视为脸变体。
             let is_face_material = material.skin_value_mode == MaterialSkinValueMode::Face
                 || material
@@ -1156,7 +1158,7 @@ pub(crate) fn render_mode_value_for_pass(
 }
 
 /// render.z 编码：
-/// - skin.shpk 恒为不透明表面（base.a 是唇妆/脸部遮罩而非透明度），按 Opaque 编码。
+/// - skin.shpk 恒为不透明表面，按 Opaque 编码。
 /// - hair.shpk 的 Blend 按 Mask（alpha clip）编码——配合数据层同规则
 ///   （hair Blend → Cutout pass），使 WGSL 按 MTRL alpha_threshold 丢弃
 ///   发丝间隙（true blend 会透出头皮鳞片/皮肤纹理，敖龙前额鳞片透出实证）。

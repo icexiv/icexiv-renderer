@@ -816,18 +816,21 @@
               "id": "material.shpk.skin",
               "name": "皮肤与面部材质（skin.shpk）",
               "status": "partial",
-              "summary": "已实现肤色染色、唇妆混色与面妆贴图叠加，支持脸部与身体皮肤变体",
-              "details": "正常呈现各族肤色、唇彩与面妆图案，并将 skin 材质固定为不透明通道避免唇妆 alpha 误透明。",
+              "summary": "支持肤色与唇妆遮罩、面妆叠加、分色环绕散射、逆光边缘透射和法线细节双瓣高光",
+              "details": "原包脸部法线 B/A 分别控制肤色与唇妆，唇部粗糙度读取材质参数。两种肤色在正面光与侧逆光下完成 RTX 同机位对照。",
               "verification": [
                 "源码核对",
                 "单元测试",
+                "CPU 装配",
                 "GPU 渲染"
               ],
               "code": [
+                "src/assets/loaders/material.rs",
                 "src/render/model/material/params.rs",
+                "shaders/surface.wesl",
                 "shaders/shading.wesl"
               ],
-              "gap": "未实现次表面散射（SSS），面妆 UV 偏移/缩放和皮肤专用采样器合成仍为简化近似",
+              "gap": "散射使用表面近似，缺跨像素扩散、动态皱纹和运行时面妆 UV 变换",
               "coverage": "原包 570 份材质"
             },
             {
@@ -1044,19 +1047,22 @@
               "id": "material.shpk.water",
               "name": "水体与河流材质（water.shpk / river.shpk）",
               "status": "partial",
-              "summary": "已实现双层波浪法线、深浅水色、白浪纹理（含 TEXCOORD2 驱动）与水面贴花接收",
-              "details": "支持家具水景与河流网格波纹流动及 AVFX 水面涟漪贴花投影，河面白浪已通过双 GPU 后端验证。",
+              "summary": "支持距离与两种水深取色、深浅吸收、岸边透明、环境菲涅尔反射、滚动波纹、岸边与河流白浪",
+              "details": "按原包键值选择视线光程或叠加垂向水深；双波法线与河流白浪随材质时钟流动，保留水面贴花。庭院小溪及两种显式水深模式已用 RTX 对照。",
               "verification": [
                 "源码核对",
                 "单元测试",
+                "CPU 装配",
                 "GPU 渲染"
               ],
               "code": [
                 "src/assets/loaders/material.rs",
+                "src/render/model/water_depth.rs",
                 "shaders/surface.wesl",
+                "shaders/shading.wesl",
                 "src/render/model/water_decal.rs"
               ],
-              "gap": "未实现水下屏幕空间折射扭曲、按水深取色模式（water 484 / river 372 份材质）、水深吸收渐变与真实场景反射",
+              "gap": "水深来自同模型静态河床或材质回退，缺跨实体实时水深、场景物体镜像与抓帧背景折射扭曲",
               "coverage": "原包 1,112 份材质（water 739 / river 373）",
               "doc": "../verification/mdl-extra-uv/"
             },

@@ -17,10 +17,15 @@ struct Material {
     alpha_params: vec4<f32>, // x: aperture, y: offset, z: shadow alpha threshold, w: transparency
     alpha_policy_params: vec4<f32>, // x: source 0=opaque 1=base alpha 2=normal blue 3=material transparency 4=normal alpha, y: lighting, z: dither depth, w: prepared pass
     alpha_composition_params: vec4<f32>, // x: 0xAD94E254, vertex alpha remap toward one
-    water_deep_color: vec4<f32>,
+    water_deep_color: vec4<f32>, // rgb: deep water, w: shoreline opacity rate
     water_refraction_color: vec4<f32>,
     water_whitecap_color: vec4<f32>,
-    river_whitecap: array<vec4<f32>, 3>,
+    water_optics: vec4<f32>, // mode, inverse attenuation distance, reflection power, distance offset
+    water_wave: vec4<f32>, // primary/secondary clock, secondary normal scale, second map bound
+    water_wave_scale: vec4<f32>,
+    water_flow: vec4<f32>, // river layer speeds, river flag, sea wave scale
+    skin_optics: vec4<f32>, // skin family, lip roughness scale
+    whitecap_layers: array<vec4<f32>, 3>,
     extra_properties: vec4<f32>, // x: tile, y: sheen, z: sphere, w: tile matrix
     shader_params: vec4<f32>, // x: normal, y: multi normal, z: detail normal, w: multi detail normal
     tile_params: vec4<f32>, // x: tile index, y: tile alpha, zw: tile repeat uv

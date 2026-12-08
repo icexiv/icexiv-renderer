@@ -479,6 +479,60 @@ pub struct TerrainPlateEdges {
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct WaterOptics {
+    pub color_mode: WaterColorMode,
+    /// Retail PS multiplies the depth difference by this coefficient.
+    pub depth_rate: f32,
+    pub reflection_power: f32,
+    pub distance_offset: f32,
+    pub shore_rate: f32,
+    pub sea_wave_scale: f32,
+    pub wave_time: [f32; 2],
+    pub wave_scale: [f32; 4],
+    pub wave_speed: [f32; 2],
+    pub second_normal_scale: f32,
+    #[serde(default)]
+    pub shore_foam: Option<ShoreFoam>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShoreFoam {
+    pub scale: f32,
+    pub speed: f32,
+    pub depth_rate: f32,
+    pub distortion: [f32; 2],
+}
+
+impl WaterOptics {
+    pub(crate) fn package_default(river: bool) -> Self {
+        Self {
+            color_mode: WaterColorMode::Distance,
+            depth_rate: if river { 50. } else { 100. },
+            reflection_power: 0.25,
+            distance_offset: 50.,
+            shore_rate: 0.3,
+            sea_wave_scale: 50.,
+            wave_time: [15.; 2],
+            wave_scale: [1., 1., 2., 2.],
+            wave_speed: [1.; 2],
+            second_normal_scale: 1.,
+            shore_foam: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WaterColorMode {
+    #[default]
+    Distance,
+    Depth,
+    WaterDepth,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RiverWhitecap {
     pub uv_scales: [[f32; 2]; 3],
     pub scroll_speeds: [f32; 3],
@@ -703,6 +757,10 @@ pub struct ModelMaterial {
     pub water_whitecap_color: [f32; 4],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub river_whitecap: Option<RiverWhitecap>,
+    #[serde(default)]
+    pub water_optics: Option<WaterOptics>,
+    #[serde(default = "default_lip_roughness_scale")]
+    pub lip_roughness_scale: f32,
     #[serde(default = "default_material_alpha_aperture")]
     pub alpha_aperture: f32,
     #[serde(default)]
@@ -3155,10 +3213,7 @@ fn prepared_render_pass(
     let Some(material) = material else {
         return PreparedRenderPass::Opaque;
     };
-    if matches!(shader_family, MaterialShaderFamily::Water)
-        && material.transparency.is_finite()
-        && material.transparency < 1.0
-    {
+    if matches!(shader_family, MaterialShaderFamily::Water) {
         return PreparedRenderPass::Transparent;
     }
 
@@ -3192,6 +3247,10 @@ fn prepared_render_pass(
 
 fn default_material_opacity() -> f32 {
     1.0
+}
+
+fn default_lip_roughness_scale() -> f32 {
+    0.7
 }
 
 fn default_material_water_deep_color() -> [f32; 4] {
@@ -4809,10 +4868,11 @@ mod color_table_bake_tests {
         assert_eq!(prepared.texture_bindings.water_wave1, Some(8));
         assert_eq!(prepared.texture_bindings.water_whitecap, Some(9));
 
+        // Shallow fractions still blend when the authored maximum is fully opaque.
         material.transparency = 1.0;
         assert_eq!(
             prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal).render_pass,
-            PreparedRenderPass::Opaque
+            PreparedRenderPass::Transparent
         );
     }
 
@@ -7046,6 +7106,8 @@ mod color_table_bake_tests {
             water_refraction_color: [0.4117, 0.4313, 0.4509, 1.0],
             water_whitecap_color: [0.4509, 0.4705, 0.4901, 0.3],
             river_whitecap: None,
+            water_optics: None,
+            lip_roughness_scale: 0.7,
             alpha_aperture: 2.0,
             alpha_offset: 0.0,
             vertex_alpha_to_one: 0.0,

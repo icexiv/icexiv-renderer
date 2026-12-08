@@ -182,10 +182,16 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
 ) -> (MaterialBindings, wgpu::BindGroup) {
     let effective_mask_texture = effective_mask_texture(material);
     let effective_normal_texture = effective_normal_texture(material, prepared_material);
-    // River's whitecap map uses the linear mask slot. Keep unrelated material
-    // masks and their presence flags independent of this binding choice.
-    let whitecap = material.river_whitecap.zip(material.water_whitecap_texture)
-        .filter(|(_, i)| model.textures().get(*i).is_some() && effective_mask_texture.is_none());
+    let water = prepared_material.shader_family == MaterialShaderFamily::Water;
+    let river = material.shader_package_name.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("river.shpk"));
+    let optics = material.water_optics.unwrap_or_else(|| crate::assets::model::WaterOptics::package_default(river));
+    // Both packages can use the vacant linear mask binding for foam.
+    let whitecap = material.water_whitecap_texture.filter(|&i| {
+        water && (material.river_whitecap.is_some() || optics.shore_foam.is_some())
+            && model.textures().get(i).is_some() && effective_mask_texture.is_none()
+    });
+    let second_wave = water.then_some(material.water_wave1_texture).flatten()
+        .filter(|&i| model.textures().get(i).is_some());
     let uv_sources = material_uv_source_params(prepared_material);
     let uv_scroll_masks = material_uv_scroll_mask_params(prepared_material);
     let sheen_sphere_params = material_sheen_sphere_params(material, prepared_material);
@@ -375,14 +381,36 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         alpha_params: material_alpha_params(material),
         alpha_policy_params: material_alpha_policy_params(prepared_material),
         alpha_composition_params: material_alpha_composition_params(material),
-        water_deep_color: material_water_deep_color(material),
+        water_deep_color: {
+            let [r, g, b, _] = material_water_deep_color(material);
+            [r, g, b, optics.shore_rate]
+        },
         water_refraction_color: material_water_refraction_color(material),
         water_whitecap_color: material_water_whitecap_color(material),
-        river_whitecap: whitecap.map_or([[0.; 4]; 3], |(params, _)| {
+        water_optics: {
+            use crate::assets::model::WaterColorMode::*;
+            let mode = match optics.color_mode { Distance => 0., Depth => 1., WaterDepth => 2. };
+            [mode, optics.depth_rate, optics.reflection_power, optics.distance_offset]
+        },
+        water_wave: [optics.wave_time[0], optics.wave_time[1], optics.second_normal_scale, f32::from(second_wave.is_some())],
+        water_wave_scale: optics.wave_scale,
+        water_flow: [optics.wave_speed[0], optics.wave_speed[1], f32::from(river), optics.sea_wave_scale],
+        skin_optics: [
+            f32::from(prepared_material.shader_family == MaterialShaderFamily::Skin),
+            material.lip_roughness_scale,
+            0., 0.,
+        ],
+        whitecap_layers: if whitecap.is_none() {
+            [[0.; 4]; 3]
+        } else if let Some(foam) = optics.shore_foam {
+            [[foam.scale, foam.speed, foam.depth_rate, 0.], [foam.distortion[0], foam.distortion[1], 0., 2.], [0.; 4]]
+        } else if let Some(params) = material.river_whitecap {
             let [a, b, c] = params.uv_scales;
             let [sa, sb, sc] = params.scroll_speeds;
             [[a[0], a[1], b[0], b[1]], [c[0], c[1], params.time_scale, 1.], [sa, sb, sc, 0.]]
-        }),
+        } else {
+            [[0.; 4]; 3]
+        },
         extra_properties: material_extra_texture_flags(material, model, prepared_material),
         shader_params: material_shader_params(material),
         tile_params: material_tile_params(material),
@@ -491,7 +519,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         &base_color_label,
     )
     .create_view(&wgpu::TextureViewDescriptor::default());
-    let (mask_key, mask_label) = whitecap.map(|(_, index)| index).or(effective_mask_texture)
+    let (mask_key, mask_label) = whitecap.or(effective_mask_texture)
         .and_then(|index| model.textures().get(index).map(|texture| (index, texture)))
         .map(|(index, texture)| {
             (
@@ -736,14 +764,16 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         &tile_label,
     )
     .create_view(&wgpu::TextureViewDescriptor::default());
-    let sheen_binding_texture = if uses_secondary_maps {
+    let sheen_binding_texture = if water {
+        second_wave
+    } else if uses_secondary_maps {
         material.secondary_normal_texture
     } else {
         material.sheen_properties_texture
     };
     let sheen_binding_index =
         sheen_binding_texture.filter(|&index| model.textures().get(index).is_some());
-    let (sheen_key, sheen_label) = if uses_secondary_maps {
+    let (sheen_key, sheen_label) = if water || uses_secondary_maps {
         sheen_binding_index.map_or_else(
             || {
                 (
@@ -1006,7 +1036,9 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     let sheen_sampler = create_sampler_for_sampling(
         device,
         "weapon sheen or secondary normal sampler",
-        if uses_secondary_maps {
+        if water {
+            prepared_material.texture_sampling.water_wave1
+        } else if uses_secondary_maps {
             prepared_material.texture_sampling.secondary_normal
         } else {
             prepared_material.texture_sampling.sheen_properties
@@ -1216,7 +1248,12 @@ pub(crate) struct MaterialUniform {
     pub(crate) water_deep_color: [f32; 4],
     pub(crate) water_refraction_color: [f32; 4],
     pub(crate) water_whitecap_color: [f32; 4],
-    pub(crate) river_whitecap: [[f32; 4]; 3],
+    pub(crate) water_optics: [f32; 4],
+    pub(crate) water_wave: [f32; 4],
+    pub(crate) water_wave_scale: [f32; 4],
+    pub(crate) water_flow: [f32; 4],
+    pub(crate) skin_optics: [f32; 4],
+    pub(crate) whitecap_layers: [[f32; 4]; 3],
     pub(crate) extra_properties: [f32; 4],
     pub(crate) shader_params: [f32; 4],
     pub(crate) tile_params: [f32; 4],

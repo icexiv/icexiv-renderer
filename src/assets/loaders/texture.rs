@@ -599,6 +599,8 @@ pub(super) fn fallback_weapon_material(
         water_refraction_color: [0.4117, 0.4313, 0.4509, 1.0],
         water_whitecap_color: [0.4509, 0.4705, 0.4901, 0.3],
         river_whitecap: None,
+        water_optics: None,
+        lip_roughness_scale: 0.7,
         alpha_aperture: 2.0,
         alpha_offset: 0.0,
         vertex_alpha_to_one: 0.0,
