@@ -630,6 +630,9 @@ pub struct ModelMaterial {
     pub glass_ior: f32,
     #[serde(default = "default_material_glass_thickness_max")]
     pub glass_thickness_max: f32,
+    /// crystal.shpk material buffer byte 356 (0xEEF5665F).
+    #[serde(default)]
+    pub crystal_env_blend: f32,
     #[serde(default = "default_material_normal_scale")]
     pub normal_scale: f32,
     #[serde(default = "default_material_normal_scale")]
@@ -1947,6 +1950,12 @@ pub fn prepare_model_for_render_with_options<M: ModelRenderData + ?Sized>(
                     model.materials().get(mesh.material_slot),
                     model.textures(),
                 );
+                if prepared_material.shader_family == MaterialShaderFamily::Crystal
+                    && prepared_material.texture_bindings.environment
+                        .and_then(|i| model.textures().get(i)).is_some_and(ModelTexture::has_valid_cube)
+                {
+                    prepared_material.unsupported_inputs.environment_mapping = false;
+                }
                 prepared_material.unsupported_inputs.sheen_lighting |= sheen_lighting;
                 prepared_material.unsupported_inputs.sphere_lighting |= sphere_lighting;
                 prepared_material.unsupported_inputs.tile_array =
@@ -3188,6 +3197,10 @@ pub struct ModelTexture {
     pub array_size: u16,
     #[serde(default)]
     pub array_layer_height: u16,
+    /// Authored RGBA8 cube levels, each containing +X, -X, +Y, -Y, +Z, -Z.
+    /// Width and height describe one base face. Empty for flat textures.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cube_mips: Vec<Vec<u8>>,
     pub rgba: Vec<u8>,
     /// Optional per-pixel float channels for non-unorm semantic data.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3198,8 +3211,20 @@ pub struct ModelTexture {
 }
 
 impl ModelTexture {
-    /// Returns base-mip RGBA8 pixels, lazily decoding from `self.bc` if `self.rgba` is empty.
+    pub(crate) fn has_valid_cube(&self) -> bool {
+        self.width > 0 && self.width == self.height && !self.cube_mips.is_empty()
+            && self.cube_mips.len() <= self.width.ilog2() as usize + 1
+            && self.cube_mips.iter().enumerate().all(|(level, mip)| {
+                let side = u64::from(self.width >> level);
+                mip.len() as u64 == side * side * 24
+            })
+    }
+
+    /// Base-mip pixels in source layer order, decoding flat BC textures on demand.
     pub fn decoded_rgba(&self) -> std::borrow::Cow<'_, [u8]> {
+        if let Some(base) = self.cube_mips.first() {
+            return std::borrow::Cow::Borrowed(base);
+        }
         if !self.rgba.is_empty() {
             return std::borrow::Cow::Borrowed(&self.rgba);
         }
@@ -5353,6 +5378,7 @@ mod color_table_bake_tests {
         let specular_texture = |path: &str| ModelTexture {
             path: path.to_string(),
             kind: ModelTextureKind::Specular,
+            cube_mips: Vec::new(),
             texel_layout: ModelTextureTexelLayout::Standard,
             width: 1,
             height: 1,
@@ -5405,6 +5431,7 @@ mod color_table_bake_tests {
         let extra_texture = |kind| ModelTexture {
             path: "baked://test.mtrl#colorset-extra".to_string(),
             kind,
+            cube_mips: Vec::new(),
             texel_layout: ModelTextureTexelLayout::Standard,
             width: 1,
             height: 1,
@@ -6769,6 +6796,7 @@ mod color_table_bake_tests {
             shadow_alpha_threshold: 0.5,
             glass_ior: 1.0,
             glass_thickness_max: 0.01,
+            crystal_env_blend: 0.0,
             normal_scale: 1.0,
             multi_normal_scale: 1.0,
             detail_normal_scale: 1.0,
@@ -6886,6 +6914,7 @@ mod color_table_bake_tests {
         ModelTexture {
             path: "array.tex".to_string(),
             kind,
+            cube_mips: Vec::new(),
             texel_layout: ModelTextureTexelLayout::Standard,
             width: 1,
             height: array_size,

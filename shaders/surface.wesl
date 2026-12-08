@@ -2,8 +2,9 @@
 // (compiled to OUT_DIR/model.wgsl by the build script).
 import package::alpha::{resolve_material_alpha};
 import package::arrays::{TileArraySample};
-import package::bindings::{VertexOutput, camera, color_table_index_texture, index_sampler, mask_sampler, mask_texture, material, material_properties_sampler, material_properties_texture, normal_sampler, normal_texture, sheen_properties_texture, sheen_sampler, sphere_properties_texture, sphere_sampler, tile_matrix_sampler, tile_matrix_texture, tile_properties_texture, tile_sampler};
+import package::bindings::{VertexOutput, camera, color_table_index_texture, index_sampler, mask_sampler, mask_texture, material, material_properties_sampler, material_properties_texture, normal_sampler, normal_texture, sheen_properties_texture, sheen_sampler, sphere_properties_texture, sphere_sampler, tile_matrix_texture, tile_properties_texture, tile_sampler};
 import package::color_table::{load_packed_material_properties, load_packed_sheen, load_packed_specular, load_packed_sphere, load_packed_tile_matrix, load_packed_tile_properties, sample_color_table_base, sample_color_table_emissive, sample_color_table_specular};
+import package::crystal::{crystal_base_color, crystal_normal};
 import package::shading::{orient_geometric_normal_toward_viewer, resolve_character_family_base, resolve_emissive, resolve_lightshaft_color, resolve_shader_diffuse_tint, resolve_view_direction};
 
 struct SurfacePassFlags {
@@ -194,7 +195,11 @@ fn resolve_surface_state(
     );
     out.mask = samples.mask;
     out.properties = samples.properties;
-    let primary_texture = select(vec3<f32>(1.0), samples.base.rgb, material.params.x > 0.5);
+    var primary_texture = select(vec3<f32>(1.0), samples.base.rgb, material.params.x > 0.5);
+    if material.crystal_params.x != 0.0 {
+        primary_texture = crystal_base_color(primary_texture, resolve_view_direction(input.world_position),
+            crystal_normal(input, samples.normal.rg), material.crystal_params.x);
+    }
     let secondary_color_weight = samples.secondary_blend * material.secondary_map_params.x;
     let scroll_texture_mix = mix(
         primary_texture * material.shader_diffuse_color.rgb,
@@ -270,6 +275,11 @@ fn resolve_surface_state(
     );
     out.alpha = select(surface_alpha, out.lightshaft.a, pass_flags.is_lightshaft);
     out.emissive = resolve_emissive(samples.emissive, out.base, samples.normal.a);
+    if material.crystal_params.y > 0.5 {
+        // crystal PS writes sqrt(mixedBase² * emissiveRGB * instanceWeight * specular.a)
+        // to the deferred emission target. Use identity instance weight for the preview.
+        out.emissive = primary_texture * primary_texture * material.shader_emissive_color.rgb * samples.specular.a;
+    }
     out.emissive_texture_term = samples.emissive * material.emissive_color.a;
     out.color_table_emissive =
         out.emissive_texture_term * camera.dynamic_emissive_color.rgb;
@@ -399,7 +409,7 @@ fn resolve_extra_properties(input: VertexOutput, color_table_weight: f32) -> Ext
             extra.tile_matrix_a = load_packed_tile_matrix(matrix_uv, 0u);
             extra.tile_matrix_b = load_packed_tile_matrix(matrix_uv, 1u);
         } else {
-            extra.tile_matrix_a = textureSample(tile_matrix_texture, tile_matrix_sampler, matrix_uv);
+            extra.tile_matrix_a = textureLoad(tile_matrix_texture, vec2<i32>(fract(matrix_uv) * vec2<f32>(textureDimensions(tile_matrix_texture))));
             extra.tile_matrix_b = extra.tile_matrix_a;
         }
     }

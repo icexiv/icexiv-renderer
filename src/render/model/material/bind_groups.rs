@@ -19,7 +19,7 @@ impl MaterialBinding {
 
 pub(crate) struct MaterialBindings {
     pub(crate) group: wgpu::BindGroup,
-    sources: Option<Box<[MaterialBinding; 32]>>,
+    sources: Option<Box<[MaterialBinding; 33]>>,
     dissolve_slots: [u32; 2],
     pub(crate) separate_aura: bool,
 }
@@ -30,9 +30,9 @@ impl MaterialBindings {
         layout: &wgpu::BindGroupLayout,
         dissolve_slots: [u32; 2],
         separate_aura: bool,
-        bindings: [MaterialBinding; 32],
+        bindings: [MaterialBinding; 33],
     ) -> Self {
-        let entries: [_; 32] = std::array::from_fn(|i| wgpu::BindGroupEntry {
+        let entries: [_; 33] = std::array::from_fn(|i| wgpu::BindGroupEntry {
             binding: i as u32,
             resource: bindings[i].resource(),
         });
@@ -71,7 +71,7 @@ impl MaterialBindings {
             .sources
             .as_ref()
             .expect("vacant material array bindings");
-        let mut entries: [_; 32] = std::array::from_fn(|i| wgpu::BindGroupEntry {
+        let mut entries: [_; 33] = std::array::from_fn(|i| wgpu::BindGroupEntry {
             binding: i as u32,
             resource: bindings[i].resource(),
         });
@@ -220,15 +220,37 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         neutral_colorset.clone()
     };
     let iris_params = material_iris_params(material, prepared_material);
-    let uv_scales = material_uv_scales(material, prepared_material);
     let arrays = material_array_params(prepared_material);
     let has_multi_map = material.multi_map_texture.and_then(|index| model.textures().get(index)).is_some();
     let noise_slot = if arrays[2] < 0.5 { 1 } else if !has_multi_map { 3 } else { 0 };
     let distortion_slot = if arrays[3] < 0.5 { 2 } else if !has_multi_map && noise_slot != 3 { 3 } else { 0 };
+    let cube = material.environment_texture.filter(|&i| {
+        prepared_material.shader_family == MaterialShaderFamily::Crystal
+            && model.textures().get(i).is_some_and(ModelTexture::has_valid_cube)
+    });
+    let uv_scales = if cube.is_some() {
+        // crystal PS derives base and specular UVs from the already scaled normal UV.
+        let n = material.normal_uv_scale;
+        let c = material.color_uv_scale;
+        let s = material.specular_uv_scale;
+        ([n[0] * c[0], n[1] * c[1], 1., 1.], n, [n[0] * s[0], n[1] * s[1], 1., 1.])
+    } else {
+        material_uv_scales(material, prepared_material)
+    };
+    let cube_view = cached_material_texture(
+        device, queue, model.textures(), texture_cache,
+        MaterialTextureKey::EnvironmentCube { index: cube }, "model environment cube",
+    ).create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::Cube),
+        ..Default::default()
+    });
     let uniform = MaterialUniform {
         dissolve_slots: [
             noise_slot, distortion_slot, u32::from(has_multi_map), u32::from(separate_aura),
         ],
+        crystal_params: if cube.is_some() {
+            [material.crystal_env_blend, 1.0, 0.0, 0.0]
+        } else { [0.0; 4] },
         diffuse_color: [
             material.diffuse_color[0],
             material.diffuse_color[1],
@@ -879,10 +901,10 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         "weapon normal sampler",
         prepared_material.texture_sampling.normal,
     );
-    let tile_matrix_sampler = create_sampler_for_sampling(
+    let environment_sampler = create_sampler_for_sampling(
         device,
-        "weapon tile matrix sampler",
-        prepared_material.texture_sampling.tile_matrix,
+        "model environment sampler",
+        prepared_material.texture_sampling.environment,
     );
     let mask_sampler = create_sampler_for_sampling(
         device,
@@ -1017,7 +1039,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
             Texture(sheen_properties_texture_view),
             Texture(sphere_properties_texture_view),
             Texture(tile_matrix_texture_view),
-            Sampler(tile_matrix_sampler),
+            Sampler(environment_sampler),
             Texture(index_texture_view),
             Texture(colorset_diffuse_texture_view.unwrap_or(face_view)),
             Texture(multi_map_texture_view),
@@ -1036,6 +1058,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
             Sampler(tile_array_sampler),
             Sampler(detail_array_sampler),
             Buffer(colorset_buffer),
+            Texture(cube_view),
         ],
     );
     let overlay_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1108,6 +1131,7 @@ pub(crate) fn sampler_filter_mode(filter: PreparedTextureFilter) -> wgpu::Filter
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct MaterialUniform {
+    pub(crate) crystal_params: [f32; 4],
     pub(crate) diffuse_color: [f32; 4],
     pub(crate) emissive_color: [f32; 4],
     pub(crate) specular_color: [f32; 4],

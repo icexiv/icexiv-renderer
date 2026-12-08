@@ -1,0 +1,387 @@
+{
+  "6600": {
+    "format": "BC1",
+    "cube": "bgcommon/hou/outdoor/general/0022/texture/_n_envmap_000.tex",
+    "texSha256": "b961208a81415b67e312e4199ddee88198d93cc2633d45d41a6ee127caa389c0",
+    "mipOffsets": [
+      80,
+      49232,
+      61520,
+      64592,
+      65360,
+      65552,
+      65600,
+      65648
+    ],
+    "levelBytes": [
+      393216,
+      98304,
+      24576,
+      6144,
+      1536,
+      384,
+      96,
+      24
+    ],
+    "mip0FaceSha256": [
+      "fac9f14e76bff16e4b6c974fc26b46fd3bca0d15544750c685957589c67700f7",
+      "adda2d7ed0e1da817e294c94e700f4e07a0d6d10a036a8b249eb8de3c3850f39",
+      "c508fac78f8393700b7afb8fd86133331f7d86ad048f73cab81942727a9ce75b",
+      "a0766b10180e0db2157449692fffd45c90682da58a991c1ce7fba3731ef50a96",
+      "c3204f41f30ccf7b2d97884315fa558f70c9f51c0dfb48422e110b01b3109730",
+      "ede6d16e2af37ae94f6490eafcdaa4772c09794c6c313878135d4d439d92510a"
+    ],
+    "materials": {
+      "bgcommon/hou/outdoor/general/0022/material/gar_b0_m0022_0a.mtrl": {
+        "weight": 0.4000000059604645,
+        "sha256": "c00159b6b39bd36ead66b508824a0b40675423501b9fbf4245d8aff9028d1a46"
+      }
+    },
+    "audit": "prepared",
+    "diagnostics": [],
+    "views": [
+      {
+        "view": "A",
+        "changed": 10903,
+        "above8": 9708,
+        "maxChannel": 172,
+        "maxChannelSum": 529064,
+        "bbox": [
+          101,
+          80,
+          357,
+          447
+        ],
+        "fixedLookupChanged": 0,
+        "fixedLookupMaxChannel": 0,
+        "fixedLookupControlChanged": 0
+      },
+      {
+        "view": "B",
+        "changed": 7612,
+        "above8": 6335,
+        "maxChannel": 168,
+        "maxChannelSum": 274446,
+        "bbox": [
+          149,
+          85,
+          404,
+          437
+        ],
+        "fixedLookupChanged": 7582,
+        "fixedLookupMaxChannel": 180,
+        "fixedLookupControlChanged": 0
+      }
+    ]
+  },
+  "8785": {
+    "format": "BC1",
+    "cube": "bgcommon/hou/indoor/general/0302/texture/_n_envmap_000.tex",
+    "texSha256": "b961208a81415b67e312e4199ddee88198d93cc2633d45d41a6ee127caa389c0",
+    "mipOffsets": [
+      80,
+      49232,
+      61520,
+      64592,
+      65360,
+      65552,
+      65600,
+      65648
+    ],
+    "levelBytes": [
+      393216,
+      98304,
+      24576,
+      6144,
+      1536,
+      384,
+      96,
+      24
+    ],
+    "mip0FaceSha256": [
+      "fac9f14e76bff16e4b6c974fc26b46fd3bca0d15544750c685957589c67700f7",
+      "adda2d7ed0e1da817e294c94e700f4e07a0d6d10a036a8b249eb8de3c3850f39",
+      "c508fac78f8393700b7afb8fd86133331f7d86ad048f73cab81942727a9ce75b",
+      "a0766b10180e0db2157449692fffd45c90682da58a991c1ce7fba3731ef50a96",
+      "c3204f41f30ccf7b2d97884315fa558f70c9f51c0dfb48422e110b01b3109730",
+      "ede6d16e2af37ae94f6490eafcdaa4772c09794c6c313878135d4d439d92510a"
+    ],
+    "materials": {
+      "bgcommon/hou/indoor/general/0302/material/fun_b0_m0302_0a.mtrl": {
+        "weight": 0.4000000059604645,
+        "sha256": "dd92c2f6bcc7ef31e9868f4fc7b4f83aeb4a197d9ce56995b521b0d5bde3f5f9"
+      }
+    },
+    "audit": "prepared-with-notes",
+    "diagnostics": [
+      "bgcommon/hou/indoor/general/0302/collision/fun_b0_m0302.pcb: furniture collision: file not found: bgcommon/hou/indoor/general/0302/collision/fun_b0_m0302.pcb"
+    ],
+    "views": [
+      {
+        "view": "A",
+        "changed": 6431,
+        "above8": 4884,
+        "maxChannel": 124,
+        "maxChannelSum": 174459,
+        "bbox": [
+          214,
+          80,
+          298,
+          397
+        ],
+        "fixedLookupChanged": 0,
+        "fixedLookupMaxChannel": 0,
+        "fixedLookupControlChanged": 0
+      },
+      {
+        "view": "B",
+        "changed": 6310,
+        "above8": 3895,
+        "maxChannel": 122,
+        "maxChannelSum": 94464,
+        "bbox": [
+          215,
+          88,
+          298,
+          401
+        ],
+        "fixedLookupChanged": 6266,
+        "fixedLookupMaxChannel": 125,
+        "fixedLookupControlChanged": 0
+      }
+    ]
+  },
+  "46134": {
+    "format": "BC7",
+    "cube": "bgcommon/hou/outdoor/general/0346/texture/gar_b0_m0346_1b_d.tex",
+    "texSha256": "553f180b097faa5e55c06e1e988a9eea319c25880353f96d19367ee3e312ee1b",
+    "mipOffsets": [
+      80,
+      98384,
+      122960,
+      129104,
+      130640,
+      131024,
+      131120
+    ],
+    "levelBytes": [
+      393216,
+      98304,
+      24576,
+      6144,
+      1536,
+      384,
+      96
+    ],
+    "mip0FaceSha256": [
+      "6109793bf9f6e8a6f26e8ff58bd3236ff08445093fd4c79339b228a8766a7687",
+      "86592889fc7ae30e33a0703a8c07df6e368927d187fff6b4c125de3743832a2b",
+      "6e0b9a17af914253d71dfbbb09d8b6cc3c2b50b48ea4badd83b7474e1d2cd2c9",
+      "7eb43f7b4171cfb57966ea737c4dee06bde7b819a7f340147194dd029a16acc8",
+      "ff86501cb1e989ab04121157853e231a4c15dffa5196612d9b862356a533058c",
+      "8be9da750799134c102fa2cef053ee25de856ed6a15732ec573d7f596b084bc4"
+    ],
+    "materials": {
+      "bgcommon/hou/outdoor/general/0346/material/gar_b0_m0346_0c.mtrl": {
+        "weight": 0.550000011920929,
+        "sha256": "bf2288f50becec8f7e1d7214bda5327b34fed7d6bd830ee5bb8d10f6ee08f483"
+      },
+      "bgcommon/hou/outdoor/general/0346/material/gar_b0_m0346_0b.mtrl": {
+        "weight": 0.6000000238418579,
+        "sha256": "57c7d43b3c5500c19c929b23ba219ef38984aa3941569bad1ad8ba7bea096314"
+      }
+    },
+    "audit": "prepared-with-notes",
+    "diagnostics": [
+      "bgcommon/hou/outdoor/general/0346/collision/gar_b0_m0346.pcb: furniture collision: file not found: bgcommon/hou/outdoor/general/0346/collision/gar_b0_m0346.pcb"
+    ],
+    "views": [
+      {
+        "view": "A",
+        "changed": 9977,
+        "above8": 8055,
+        "maxChannel": 112,
+        "maxChannelSum": 219174,
+        "bbox": [
+          198,
+          103,
+          317,
+          302
+        ],
+        "fixedLookupChanged": 0,
+        "fixedLookupMaxChannel": 0,
+        "fixedLookupControlChanged": 0
+      },
+      {
+        "view": "B",
+        "changed": 10284,
+        "above8": 9359,
+        "maxChannel": 106,
+        "maxChannelSum": 284231,
+        "bbox": [
+          199,
+          101,
+          316,
+          293
+        ],
+        "fixedLookupChanged": 10283,
+        "fixedLookupMaxChannel": 129,
+        "fixedLookupControlChanged": 0
+      }
+    ]
+  },
+  "48143": {
+    "format": "BC1",
+    "cube": "bgcommon/nature/envmap/texture/_n_envmap_000.tex",
+    "texSha256": "b24f19815ce68e1e9940672d0c1a03097b7921445fe041072fffce79f144f70c",
+    "mipOffsets": [
+      80,
+      49232,
+      61520,
+      64592,
+      65360,
+      65552,
+      65600,
+      65648
+    ],
+    "levelBytes": [
+      393216,
+      98304,
+      24576,
+      6144,
+      1536,
+      384,
+      96,
+      24
+    ],
+    "mip0FaceSha256": [
+      "f4c7482a2bd0d83e946f95e8e34a847c52ce0a7d9d37856d3a5c0b8cf77bf2aa",
+      "63d3f3db6e7dea77553898a954129caf38321006932448202a4f24762edbf0f2",
+      "107bd50f05c667d27727c48dea98f13b88a8bf9f99f63362d8534572336833be",
+      "a66c71c1c725f6f5f23c52a72bb86d29f9a7c168f8234ff9d67947a2e0bf7b70",
+      "d43b042617f04a20c134da3e3cd6c51c48062279389ed8b4f916b0aca69d299c",
+      "d79b0ae1f559ed883165837d66235c128c1bc061daeb7fb95939d5218bb67c21"
+    ],
+    "materials": {
+      "bgcommon/hou/indoor/general/1503/material/fun_b0_m1503_0b.mtrl": {
+        "weight": 0.699999988079071,
+        "sha256": "f6a7a412215a3c8962b57d8c8b6eaf8f2fbbd00142aeede93b8e6d12c238a9e7"
+      }
+    },
+    "audit": "prepared-with-notes",
+    "diagnostics": [
+      "bgcommon/hou/indoor/general/1503/collision/fun_b0_m1503.pcb: furniture collision: file not found: bgcommon/hou/indoor/general/1503/collision/fun_b0_m1503.pcb"
+    ],
+    "views": [
+      {
+        "view": "A",
+        "changed": 27678,
+        "above8": 26789,
+        "maxChannel": 115,
+        "maxChannelSum": 1126968,
+        "bbox": [
+          90,
+          88,
+          408,
+          306
+        ],
+        "fixedLookupChanged": 0,
+        "fixedLookupMaxChannel": 0,
+        "fixedLookupControlChanged": 0
+      },
+      {
+        "view": "B",
+        "changed": 25990,
+        "above8": 24650,
+        "maxChannel": 109,
+        "maxChannelSum": 945329,
+        "bbox": [
+          128,
+          101,
+          414,
+          295
+        ],
+        "fixedLookupChanged": 25972,
+        "fixedLookupMaxChannel": 158,
+        "fixedLookupControlChanged": 0
+      }
+    ]
+  },
+  "50422": {
+    "format": "BC1",
+    "cube": "bgcommon/nature/envmap/texture/_n_envmap_007.tex",
+    "texSha256": "7076745f65185a5ca43145c9d12924ba15a602ec1d073e7adaedd555204e2fb3",
+    "mipOffsets": [
+      80,
+      49232,
+      61520,
+      64592,
+      65360,
+      65552,
+      65600,
+      65648
+    ],
+    "levelBytes": [
+      393216,
+      98304,
+      24576,
+      6144,
+      1536,
+      384,
+      96,
+      24
+    ],
+    "mip0FaceSha256": [
+      "7d37191e0d925b99537ae1c44dd01129d265bb0f56a6a89f8db48885813bc060",
+      "4aa405915589f719d964811fcb673d20b29618f82e2e9daa6a5b320adb39fdd4",
+      "c33db58496dcfc9c9c3373ac9649c7bef7f10c7ee2b828772a8c53fa51c36090",
+      "957e44fe255723a9ad0dbef1c20dd3c0641ef0785332fb9c4e838b2cff7640fe",
+      "47d3624d422f127e6bc7da4be2d07eaa15e4c03b30d1fd31a9489562573529df",
+      "1346a2f75b875ba8f538c725358309cfe1fbf1237d0bb921480fc4aedfcefa1a"
+    ],
+    "materials": {
+      "bgcommon/hou/outdoor/general/0356/material/gar_b0_m0356_0a.mtrl": {
+        "weight": 0.5,
+        "sha256": "ab42febaf13b05afdd549862b39c5ad962a815653dc2662c30332da2b67fc73f"
+      }
+    },
+    "audit": "prepared-with-notes",
+    "diagnostics": [
+      "bgcommon/hou/outdoor/general/0356/collision/gar_b0_m0356.pcb: furniture collision: file not found: bgcommon/hou/outdoor/general/0356/collision/gar_b0_m0356.pcb"
+    ],
+    "views": [
+      {
+        "view": "A",
+        "changed": 13459,
+        "above8": 12914,
+        "maxChannel": 97,
+        "maxChannelSum": 378508,
+        "bbox": [
+          217,
+          65,
+          300,
+          340
+        ],
+        "fixedLookupChanged": 0,
+        "fixedLookupMaxChannel": 0,
+        "fixedLookupControlChanged": 0
+      },
+      {
+        "view": "B",
+        "changed": 14557,
+        "above8": 13932,
+        "maxChannel": 95,
+        "maxChannelSum": 400487,
+        "bbox": [
+          212,
+          69,
+          314,
+          336
+        ],
+        "fixedLookupChanged": 13815,
+        "fixedLookupMaxChannel": 106,
+        "fixedLookupControlChanged": 0
+      }
+    ]
+  }
+}

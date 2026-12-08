@@ -4,6 +4,7 @@
 import package::camera::Camera;
 
 struct Material {
+    crystal_params: vec4<f32>, // x: authored environment blend, y: crystal cube bound
     diffuse_color: vec4<f32>,
     emissive_color: vec4<f32>, // a: has emissive texture
     specular_color: vec4<f32>,
@@ -159,10 +160,13 @@ var sheen_properties_texture: texture_2d<f32>;
 var sphere_properties_texture: texture_2d<f32>;
 
 @group(1) @binding(12)
-var tile_matrix_texture: texture_2d<f32>;
+var tile_matrix_texture: texture_storage_2d<rgba32float, read>;
+
+@group(1) @binding(32)
+var environment_cube: texture_cube<f32>;
 
 @group(1) @binding(13)
-var tile_matrix_sampler: sampler;
+var environment_sampler: sampler;
 
 @group(1) @binding(14)
 var color_table_index_texture: texture_2d<f32>;

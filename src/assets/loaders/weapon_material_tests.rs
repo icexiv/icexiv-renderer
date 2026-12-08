@@ -151,6 +151,7 @@ fn runtime_staining_reuses_base_rows_and_non_color_table_assets() {
         textures: vec![ModelTexture {
             path: "index.tex".to_string(),
             kind: ModelTextureKind::Index,
+            cube_mips: Vec::new(),
             texel_layout: ModelTextureTexelLayout::Standard,
             width: 1,
             height: 1,
@@ -1136,6 +1137,7 @@ fn baked_tile_matrix_texture_preserves_float_channels() {
     let mut textures = vec![ModelTexture {
         path: "index.tex".to_string(),
         kind: ModelTextureKind::Index,
+        cube_mips: Vec::new(),
         texel_layout: ModelTextureTexelLayout::Standard,
         width: 1,
         height: 1,
@@ -1195,6 +1197,7 @@ fn baked_diffuse_specular_emissive_sheen_and_sphere_textures_preserve_float_chan
     let mut textures = vec![ModelTexture {
         path: "index.tex".to_string(),
         kind: ModelTextureKind::Index,
+        cube_mips: Vec::new(),
         texel_layout: ModelTextureTexelLayout::Standard,
         width: 1,
         height: 1,
@@ -1531,6 +1534,7 @@ fn inherited_color_table_fills_only_the_missing_index_texture() {
         ModelTexture {
             path: "normal.tex".to_string(),
             kind: ModelTextureKind::Normal,
+            cube_mips: Vec::new(),
             texel_layout: ModelTextureTexelLayout::Standard,
             width: 1,
             height: 1,
@@ -1543,6 +1547,7 @@ fn inherited_color_table_fills_only_the_missing_index_texture() {
         ModelTexture {
             path: "index.tex".to_string(),
             kind: ModelTextureKind::Index,
+            cube_mips: Vec::new(),
             texel_layout: ModelTextureTexelLayout::Standard,
             width: 1,
             height: 1,
@@ -3400,6 +3405,7 @@ fn colorset_base_selection_and_compatibility_multiply_compose_in_shader() {
         ModelTexture {
             path: "base.tex".to_string(),
             kind: ModelTextureKind::BaseColor,
+            cube_mips: Vec::new(),
             texel_layout: ModelTextureTexelLayout::Standard,
             width: 1,
             height: 1,
@@ -3412,6 +3418,7 @@ fn colorset_base_selection_and_compatibility_multiply_compose_in_shader() {
         ModelTexture {
             path: "baked://material#colorset-diffuse".to_string(),
             kind: ModelTextureKind::BaseColor,
+            cube_mips: Vec::new(),
             texel_layout: ModelTextureTexelLayout::ColorTableRampAb,
             width: 1,
             height: 1,
@@ -3664,6 +3671,7 @@ fn test_texture_with_alpha(
     ModelTexture {
         path: path.to_string(),
         kind,
+        cube_mips: Vec::new(),
         texel_layout: ModelTextureTexelLayout::Standard,
         width: 1,
         height: 1,

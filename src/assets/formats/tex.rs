@@ -1,5 +1,5 @@
 //! Texture decoding and hardware BC passthrough adapter built on `icexiv_data::tex`.
-use crate::assets::model::{ModelTextureBc, ModelTextureBcFormat, ModelTextureBcMip};
+use crate::assets::model::{ModelTextureBc, ModelTextureBcFormat, ModelTextureBcMip, ModelTextureKind};
 use icexiv_data::tex::{Format, Header, Layout, Tex};
 
 const MAX_DECODE_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
@@ -20,21 +20,39 @@ pub struct DecodedModelTexture {
     pub array_layer_height: u16,
     pub rgba: Vec<u8>,
     pub bc: Option<ModelTextureBc>,
+    pub cube_mips: Vec<Vec<u8>>,
 }
 
-/// Parse `.tex` bytes for a 2D model texture. When `allow_bc_passthrough` is true
-/// and the texture is a 4×4-aligned 2D BC1/BC2/BC3/BC5/BC7 image, keeps all
-/// 4×4-aligned mip levels in compressed BC form (zero CPU decode / mip generation).
-/// All other formats (including A8, BC4, 2D arrays, uncompressed formats) fall back
-/// to CPU RGBA8 decoding via `icexiv_data::tex`.
+/// Preserve authored cube levels for environment samplers. Index maps require CPU pixels;
+/// other 2D BC images can retain their compressed 4×4-aligned mip levels.
 pub fn decode_tex_bytes_for_model(
     bytes: &[u8],
-    allow_bc_passthrough: bool,
+    kind: ModelTextureKind,
 ) -> Option<DecodedModelTexture> {
-    if allow_bc_passthrough
-        && let Ok(tex) = Tex::parse(bytes)
-        && tex.layout() == Layout::D2
-    {
+    let tex = Tex::parse(bytes).ok()?;
+    if tex.layout() == Layout::Cube {
+        if kind != ModelTextureKind::Environment {
+            return None;
+        }
+        let mut budget = MAX_DECODE_OUTPUT_BYTES;
+        let mut cube_mips = Vec::with_capacity(tex.mip_count());
+        for mip in tex.mips() {
+            let mut level = mip.decode_rgba8(budget).ok()?;
+            budget = budget.checked_sub(level.len())?;
+            apply_single_channel_rgba_convention(tex.format(), &mut level);
+            cube_mips.push(level);
+        }
+        return Some(DecodedModelTexture {
+            width: tex.width(),
+            height: tex.height(),
+            array_size: 6,
+            array_layer_height: tex.height(),
+            rgba: Vec::new(),
+            bc: None,
+            cube_mips,
+        });
+    }
+    if kind != ModelTextureKind::Index && tex.layout() == Layout::D2 {
         let bc_format = match tex.format() {
             Format::Bc1 => Some(ModelTextureBcFormat::Bc1),
             Format::Bc2 => Some(ModelTextureBcFormat::Bc2),
@@ -67,6 +85,7 @@ pub fn decode_tex_bytes_for_model(
                     array_size: 1,
                     array_layer_height: tex.height(),
                     rgba: Vec::new(),
+                    cube_mips: Vec::new(),
                     bc: Some(ModelTextureBc { format, mips }),
                 });
             }
@@ -81,6 +100,7 @@ pub fn decode_tex_bytes_for_model(
         array_layer_height: decoded.array_layer_height,
         rgba: decoded.rgba,
         bc: None,
+        cube_mips: Vec::new(),
     })
 }
 
@@ -433,7 +453,7 @@ mod tests {
         let mip2 = [0x00, 0xF8, 0x1F, 0x00, 0, 0, 0, 0];
         let bytes = d2_fixture(0x3420, 8, 8, &[&mip0, &mip1, &mip2]);
 
-        let model_tex = decode_tex_bytes_for_model(&bytes, true).unwrap();
+        let model_tex = decode_tex_bytes_for_model(&bytes, ModelTextureKind::BaseColor).unwrap();
         assert!(model_tex.rgba.is_empty());
         let bc = model_tex.bc.as_ref().expect("BC1 passthrough");
         assert_eq!(bc.format, ModelTextureBcFormat::Bc1);
