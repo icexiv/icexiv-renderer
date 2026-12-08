@@ -42,12 +42,12 @@
     "实机对照"
   ],
   "counts": {
-    "supported": 76,
+    "supported": 78,
     "partial": 43,
-    "missing": 11,
+    "missing": 9,
     "investigate": 2,
     "total": 132,
-    "supportedRate": 57.6
+    "supportedRate": 59.1
   },
   "modules": [
     {
@@ -772,12 +772,12 @@
       "name": "材质与着色器",
       "summary": "覆盖原包全部 23 种具名 SHPK 材质族的分派实现，以及 PBR、染色查表与高级着色特性",
       "counts": {
-        "supported": 10,
+        "supported": 12,
         "partial": 14,
-        "missing": 4,
+        "missing": 2,
         "investigate": 1,
         "total": 29,
-        "supportedRate": 34.5
+        "supportedRate": 41.4
       },
       "groups": [
         {
@@ -1128,12 +1128,12 @@
           "id": "material.features",
           "name": "材质通用渲染特性",
           "counts": {
-            "supported": 5,
+            "supported": 7,
             "partial": 2,
-            "missing": 4,
+            "missing": 2,
             "investigate": 1,
             "total": 12,
-            "supportedRate": 41.7
+            "supportedRate": 58.3
           },
           "items": [
             {
@@ -1298,34 +1298,44 @@
             {
               "id": "material.feat.vertex_color_emissive",
               "name": "角色顶点色发光模式（VertexColor Emissive）",
-              "status": "missing",
-              "summary": "原包大量角色材质启用顶点色发光模式以切换像素着色程序，当前加载器与着色器尚未接入",
-              "details": "实证原包 39,046 份角色材质声明该模式；固定其余键值时原包像素程序会切换顶点插值通道并改变颜色与发光亮度，当前仅显式装配 ApplyVertexColor。",
+              "status": "supported",
+              "summary": "角色材质可用顶点色绿通道控制底色、蓝通道控制镜面和丝绒高光，保留颜色表自发光。",
+              "details": "角色像素程序切换后使用平方再插值的顶点色。普通模式按 RGB 染底色，发光模式按 G 调制底色、按 B 调制反射与丝绒；颜色表自发光按最终照明亮度合成。已用原包装备在 Vulkan 下切换同一材质键并对照。",
               "verification": [
-                "源码核对"
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
               ],
               "code": [
                 "src/assets/loaders/material.rs",
-                "shaders/shading.wesl"
+                "src/render/model/material/params.rs",
+                "shaders/main.wesl",
+                "shaders/surface.wesl",
+                "shaders/shading.wesl",
+                "docs/verification/material-emissive-bg/README.md"
               ],
-              "gap": "尚未消费角色材质的顶点色发光模式分支，导致启用该分支的装备颜色与发光输出存在偏差",
               "coverage": "原包 39,046 份角色材质"
             },
             {
               "id": "material.feat.bg_specular_glare",
               "name": "BG 镜面颜色与发光眩光强度（SpecularColor / EmissiveGlarePower）",
-              "status": "missing",
-              "summary": "数千份建筑与家具 BG 材质覆盖了非默认镜面颜色与发光眩光强度，当前着色器尚未消费",
-              "details": "实证原包 BG 材质中分别有 5,314 份 SpecularColor 与 6,023 份 EmissiveGlarePower 偏离 SHPK 默认值，原包像素程序直接读取这些分量影响高光与发光路径。",
+              "status": "supported",
+              "summary": "BG 建筑与家具按材质和镜面贴图着色高光，并可独立调节发光区域的泛光。",
+              "details": "镜面贴图的红通道控制反射，灰度与彩色系数按原包不同编码还原。BG 有发光时，眩光强度只参与泛光提取，缺省为 1，最小为 2/255。已用原包家具、建筑部件在 Vulkan 下逐项开关对照。",
               "verification": [
-                "源码核对"
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
               ],
               "code": [
                 "src/assets/loaders/material.rs",
+                "src/render/model/material/bind_groups.rs",
                 "shaders/surface.wesl",
-                "shaders/shading.wesl"
+                "shaders/shading.wesl",
+                "shaders/postprocess.wesl",
+                "src/render/model/postprocess.rs",
+                "docs/verification/material-emissive-bg/README.md"
               ],
-              "gap": "BG 材质路径尚未将 SpecularColor 接入高光计算，也未按 EmissiveGlarePower 调制发光与泛光强度",
               "coverage": "原包 BG 材质 5,314 份 SpecularColor / 6,023 份 EmissiveGlarePower 偏离默认值"
             },
             {

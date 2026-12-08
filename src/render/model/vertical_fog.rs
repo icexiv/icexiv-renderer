@@ -155,37 +155,3 @@ impl VerticalFogPass {
         }
     }
 }
-
-pub(super) fn load_scene<'a>(
-    encoder: &'a mut wgpu::CommandEncoder,
-    color: &wgpu::TextureView,
-    resolve: Option<&wgpu::TextureView>,
-    depth: &wgpu::TextureView,
-    read_only: bool,
-) -> wgpu::RenderPass<'a> {
-    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some(if read_only {
-            "vertical fog"
-        } else {
-            "translucent scene after vertical fog"
-        }),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: color,
-            resolve_target: resolve,
-            depth_slice: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Load,
-                store: wgpu::StoreOp::Store,
-            },
-        })],
-        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-            view: depth,
-            depth_ops: (!read_only).then_some(wgpu::Operations {
-                load: wgpu::LoadOp::Load,
-                store: wgpu::StoreOp::Store,
-            }),
-            stencil_ops: None,
-        }),
-        ..Default::default()
-    })
-}

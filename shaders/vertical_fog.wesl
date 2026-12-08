@@ -1,6 +1,6 @@
 // Main view of verticalfog.shpk. The preview uses neutral weather lighting,
 // a unit instance opacity multiplier, and the package's default scene key.
-import package::bindings::{VertexInput, camera, material};
+import package::bindings::{FragmentOutput, VertexInput, camera, material};
 import package::skinning::joint_data;
 
 @group(3) @binding(0) var scene_depth: texture_depth_2d;
@@ -39,13 +39,15 @@ fn fog_layer(input: FogVertex, depth: f32) -> vec4<f32> {
 }
 
 @fragment
-fn fs_vertical_fog(input: FogVertex) -> @location(0) vec4<f32> {
-    return fog_layer(input, textureLoad(scene_depth, vec2<i32>(input.position.xy), 0));
+fn fs_vertical_fog(input: FogVertex) -> FragmentOutput {
+    let fog = fog_layer(input, textureLoad(scene_depth, vec2<i32>(input.position.xy), 0));
+    return FragmentOutput(fog, vec4<f32>(0., 0., 0., fog.a));
 }
 
 @fragment
-fn fs_vertical_fog_ms(input: FogVertex, @builtin(sample_index) sample_index: u32) -> @location(0) vec4<f32> {
-    return fog_layer(input, textureLoad(scene_depth_ms, vec2<i32>(input.position.xy), i32(sample_index)));
+fn fs_vertical_fog_ms(input: FogVertex, @builtin(sample_index) sample_index: u32) -> FragmentOutput {
+    let fog = fog_layer(input, textureLoad(scene_depth_ms, vec2<i32>(input.position.xy), i32(sample_index)));
+    return FragmentOutput(fog, vec4<f32>(0., 0., 0., fog.a));
 }
 
 // VS1/PS1 repeats the geometry without radial/alpha clipping; color writes

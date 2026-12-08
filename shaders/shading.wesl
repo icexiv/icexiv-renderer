@@ -138,14 +138,15 @@ struct ClothLighting {
     tint: vec3<f32>,
 };
 
-fn character_cloth_lighting(base: vec3<f32>, normal: vec3<f32>, normal_view: f32, extra: ExtraProperties) -> ClothLighting {
+fn character_cloth_lighting(base: vec3<f32>, normal: vec3<f32>, normal_view: f32, extra: ExtraProperties, input_vertex_blue: f32) -> ClothLighting {
     var cloth = vec3<f32>(0.0);
     var sphere_tint = vec3<f32>(1.0);
     if material.cloth_params.y > 0.5 {
         let sheen = select(vec3<f32>(material.toon_sheen_params.zw, material.sheen_sphere_params.x),
             extra.sheen.rgb, extra.flags.y > 0.5);
         let tint = base / (dot(base, vec3<f32>(0.29891, 0.58661, 0.11448)) + 0.001);
-        cloth = sheen.x * mix(vec3<f32>(1.0), tint, sheen.y)
+        let vertex_sheen = select(1.0, input_vertex_blue, material.multi_specular_vertex_mode.w > 0.5);
+        cloth = vertex_sheen * sheen.x * mix(vec3<f32>(1.0), tint, sheen.y)
             * pow(1.0 - normal_view, max(sheen.z, 0.01));
         let sphere = extra.sphere.rg * vec2<f32>(255.0, 1.0);
         if sphere.y != 0.0 && material.cloth_params.x > 0.0 {
@@ -250,6 +251,7 @@ fn resolve_surface_output(
         * normal_light
         * PREVIEW_DIRECT_SPECULAR_SCALE
         * key_color
+        * surface.bg_specular_weight
         * specular_mask;
     let legacy_direct_lobe = legacy_camera_reflection_lobe(
         normal,
@@ -284,6 +286,7 @@ fn resolve_surface_output(
     let environment_visibility = mix(0.82, 0.24, roughness);
     let environment_specular = reflected
         * environment_fresnel
+        * surface.bg_specular_weight
         * environment_visibility
         * specular_mask;
     let rim = select(1., 0., world_active) * pow(1.0 - normal_view, 2.0) * PREVIEW_RIM_SCALE;
@@ -293,7 +296,7 @@ fn resolve_surface_output(
     // Character Final scales ambient visibility by 0.85 * g_SSAOMask.
     let ao_weight = clamp(material.surface_params.x, 0.0, 1.0);
     let ambient_visibility = mix(1.0, camera.particle_tone.w * camera.particle_tone.w, 0.85 * ao_weight);
-    var cloth = character_cloth_lighting(surface.base, normal, normal_view, extra);
+    var cloth = character_cloth_lighting(surface.base, normal, normal_view, extra, input.color.b);
     if material.cloth_params.z > 0.5 && material.cloth_params.x > 0.0 && material.sheen_sphere_params.y >= 0.0 {
         let projected = vec2<f32>(dot(normal, camera.view_right.xyz), -dot(normal, camera.view_up.xyz));
         let eye = sample_sphere(projected * 0.5 + 0.5, material.sheen_sphere_params.y);
@@ -348,6 +351,17 @@ fn resolve_surface_output(
         out.color = vec4<f32>(weather_fog(camera, out.color.rgb, input.world_position), out.color.a);
     }
     if material.alpha_policy_params.w < 0.5 { out.color.a = 1.0; }
+    out.glare_delta.a = out.color.a;
+    if material.bg_specular_glare.w >= 0.0 {
+        // bg_composite stores peak(glare) / peak(scene) beside its color.
+        // BrightPassFilter multiplies the original RGB by that scalar.
+        let reflection_glare = direct_specular * camera.viewport.z
+            + environment_specular * ambient_visibility * camera.viewport.w;
+        let glare = reflection_glare + surface.emissive * material.bg_specular_glare.w;
+        let peak_scene = max(0.001, max(out.color.r, max(out.color.g, out.color.b)));
+        let ratio = max(glare.r, max(glare.g, glare.b)) / peak_scene;
+        out.glare_delta = vec4<f32>(out.color.rgb * (ratio - 1.0), out.color.a);
+    }
     return out;
 }
 

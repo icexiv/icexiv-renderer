@@ -179,6 +179,8 @@ pub(crate) fn fallback_material() -> ModelMaterial {
         glass_ior: 1.0,
         glass_thickness_max: 0.01,
         vertical_fog: None,
+        vertex_color_emissive: false,
+        bg_surface: None,
         crystal_env_blend: 0.0,
         normal_scale: 1.0,
         multi_normal_scale: 1.0,
@@ -486,6 +488,33 @@ pub(crate) fn material_shader_diffuse_color(material: &ModelMaterial) -> [f32; 4
 
 pub(crate) fn material_shader_multi_diffuse_color(material: &ModelMaterial) -> [f32; 4] {
     finite_vec4_or(material.shader_multi_diffuse_color, [1.0; 4])
+}
+
+pub(crate) fn material_specular_and_vertex_params(
+    material: &ModelMaterial,
+    family: MaterialShaderFamily,
+) -> ([f32; 4], [f32; 4]) {
+    let vertex_mode = if family.has_vertex_color_mode() {
+        if material.vertex_color_emissive {
+            1.
+        } else {
+            -1.
+        }
+    } else {
+        0.
+    };
+    let is_bg = material
+        .shader_package_name
+        .as_deref()
+        .is_some_and(|name| name.eq_ignore_ascii_case("bg.shpk"));
+    let mut primary = [1., 1., 1., if is_bg { 1. } else { -1. }];
+    let mut secondary = [1., 1., 1., vertex_mode];
+    if is_bg && let Some(bg) = material.bg_surface {
+        primary[..3].copy_from_slice(&bg.specular);
+        secondary[..3].copy_from_slice(&bg.multi_specular);
+        primary[3] = bg.emissive_glare_power.max(2. / 255.);
+    }
+    (primary, secondary)
 }
 
 pub(crate) fn material_shader_emissive_color(material: &ModelMaterial) -> [f32; 4] {

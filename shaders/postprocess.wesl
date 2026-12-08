@@ -53,7 +53,11 @@ fn bloom_contribution(color: vec3<f32>, threshold: f32) -> vec3<f32> {
 
 fn bloom_tap(uv: vec2<f32>) -> vec3<f32> {
     let color = textureSample(source_texture, source_sampler, uv).rgb;
-    return mix(color, bloom_contribution(color, post.params.z), post.params.w);
+    if post.params.w > 0.5 {
+        let delta = textureSample(bloom_texture, source_sampler, uv).rgb;
+        return bloom_contribution(max(color + delta, vec3<f32>(0.0)), post.params.z);
+    }
+    return color;
 }
 
 @fragment

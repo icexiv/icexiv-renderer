@@ -4,6 +4,9 @@
 import package::camera::Camera;
 
 struct Material {
+    bg_alpha_multi: vec4<f32>, // transition width, normal-alpha mix, AlphaMulti enabled, strength
+    bg_specular_glare: vec4<f32>, // RGB and glare power; negative W for other packages
+    multi_specular_vertex_mode: vec4<f32>, // secondary BG tint; W: ordinary character RGB (-1), other (0), G/B mode (1)
     crystal_params: vec4<f32>, // x: authored environment blend, y: crystal cube bound
     diffuse_color: vec4<f32>,
     emissive_color: vec4<f32>, // a: has emissive texture
@@ -250,4 +253,5 @@ var<uniform> aura_separate_slot: vec4<u32>;
 
 struct FragmentOutput {
     @location(0) color: vec4<f32>,
+    @location(1) glare_delta: vec4<f32>,
 };

@@ -1,5 +1,5 @@
 //! Render one retail MDL at a fixed camera and clock for material regression comparisons.
-//! Arguments: game directory, output PNG, MDL path, material variant, optional control (no-sheen, no-sphere, glass-control, wind, ao, ao-off).
+//! Arguments: game directory, output PNG, MDL path, material variant, optional material control (see the match below).
 use anyhow::{Context, Result};
 use icexiv_renderer::assets::model::ModelTextureKind;
 use icexiv_renderer::prelude::*;
@@ -86,6 +86,18 @@ fn main() -> Result<()> {
             m.ssao_mask,
             m.texture_arrays.sphere_map
         );
+        if control == "vertex-mode-off" {
+            m.vertex_color_emissive = false;
+        }
+        if let Some(bg) = &mut m.bg_surface {
+            if control == "neutral-specular" {
+                bg.specular = [1.; 3];
+                bg.multi_specular = [1.; 3];
+            }
+            if matches!(control, "default-glare" | "default-glare-no-bloom") {
+                bg.emissive_glare_power = 1.;
+            }
+        }
         if disable_sheen {
             m.sheen_rate = 0.;
         }
@@ -111,7 +123,9 @@ fn main() -> Result<()> {
     match control {
         "wind" => frame.options.material_wind = [0.1, 0., 0.03],
         "ao" | "ao-off" => frame.options.ambient_visibility = 0.35,
-        "" | "no-sheen" | "no-sphere" | "glass-control" => {}
+        "no-bloom" | "default-glare-no-bloom" => frame.options.bloom = false,
+        "" | "vertex-mode-off" | "neutral-specular" | "default-glare" | "no-sheen"
+        | "no-sphere" | "glass-control" => {}
         _ => anyhow::bail!("unknown control: {control}"),
     }
     renderer.step_and_render(&view, &mut scene, &assets, frame, 0.1)?;

@@ -103,7 +103,7 @@ fn model_shader_keeps_modern_colortable_shaping_explicit() {
 }
 
 #[test]
-fn model_shader_keeps_unverified_vertex_rgb_out_of_surface_composition() {
+fn model_shader_routes_character_vertex_color_independently_from_bg_apply_vertex_color() {
     let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
     let surface_state = shader
         .split_once("fn resolve_surface_state")
@@ -112,8 +112,13 @@ fn model_shader_keeps_unverified_vertex_rgb_out_of_surface_composition() {
         .expect("surface-state section");
 
     assert!(
-        !surface_state.contains("input.color.rgb"),
-        "ApplyVertexColor lacks a verified RGB composition formula and must not tint Final"
+        surface_state.contains("if material.multi_specular_vertex_mode.w > 0.5")
+            && surface_state.contains("out.base *= input.color.g;")
+            && surface_state.contains("out.material_specular *= input.color.b;")
+            && surface_state.contains("else if material.multi_specular_vertex_mode.w < 0.0")
+            && surface_state.contains("out.base *= input.color.rgb;")
+            && !surface_state.contains("material.properties.z"),
+        "only the character mode selects these RGB paths"
     );
     assert!(
         shader.contains("color = input.color.rgb;"),
@@ -1719,7 +1724,7 @@ fn bloom_uses_scene_linear_threshold_in_the_post_pass() {
     for required in [
         "fn bloom_contribution(color: vec3<f32>, threshold: f32) -> vec3<f32>",
         "smoothstep(threshold, threshold + BLOOM_KNEE, luma)",
-        "mix(color, bloom_contribution(color, post.params.z), post.params.w)",
+        "bloom_contribution(max(color + delta, vec3<f32>(0.0)), post.params.z)",
     ] {
         assert!(
             shader.contains(required),
@@ -3144,6 +3149,33 @@ fn material_tile_params_preserve_tile_select_values() {
     material.tile_alpha = 8.0;
     material.tile_scale = [f32::NAN, f32::NEG_INFINITY];
     assert_eq!(material_tile_params(&material), [0.0, 1.0, 16.0, 16.0]);
+}
+
+#[test]
+fn vertex_mode_and_bg_glare_preserve_gpu_defaults_and_floor() {
+    use crate::assets::model::BgSurfaceParameters;
+    let mut material = fallback_material();
+    let params = |m: &ModelMaterial, family| material_specular_and_vertex_params(m, family);
+    assert_eq!(params(&material, MaterialShaderFamily::Character).1[3], -1.);
+    material.vertex_color_emissive = true;
+    assert_eq!(params(&material, MaterialShaderFamily::Character).1[3], 1.);
+    material.shader_package_name = Some("bg.shpk".into());
+    assert_eq!(
+        params(&material, MaterialShaderFamily::Bg),
+        ([1.; 4], [1., 1., 1., 0.])
+    );
+    material.bg_surface = Some(BgSurfaceParameters {
+        specular: [0.25, 1., 4.],
+        multi_specular: [0.2, 0.3, 0.4],
+        alpha_multi_param: [0.; 4],
+        emissive_glare_power: 0.,
+    });
+    assert_eq!(
+        params(&material, MaterialShaderFamily::Bg),
+        ([0.25, 1., 4., 2. / 255.], [0.2, 0.3, 0.4, 0.])
+    );
+    material.shader_package_name = Some("bgprop.shpk".into());
+    assert_eq!(params(&material, MaterialShaderFamily::Bg).0[3], -1.);
 }
 
 #[test]

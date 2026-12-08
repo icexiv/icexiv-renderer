@@ -46,7 +46,8 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     out.normal = normalize(normal);
     out.uv0 = input.texcoord0.xy;
     out.bitangent = vec4<f32>((joint_data.world * vec4<f32>(input.bitangent.xyz, 0.0)).xyz,input.bitangent.w);
-    out.color = input.color;
+    out.color = select(input.color, vec4<f32>(input.color.rgb * input.color.rgb, input.color.a),
+        material.multi_specular_vertex_mode.w != 0.0 && camera.options.w != 12.0);
     out.texcoord2 = input.texcoord2;
     out.uv1 = input.texcoord0.zw;
     out.uv2 = input.texcoord1.xy;
@@ -256,7 +257,7 @@ fn shade_material(input: VertexOutput, seed_decal: bool, projected: vec4<f32>) -
         discard;
     }
     if seed_decal {
-        return FragmentOutput(vec4<f32>(sqrt(max(surface.base, vec3<f32>(0.0))), 1.0));
+        return FragmentOutput(vec4<f32>(sqrt(max(surface.base, vec3<f32>(0.0))), 1.0), vec4<f32>(0.0));
     }
     if pass_flags.is_lightshaft {
         var out: FragmentOutput;
