@@ -92,7 +92,9 @@ def asset_rows(inputs, items, pack):
                 kind = int(encoding.removeprefix("type-"))
                 label = names_by_usage[usage] if usage < len(names_by_usage) else "未知用途"
                 r["title"] = f"{label} · usage {fields} / type {kind}"
-                if usage >= 8 or (usage >= 3 and index > 1):
+                if usage >= 8:
+                    r.update(condition="未知顶点用途；预览语义和实现要求待确认。")
+                elif usage >= 3 and index > 1:
                     r.update(status="缺失", condition="当前适配器忽略此用途或用途索引。")
                 elif kind in (0, 1, 2, 3, 5, 8, 13, 14, 17):
                     supported = (usage != 1 or kind in (5, 8, 17)) and (usage != 2 or kind in (5, 17))

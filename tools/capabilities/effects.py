@@ -166,7 +166,7 @@ def pack_rows(pack, schema, inputs):
             r.update(
                 stage="动作",
                 path="TMB / 动作导入",
-                title=value + " " + opcode.get(value, ""),
+                title=(value + " " + opcode.get(value, "")).rstrip(),
                 source=PACK + " · tools/action/import_action.rs · icexiv-data/src/tmb.rs",
             )
             if value in opcode:
@@ -175,8 +175,8 @@ def pack_rows(pack, schema, inputs):
                 )
             elif re.fullmatch(r"C\d{3}", value):
                 r.update(
-                    status="缺失",
-                    condition="独立动作导入器无该命令的资源或事件输出；此结论限 walk_timeline。",
+                    status="未知",
+                    condition="独立动作导入器没有该命令的输出；尚缺此命令需要预览实现的语义证据。",
                     next="在样本的 TMTR 链定位实际引用，给出该命令对预览的影响或证明无需处理。",
                 )
             else:

@@ -1,3 +1,4 @@
+import { buildTree, countMatches, statuses, summarize } from "./tree.js";
 import styles from "./style.js";
 
 const filters = {
@@ -7,7 +8,7 @@ const filters = {
   level: "验证层次",
   route: "物品路由",
 };
-const pageSize = 16;
+
 function levels(row) {
   return row.level.split(" + ").map((v) => (v.startsWith("客户端") ? "客户端程序" : v));
 }
@@ -22,7 +23,8 @@ export default class CapabilityInventory extends HTMLElement {
   #root = this.attachShadow({ mode: "open" });
   #rows;
   #searchText;
-  #page = 0;
+  #tree;
+  #expanded;
   #request;
   #get(id) {
     return this.#root.getElementById(id);
@@ -30,11 +32,13 @@ export default class CapabilityInventory extends HTMLElement {
 
   async connectedCallback() {
     this.#root.innerHTML = `<style>${styles}</style>
-      <div id="totals" role="status">正在读取能力清单…</div>
-      <form hidden><label>查能力、样本或资源<input id="q" type="search" placeholder="例如 Cube、10132、C012、Reserve0"></label>
-      <div id="filters"></div><button type="reset">清除筛选</button></form>
-      <p id="count" aria-live="polite"></p><div id="list"></div>
-      <nav hidden aria-label="能力清单分页"><button id="previous">上一页</button><span id="page"></span><button id="next">下一页</button></nav>`;
+      <div id="totals" role="status">正在读取能力树…</div>
+      <form hidden>
+        <label class="search">搜索能力或证据<input id="q" type="search" placeholder="名称、物品 ID、资源或能力路径"></label>
+        <details id="facets"><summary>筛选条件</summary><div id="filters"></div></details>
+        <button type="reset" hidden>清除筛选</button>
+      </form>
+      <div id="count" role="status"></div><div id="list"></div>`;
     const req = new AbortController();
     this.#request = req;
     try {
@@ -51,7 +55,9 @@ export default class CapabilityInventory extends HTMLElement {
       const data = await new Response(stream).json();
       if (req.signal.aborted) return;
       this.#rows = data.rows;
-      this.#searchText = new Map(data.rows.map((row) => [row.id, JSON.stringify(row).toLowerCase()]));
+      this.#tree = buildTree(data.rows);
+      this.#expanded = new Set([this.#tree.root]);
+      this.#searchText = new Map(data.rows.map((row) => [row.id, (JSON.stringify(row) + (row.stage === "AVFX" ? " 特效" : "")).toLowerCase()]));
       const q = this.#get("q");
       const params = new URLSearchParams(location.search);
       q.value = params.get("id") ?? params.get("q") ?? "";
@@ -70,40 +76,30 @@ export default class CapabilityInventory extends HTMLElement {
         wrapper.append(select);
         this.#get("filters").append(wrapper);
       }
-      this.#get("totals").textContent =
-        `${data.rows.length.toLocaleString()} 项可查询记录 · ${Object.entries(data.statuses)
-          .map(([key, n]) => key + " " + n)
-          .join(" / ")}`;
+      this.#get("totals").hidden = true;
+      this.#get("facets").open = Object.keys(filters).some((key) => this.#get(key).value);
       const form = this.#root.querySelector("form");
       form.hidden = false;
-      form.oninput = () => {
-        this.#page = 0;
-        this.#draw();
-      };
+      q.oninput = () => this.#draw();
+      this.#get("filters").onchange = () => this.#draw();
       form.onsubmit = (event) => event.preventDefault();
-      form.onreset = () => {
-        this.#page = 0;
-        setTimeout(() => this.#draw(), 0);
-      };
-      this.#get("previous").onclick = () => this.#turn(-1);
-      this.#get("next").onclick = () => this.#turn(1);
+      form.onreset = () => setTimeout(() => this.#draw(), 0);
       this.#draw();
     } catch (error) {
-      if (!req.signal.aborted) this.#get("totals").textContent = "能力清单读取失败 · " + error.message;
+      if (!req.signal.aborted) {
+        this.#get("totals").hidden = false;
+        this.#get("totals").textContent = "能力树读取失败 · " + error.message;
+      }
     }
   }
   disconnectedCallback() {
     this.#request?.abort();
   }
-  #turn(step) {
-    this.#page += step;
-    this.#draw();
-    this.#get("count").scrollIntoView({ block: "nearest" });
-  }
   #draw() {
     const q = this.#get("q").value.trim().toLowerCase();
     const choices = Object.keys(filters).map((k) => [k, this.#get(k).value]);
     const exact = this.#rows.find((r) => r.id.toLowerCase() === q);
+    const filtered = !!q || choices.some(([, v]) => v);
     const matches = (exact ? [exact] : this.#rows).filter(
       (r) =>
         choices.every(([k, v]) => {
@@ -114,56 +110,117 @@ export default class CapabilityInventory extends HTMLElement {
         }) &&
         (!q || this.#searchText.get(r.id).includes(q)),
     );
-    const total = Math.ceil(matches.length / pageSize);
-    const start = this.#page * pageSize;
-    this.#get("count").textContent = matches.length
-      ? `找到 ${matches.length} 项 · 显示 ${start + 1}–${Math.min(start + pageSize, matches.length)}`
-      : "没有匹配项。可清除筛选后按资源名或物品 ID 搜索。";
-    const fragment = document.createDocumentFragment();
-    for (const r of matches.slice(start, start + pageSize)) {
-      const d = document.createElement("details");
-      const s = document.createElement("summary");
-      s.append(
-        node("b", r.title),
-        node("small", r.stage + " · " + r.path + " · " + r.status + " · " + r.level),
-      );
-      const body = node("div", "");
-      body.className = "detail";
-      body.append(node("p", r.condition));
-      const dl = node("dl", "");
-      for (const [key, value] of [
-        ["证据", r.proof],
-        [
-          "物品路由",
-          Object.entries(r.routes ?? {})
-            .map(([k, v]) => k + " " + v)
-            .join(" / "),
-        ],
-        ["待补基准", r.next],
-        ["来源", r.source],
-      ]) {
-        if (value) dl.append(node("dt", key), node("dd", value));
-      }
-      body.append(dl);
-      if (r.ids?.length) {
-        const ids = node("details", "");
-        ids.append(node("summary", `相关物品 ID（${r.ids.length}）`), node("p", r.ids.join("、")));
-        body.append(ids);
-      }
-      const link = node("a", r.id);
-      const url = new URL(location.href);
-      url.search = new URLSearchParams({ id: r.id }).toString();
-      url.hash = "";
-      link.href = url.href;
-      body.append(link);
-      d.append(s, body);
-      d.open = matches.length === 1;
-      fragment.append(d);
+    const ids = new Set(matches.map((r) => r.id));
+    const matched = filtered ? countMatches(this.#tree.paths, ids) : null;
+    this.#root.querySelector("button[type=reset]").hidden = !filtered;
+    this.#get("count").textContent = filtered
+      ? `匹配 ${ids.size} / ${this.#rows.length} 项` + (ids.size ? "" : " · 可清除筛选或更换搜索词")
+      : "";
+    const list = this.#get("list");
+    list.replaceChildren();
+    if (!ids.size) return;
+    const expanded = filtered ? new Set([this.#tree.root]) : this.#expanded;
+    if (filtered && ids.size <= 16) {
+      for (const group of matched.keys()) expanded.add(group);
     }
-    this.#get("list").replaceChildren(fragment);
-    this.#root.querySelector("nav").hidden = total <= 1;
-    this.#get("previous").disabled = !start;
-    this.#get("next").disabled = this.#page + 1 >= total;
-    this.#get("page").textContent = `${this.#page + 1} / ${total}`;
+
+    function renderGroup(group, depth) {
+      const d = node("details", "");
+      d.className = "branch depth-" + depth;
+      const s = node("summary", "");
+      const line = node("span", "");
+      line.className = "line";
+      const name = node("strong", depth === 1 && group.name === "AVFX" ? "特效 · AVFX" : group.name);
+      const total = group.counts.reduce((sum, n) => sum + n, 0);
+      const state = summarize(group.counts);
+      const ratio = node("span", `完整 ${group.counts[0]}/${total}`);
+      ratio.className = "ratio" + (state === "完整" ? " all" : "");
+      line.append(name, ratio);
+      const stats = node("span", "");
+      stats.className = "stats";
+      for (const [i, n] of group.counts.entries()) {
+        const badge = node("span", statuses[i] + " " + n);
+        badge.className = "state s" + i + (n ? "" : " zero");
+        stats.append(badge);
+      }
+      const reading = node("small", state);
+      reading.className = "reading";
+      if (statuses.includes(state)) reading.classList.add("s" + statuses.indexOf(state));
+      if (matched) reading.append(` · 匹配 ${matched.get(group)}`);
+      stats.append(reading);
+      s.append(line, stats);
+      d.append(s);
+
+      const populate = () => {
+        if (d.children.length > 1) return;
+        const children = node("div", "");
+        children.className = "children";
+        for (const child of group.children.values()) {
+          if (!matched || matched.has(child)) children.append(renderGroup(child, depth + 1));
+        }
+        for (const r of group.rows) {
+          if (!matched || ids.has(r.id)) children.append(renderLeaf(r, filtered && ids.size === 1));
+        }
+        d.append(children);
+      };
+      d.open = expanded.has(group);
+      if (d.open) populate();
+      d.ontoggle = () => {
+        if (d.open) {
+          expanded.add(group);
+          populate();
+        } else {
+          expanded.delete(group);
+        }
+      };
+      return d;
+    }
+    list.append(renderGroup(this.#tree.root, 0));
   }
+}
+
+function renderLeaf(r, open) {
+  const d = node("details", "");
+  d.className = "leaf";
+  const s = node("summary", "");
+  const line = node("span", "");
+  line.className = "line";
+  const badge = node("span", r.status + " · 完整 " + (r.status === "完整" ? "1/1" : "0/1"));
+  badge.className = "state s" + statuses.indexOf(r.status);
+  line.append(node("strong", r.title), badge);
+  s.append(line);
+  const body = node("div", "");
+  body.className = "detail";
+  body.append(node("p", r.condition));
+  const dl = node("dl", "");
+  for (const [key, value] of [
+    ["验证层次", r.level],
+    ["处理路径", r.stage + " · " + r.path],
+    ["证据", r.proof],
+    [
+      "物品路由",
+      Object.entries(r.routes ?? {})
+        .map(([k, v]) => k + " " + v)
+        .join(" / "),
+    ],
+    ["待补基准", r.next],
+    ["来源", r.source],
+  ]) {
+    if (value) dl.append(node("dt", key), node("dd", value));
+  }
+  body.append(dl);
+  if (r.ids?.length) {
+    const ids = node("details", "");
+    ids.append(node("summary", `相关物品 ID（${r.ids.length}）`), node("p", r.ids.join("、")));
+    body.append(ids);
+  }
+  const link = node("a", r.id);
+  const url = new URL(location.href);
+  url.search = new URLSearchParams({ id: r.id }).toString();
+  url.hash = "";
+  link.href = url.href;
+  body.append(link);
+  d.append(s, body);
+  d.open = open;
+  return d;
 }

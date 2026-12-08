@@ -10,6 +10,7 @@ from collections import Counter
 from effects import pack_rows
 from files import publish
 from formats import schemas
+from hierarchy import groups
 from record import INPUTS, PACK, STUDY, read
 from schema import HERE, ROOT, locked_revision
 from surfaces import implementation_rows, native_issues
@@ -63,6 +64,15 @@ def build(include_study=True):
         native_issues(items),
     ]:
         rows.extend(sorted(collection, key=lambda r: r["id"]))
+    parameter_names = {
+        r["id"].split("/")[-1]: name for r in rows if r["id"].startswith("assets/mtrl-constant/")
+        and (name := r["title"].strip().partition(" ")[2])
+    }
+    for r in rows:
+        if r["id"].startswith("pack/shpk-parameter/") and r["title"] in parameter_names:
+            r["title"] += " " + parameter_names[r["title"]]
+            r["source"] += " · src/assets/loaders/material.rs"
+        r["groups"] = groups(r, inputs["entries"])
     ids = [r["id"] for r in rows]
     id_set = set(ids)
     if len(id_set) != len(ids):
