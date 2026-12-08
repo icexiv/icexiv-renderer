@@ -93,7 +93,7 @@ pub(super) fn sample(
     definition: &AvfxEffector,
     total: f32,
     owner: EmitterBase,
-    caster: [f32; 3],
+    caster: impl FnOnce() -> Option<[f32; 3]>,
     seed: u64,
 ) -> Option<VfxSceneEffect> {
     let ages = CurveAges {
@@ -271,7 +271,12 @@ pub(super) fn sample(
     };
     Some(VfxSceneEffect {
         origin,
-        distance_reference: (base == Some(1)).then_some(caster),
+        distance_reference: match base {
+            None | Some(0) => None,
+            Some(1) => caster(),
+            // The native callback clears the vector before the selector switch.
+            Some(_) => Some([0.; 3]),
+        },
         fade_distances,
         kind,
         affect_game: definition.affect_game,
@@ -319,7 +324,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        let light = sample(&effector, 0., owner, [0.; 3], 0).unwrap();
+        let light = sample(&effector, 0., owner, || Some([0.; 3]), 0).unwrap();
         assert_eq!(light.origin, [1., 6., 3.]);
         assert!(light.affect_game && !light.affect_other_vfx);
         assert_eq!(
@@ -345,7 +350,7 @@ mod tests {
             direction,
             intensity,
             ..
-        } = sample(&effector, 0., owner, [0.; 3], 0).unwrap().kind
+        } = sample(&effector, 0., owner, || Some([0.; 3]), 0).unwrap().kind
         else {
             panic!()
         };
@@ -395,7 +400,7 @@ mod tests {
             };
             assert!(effect.supports_other_vfx());
             for (age, expected_length, expected_strength) in samples {
-                let e = sample(&effect, age, EmitterBase::root([1., 2., 3.]), [4., 5., 6.], 0).unwrap();
+                let e = sample(&effect, age, EmitterBase::root([1., 2., 3.]), || Some([4., 5., 6.]), 0).unwrap();
                 let VfxSceneEffectKind::RadialBlur { length, strength, mask } = e.kind else { panic!() };
                 assert!(length.to_bits().abs_diff(expected_length) <= 1);
                 assert!(strength.to_bits().abs_diff(expected_strength) <= 1);
@@ -408,8 +413,22 @@ mod tests {
     }
 
     #[test]
+    fn unknown_blur_fade_base_keeps_the_zero_vector_without_querying_the_caster() {
+        let effect = AvfxEffector {
+            data: Some(AvfxEffectorData::RadialBlur(AvfxEffectorBlurData {
+                fade_base_point: Some(2),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let packet = sample(&effect, 0., EmitterBase::root([4.; 3]), || panic!("unexpected caster query"), 0).unwrap();
+        assert_eq!(packet.distance_reference, Some([0.; 3]));
+    }
+
+    #[test]
     fn scene_effect_uses_each_direct_timeline_item_clock_and_loop_tail() {
         let blur = AvfxEffectorBlurData {
+            fade_base_point: Some(1),
             length: Some(AvfxCurve {
                 keys: [0, 10]
                     .map(|t| AvfxCurveKey {
@@ -449,10 +468,19 @@ mod tests {
             }],
             ..Default::default()
         };
-        let mut player = VfxPlayback::new(VfxRuntime::new(&file));
-        let lengths = |player: &VfxPlayback| {
+        #[derive(Debug)]
+        struct EmptyWorld;
+        impl crate::VfxGroundRaycast for EmptyWorld {
+            fn hit_segment(&self, _: [f32; 3], _: [f32; 3]) -> Option<crate::VfxGroundHit> { None }
+        }
+        let matrix = |position| crate::VfxBinderMatrix { position, ..crate::VfxBinderMatrix::IDENTITY };
+        let runtime = VfxRuntime::new(&file).with_document_matrix(matrix([90., 0., 0.])).unwrap();
+        let lengths = |player: &VfxPlayback, reference| {
             let mut samples = vec![];
-            player.visit_scene_effects(|effect| samples.push(effect));
+            player.visit_scene_effects(|effect| {
+                assert_eq!(effect.distance_reference, reference);
+                samples.push(effect);
+            });
             samples
                 .into_iter()
                 .filter_map(|s| match s.kind {
@@ -461,13 +489,25 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        player.update_to(0.);
-        assert!(lengths(&player).is_empty());
-        player.update_to(7. / AVFX_FPS);
-        assert_eq!(lengths(&player), [5, 1]);
-        player.update_to(9. / AVFX_FPS);
-        assert_eq!(lengths(&player), [3]);
-        player.update_to(0.);
-        assert!(lengths(&player).is_empty());
+        let overridden = runtime.clone()
+            .with_binder_listener(crate::VfxBinderListener::Action {
+                command_matrix: matrix([1., 0., 0.]),
+                caster_point: 16, target_points: vec![], collision: std::sync::Arc::new(EmptyWorld),
+            }).unwrap()
+            .with_binder_target_snapshot(&[crate::VfxBinderTargetSnapshot {
+                id: 16, matrix: matrix([3., 2., 1.]),
+            }]).unwrap();
+        for (runtime, reference) in [(runtime, None), (overridden, Some([4., 2., 1.]))] {
+            let mut player = VfxPlayback::new(runtime);
+            for _ in 0..2 {
+                player.update_to(0.);
+                assert!(lengths(&player, reference).is_empty());
+                player.update_to(7. / AVFX_FPS);
+                assert_eq!(lengths(&player, reference), [5, 1]);
+                player.update_to(9. / AVFX_FPS);
+                assert_eq!(lengths(&player, reference), [3]);
+                player.reset();
+            }
+        }
     }
 }

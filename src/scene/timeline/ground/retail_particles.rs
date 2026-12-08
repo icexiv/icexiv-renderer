@@ -59,10 +59,18 @@ fn retail_particles_query_furniture_collision_during_staged_updates() {
         ("9ba36eb46080f887", 475007360),
         ("be0e52e74b3985df", 2727838080),
         ("43c354566314d82a/controlled-reflection", 862965376),
+        ("43c354566314d82a/controlled-prewarm", 862965376),
     ] {
         let bytes = read_entry(Platform::Win32, &mut dat, offset).unwrap();
         let mut file = AvfxFile::parse(&bytes).unwrap();
         let reflection_control = key.ends_with("/controlled-reflection");
+        if key.ends_with("/controlled-prewarm") {
+            let item = &mut file.emitters[2].particle_items[1];
+            assert_eq!(item.target_index, 1);
+            assert_eq!(file.particles[1].particle_type, Some(ParticleType::Quad));
+            item.start_frame = 3;
+            item.start_frame_null_update = true;
+        }
         if reflection_control {
             assert_eq!(file.particles[1].collision_type, 0);
             file.particles[1].collision_type = 1;
@@ -145,7 +153,7 @@ fn retail_particles_query_furniture_collision_during_staged_updates() {
         }
         eprintln!("{key} rays={rays} hits={hits} firstRay={first_ray:?} firstHit={first_hit:?}");
         match key {
-            "43c354566314d82a" => {
+            "43c354566314d82a" | "43c354566314d82a/controlled-prewarm" => {
                 // Coll 0 sweeps downward through the floor, then retires.
                 assert_eq!((rays, hits), (1, 1));
                 assert_eq!(first_hit.unwrap().0, 0);
