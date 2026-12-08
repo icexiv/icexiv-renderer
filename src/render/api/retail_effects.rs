@@ -239,6 +239,7 @@ fn scene_target() -> Result<(Fixture, wgpu::Texture)> {
     test_support::require_gpu_test_opt_in().map_err(anyhow::Error::msg)?;
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    eprintln!("retail GPU adapter: {:?}", adapter.get_info());
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         required_limits: Renderer::required_limits(adapter.limits()),
         required_features: adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC,
@@ -924,3 +925,6 @@ fn retail_cutscene_c049_on_authored_monsters_and_demihumans() -> Result<()> {
     }
     Ok(())
 }
+
+mod screen_slots;
+mod weapon_trail;

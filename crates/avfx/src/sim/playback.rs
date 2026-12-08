@@ -23,17 +23,22 @@ use crate::parser::{
 mod dissolve;
 pub use dissolve::VfxDissolveInstance;
 
-fn supports_staged_point_binder_transform(binder: &AvfxBinder) -> bool {
+fn supports_staged_point_binder_transform(runtime: &VfxRuntime, binder: &AvfxBinder) -> bool {
     // These options affect target queries and independent Binder getters even
     // without PrpS.Pos. A zero/absent position must not bypass their limits.
     if matches!(binder.rotation_type as i8, 1..=3)
-        || binder.start_to_global_direction
         || binder.vfx_scale_enabled
         || binder.vfx_scale_depth_offset
         || binder.vfx_scale_interpolation
         || binder.transform_scale_depth_offset
         || binder.transform_scale_interpolation
-        || binder.following_target_orientation
+        || (binder.following_target_orientation
+            && (static_point_binder_position(binder).is_none()
+                || binder.properties_start.as_ref().is_some_and(|p| p.bct as u8 & 3 != 0)
+                || !runtime
+                    .bind_points
+                    .iter()
+                    .any(|point| point.id == binder.bind_point_id as u32)))
         || binder.bet
         || binder.properties_1.is_some()
         || binder.properties_2.is_some()
@@ -1252,11 +1257,14 @@ impl VfxPlayback {
         {
             return;
         }
-        let caster = runtime
-            .binder_object
-            .map_or(runtime.document_transform.main_matrix.position, |o| {
-                o.position
-            });
+        // FaBP=1 asks the Document listener for the caster origin, including
+        // its C012 point override and command matrix. A missed query selects
+        // the viewing camera when the renderer tests the slot's fade distance.
+        let caster = || {
+            runtime
+                .resolved_point_target(&crate::AvfxBinderProperties::default(), false, -1)
+                .map(|target| target.position)
+        };
         let mut append = |index: i32, age, position, seed| {
             if let Some(effect) = usize::try_from(signed_byte_index(index))
                 .ok()
@@ -5359,7 +5367,7 @@ fn stage_timeline(
                     .ok_or("staged playback: invalid Timeline Binder")?;
                 if binder.binder_type != 0
                     || binder.life >= 0
-                    || !supports_staged_point_binder_transform(binder)
+                    || !supports_staged_point_binder_transform(runtime, binder)
                 {
                     return Err(binder_fallback_reason(runtime, binder, "Timeline"));
                 }
@@ -5577,7 +5585,9 @@ fn stage_timeline(
                 let inner = file.binders.get(item_binder_index as usize);
                 let initially_copied_target =
                     inner.and_then(|binder| point_target_after_initial_copy(outer, binder));
-                if static_point_binder_position(outer).is_none()
+                if outer.following_target_orientation
+                    || inner.is_some_and(|binder| binder.following_target_orientation)
+                    || static_point_binder_position(outer).is_none()
                     || !(inner.is_some_and(|binder| static_point_binder_position(binder).is_some())
                         || initially_copied_target.is_some())
                 {
@@ -5609,7 +5619,7 @@ fn stage_timeline(
                                 || runtime.camera_position.is_some())
                     } else {
                         binder.life < 0
-                            && (supports_staged_point_binder_transform(binder)
+                            && (supports_staged_point_binder_transform(runtime, binder)
                                 || initially_copied_target.is_some())
                     }
                 }
@@ -20876,6 +20886,27 @@ mod tests {
             );
         }
 
+        // Point ignores Linear's bStG. With bFTO it rotates both the
+        // property offset (2 along X) and the emitter offset (1 along X).
+        let mut following = file.clone();
+        following.binders[0].following_target_orientation = true;
+        following.binders[0].start_to_global_direction = true;
+        let mut value = VfxPlayback::new(VfxRuntime::with_bind_points(&following, &points));
+        for _ in 0..2 {
+            assert_eq!(value.fallback_reason(), None);
+            for frame in [0., 10., 20.] {
+                value.update_to(frame / 30.);
+                let drawn = quads(&value);
+                assert_eq!(drawn.len(), (frame as usize / 10) + 1);
+                for quad in drawn {
+                    near(quad.position[0], 10.);
+                    near(quad.position[1], 5.);
+                    near(quad.position[2], 3.);
+                }
+            }
+            value.reset();
+        }
+
         file.timelines[0].items[0].binder_index = 0;
         let doubled = VfxPlayback::new(VfxRuntime::with_bind_points(&file, &points));
         assert_eq!(doubled.fallback_reason(), None);
@@ -32827,10 +32858,18 @@ mod tests {
                 })
             }
         }
-        for response in [0, 2] {
+        for (response, kind, start) in [
+            (0, ParticleType::Quad, 0),
+            (2, ParticleType::Quad, 0),
+            (0, ParticleType::Quad, 2),
+            (2, ParticleType::Windmill, 2),
+        ] {
             let mut file = fixture();
             file.emitters[0].position = Default::default();
             file.emitters[0].create_interval = curve(&[(0, 1000.)]);
+            file.particles[0].particle_type = Some(kind);
+            file.emitters[0].particle_items[0].start_frame = start;
+            file.emitters[0].particle_items[0].start_frame_null_update = start > 0;
             file.particles[0].collision_type = response;
             file.particles[0].position = crate::AvfxCurve3Axis {
                 x: Some(curve(&[(0, 1.), (2, 3.)])),
@@ -32849,10 +32888,14 @@ mod tests {
             let mut value = VfxPlayback::new(runtime);
             for _ in 0..2 {
                 assert_eq!(value.fallback_reason(), None);
-                step(&mut value, 0.);
+                if start == 0 {
+                    step(&mut value, 0.);
+                }
                 assert_eq!(quads(&value)[0].position, [1., 1., 3.]);
                 step(&mut value, 1.);
-                step(&mut value, 1.);
+                if start == 0 {
+                    step(&mut value, 1.);
+                }
                 let output = quads(&value);
                 if response == 0 {
                     assert!(output.is_empty());

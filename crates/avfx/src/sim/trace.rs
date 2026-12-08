@@ -82,8 +82,8 @@ impl VfxRuntime {
     /// Framework deltas. `root_life` is the Timeline-item duration, or -1.
     ///
     /// The probe rejects unsupported scheduling inputs (including random
-    /// counts/lifetimes, PrLk and non-Point shapes) instead of silently making
-    /// them client-equivalent. It assumes successful allocation, ordinary
+    /// counts/lifetimes, linked finish dispatch and non-Point shapes) instead
+    /// of silently making them client-equivalent. It assumes successful allocation, ordinary
     /// enabled Document updates at rate 1, manager divisor 60 and no external
     /// finish. It does not run
     /// Scheduler/Timeline, geometry, motion, binders or rendering.
@@ -787,7 +787,7 @@ impl Node {
                     // Original +10 constructs this helper, but 3b0060 receives
                     // force=false and rejects the retired parent. No child is
                     // registered; its destructor immediately returns the slot.
-                    // PrLk other than -1 is excluded by staged admission.
+                    // Multi-create linked finish helpers require separate admission.
                     context.retained -= 1;
                     self.event(
                         source,
@@ -3165,15 +3165,14 @@ fn validate_inner(
                 if kind == 0 { "ItPr" } else { "ItEm" }
             );
             if item.parameter_link != -1
-                && ((kind == 1 && item.generate_delay != 0)
-                    || !matches!(item.create_time, 0 | 1)
+                && ((item.create_time == 2 && !(item.generate_delay > 0 && item.create_count <= 1))
                     || usize::try_from(item.parameter_link)
                         .ok()
                         .and_then(|i| file.particles.get(i))
                         .is_none())
             {
                 return Err(format!(
-                    "{location}: unsupported PrLk target, delayed or finish generation"
+                    "{location}: unsupported PrLk target or finish generation"
                 ));
             }
             if item.generate_delay < 0
@@ -3248,7 +3247,15 @@ fn validate_inner(
                     if !particle_collision_world {
                         return Err(format!("{location}: particle collision requires a scene raycast"));
                     }
-                    if item.start_frame_null_update && item.start_frame > 0 {
+                    // Quad and Windmill have an empty +e8 callback. Their first
+                    // collision segment starts at the normal numeric pass.
+                    if item.start_frame_null_update
+                        && item.start_frame > 0
+                        && !matches!(
+                            particle.particle_type,
+                            Some(crate::parser::ParticleType::Quad | crate::parser::ParticleType::Windmill)
+                        )
+                    {
                         return Err(format!("{location}: unsupported particle collision prewarm"));
                     }
                 }
@@ -4713,6 +4720,49 @@ mod tests {
                 assert!(source.children.is_empty());
             }
             instances.update(&file, 1.).unwrap();
+        }
+    }
+
+    #[test]
+    fn single_delayed_finish_items_skip_the_link_and_both_child_factories() {
+        let mut file = fixture();
+        file.emitters.push(AvfxEmitter { particle_items: Vec::new(), ..emitter() });
+        let finish = AvfxEmitterItem { parameter_link: 0, generate_delay: 2, ..item(2) };
+        file.emitters[0].particle_items = vec![finish.clone()];
+        file.emitters[0].emitter_items = vec![AvfxEmitterItem { target_index: 1, ..finish }];
+        let result = VfxRuntime::new(&file).trace_emitter_updates(0, 2., &[1. / 30.; 6]).unwrap();
+        assert!(result.root_finished);
+        assert!(result.events.is_empty());
+        assert_eq!(result.retained_instances, 0);
+    }
+
+    #[test]
+    fn delayed_linked_emitter_calls_its_factory_once_at_the_delay_boundary() {
+        let mut file = fixture();
+        let child = AvfxEmitter { particle_items: Vec::new(), ..emitter() };
+        file.emitters.push(child);
+        file.emitters[0].particle_items.clear();
+        file.emitters[0].emitter_items.push(AvfxEmitterItem {
+            parameter_link: 0,
+            target_index: 1,
+            generate_delay: 3,
+            ..item(1)
+        });
+        validate(&file, 0, &mut [false; 2], 0).unwrap();
+        for _ in 0..2 {
+            let mut instances = Instances::new(&file, &[(0, -1., 0.)]).unwrap();
+            for frame in 0..=4 {
+                let root = instances.roots[0].child.as_ref().unwrap();
+                assert_eq!(root.children[0].kind, VfxTraceTarget::ParameterLink);
+                let children: Vec<_> = root.children.iter()
+                    .filter(|child| child.kind == VfxTraceTarget::Emitter).collect();
+                assert_eq!(children.len(), usize::from(frame >= 3));
+                if let Some(child) = children.first() {
+                    assert_eq!(child.definition, 1);
+                    assert!(child.parameter_link.is_none());
+                }
+                instances.update(&file, 1.).unwrap();
+            }
         }
     }
 

@@ -42,12 +42,12 @@
     "实机对照"
   ],
   "counts": {
-    "supported": 80,
-    "partial": 44,
+    "supported": 85,
+    "partial": 39,
     "missing": 6,
     "investigate": 2,
     "total": 132,
-    "supportedRate": 60.6
+    "supportedRate": 64.4
   },
   "modules": [
     {
@@ -1680,12 +1680,12 @@
       "name": "特效系统（AVFX）",
       "summary": "逐项对标 FFXIV AVFX 的调度、发射器、粒子类型、绑定器与效果器算子覆盖表（保留类型 Reserve0 在当前游戏版本零样本，已归档）",
       "counts": {
-        "supported": 22,
-        "partial": 16,
+        "supported": 27,
+        "partial": 11,
         "missing": 0,
         "investigate": 0,
         "total": 38,
-        "supportedRate": 57.9
+        "supportedRate": 71.1
       },
       "groups": [
         {
@@ -1741,17 +1741,17 @@
               "id": "avfx.param_link",
               "name": "参数链接（PrLk）与父子继承",
               "status": "partial",
-              "summary": "普通粒子、延迟出生粒子与直接子发射器已共享参数链接对象与变换继承",
-              "details": "支持常规粒子间颜色、缩放与位置参数传递，极端嵌套触发场景仍在补全。",
+              "summary": "直接生成的粒子与子发射器共享参数缓存；延迟出生由参数对象下的 helper 回调原发射器。",
+              "details": "ItPr 与 ItEm 延迟回调都向目标工厂传入空链接。结束时带延迟且数量不超过一的条目跳过工厂与参数分配。",
               "verification": [
                 "源码核对",
                 "单元测试"
               ],
               "code": [
-                "crates/avfx/src/sim/parameter_link.rs",
-                "crates/avfx/src/sim/inheritance.rs"
+                "crates/avfx/src/sim/trace.rs",
+                "crates/avfx/src/sim/parameter_link.rs"
               ],
-              "gap": "结束触发（on-end）和带参数链接的延迟子发射器仍存在部分回退路径"
+              "gap": "PrLk 与即时结束派生、或与多次延迟结束派生组合时仍回退；原包未检出这两类已启用组合。"
             },
             {
               "id": "avfx.textures_shading",
@@ -1775,18 +1775,19 @@
               "id": "avfx.collision",
               "name": "粒子表面碰撞反弹（PCB / 地形）",
               "status": "partial",
-              "summary": "已支持粒子与家具 PCB 及宿主提供的地形三角形碰撞反弹",
-              "details": "常规实时帧推进中的落地火花、碎片反弹均已工作，需场景提供碰撞几何。",
+              "summary": "支持按运动线段查询 PCB 与场景三角形，执行销毁、反射及吸附响应。",
+              "details": "Quad 和 Windmill 的出生空更新仅推进时钟，首个普通数值更新按原先保存的位置查询。实档 Quad 搭配受控预推进在首帧命中家具 PCB。",
               "verification": [
                 "源码核对",
                 "单元测试",
                 "CPU 装配"
               ],
               "code": [
+                "crates/avfx/src/sim/trace.rs",
                 "crates/avfx/src/sim/playback.rs",
                 "src/scene/timeline/ground.rs"
               ],
-              "gap": "粒子出生预推进（pre-roll）阶段的碰撞状态保持尚不完整"
+              "gap": "对出生空更新会积分运动的粒子，尚未逐步保留预推进中的命中与反射状态。"
             }
           ]
         },
@@ -1911,12 +1912,12 @@
           "id": "avfx.particle",
           "name": "粒子类型（Particle，覆盖原包全部已知类型）",
           "counts": {
-            "supported": 11,
-            "partial": 4,
+            "supported": 12,
+            "partial": 3,
             "missing": 0,
             "investigate": 0,
             "total": 15,
-            "supportedRate": 73.3
+            "supportedRate": 80.0
           },
           "items": [
             {
@@ -2026,9 +2027,9 @@
             {
               "id": "avfx.ptcl.polyline",
               "name": "Polyline 拖尾丝带（武器剑光 / 运动轨迹）",
-              "status": "partial",
-              "summary": "已支持轴向、位置历史、目标连接及双列/三列武器挥砍剑光轨迹",
-              "details": "有完整挂点时可准确绘制挥舞拖尾与丝带 UV 拉伸，并已解析驱动轨迹首/中/尾边缘色（CoEB/CoEC/CoEE），包含黄金夹具测试。",
+              "status": "supported",
+              "summary": "支持轴向、位置历史、目标连接及静态或运动中的主副手双列、三列丝带。",
+              "details": "C012 使用对应手的 ElementId 3、5，省略中点 4 时取两端中点。独立武器直接提供主手端点；缺失任一端点时沿原版单中心轨迹绘制。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -2036,9 +2037,11 @@
               ],
               "code": [
                 "crates/avfx/src/sim/polyline.rs",
-                "src/render/model/vfx.rs"
+                "src/scene/pose.rs",
+                "src/scene/runtime/action.rs",
+                "src/render/model/vfx.rs",
+                "src/render/api/retail_effects/weapon_trail.rs"
               ],
-              "gap": "缺少武器双端点（如刀尖/刀柄 ElementId）时退化为单中心轨迹回退",
               "coverage": "原包出现 6,201 次"
             },
             {
@@ -2200,18 +2203,20 @@
               "id": "avfx.bind.point",
               "name": "Point 单点绑定（含骨骼 / ElementId / FitGround / DamageCircle）",
               "status": "partial",
-              "summary": "支持原点、贴地、伤害圈（EID 61）、按骨骼名与 ElementId 挂点、环形参数及弹簧曲线",
-              "details": "覆盖绝大多数角色与武器常驻/技能特效的挂点定位需求。",
+              "summary": "支持施术者、目标、ElementId、贴地与伤害圈定位，支持随目标旋转、缩放、位置偏移及弹簧。",
+              "details": "固定 ElementId 的常量 Point 也按 bFTO 旋转属性与发射器偏移，支持循环和回放。Point 忽略 Linear 专用 bStG 与 Camera 专用屏幕缩放标志。",
               "verification": [
                 "源码核对",
                 "单元测试",
                 "GPU 渲染"
               ],
               "code": [
+                "crates/avfx/src/sim.rs",
+                "crates/avfx/src/sim/playback.rs",
                 "crates/avfx/src/sim/binder.rs",
                 "src/scene/damage_circle.rs"
               ],
-              "gap": "部分高级变换标志（bFTO/bDSE/bATS/bTSc 等）及 Data 原始扩展运动块尚未完全采样",
+              "gap": "Character 监听器的 BPID=0 命名骨骼仍缺少按名宿主查询。固定挂点路径中的复合绑定与非恒定弹簧仍需动态宿主。",
               "coverage": "原包出现 44,276 次"
             },
             {
@@ -2289,12 +2294,12 @@
           "id": "avfx.effector",
           "name": "效果器（Effector，覆盖原包全部 7 类 / 8 编号）",
           "counts": {
-            "supported": 3,
-            "partial": 4,
+            "supported": 7,
+            "partial": 0,
             "missing": 0,
             "investigate": 0,
             "total": 7,
-            "supportedRate": 42.9
+            "supportedRate": 100.0
           },
           "items": [
             {
@@ -2334,9 +2339,9 @@
             {
               "id": "avfx.efct.radial_blur",
               "name": "RadialBlur 径向模糊",
-              "status": "partial",
-              "summary": "已完整接通径向模糊后处理通道、强度曲线与内外径渐变遮罩",
-              "details": "常用于爆发、冲刺与重击技能的镜头冲击感。",
+              "status": "supported",
+              "summary": "支持径向模糊强度曲线、内外径渐变和多文档距离衰减。",
+              "details": "FaBP=1 经文档监听器取得施术者位置，计入 C012 挂点覆盖与命令变换；查询失败时取相机。范围内最高活动文档索引占用模糊槽。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -2344,18 +2349,19 @@
               ],
               "code": [
                 "crates/avfx/src/sim/effector.rs",
+                "crates/avfx/src/sim/playback.rs",
                 "src/render/model/scene_effects.rs",
-                "shaders/postprocess.wesl"
+                "shaders/postprocess.wesl",
+                "src/render/api/retail_effects/screen_slots.rs"
               ],
-              "gap": "多个 AVFX Document 并发触发后处理时共享有限后处理槽位",
               "coverage": "原包出现 9,349 次"
             },
             {
               "id": "avfx.efct.gaussian_blur",
               "name": "GaussianBlur 高斯模糊",
-              "status": "partial",
-              "summary": "已接通高斯模糊后处理与半径/强度渐变遮罩",
-              "details": "用于闪回、眩晕或局部柔焦特效。",
+              "status": "supported",
+              "summary": "支持高斯模糊半径、强度渐变遮罩及跨文档模糊槽优先级。",
+              "details": "高斯、方向与径向模糊共用一个槽。距离筛选先于优先级判定，高优先级径向模糊超出范围后可显示低优先级高斯模糊。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -2363,18 +2369,19 @@
               ],
               "code": [
                 "crates/avfx/src/sim/effector.rs",
+                "crates/avfx/src/sim/playback.rs",
                 "src/render/model/scene_effects.rs",
-                "shaders/postprocess.wesl"
+                "shaders/postprocess.wesl",
+                "src/render/api/retail_effects/screen_slots.rs"
               ],
-              "gap": "多个 Document 并发时共享有限后处理槽位",
               "coverage": "原包出现 30 次"
             },
             {
               "id": "avfx.efct.directional_blur",
               "name": "DirectionalBlur 方向运动模糊",
-              "status": "partial",
-              "summary": "已接通方向角度、单侧开关与长度强度曲线驱动的定向模糊",
-              "details": "用于高速斩击与方向性冲击波的屏幕拖影。",
+              "status": "supported",
+              "summary": "支持方向角度、单侧开关、长度强度曲线及跨文档模糊槽优先级。",
+              "details": "方向模糊进入共享模糊槽，使用获选文档的遮罩。更高索引的超距模糊不能挤掉有效方向模糊。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -2382,18 +2389,19 @@
               ],
               "code": [
                 "crates/avfx/src/sim/effector.rs",
+                "crates/avfx/src/sim/playback.rs",
                 "src/render/model/scene_effects.rs",
-                "shaders/postprocess.wesl"
+                "shaders/postprocess.wesl",
+                "src/render/api/retail_effects/screen_slots.rs"
               ],
-              "gap": "多个 Document 并发时共享有限后处理槽位",
               "coverage": "原包出现 20 次"
             },
             {
               "id": "avfx.efct.chromatic",
               "name": "ChromaticAberration 屏幕色散",
-              "status": "partial",
-              "summary": "已完整实现红蓝通道折射分离、强度曲线与内外径衰减",
-              "details": "用于空间扭曲、暴击冲击与魔法共鸣的边缘色差效果。",
+              "status": "supported",
+              "summary": "支持红蓝分离、强度和内外半径衰减，色散和模糊在同帧独立生效。",
+              "details": "色散使用独立槽，先绘模糊再绘色散。高优先级模糊超出范围或文档释放时，另一文档的色散仍然生效。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -2401,10 +2409,11 @@
               ],
               "code": [
                 "crates/avfx/src/sim/effector.rs",
+                "crates/avfx/src/sim/playback.rs",
                 "src/render/model/scene_effects.rs",
-                "shaders/postprocess.wesl"
+                "shaders/postprocess.wesl",
+                "src/render/api/retail_effects/screen_slots.rs"
               ],
-              "gap": "多个 Document 并发时与模糊共用后处理槽位",
               "coverage": "原包出现 90 次"
             },
             {

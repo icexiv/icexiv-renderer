@@ -479,6 +479,20 @@ impl Scene {
                     circle = e.damage_circle(assets, bones, &elements)?;
                 }
                 if a.player.uses_weapon_trails() {
+                    // A standalone weapon is its own main-hand host. The
+                    // actor path below obtains these points from its held child.
+                    if e.parent.is_none()
+                        && self
+                            .resident_mounts(e.id)
+                            .is_some_and(|mounts| mounts.model_skin_targets.weapon.is_some())
+                    {
+                        trails[0] = crate::scene::pose::weapon_trail(|id| {
+                            elements
+                                .iter()
+                                .find(|point| point.id == id)
+                                .map(|point| point.matrix.position)
+                        });
+                    }
                     let wearer = match e.anchor_bone.as_deref() {
                         Some("n_buki_l" | "n_buki_r") => e.parent.unwrap_or(e.id),
                         _ => e.id,

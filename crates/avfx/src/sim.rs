@@ -568,13 +568,11 @@ fn static_point_binder_position(binder: &AvfxBinder) -> Option<[f32; 3]> {
         || binder.life >= 0
         || matches!(binder.rotation_type as i8, 1..=3)
         || binder.transform_scale as u8 == 0
-        || binder.start_to_global_direction
         || binder.vfx_scale_enabled
         || binder.vfx_scale_depth_offset
         || binder.vfx_scale_interpolation
         || binder.transform_scale_depth_offset
         || binder.transform_scale_interpolation
-        || binder.following_target_orientation
         || binder.bet
         || binder.properties_1.is_some()
         || binder.properties_2.is_some()
@@ -16245,12 +16243,11 @@ mod tests {
         runtime.sample(0.0, &mut quads);
         assert!(!quads.is_empty());
         assert!(quads.iter().all(|q| q.parent_basis == expected));
-        // Other Binder channels have not been implemented; do not silently
-        // admit this continuous fallback into staged playback.
-        assert_eq!(
-            VfxPlayback::new(runtime.clone()).fallback_reason(),
-            Some("staged playback: unsupported Item Binder")
-        );
+        let staged = VfxPlayback::new(runtime.clone());
+        assert_eq!(staged.fallback_reason(), None);
+        staged.sample(&mut quads, &mut Vec::new());
+        assert!(!quads.is_empty());
+        assert!(quads.iter().all(|q| q.parent_basis == expected));
         file.binders[0].following_target_orientation = false;
         assert_eq!(
             VfxPlayback::new(VfxRuntime::with_bind_points(&file, &runtime.bind_points))

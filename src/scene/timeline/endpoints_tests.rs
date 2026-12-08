@@ -730,7 +730,7 @@ fn retail_linear_and_point_binders_in_c012() -> Result<()> {
     use icexiv_avfx::AvfxBinder;
 
     let mut game = SqPackResource::from_existing(std::env::var("XIV_GAME_DIR")?);
-    let samples: [(&str, fn(&AvfxBinder) -> bool); 7] = [
+    let samples: [(&str, fn(&AvfxBinder) -> bool); 8] = [
         ("vfx/monster/c0601/eff/c0601sp_06t0s.avfx", |b| {
             b.binder_type == 0
                 && b.properties_start.as_ref().is_some_and(|p| {
@@ -767,7 +767,15 @@ fn retail_linear_and_point_binders_in_c012() -> Result<()> {
                     })
         }),
         ("vfx/monster/m0656/eff/m0656sp_10_c0x.avfx", |b| {
-            b.binder_type == 0 && b.adjust_to_screen_enabled
+            b.binder_type == 0 && b.adjust_to_screen_enabled && b.following_target_orientation
+        }),
+        ("vfx/monster/m0539/eff/m0539sp03c0w.avfx", |b| {
+            b.binder_type == 0
+                && b.following_target_orientation
+                && b.start_to_global_direction
+                && b.properties_start.as_ref().is_some_and(|p| {
+                    p.bind_target_point_type == 3 && p.bind_point_id == 17
+                })
         }),
         ("vfx/monster/m7001/eff/m7001sp_09t0h.avfx", |b| {
             b.binder_type == 0 && b.rotation_type == 4
@@ -1332,5 +1340,32 @@ fn scene_surface_plan_keeps_distinct_summons_and_updates_replaced_hosts() -> Res
     let next = player.prepare_scene_surfaces(2, hosts, keys, &models, Some(&plan));
     assert_ne!(plan.generation, next.generation);
     assert_ne!(original, player.cues[0].surface_generation[0]);
+    Ok(())
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+#[ignore = "requires XIV_GAME_DIR, Win32 2026.11.03"]
+fn retail_linked_child_emitters_resolve_at_the_authored_or_delayed_frame() -> Result<()> {
+    use crate::assets::{resource::Platform, sqpack::read_entry};
+    use crate::assets::avfx::{VfxRuntime, VfxTraceAction, VfxTraceTarget};
+    let game = std::path::PathBuf::from(std::env::var("XIV_GAME_DIR")?);
+    let mut archive = std::fs::File::open(game.join("sqpack/ffxiv/080000.win32.dat0"))?;
+    let file = AvfxFile::parse(&read_entry(Platform::Win32, &mut archive, 1290268032)?)?;
+    let items = &file.emitters[7].emitter_items;
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().all(|i| i.enabled && i.parameter_link == 15 && i.create_time == 1 && i.generate_delay == 0));
+    for delay in [0, 3] {
+        let mut file = file.clone();
+        for item in &mut file.emitters[7].emitter_items {
+            item.generate_delay = delay;
+        }
+        let trace = VfxRuntime::new(&file).trace_emitter_updates(7, 60., &[1. / 30.; 6])
+            .map_err(anyhow::Error::msg)?;
+        let births: Vec<_> = trace.events.iter()
+            .filter(|e| e.emitter_index == 7 && e.action == VfxTraceAction::Create && e.target == VfxTraceTarget::Emitter)
+            .map(|e| (e.update, e.target_index)).collect();
+        assert_eq!(births, [(delay as usize, 8), (delay as usize, 9)]);
+    }
     Ok(())
 }
