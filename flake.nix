@@ -155,6 +155,7 @@
                 source [
                   ./Notist.toml
                   ./docs
+                  ./tests/fixtures/face
                 ]
               }/. .
               notist build
