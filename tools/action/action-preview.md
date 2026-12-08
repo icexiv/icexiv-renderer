@@ -39,7 +39,7 @@ python tools/action/import-action.py "$DATA_CHECKOUT" "$EXTRACTED" \
   chara/action/normal/idle.tmb --clips > idle-motion.json
 ```
 
-`--clips` emits `{effects, clips}`. Each reachable C010 has a `name` and the same raw `chain` metadata as C012 (including actor, track, command IDs, signed start, duration, conditions, and parent C002 calls). Without the flag, the importer emits the original C012 array. C009 is not promoted to a C010.
+`--clips` emits `{effects, clips, visualCommands}`. The same visual commands appear in pack manifests, including nested C002 and PAP-local occurrences. [Command fields, host animation snapshots and retail frames](../../docs/verification/tmb-visual-commands/README.md). Each reachable C010 has a `name` and the same raw `chain` metadata as C012 (including actor, track, command IDs, signed start, duration, conditions, and parent C002 calls). Without the flag, the importer emits the original C012 array. C009 is not promoted to a C010.
 
 Declare the source skeleton and named PAP paths in the action program. The target entity supplies the actor skeleton or weapon hand frame. The source loads the bytes for those logical paths.
 

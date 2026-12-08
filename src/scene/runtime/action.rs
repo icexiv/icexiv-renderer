@@ -42,7 +42,7 @@ impl std::fmt::Debug for SceneAction {
 }
 
 impl SceneAction {
-    fn tick(&self, host: u64) -> u64 {
+    pub(super) fn tick(&self, host: u64) -> u64 {
         (i128::from(host) - self.origin).clamp(0, i128::from(u64::MAX)) as u64
     }
 
@@ -193,6 +193,7 @@ impl Scene {
                 id: owner.0.to_string(),
             });
         }
+        self.clear_action_displacement(owner);
         player.environment = self.particles.borrowed();
         player.attach_scene_ground(self.ground.clone());
         player.reset();
@@ -263,6 +264,49 @@ impl Scene {
     pub fn action_mut(&mut self, owner: InstanceId) -> Option<&mut ActionPlayer> {
         self.actions.get_mut(&owner).map(|a| &mut a.player)
     }
+    pub(crate) fn action_appearance(
+        &self,
+        entity: &Entity,
+    ) -> crate::scene::timeline::visual::Appearance {
+        // Assembly pieces share their root's role. Attached weapons and
+        // summons have independent filter bits in the owning actor's C094.
+        let mut root = entity;
+        while root.assembly_piece && self.action(root.id).is_none() {
+            let Some(parent) = root.parent.and_then(|id| self.entity(id)) else {
+                break;
+            };
+            root = parent;
+        }
+        let owned = self.actions.get(&root.id).map(|action| {
+            let is_weapon = self
+                .resident_mounts(root.id)
+                .is_some_and(|m| m.model_skin_targets.weapon.is_some());
+            (action, if is_weapon { 2 } else { 1 })
+        });
+        let attached = || {
+            let action = self.actions.get(&root.parent?)?;
+            let slot = if root.summon_id.is_some() {
+                8
+            } else {
+                match root.anchor_bone.as_deref()? {
+                    "n_buki_r" => 2,
+                    "n_buki_l" => 4,
+                    _ => return None,
+                }
+            };
+            Some((action, slot))
+        };
+        let Some((action, slot)) = owned.or_else(attached) else {
+            return Default::default();
+        };
+        if action.stopping {
+            return Default::default();
+        }
+        action
+            .player
+            .appearance(action.tick(self.clock.host_tick) as f64 / 60., slot)
+    }
+
     pub fn action_age(&self, owner: InstanceId) -> Option<f64> {
         Some(self.actions.get(&owner)?.tick(self.clock.host_tick) as f64 / 60.)
     }
@@ -282,8 +326,34 @@ impl Scene {
         Ok(())
     }
 
+    /// Restore the evaluated world poses immediately, including children whose
+    /// own actions or bone anchors contribute other transforms.
+    fn clear_action_displacement(&mut self, owner: InstanceId) {
+        let Some(root) = self.entity(owner) else {
+            return;
+        };
+        let inherited = root
+            .parent
+            .and_then(|p| self.entity(p))
+            .map_or(glam::Vec3::ZERO, |p| p.action_offset);
+        let delta = root.action_offset - inherited;
+        if delta == glam::Vec3::ZERO {
+            return;
+        }
+        let mut descendants = HashSet::from([owner]);
+        for entity in &mut self.entities {
+            if entity.id == owner || entity.parent.is_some_and(|p| descendants.contains(&p)) {
+                descendants.insert(entity.id);
+                entity.world_transform.w_axis -= delta.extend(0.);
+                entity.action_offset -= delta;
+            }
+        }
+        self.refresh_collision();
+    }
+
     /// Immediately discard an action and its timeline props.
     pub fn stop_action(&mut self, owner: InstanceId) {
+        self.clear_action_displacement(owner);
         self.actions.remove(&owner);
         let props: Vec<_> = self
             .entities

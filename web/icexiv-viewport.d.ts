@@ -80,7 +80,16 @@ export interface EffectCommand {
   color: [number, number, number, number];
   visibility: number;
 }
+type RGBA = [number, number, number, number];
+export type VisualCommand = { chain: Link[] } & (
+  | { kind: "fade"; from: number; to: number; mask: number }
+  | { kind: "color"; from: RGBA; to: RGBA }
+  | { kind: "move"; backwards: boolean; curveId: number; keys: [number, number, number, number, number][] }
+  | { kind: "weaponPart"; part: number; hideStart: boolean; hideEnd: boolean }
+  | { kind: "weaponAnimation"; animation: number; target: number }
+);
 export interface ActionCommands {
+  visualCommands?: VisualCommand[];
   effects: EffectCommand[];
   clips: { name: string; chain: Link[]; sourceFrames?: [number, number] }[];
 }
@@ -272,7 +281,7 @@ export class IcexivViewport extends HTMLElement {
   selectEntityAnimation(entity: string, record: string): Promise<void>;
   setTransportEntity(entity: string): Promise<void>;
   entityWorld(entity: string, bone?: string): Promise<Float32Array>;
-  entityState(entity: string): Promise<{ world: Float32Array; visible: boolean; time: number; actionTime: number | null; actionId: string | null; actionClip: {name: string; start: number; end: number; occurrence: number} | null; finished: boolean | null }>;
+  entityState(entity: string): Promise<{ world: Float32Array; weaponAnimations: {occurrence: number; target: number; animation: number; localSeconds: number}[]; visible: boolean; time: number; actionTime: number | null; actionId: string | null; actionClip: {name: string; start: number; end: number; occurrence: number} | null; finished: boolean | null }>;
   selectEntityAction(entity: string, id: string | null, options?: { signal?: AbortSignal }): Promise<SceneControls>;
   seekEntityAction(entity: string, seconds: number): Promise<void>;
   setActionTransport(entity: string): Promise<void>;

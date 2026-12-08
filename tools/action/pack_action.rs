@@ -52,19 +52,16 @@ fn shift_chain_start(item: &mut Value, offset: i64) {
     }
 }
 
-fn phase_duration(clips: &[Value]) -> i64 {
-    clips
-        .iter()
-        .filter_map(|c| c.get("chain")?.as_array()?.last())
-        .map(|l| {
-            let s = l.get("start").and_then(Value::as_i64).unwrap_or(0)
-                + l.get("track_start").and_then(Value::as_i64).unwrap_or(0)
-                + l.get("actor_start").and_then(Value::as_i64).unwrap_or(0);
-            let d = l.get("duration").and_then(Value::as_i64).unwrap_or(0);
-            (s + d).max(0)
-        })
-        .max()
-        .unwrap_or(0)
+fn phase_duration(commands: &[Value]) -> i64 {
+    commands.iter().filter_map(|command| {
+        let mut start = 0;
+        let mut end = i64::MAX;
+        for link in command.get("chain")?.as_array()? {
+            start += link["actor_start"].as_i64()? + link["track_start"].as_i64()? + link["start"].as_i64()?;
+            end = end.min(start + link["duration"].as_i64()?);
+        }
+        Some(end.max(0))
+    }).max().unwrap_or(0)
 }
 
 fn store_weapon_prop(
@@ -274,6 +271,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     let mut clips = vec![];
     let mut props = vec![];
     let mut sounds = vec![];
+    let mut visuals = vec![];
     let mut phases = vec![];
     let mut entries = vec![];
     let mut keys = vec![];
@@ -285,6 +283,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         let mut ph_clips = Some(vec![]);
         let mut ph_props = vec![];
         let mut ph_sounds = vec![];
+        let mut ph_visuals = vec![];
         walk(
             &mut read,
             &entry,
@@ -294,15 +293,16 @@ pub(super) fn run(args: &[String]) -> Result<()> {
             &mut ph_clips,
             &mut ph_props,
             &mut ph_sounds,
+            &mut ph_visuals,
             &mut 1024,
         )?;
         let mut ph_clips = ph_clips.unwrap();
-        let dur = phase_duration(&ph_clips);
+        let dur = phase_duration(&ph_clips).max(phase_duration(&ph_visuals));
         for item in ph_clips
             .iter_mut()
             .chain(ph_events.iter_mut())
             .chain(ph_props.iter_mut())
-            .chain(ph_sounds.iter_mut())
+            .chain(ph_sounds.iter_mut()).chain(ph_visuals.iter_mut())
         {
             shift_chain_start(item, cursor);
         }
@@ -321,6 +321,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         events.extend(ph_events);
         props.extend(ph_props);
         sounds.extend(ph_sounds);
+        visuals.extend(ph_visuals);
         entries.push(entry);
         keys.push(key);
     }
@@ -496,6 +497,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
                             &mut None,
                             &mut props,
                             &mut sounds,
+                            &mut visuals,
                             &mut 1024,
                         )?;
                     }
@@ -541,7 +543,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         .filter_map(|c| c["name"].as_str())
         .filter(|n| !paps.contains_key(*n))
         .collect();
-    let manifest: Value = json!({"action":id,"timeline":row,"entry":entry,"phases":phases,"effects":events,"clips":clips,"props":props,"sounds":sounds,
+    let manifest: Value = json!({"action":id,"timeline":row,"entry":entry,"phases":phases,"effects":events,"clips":clips,"props":props,"sounds":sounds,"visualCommands":visuals,
         "files":bundle.files,"sklb":sklb,"papSkeletons":pap_skeletons,"papLayers":pap_layers,"weaponStyle":weapon_style,"paps":paps,"unresolvedClips":unresolved});
     serde_json::to_writer(std::io::stdout().lock(), &manifest)?;
     Ok(())

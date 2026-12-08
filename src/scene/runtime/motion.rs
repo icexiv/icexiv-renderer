@@ -409,6 +409,40 @@ mod tests {
     }
 
     #[test]
+    fn visual_motion_seeks_pauses_wraps_and_restores_attachments() {
+        let assets = Assets::new();
+        let mut scene = Scene::new();
+        let rotation = Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        let owner = scene.add_entity(EntitySpec { transform: rotation, ..Default::default() }).unwrap();
+        let child = scene.add_entity(EntitySpec { parent: Some(owner), ..Default::default() }).unwrap();
+        let preview = serde_json::from_value(serde_json::json!({
+            "units_per_second": 30, "bindings": [], "loopRange": [0, 1],
+            "visualCommands": [{"kind":"move","backwards":false,"keys":[[0,0,0,0,1],[30,1,0,0,1]],
+                "chain":[{"actor":1,"track":2,"command":3,"tmb":"test","duration":30,"start":0,
+                    "actor_start":0,"track_start":0,"ability_delay":0}]}]
+        })).unwrap();
+        let (player,draw) = crate::scene::timeline::ActionPlayer::load(vec![], preview, |_| unreachable!()).unwrap();
+        scene.play_action(owner, player, draw).unwrap();
+        let check = |scene:&Scene, x:f32| {
+            for id in [owner,child] {
+                let entity = scene.entity(id).unwrap();
+                assert!(entity.world_transform.w_axis.truncate().abs_diff_eq(glam::Vec3::X*x,1e-5));
+            }
+        };
+        scene.seek_action(&assets, owner, 0.75).unwrap();
+        check(&scene,0.75);
+        scene.pause();
+        scene.advance(&assets,0.5).unwrap();
+        check(&scene,0.75);
+        for (seconds, x) in [(1.,0.),(1.25,0.25),(0.,0.),(0.75,0.75)] {
+            scene.seek_action(&assets,owner,seconds).unwrap();
+            check(&scene,x);
+        }
+        scene.stop_action(owner);
+        check(&scene,0.);
+    }
+
+    #[test]
     fn graceful_action_end_removes_finished_player_and_props() {
         let assets = Assets::new();
         let mut scene = Scene::new();

@@ -19,6 +19,8 @@ use std::{
 use tmb::{ResourceKind, Timeline, TimelineLimits};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
+mod visual_commands;
+
 fn c043_prop_fields(payload: &[u8]) -> Option<(u16, i16, i32, u16, u16, u16)> {
     if payload.len() != 24 {
         return None;
@@ -48,6 +50,7 @@ fn walk(
     clips: &mut Option<Vec<Value>>,
     props: &mut Vec<Value>,
     sounds: &mut Vec<Value>,
+    visuals: &mut Vec<Value>,
     budget: &mut usize,
 ) -> Result<()> {
     if path.is_empty()
@@ -74,7 +77,7 @@ fn walk(
         return Err("expected one standalone timeline".into());
     };
     walk_timeline(
-        read, t, path, stack, calls, output, clips, props, sounds, budget,
+        read, t, path, stack, calls, output, clips, props, sounds, visuals, budget,
     )?;
     stack.pop();
     Ok(())
@@ -91,10 +94,40 @@ fn walk_timeline(
     clips: &mut Option<Vec<Value>>,
     props: &mut Vec<Value>,
     sounds: &mut Vec<Value>,
+    visuals: &mut Vec<Value>,
     budget: &mut usize,
 ) -> Result<()> {
     for l in t.command_links(4 << 20, 1_000_000)? {
         let entry = &t.entries[l.command];
+        let link = |id: u16, start: i16, duration: i32| -> Result<Value> {
+            let actor = t.actor(l.actor)?;
+            let track = t.track(l.track)?;
+            let conditions = track.conditions().map(|cs| {
+                cs.map(|c| [c.operation, c.value, c.float_value.to_bits()]).collect::<Vec<_>>()
+            });
+            Ok(json!({"tmb":path,"actor":actor.id,"actor_start":actor.start,
+                "ability_delay":actor.ability_delay,"track":track.id,"track_start":track.start,
+                "conditions":conditions,"command":id,"start":start,"duration":duration}))
+        };
+        if let Some(mut visual) = visual_commands::decode(t, l.command)? {
+            if visuals.len() >= 4096 {
+                return Err("visual command count limit".into());
+            }
+            let p = entry.payload;
+            let id = u16::from_le_bytes(p[..2].try_into()?);
+            let start = i16::from_le_bytes(p[2..4].try_into()?);
+            // C031's first word is an enable flag. Its animation persists until replaced.
+            let duration = if entry.tag == *b"C031" {
+                1
+            } else {
+                i32::from_le_bytes(p[4..8].try_into()?)
+            };
+            calls.push(link(id, start, duration)?);
+            visual["chain"] = json!(calls);
+            visuals.push(visual);
+            calls.pop();
+            continue;
+        }
         if entry.tag == *b"C043" {
             // Type 8 is the PAP-local held-prop command. It uses the same
             // packed model/variant words as C198 but has no slot/ATCH bytes.
@@ -102,13 +135,7 @@ fn walk_timeline(
                 c043_prop_fields(entry.payload)
             {
                 if model_id != 0 && body_id != 0 {
-                    let actor = t.actor(l.actor)?;
-                    let track = t.track(l.track)?;
-                    let conditions = track.conditions().map(|cs| {
-                        cs.map(|c| [c.operation, c.value, c.float_value.to_bits()])
-                            .collect::<Vec<_>>()
-                    });
-                    calls.push(json!({"tmb":path,"actor":actor.id,"actor_start":actor.start,"ability_delay":actor.ability_delay,"track":track.id,"track_start":track.start,"conditions":conditions,"command":id,"start":start,"duration":duration}));
+                    calls.push(link(id, start, duration)?);
                     let packed =
                         ((variant_id as u64) << 32) | ((body_id as u64) << 16) | (model_id as u64);
                     props.push(json!({"chain":calls,"modelMain":packed.to_string(),"modelId":model_id,"bodyId":body_id,"variantId":variant_id,
@@ -130,13 +157,7 @@ fn walk_timeline(
             let body_id = (model_word >> 16) as u16;
             let variant_id = (variant_word & 0xffff) as u16;
             if model_id != 0 && body_id != 0 {
-                let actor = t.actor(l.actor)?;
-                let track = t.track(l.track)?;
-                let conditions = track.conditions().map(|cs| {
-                    cs.map(|c| [c.operation, c.value, c.float_value.to_bits()])
-                        .collect::<Vec<_>>()
-                });
-                calls.push(json!({"tmb":path,"actor":actor.id,"actor_start":actor.start,"ability_delay":actor.ability_delay,"track":track.id,"track_start":track.start,"conditions":conditions,"command":id,"start":start,"duration":duration}));
+                calls.push(link(id, start, duration)?);
                 let packed =
                     ((variant_id as u64) << 32) | ((body_id as u64) << 16) | (model_id as u64);
                 props.push(json!({"chain":calls,"modelMain":packed.to_string(),"modelId":model_id,"bodyId":body_id,"variantId":variant_id,
@@ -157,13 +178,7 @@ fn walk_timeline(
         {
             continue;
         }
-        let actor = t.actor(l.actor)?;
-        let track = t.track(l.track)?;
-        let conditions = track.conditions().map(|cs| {
-            cs.map(|c| [c.operation, c.value, c.float_value.to_bits()])
-                .collect::<Vec<_>>()
-        });
-        calls.push(json!({"tmb":path,"actor":actor.id,"actor_start":actor.start,"ability_delay":actor.ability_delay,"track":track.id,"track_start":track.start,"conditions":conditions,"command":r.id,"start":r.start,"duration":r.duration}));
+        calls.push(link(r.id, r.start, r.duration)?);
         let name = std::str::from_utf8(r.name)?;
         if r.kind == ResourceKind::Timeline {
             let name = if name.ends_with(".tmb") {
@@ -172,7 +187,7 @@ fn walk_timeline(
                 format!("{name}.tmb")
             };
             walk(
-                read, &name, stack, calls, output, clips, props, sounds, budget,
+                read, &name, stack, calls, output, clips, props, sounds, visuals, budget,
             )?;
         } else if r.kind == ResourceKind::Sound {
             if sounds.len() < 1024 {
@@ -244,6 +259,7 @@ fn main() -> Result<()> {
     let mut clips = (args.get(3).map(String::as_str) == Some("--clips")).then(Vec::new);
     let mut props = vec![];
     let mut sounds = vec![];
+    let mut visuals = vec![];
     walk(
         &mut |p| {
             let resource = root.join(p);
@@ -259,12 +275,13 @@ fn main() -> Result<()> {
         &mut clips,
         &mut props,
         &mut sounds,
+        &mut visuals,
         &mut 1024,
     )?;
     if let Some(clips) = clips {
         serde_json::to_writer(
             std::io::stdout().lock(),
-            &json!({"effects":events,"clips":clips}),
+            &json!({"effects":events,"clips":clips,"visualCommands":visuals}),
         )?;
     } else {
         serde_json::to_writer(std::io::stdout().lock(), &events)?;

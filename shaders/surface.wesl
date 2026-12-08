@@ -188,8 +188,8 @@ fn river_whitecap_weight(input: VertexOutput, world_normal: vec3<f32>) -> f32 {
     let scroll = material.river_whitecap[2].xyz * phase;
     let view_xz = vec2<f32>(dot(camera.view_right.xyz, world_normal), dot(camera.view_dir.xyz, world_normal));
     let distortion = length(view_xz);
-    let a = input.uv2 * scales.xy - vec2<f32>(0.0, scroll.x) + distortion * vec2<f32>(0.01, 0.02);
-    let b = input.uv3 * scales.zw - vec2<f32>(0.0, scroll.y) + distortion * vec2<f32>(0.02, 0.04);
+    let a = input.uv23.xy * scales.xy - vec2<f32>(0.0, scroll.x) + distortion * vec2<f32>(0.01, 0.02);
+    let b = input.uv23.zw * scales.zw - vec2<f32>(0.0, scroll.y) + distortion * vec2<f32>(0.02, 0.04);
     let c = input.texcoord2 * extra.xy - vec2<f32>(0.0, scroll.z) + vec2<f32>(0.1 * distortion);
     let layers = vec3<f32>(
         textureSample(mask_texture, mask_sampler, a).g,
@@ -530,10 +530,10 @@ fn resolve_normal(
 
 fn resolve_uv(input: VertexOutput, source: f32, scroll_enabled: f32) -> vec2<f32> {
     if source > 2.5 {
-        return input.uv3;
+        return input.uv23.zw;
     }
     if source > 1.5 {
-        return input.uv2;
+        return input.uv23.xy;
     }
     if source > 0.5 {
         return input.uv1 + material.uv_scroll.zw * camera.options.z * scroll_enabled;

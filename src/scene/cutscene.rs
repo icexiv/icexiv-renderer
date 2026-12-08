@@ -213,6 +213,7 @@ impl Effect {
             visibility: 0,
         };
         let config = Preview {
+            visual_commands: vec![],
             units_per_second: 30.,
             action_end: None,
             loop_range: None,

@@ -49,8 +49,7 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     out.color = input.color;
     out.texcoord2 = input.texcoord2;
     out.uv1 = input.texcoord0.zw;
-    out.uv2 = input.texcoord1.xy;
-    out.uv3 = input.texcoord1.zw;
+    out.uv23 = input.texcoord1;
     out.flow0 = input.flow0;
     out.flow1 = input.flow1;
     out.normal1 = normalize(scene_normal(input.normal1));
@@ -70,11 +69,17 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     }
     out.world_position = position.xyz;
     out.model_position = input.position;
+    out.modulation = joint_data.modulation;
     return out;
+}
+
+fn apply_actor_coverage(input: VertexOutput) {
+    if input.modulation.a < 1.0 && input.modulation.a <= ordered_dither_threshold(input.clip_position.xy) { discard; }
 }
 
 @fragment
 fn fs_point_shadow(input: VertexOutput) -> @location(0) f32 {
+    apply_actor_coverage(input);
     return input.clip_position.z;
 }
 
@@ -105,8 +110,7 @@ fn vs_outline(input: VertexInput) -> VertexOutput {
     out.color = input.color;
     out.texcoord2 = input.texcoord2;
     out.uv1 = input.texcoord0.zw;
-    out.uv2 = input.texcoord1.xy;
-    out.uv3 = input.texcoord1.zw;
+    out.uv23 = input.texcoord1;
     out.flow0 = input.flow0;
     out.flow1 = input.flow1;
     out.normal1 = normalize(input.normal1);
@@ -114,20 +118,23 @@ fn vs_outline(input: VertexInput) -> VertexOutput {
     out.color1 = vec4<f32>(input.color1.rgb, abs(input.color1.a));
     out.world_position = position.xyz + normalize(normal) * width;
     out.model_position = input.position;
+    out.modulation = joint_data.modulation;
     return out;
 }
 
 @fragment
 fn fs_outline(input: VertexOutput) -> FragmentOutput {
+    apply_actor_coverage(input);
     _ = dissolve_at(input);
     var out: FragmentOutput;
-    out.color = vec4<f32>(clamp(material.outline_params.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    out.color = vec4<f32>(clamp(material.outline_params.rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * input.modulation.rgb, 1.0);
     return out;
 }
 
 // Water/river.shpk use the authored transparency as their alpha source.
 @fragment
 fn fs_water_receiver(input: VertexOutput) {
+    apply_actor_coverage(input);
     let flags = resolve_surface_pass_flags();
     let alpha = resolve_material_alpha(input.color.a, 1.0, 1.0, 1.0, false, false);
     if (flags.uses_alpha && alpha < 0.01) || (flags.is_mask && alpha < material.render.w) {
@@ -137,6 +144,7 @@ fn fs_water_receiver(input: VertexOutput) {
 
 @fragment
 fn fs_dither_depth(input: VertexOutput) -> FragmentOutput {
+    apply_actor_coverage(input);
     _ = dissolve_at(input);
     let base_uv = resolve_uv(input, material.uv_sources0.x, material.uv_scroll_masks0.x);
     let secondary_base_uv = resolve_uv(input, material.uv_sources2.x, material.uv_scroll_masks2.x);
@@ -196,6 +204,7 @@ fn fs_decal_material_lighting(input: VertexOutput, @builtin(sample_index) sample
 }
 
 fn shade_material(input: VertexOutput, seed_decal: bool, projected: vec4<f32>) -> FragmentOutput {
+    apply_actor_coverage(input);
     let dissolve_state = dissolve_at(input);
     let pass_flags = resolve_surface_pass_flags();
     let blend_normal_uv = resolve_uv(input, material.uv_sources0.y, material.uv_scroll_masks0.y);
@@ -260,14 +269,16 @@ fn shade_material(input: VertexOutput, seed_decal: bool, projected: vec4<f32>) -
     }
     if pass_flags.is_lightshaft {
         var out: FragmentOutput;
-        out.color = surface.lightshaft;
+        out.color = surface.lightshaft * vec4<f32>(input.modulation.rgb, 1.0);
         return out;
     }
-    return resolve_surface_output(surface, input, dissolve_state, extra);
+    let lit = resolve_surface_output(surface, input, dissolve_state, extra);
+    return FragmentOutput(vec4<f32>(lit.color.rgb * input.modulation.rgb, lit.color.a));
 }
 
 @fragment
 fn fs_lightshaft(input: VertexOutput) -> FragmentOutput {
+    apply_actor_coverage(input);
     let base_uv = resolve_uv(input, material.uv_sources0.x, material.uv_scroll_masks0.x);
     let secondary_base_uv = select(resolve_uv(input, material.uv_sources2.x, material.uv_scroll_masks2.x), input.uv1, material.movement_shaft.w >= 0.0);
     let primary = textureSample(base_color_texture, base_color_sampler, base_uv).rgb;
@@ -279,7 +290,7 @@ fn fs_lightshaft(input: VertexOutput) -> FragmentOutput {
     }
 
     var out: FragmentOutput;
-    out.color = lightshaft;
+    out.color = lightshaft * vec4<f32>(input.modulation.rgb, 1.0);
     return out;
 }
 

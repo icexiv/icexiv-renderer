@@ -1,6 +1,7 @@
 //! Action preview: one independent AVFX Document per reachable C012 occurrence.
 //! The offline importer uses `icexiv_data::tmb`; the pinned playback library is
 //! a different revision. Only decoded command records cross that boundary.
+pub mod visual;
 mod condition;
 pub(crate) mod surfaces;
 pub use condition::ConditionInputs;
@@ -282,6 +283,8 @@ fn unit_scale() -> [f32; 3] {
 }
 #[derive(Deserialize)]
 pub struct Preview {
+    #[serde(default, rename="visualCommands")]
+    pub visual_commands: Vec<visual::VisualCommand>,
     #[serde(default)]
     pub controllers: Vec<ControllerInput>,
     /// Preview policy, not an inferred client clock.
@@ -445,6 +448,9 @@ struct Live {
     repeat_offset: f64,
 }
 pub struct ActionPlayer {
+    visuals: visual::VisualTrack,
+    visual_loop: Option<[f64; 2]>,
+    visuals_ended: bool,
     summon_transitions: Vec<f64>,
     controllers: controller::Controllers,
     pub(crate) environment: crate::scene::particles::ParticleEnvironment,
@@ -500,7 +506,7 @@ impl ActionPlayer {
 
     pub async fn load_async(
         events: Vec<Event>,
-        config: Preview,
+        mut config: Preview,
         source: &impl crate::assets::AsyncResource,
     ) -> Result<(Self, DrawAssets)> {
         ensure!(
@@ -514,6 +520,8 @@ impl ActionPlayer {
             );
         }
         ensure!(events.len() <= 1024, "timeline event budget");
+        let commands = std::mem::take(&mut config.visual_commands);
+        let visuals = visual::VisualTrack::new(commands, &config)?;
         let mut captures = config.simple_slot_captures;
         ensure!(
             captures.keys().all(|&i| i < events.len()),
@@ -760,6 +768,9 @@ impl ActionPlayer {
         controllers.plan(&cues);
         Ok((
             Self {
+                visual_loop: config.loop_range,
+                visuals,
+                visuals_ended: false,
                 summon_transitions: Vec::new(),
                 controllers,
                 environment: Default::default(),
@@ -794,6 +805,7 @@ impl ActionPlayer {
     }
 
     pub fn reset(&mut self) {
+        self.visuals_ended = false;
         self.controllers.reset();
         self.live.clear();
         self.environment.reset();
@@ -944,6 +956,7 @@ impl ActionPlayer {
     /// `finished()` includes their eventual manager release. Dropping this
     /// player instead disposes the whole preview, including its manager.
     pub fn end_commands(&mut self) {
+        self.visuals_ended = true;
         for c in &self.cues[self.next..] {
             self.controllers.state[c.event].phase = ControllerPhase::Skipped;
         }
@@ -1012,8 +1025,42 @@ impl ActionPlayer {
             self.disabled_occurrences.insert(occurrence);
         }
     }
+    // Persistent AVFX retains its monotonic clock while the visual track wraps.
+    fn visual_time(&self, t: f64) -> f64 {
+        if let Some([start, end]) = self.visual_loop
+            && t >= end
+        {
+            start + (t - start).rem_euclid(end - start)
+        } else {
+            t
+        }
+    }
+    pub(crate) fn visual_displacement(&self, t: f64) -> f32 {
+        if self.visuals_ended {
+            0.
+        } else {
+            self.visuals.displacement(self.visual_time(t))
+        }
+    }
+    pub(crate) fn appearance(&self, t: f64, slot: u32) -> visual::Appearance {
+        if self.visuals_ended {
+            Default::default()
+        } else {
+            self.visuals.appearance(self.visual_time(t), slot)
+        }
+    }
+    /// Dispatch the current C031 snapshot to the host, once per active target.
+    /// Seek the host weapon/pet clip to the supplied local time on each call.
+    pub fn visit_weapon_animations(&self, seconds: f64, visit: impl FnMut(visual::WeaponAnimation)) {
+        if !self.visuals_ended {
+            self.visuals
+                .visit_animations(self.visual_time(seconds), visit);
+        }
+    }
     pub fn finished(&self) -> bool {
-        self.next == self.cues.len() && self.live.is_empty()
+        self.next == self.cues.len()
+            && self.live.is_empty()
+            && (self.visuals_ended || self.time >= self.visuals.end)
     }
     /// Monotonic seconds; callers advance at a fixed simulation cadence.
     pub fn advance_to(&mut self, seconds: f64) -> Result<()> {
