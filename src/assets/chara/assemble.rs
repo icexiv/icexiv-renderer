@@ -1164,6 +1164,7 @@ mod tests {
 
         fn mesh(mask: u32, names: &[&str]) -> ModelMesh {
             ModelMesh {
+                lod: Default::default(),
                 path: "test.mdl".to_string(),
                 part_index: 0,
                 mesh_category: None,
@@ -1782,6 +1783,7 @@ mod tests {
         }
         fn limb_mesh(path: &str, material: &str, vertices: Vec<ModelVertex>) -> ModelMesh {
             ModelMesh {
+                lod: Default::default(),
                 path: path.to_string(),
                 part_index: 0,
                 mesh_category: None,
@@ -1940,6 +1942,7 @@ mod tests {
         }
         fn limb_mesh(path: &str, material: &str, vertices: Vec<ModelVertex>) -> ModelMesh {
             ModelMesh {
+                lod: Default::default(),
                 path: path.to_string(),
                 part_index: 0,
                 mesh_category: None,
@@ -2024,6 +2027,7 @@ mod tests {
         }
         fn limb_mesh(path: &str, material: &str, vertices: Vec<ModelVertex>) -> ModelMesh {
             ModelMesh {
+                lod: Default::default(),
                 path: path.to_string(),
                 part_index: 0,
                 mesh_category: None,

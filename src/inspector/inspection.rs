@@ -94,9 +94,10 @@ impl Inspector {
                 );
                 let draw = &draws[self.draw];
                 ui.monospace(format!(
-                    "Instance {} · batch {}\n{} IB [{}..{})",
+                    "Instance {} · batch {} · LOD {}\n{} IB [{}..{})",
                     draw.instance,
                     draw.batch,
+                    draw.lod,
                     if draw.sorted { "Sorted" } else { "Source" },
                     draw.indices.start,
                     draw.indices.end
@@ -118,6 +119,14 @@ impl Inspector {
             });
         }
         ui.separator();
+        egui::ComboBox::from_label("Model LOD")
+            .selected_text(view.options.lod_override.map_or_else(|| "Auto".into(), |l| l.to_string()))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut view.options.lod_override, None, "Auto");
+                for level in 0..=2 {
+                    ui.selectable_value(&mut view.options.lod_override, Some(level), level.to_string());
+                }
+            });
         ui.strong("Material evaluation");
         egui::ComboBox::from_id_salt("shading")
             .selected_text(format!("{:?}", view.options.debug_mode))
@@ -155,8 +164,8 @@ impl Inspector {
         ui.strong(format!("{} surface batches", instance.batches().len()));
         for (i, b) in instance.batches().enumerate() {
             let title = format!(
-                "#{i}  {:?}  ·  {} indices",
-                b.material.render_pass,
+                "#{i}  LOD {} · {:?}  ·  {} indices",
+                b.lod, b.material.render_pass,
                 b.indices.len()
             );
             ui.collapsing(title, |ui| {
@@ -183,7 +192,7 @@ impl Inspector {
 
     fn mesh(&mut self, ui: &mut Ui, view: &mut Viewport, model: &Model, pose: Option<&PapPose>) {
         let meshes = &model.data.meshes;
-        ui.strong(format!("{} meshes · LOD 0", meshes.len()));
+        ui.strong(format!("{} meshes", meshes.len()));
         let old = (self.solo, self.mesh);
         egui::ComboBox::from_id_salt("mesh")
             .selected_text(format!("Mesh {}", self.mesh))
@@ -192,7 +201,7 @@ impl Inspector {
                     ui.selectable_value(
                         &mut self.mesh,
                         i,
-                        format!("#{i} · {} indices", m.indices.len()),
+                        format!("#{i} · LOD {} · {} indices", m.lod.level, m.indices.len()),
                     );
                 }
             });

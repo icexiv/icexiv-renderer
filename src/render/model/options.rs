@@ -90,6 +90,8 @@ pub enum ModelGlassBlendMode {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ModelRenderOptions {
+    /// Force a mesh detail level (0–2). By default each MDL uses its distance ranges.
+    pub lod_override: Option<u8>,
     pub normal_mapping: bool,
     pub normal_y_sign: f32,
     pub bloom: bool,
@@ -136,6 +138,7 @@ pub struct ModelRenderOptions {
 impl Default for ModelRenderOptions {
     fn default() -> Self {
         Self {
+            lod_override: None,
             normal_mapping: true,
             normal_y_sign: -1.0,
             bloom: true,
@@ -164,6 +167,7 @@ impl Default for ModelRenderOptions {
 impl ModelRenderOptions {
     pub(crate) fn normalized(self) -> Self {
         Self {
+            lod_override: self.lod_override.map(|level| level.min(2)),
             normal_mapping: self.normal_mapping,
             normal_y_sign: if self.normal_y_sign < 0.0 { -1.0 } else { 1.0 },
             bloom: self.bloom,

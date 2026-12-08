@@ -111,6 +111,21 @@ pub fn default_render_capabilities() -> RenderCapabilities {
             runtime_switchable: true,
             getter: "msaaSamples".to_owned(),
             setter: "setMsaaSamples".to_owned(),
+        }, RenderSetting {
+            id: "modelLod".into(),
+            label: "模型细节".into(),
+            description: Some("自动按 MDL 距离阈值选择，或固定到可用档位。".into()),
+            kind: RenderSettingType::Enum,
+            default: RenderSettingValue::String("auto".into()),
+            values: Some(std::iter::once(RenderSettingOption {
+                value: RenderSettingValue::String("auto".into()), label: "自动".into(),
+            }).chain((0..=2).map(|level| RenderSettingOption {
+                value: RenderSettingValue::Int(level), label: format!("LOD{level}"),
+            })).collect()),
+            min: None, max: None, step: None,
+            runtime_switchable: true,
+            getter: "modelLod".into(),
+            setter: "setModelLod".into(),
         }],
     }
 }
@@ -123,7 +138,7 @@ mod tests {
     fn default_capabilities_advertise_msaa_setting() {
         let caps = default_render_capabilities();
         assert_eq!(caps.version, 1);
-        assert_eq!(caps.settings.len(), 1);
+        assert_eq!(caps.settings.len(), 2);
         assert_eq!(caps.settings[0].id, "msaa");
         assert_eq!(caps.settings[0].default.as_u32(), Some(4));
         let json = serde_json::to_value(&caps).unwrap();

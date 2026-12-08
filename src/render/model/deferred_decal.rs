@@ -311,6 +311,7 @@ impl MaterialDecalPass {
         encoder: &mut wgpu::CommandEncoder,
         ctx: &ModelRenderContext,
         instances: &[&ModelInstance],
+        lods: &[FrameLod],
         auras: &[&WeaponVfxAuraResource],
         dissolves: &[&VfxDissolveResource],
         batches: &[&VfxParticles],
@@ -340,9 +341,7 @@ impl MaterialDecalPass {
             seed.set_vertex_buffer(0, model.asset.vertex_buffer.slice(..));
             seed.set_index_buffer(model.asset.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             for phase in [PreparedRenderPass::Opaque, PreparedRenderPass::Cutout] {
-                for batch in model.asset
-                    .draw_batches
-                    .iter()
+                for batch in model.batches_for_lod(&lods[i])
                     .filter(|b| b.pass() == phase && receives_material_decals(b))
                 {
                     self.seed[usize::from(!batch.render_backfaces())].draw(

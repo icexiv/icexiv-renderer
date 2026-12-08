@@ -299,9 +299,44 @@ impl Default for ModelBounds {
     }
 }
 
+/// Authored mesh level and the squared transition distances of the renderable
+/// levels in its source MDL. A missing level has no geometry.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelMeshLod {
+    pub level: u8,
+    pub ranges: [Option<f32>; 3],
+}
+
+impl Default for ModelMeshLod {
+    fn default() -> Self {
+        Self { level: 0, ranges: [Some(0.0), None, None] }
+    }
+}
+
+impl ModelMeshLod {
+    pub(crate) fn selected_level(self, distance_squared: f32, forced: Option<u8>) -> Option<u8> {
+        let mut available = self.ranges.iter().enumerate()
+            .filter_map(|(i, range)| range.map(|range| (i as u8, range)));
+        let (mut selected, mut end) = available.next()?;
+        for (level, next_end) in available {
+            let advance = match forced {
+                Some(request) => level <= request,
+                None => end > 0.0 && distance_squared >= end,
+            };
+            if !advance { break; }
+            selected = level;
+            end = next_end;
+        }
+        Some(selected)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelMesh {
+    #[serde(default)]
+    pub lod: ModelMeshLod,
     pub path: String,
     pub part_index: u32,
     #[serde(default)]
@@ -6919,6 +6954,7 @@ mod color_table_bake_tests {
 
     fn test_model_mesh(category: Option<&str>, material_slot: usize) -> ModelMesh {
         ModelMesh {
+            lod: Default::default(),
             path: "test.mdl".to_string(),
             part_index: 0,
             mesh_category: category.map(str::to_string),

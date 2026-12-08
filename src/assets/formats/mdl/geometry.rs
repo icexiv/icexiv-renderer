@@ -8,6 +8,8 @@ use crate::assets::model::{
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct MdlGeometryMesh {
     pub mesh_index: usize,
+    pub level: u8,
+    pub model_range: f32,
     pub category: String,
     pub material_index: u16,
     pub material_name: String,
@@ -51,28 +53,12 @@ fn role_category(role: MeshRole) -> &'static str {
     }
 }
 
-pub(crate) fn extract_mdl_lod0_geometry(
+pub(crate) fn extract_mdl_geometry(
     path: &str,
     bytes: &[u8],
 ) -> anyhow::Result<Vec<MdlGeometryMesh>> {
     let mdl =
         Mdl::parse(bytes).map_err(|err| anyhow::anyhow!("failed to parse MDL {path}: {err}"))?;
-    let lod = mdl
-        .lod(0)
-        .map_err(|err| anyhow::anyhow!("model {path} has no LOD0 metadata: {err}"))?;
-
-    let mut mesh_indices: Vec<(usize, String)> = Vec::new();
-    for range in lod.ranges {
-        let start = usize::from(range.start);
-        let end = start.saturating_add(usize::from(range.count));
-        let category = role_category(range.role);
-        for mesh_index in start..end {
-            if !mesh_indices.iter().any(|(existing, _)| *existing == mesh_index) {
-                mesh_indices.push((mesh_index, category.to_string()));
-            }
-        }
-    }
-
     let attribute_names: Vec<String> = (0..mdl.attribute_count())
         .map(|i| {
             mdl.attribute(i)
@@ -89,6 +75,37 @@ pub(crate) fn extract_mdl_lod0_geometry(
         .collect();
 
     let mut meshes = Vec::new();
+    for level in 0..mdl.header().lod_count {
+        extract_level(path, &mdl, level, &attribute_names, &bone_names, &mut meshes)?;
+    }
+    Ok(meshes)
+}
+
+fn extract_level(
+    path: &str,
+    mdl: &Mdl<'_>,
+    level: u8,
+    attribute_names: &[String],
+    bone_names: &[String],
+    meshes: &mut Vec<MdlGeometryMesh>,
+) -> anyhow::Result<()> {
+    let lod = mdl
+        .lod(usize::from(level))
+        .map_err(|err| anyhow::anyhow!("model {path} has no LOD{level} metadata: {err}"))?;
+
+    let mut mesh_indices: Vec<(usize, String)> = Vec::new();
+    // Terrain shadows have a distinct declaration and mesh table.
+    for range in lod.ranges.into_iter().filter(|r| r.role != MeshRole::TerrainShadow) {
+        let start = usize::from(range.start);
+        let end = start.saturating_add(usize::from(range.count));
+        let category = role_category(range.role);
+        for mesh_index in start..end {
+            if !mesh_indices.iter().any(|(existing, _)| *existing == mesh_index) {
+                mesh_indices.push((mesh_index, category.to_string()));
+            }
+        }
+    }
+
     for (mesh_index, category) in mesh_indices {
         let Ok(meta) = mdl.mesh_metadata(mesh_index) else {
             continue;
@@ -96,7 +113,7 @@ pub(crate) fn extract_mdl_lod0_geometry(
         if meta.vertex_count == 0 || meta.index_count == 0 {
             continue;
         }
-        let geom = mdl.geometry(0, mesh_index).map_err(|err| {
+        let geom = mdl.geometry(usize::from(level), mesh_index).map_err(|err| {
             anyhow::anyhow!("failed to access mesh {mesh_index} in {path}: {err}")
         })?;
         let declaration: Vec<Element> = geom
@@ -169,11 +186,13 @@ pub(crate) fn extract_mdl_lod0_geometry(
             })
             .flatten();
 
-        let submeshes = geometry_submeshes(&mdl, &meta, &attribute_names);
-        let shape_targets = geometry_shape_targets(&mdl, meta.start_index);
+        let submeshes = geometry_submeshes(mdl, &meta, attribute_names);
+        let shape_targets = geometry_shape_targets(mdl, usize::from(level), meta.start_index);
 
         meshes.push(MdlGeometryMesh {
             mesh_index,
+            level,
+            model_range: lod.model_range,
             category,
             material_index: meta.material_index,
             material_name,
@@ -185,18 +204,18 @@ pub(crate) fn extract_mdl_lod0_geometry(
         });
     }
 
-    Ok(meshes)
+    Ok(())
 }
 
-fn geometry_shape_targets(mdl: &Mdl<'_>, mesh_start_index: u32) -> Vec<MdlGeometryShapeTarget> {
+fn geometry_shape_targets(mdl: &Mdl<'_>, level: usize, mesh_start_index: u32) -> Vec<MdlGeometryShapeTarget> {
     let mut targets = Vec::new();
     for shape_index in 0..mdl.shape_count() {
         let Ok(shape) = mdl.shape(shape_index) else {
             continue;
         };
         let shape_name = String::from_utf8_lossy(shape.name).into_owned();
-        let start = usize::from(shape.mesh_starts[0]);
-        let count = usize::from(shape.mesh_counts[0]);
+        let start = usize::from(shape.mesh_starts[level]);
+        let count = usize::from(shape.mesh_counts[level]);
         for shape_mesh_index in start..start.saturating_add(count) {
             let Ok(shape_mesh) = mdl.shape_mesh(shape_mesh_index) else {
                 continue;
@@ -503,7 +522,7 @@ pub(crate) mod tests {
     #[test]
     fn extracts_extra_lod_meshes_from_raw_mdl() {
         let bytes = fixture_mdl_with_normal_and_glass_mesh();
-        let meshes = extract_mdl_lod0_geometry("test.mdl", &bytes).expect("geometry");
+        let meshes = extract_mdl_geometry("test.mdl", &bytes).expect("geometry");
 
         assert_eq!(meshes.len(), 2);
         assert_eq!(meshes[0].mesh_index, 0);
@@ -524,7 +543,7 @@ pub(crate) mod tests {
     #[test]
     fn submesh_indices_without_an_attribute_table_do_not_require_visibility_bits() {
         let bytes = fixture_mdl(false);
-        let meshes = extract_mdl_lod0_geometry("furniture.mdl", &bytes).expect("geometry");
+        let meshes = extract_mdl_geometry("furniture.mdl", &bytes).expect("geometry");
         let info = &meshes[1].submeshes[0].info;
         assert_eq!(info.attribute_index_mask, 0);
         assert_eq!(info.attribute_index_mask_hex, "0x00000000");
