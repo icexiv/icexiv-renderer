@@ -1,0 +1,57 @@
+<!doctype html><meta charset="utf-8"><title>Fishing and whisper facial C010 regression</title>
+<style>icexiv-viewport {display:block;width:384px;height:384px}</style>
+<icexiv-viewport></icexiv-viewport><output>Testing…</output>
+<script type="module">
+import "/pkg/icexiv-viewport.js";
+import {assert, character, manifest, run, sourceFor, viewport} from "./browser-fixtures.js";
+
+run(async () => {
+  const [actor, hooking, whisper] = await Promise.all(["actor.json", "hooking.json", "whisper.json"].map(manifest));
+  const action = (id, bundle, clips) => ({id, target: "actor", preview: {units_per_second: 30, bindings: []},
+    program: {...bundle, clips}});
+  const lips = whisper.clips.filter(c => whisper.papLayers[c.name] === "face");
+  const clipped = structuredClone(lips[0]);
+  clipped.chain = [{...clipped.chain[0], start: 12, duration: 8}, {...clipped.chain[0], start: -8}];
+  const actions = [
+    action("both", hooking, hooking.clips),
+    action("flash", hooking, hooking.clips.filter(c => c.name !== "cfxf_salute")),
+    action("salute", hooking, hooking.clips.filter(c => c.name !== "cfxf_flash")),
+    action("lips", whisper, lips),
+    action("clipped", whisper, [clipped]),
+    action("loop", {...hooking, phases: [{kind:"loop", start:0, end:60}]}, hooking.clips),
+  ];
+  await viewport.loadScene({entities: [character(actor)], actions},
+    {source: sourceFor([actor, hooking, whisper]), selection: {action: "both"}});
+  viewport.pause();
+  async function snapshot(frame) {
+    await viewport.seekEntityAction("actor", frame / 30);
+    const blob = await viewport.captureScreenshot({type: "image/png"});
+    return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", await blob.arrayBuffer()))).join();
+  }
+  const combined = await snapshot(38);
+  await viewport.replayScene();
+  assert(await snapshot(38) === combined, "replay changed the overlap");
+  const before = await snapshot(34);
+  const after = await snapshot(42);
+  assert(await snapshot(38) === combined, "backward seek changed the overlap");
+  for (const [id, frame, expected] of [["flash", 34, before], ["salute", 42, after]]) {
+    await viewport.selectEntityAction("actor", id);
+    viewport.pause();
+    assert(await snapshot(frame) === expected, id + " single-track boundary mismatch");
+    assert(await snapshot(38) !== combined, id + " hid the other track");
+  }
+  await viewport.selectEntityAction("actor", "loop");
+  viewport.pause();
+  assert(viewport.timeline.loopRange?.[1] === 2, "body PAP stretched the authored facial loop");
+  assert(await snapshot(38) === combined, "loop selection changed first overlap");
+  await viewport.selectEntityAction("actor", "clipped");
+  const row = viewport.timeline.roots.flatMap(root => root.children ?? []).find(c => c.name === clipped.name);
+  assert(row?.range[0] === 12/30 && row.range[1] === 20/30, "displayed range missed C002 clipping");
+  await viewport.selectEntityAction("actor", "lips");
+  viewport.pause();
+  await snapshot(12);
+  assert(!(await viewport.entityState("actor")).finished, "face-only action finished inside overlap");
+  await snapshot(24);
+  assert((await viewport.entityState("actor")).finished, "face-only action exceeded exclusive end");
+});
+</script>

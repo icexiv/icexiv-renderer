@@ -326,3 +326,21 @@ fn stone_resolved_directional_goal_is_not_the_target_origin() -> Result<()> {
     assert_eq!(a, sample(Some(goal(8.)), Some(failed()), 99.)?);
     Ok(())
 }
+
+#[test]
+fn reachable_face_windows_preserve_ties_nested_tracks_and_parent_limits() -> Result<()> {
+    use icexiv_renderer::scene::timeline::{NamedClip, reachable_clip_windows};
+    let make = |name, chain| serde_json::from_value::<NamedClip>(json!({"name":name,"chain":chain})).unwrap();
+    let parent = link("parent", 1, 9, 10, Value::Null);
+    let child = |id, start| link("child", id, start, 30, Value::Null);
+    let clips = [
+        make("later", vec![parent.clone(), child(11, 4)]),
+        make("first", vec![parent.clone(), child(12, -4)]),
+        make("tied", vec![parent, child(13, -2)]),
+    ];
+    let (windows, warnings) = reachable_clip_windows(clips.iter(), &preview())?;
+    assert!(warnings.is_empty());
+    assert_eq!(windows.iter().map(|w| (w.occurrence,w.start,w.end)).collect::<Vec<_>>(),
+        [(1,10./30.,20./30.), (2,10./30.,20./30.), (0,15./30.,20./30.)]);
+    Ok(())
+}

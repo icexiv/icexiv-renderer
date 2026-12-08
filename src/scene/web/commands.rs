@@ -316,7 +316,7 @@ impl SceneViewportEngine {
                 let id = world.id(&entity)?;
                 let e = world.scene.entity(id).unwrap();
                 return Ok(
-                    json!({"world":e.world_transform.to_cols_array(),"visible":e.visible,"time":e.clock,"actionTime":world.scene.action_age(id),"actionId":world.actions.get(&id).and_then(|meta|meta.id.as_ref()),"finished":world.scene.action(id).map(ActionPlayer::finished)}),
+                    json!({"world":e.world_transform.to_cols_array(),"visible":e.visible,"time":e.clock,"actionTime":world.scene.action_age(id),"actionId":world.actions.get(&id).and_then(|meta|meta.id.as_ref()),"finished":world.scene.action_finished(id)}),
                 );
             }
             Command::EntityWorld { entity, bone } => {

@@ -1,0 +1,48 @@
+[
+  {
+    "chain": [
+      {
+        "ability_delay": 0,
+        "actor": 2,
+        "actor_start": 0,
+        "command": 9,
+        "conditions": null,
+        "duration": 16,
+        "start": 0,
+        "tmb": "chara/action/speak/whisper_short.tmb",
+        "track": 5,
+        "track_start": 0
+      }
+    ],
+    "name": "cfxl_lip_wis2",
+    "sourceFrames": [
+      0.0,
+      10.0
+    ],
+    "sklb": "chara/human/c0101/skeleton/face/f0002/skl_c0101f0002.sklb",
+    "pap": "chara/human/c0101/animation/f0002/resident/face.pap"
+  },
+  {
+    "chain": [
+      {
+        "ability_delay": 0,
+        "actor": 2,
+        "actor_start": 0,
+        "command": 10,
+        "conditions": null,
+        "duration": 16,
+        "start": 8,
+        "tmb": "chara/action/speak/whisper_short.tmb",
+        "track": 6,
+        "track_start": 0
+      }
+    ],
+    "name": "cfxl_lip_wis2",
+    "sourceFrames": [
+      0.0,
+      10.0
+    ],
+    "sklb": "chara/human/c0101/skeleton/face/f0002/skl_c0101f0002.sklb",
+    "pap": "chara/human/c0101/animation/f0002/resident/face.pap"
+  }
+]

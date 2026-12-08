@@ -89,7 +89,7 @@ export function formatClipLabel(name) {
  * Project an FFXIV action bundle + preview config into a TimelinePanel tree:
  * `{ duration, loopRange, roots }`.
  */
-export function projectFfxivTimeline(bundle, preview = {}) {
+export function projectFfxivTimeline(bundle, preview = {}, clipWindows) {
   const units = preview.units_per_second || 30;
   const enabledSet = new Set((preview.enabled_tracks || []).map(([tmb, tr]) => `${tmb}#${tr}`));
   const roots = [];
@@ -105,16 +105,19 @@ export function projectFfxivTimeline(bundle, preview = {}) {
   };
 
   // 1. Skeleton animation track (C010 / C009)
+  const resolved = clipWindows && new Map(clipWindows.map(w => [w.occurrence, w]));
   const animChildren = (bundle.clips || []).map((clip, i) => {
-    const [s, e] = chainRange(clip.chain, units);
-    maxEnd = Math.max(maxEnd, e);
+    const window = resolved?.get(i);
+    const [s, e] = window ? [window.start, window.end] : chainRange(clip.chain, units);
+    const enabled = resolved ? Boolean(window) : isTrackEnabled(clip.chain);
+    if (!resolved || enabled) maxEnd = Math.max(maxEnd, e);
     return {
       name: clip.name,
       label: clip.name,
       kind: "anim",
       range: [s, e],
       contentDuration: Math.max(0, e - s),
-      enabled: isTrackEnabled(clip.chain),
+      enabled,
       toggleable: false,
       meta: { type: "clip", occurrence: i, tmb: clip.chain?.[0]?.tmb },
       children: [],

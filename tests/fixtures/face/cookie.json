@@ -1,0 +1,48 @@
+[
+  {
+    "chain": [
+      {
+        "ability_delay": 0,
+        "actor": 2,
+        "actor_start": 0,
+        "command": 34,
+        "conditions": null,
+        "duration": 439,
+        "start": 341,
+        "tmb": "chara/action/event/event_bt_cookie_ryne.tmb",
+        "track": 8,
+        "track_start": 0
+      }
+    ],
+    "name": "cfxf_laugh_cl",
+    "sourceFrames": [
+      0.0,
+      1.0
+    ],
+    "sklb": "chara/human/c0101/skeleton/face/f0002/skl_c0101f0002.sklb",
+    "pap": "chara/human/c0101/animation/f0002/nonresident/laugh_cl.pap"
+  },
+  {
+    "chain": [
+      {
+        "ability_delay": 0,
+        "actor": 2,
+        "actor_start": 0,
+        "command": 35,
+        "conditions": null,
+        "duration": 11,
+        "start": 369,
+        "tmb": "chara/action/event/event_bt_cookie_ryne.tmb",
+        "track": 9,
+        "track_start": 0
+      }
+    ],
+    "name": "cfxl_lip_sho2",
+    "sourceFrames": [
+      0.0,
+      10.0
+    ],
+    "sklb": "chara/human/c0101/skeleton/face/f0002/skl_c0101f0002.sklb",
+    "pap": "chara/human/c0101/animation/f0002/resident/face.pap"
+  }
+]

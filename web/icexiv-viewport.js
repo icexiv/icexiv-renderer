@@ -43,7 +43,7 @@ function actionOwner(action, instances) {
 }
 
 function applyActionTiming(timeline, timing) {
-  if (!timing?.loopRange) return timeline;
+  if (!timing?.loopRange || timing.authoredWindows) return timeline;
   const [start, end] = timing.loopRange;
   const duration = start === 0 ? end : (timing.actionEnd ?? timeline.duration);
   const roots = (timeline.roots ?? []).map(root => {
@@ -1093,7 +1093,10 @@ export class IcexivViewport extends HTMLElement {
       }
       selectors.add(key);
     }
-    const tl = projectFfxivTimeline({...bundle,props:displayedProps}, preview);
+    const clipWindows = faceClips.length ? await this.#send("clipWindows", {
+      clips: bundle.clips, preview: preview ?? {units_per_second: 30, bindings: []},
+    }) : undefined;
+    const tl = projectFfxivTimeline({...bundle, props: displayedProps}, preview, clipWindows);
     const [w,h]=this.#resize();
     return {timeline:tl, payload:{
       events: { effects: bundle.effects ?? [], clips: bodyClips }, faceClips,

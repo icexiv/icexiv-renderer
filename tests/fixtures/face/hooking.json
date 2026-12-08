@@ -1,0 +1,48 @@
+[
+  {
+    "chain": [
+      {
+        "ability_delay": 0,
+        "actor": 2,
+        "actor_start": 0,
+        "command": 11,
+        "conditions": null,
+        "duration": 32,
+        "start": 10,
+        "tmb": "chara/action/fishing/hooking.tmb",
+        "track": 5,
+        "track_start": 0
+      }
+    ],
+    "name": "cfxf_flash",
+    "sourceFrames": [
+      0.0,
+      1.0
+    ],
+    "sklb": "chara/human/c0101/skeleton/face/f0002/skl_c0101f0002.sklb",
+    "pap": "chara/human/c0101/animation/f0002/nonresident/flash.pap"
+  },
+  {
+    "chain": [
+      {
+        "ability_delay": 0,
+        "actor": 2,
+        "actor_start": 0,
+        "command": 12,
+        "conditions": null,
+        "duration": 25,
+        "start": 35,
+        "tmb": "chara/action/fishing/hooking.tmb",
+        "track": 6,
+        "track_start": 0
+      }
+    ],
+    "name": "cfxf_salute",
+    "sourceFrames": [
+      0.0,
+      1.0
+    ],
+    "sklb": "chara/human/c0101/skeleton/face/f0002/skl_c0101f0002.sklb",
+    "pap": "chara/human/c0101/animation/f0002/resident/face.pap"
+  }
+]

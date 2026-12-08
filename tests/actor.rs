@@ -1,4 +1,6 @@
 //! Optional real-data GPU acceptance. XIV_GAME_DIR is the directory containing sqpack.
+#[path = "support/facial_overlap.rs"]
+mod facial_overlap;
 #[path = "support/offhand.rs"]
 mod offhand;
 use anyhow::{Context, Result, ensure};
@@ -321,6 +323,9 @@ fn run_fixture() -> Result<()> {
             draw(&mut player)?;
             ensure!(original == pixels()?, "{expression} leaked past action teardown");
         }
+        facial_overlap::hooking(&mut player, actor, &mut game, &pixels)?;
+        player.scene.apply_actor_pose(&player.assets, actor, &pose_at(875.))?;
+        draw(&mut player)?;
         let pap = game.read("chara/human/c0101/animation/f0002/resident/face.pap")?;
         if let Some(dir) = &out {
             std::fs::write(dir.join("face.pap"), &pap)?;

@@ -129,7 +129,10 @@ async function open(m) {
 }
 
 // C010 PAP samplers are callbacks invoked by the Scene at its fixed-step action time.
-async function prepareSequence(clips, preview, motion, entity, loopRange, read, rig) {
+async function prepareSequence(action, preview, read, rig) {
+  const {entity, loopRange} = action;
+  const clips = action.events.clips ?? [];
+  let motion = action.motion;
   if (!clips.length) return {warnings: []};
   const [windows, warnings] = JSON.parse(c010_windows(metadata(clips), metadata(preview)));
   if (!windows.length) return {warnings};
@@ -177,7 +180,9 @@ async function prepareSequence(clips, preview, motion, entity, loopRange, read, 
     const loopWindow = loopRange && windows.find(window =>
       window.end > loopRange[0] && window.start < loopRange[1]);
     const loopDuration = loopWindow && decoded.get(loopWindow.name).durationSeconds();
-    const poseLoopRange = loopRange && loopDuration > 0
+    // A mixed action repeats its authored windows on the face layer's action clock.
+    const authoredWindows = Boolean(action.faceClips?.length);
+    const poseLoopRange = !authoredWindows && loopRange && loopDuration > 0
       ? [loopRange[0], loopRange[0] + loopDuration]
       : loopRange;
     const clipTime = (clip, window, time) => {
@@ -205,7 +210,7 @@ async function prepareSequence(clips, preview, motion, entity, loopRange, read, 
     }
     return {warnings, sample, free, end: windows.at(-1).end,
       windowAt: time => windows.find(w => w.start <= time && time < w.end) ?? null,
-      timing: {loopRange: poseLoopRange, actionEnd: windows.at(-1).end}};
+      timing: {loopRange: poseLoopRange, actionEnd: windows.at(-1).end, authoredWindows}};
   } catch (error) {
     free();
     throw error;
@@ -227,8 +232,7 @@ async function applyScene(m) {
   const candidate = new Map();
   const prepare = async (entity, rig) => {
     const a = requests.get(entity);
-    const sequence = await prepareSequence(a.events.clips ?? [], actionCommand(a).preview, a.motion,
-      entity, a.loopRange, actionRead, rig === null ? null : JSON.parse(rig));
+    const sequence = await prepareSequence(a, actionCommand(a).preview, actionRead, rig === null ? null : JSON.parse(rig));
     candidate.set(entity, sequence);
     return sequence.sample;
   };
@@ -255,7 +259,7 @@ async function applyScene(m) {
 async function playAction(m) {
   const read = remoteResources(m.id, "action");
   const payload = actionCommand(m);
-  const sequence = await prepareSequence(m.events.clips ?? [], payload.preview, m.motion, m.entity, m.loopRange, read);
+  const sequence = await prepareSequence(m, payload.preview, read);
   try {
     await command(payload, read, sequence.sample);
   } catch (error) {
@@ -332,6 +336,10 @@ async function dispatch(m) {
       case "compileScene":
         await initWasm();
         value = JSON.parse(compile_scene_document(metadata(m.scene), m.selection ? metadata(m.selection) : undefined));
+        break;
+      case "clipWindows":
+        await initWasm();
+        [value] = JSON.parse(c010_windows(metadata(m.clips), metadata(m.preview), true));
         break;
       case "propWindows":
         await initWasm();

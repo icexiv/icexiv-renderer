@@ -85,14 +85,21 @@ pub fn c198_windows(chains: &str, preview: &str) -> Result<String, JsError> {
     serde_json::to_string(&windows).map_err(err)
 }
 #[wasm_bindgen]
-pub fn c010_windows(clips: &str, preview: &str) -> Result<String, JsError> {
+pub fn c010_windows(
+    clips: &str,
+    preview: &str,
+    all_layers: Option<bool>,
+) -> Result<String, JsError> {
     if clips.len() > 4 << 20 || preview.len() > 1 << 20 {
         return Err(err("action manifest too large"));
     }
-    let result = crate::scene::timeline::clip_windows(
-        serde_json::from_str(clips).map_err(err)?,
-        &serde_json::from_str(preview).map_err(err)?,
-    )
+    let clips: Vec<_> = serde_json::from_str(clips).map_err(err)?;
+    let preview = serde_json::from_str(preview).map_err(err)?;
+    let result = if all_layers == Some(true) {
+        crate::scene::timeline::reachable_clip_windows(clips.iter(), &preview)
+    } else {
+        crate::scene::timeline::clip_windows(clips, &preview)
+    }
     .map_err(err)?;
     serde_json::to_string(&result).map_err(err)
 }

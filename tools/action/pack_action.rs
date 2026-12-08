@@ -389,6 +389,24 @@ pub(super) fn run(args: &[String]) -> Result<()> {
                 .or_else(|| key.split('/').find(|part| part.starts_with("bt_")))
                 .unwrap_or("bt_common");
             for clip in &clips {
+                // Standalone fishing/speech TMBs can name face records directly,
+                // without calling a facial/pose TMB. Verify every probe by record.
+                if let Some((folder, _, _)) = &face_rig
+                    && let Some(name) = clip["name"].as_str().filter(|n| n.starts_with("cfx"))
+                {
+                    let resident = format!("{folder}resident/face.pap");
+                    if !packages.contains(&resident) {
+                        packages.push(resident);
+                    }
+                    if let Some(expression) = name.strip_prefix("cfxf_")
+                        && expression.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                    {
+                        let path = format!("{folder}nonresident/{expression}.pap");
+                        if !packages.contains(&path) {
+                            packages.push(path);
+                        }
+                    }
+                }
                 let chain = clip["chain"].as_array().ok_or("invalid C010 chain")?;
                 for link in chain.iter().rev() {
                     if let Some(k) = link["tmb"]

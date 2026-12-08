@@ -129,28 +129,7 @@ pub fn clip_windows(
     clips: Vec<NamedClip>,
     preview: &Preview,
 ) -> Result<(Vec<ClipWindow>, Vec<String>)> {
-    ensure!(
-        (1.0..=1000.).contains(&preview.units_per_second) && clips.len() <= 1024,
-        "invalid C010 preview clock or count"
-    );
-    let (mut times, mut notes) = (vec![], vec![]);
-    for (occurrence, c) in clips.into_iter().enumerate() {
-        match window(
-            &c.chain,
-            &preview.enabled_tracks,
-            preview.condition_inputs.as_ref(),
-        ) {
-            Ok(Some((lo, hi))) => times.push(ClipWindow {
-                name: c.name,
-                start: lo as f64 / preview.units_per_second,
-                end: hi as f64 / preview.units_per_second,
-                occurrence,
-            }),
-            Ok(None) => (),
-            Err(e) => notes.push(format!("C010 {occurrence} ({}): {e}", c.name)),
-        }
-    }
-    times.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let (times, notes) = reachable_clip_windows(clips.iter(), preview)?;
     for (i, pair) in times.windows(2).enumerate() {
         ensure!(
             pair[0].end <= pair[1].start
@@ -163,6 +142,37 @@ pub fn clip_windows(
             pair[1].occurrence
         );
     }
+    Ok((times, notes))
+}
+
+/// Reachable C010 occurrences in start order, preserving command-list order at ties.
+/// Additive face tracks share these gates but do not consume a body pose slot.
+pub fn reachable_clip_windows<'a>(
+    clips: impl ExactSizeIterator<Item = &'a NamedClip>,
+    preview: &Preview,
+) -> Result<(Vec<ClipWindow>, Vec<String>)> {
+    ensure!(
+        (1.0..=1000.).contains(&preview.units_per_second) && clips.len() <= 1024,
+        "invalid C010 preview clock or count"
+    );
+    let (mut times, mut notes) = (vec![], vec![]);
+    for (occurrence, c) in clips.enumerate() {
+        match window(
+            &c.chain,
+            &preview.enabled_tracks,
+            preview.condition_inputs.as_ref(),
+        ) {
+            Ok(Some((lo, hi))) => times.push(ClipWindow {
+                name: c.name.clone(),
+                start: lo as f64 / preview.units_per_second,
+                end: hi as f64 / preview.units_per_second,
+                occurrence,
+            }),
+            Ok(None) => (),
+            Err(e) => notes.push(format!("C010 {occurrence} ({}): {e}", c.name)),
+        }
+    }
+    times.sort_by(|a, b| a.start.total_cmp(&b.start));
     Ok((times, notes))
 }
 #[derive(Debug, Deserialize)]
@@ -769,6 +779,15 @@ impl ActionPlayer {
             draw,
         ))
     }
+    pub(in crate::scene) fn add_load_diagnostics(&mut self, notes: impl Iterator<Item = String>) {
+        for note in notes {
+            if !self.diagnostics[..self.initial_diagnostics].contains(&note) {
+                self.diagnostics.insert(self.initial_diagnostics, note);
+                self.initial_diagnostics += 1;
+            }
+        }
+    }
+
     /// True when an infinite Document must survive ordinary skeletal loops.
     pub fn has_persistent_loop(&self) -> bool {
         self.cues.iter().any(|cue| cue.persistent_loop)

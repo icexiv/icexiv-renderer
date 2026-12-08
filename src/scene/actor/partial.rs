@@ -156,12 +156,15 @@ impl PartialRig {
         Ok(true)
     }
 
-    pub(in crate::scene) fn sample_action(&mut self, sample: Option<(&PartialClip, f32)>) -> Result<bool> {
-        let Some((clip, time)) = sample else {
+    pub(in crate::scene) fn sample_action<'a>(&mut self, samples: impl Iterator<Item = (&'a PartialClip, f32, f32)>) -> Result<bool> {
+        let mut samples = samples.peekable();
+        if samples.peek().is_none() {
             return Ok(self.action_delta.take().is_some());
-        };
-        let base = self.local_pose.clone().unwrap_or_else(|| SkeletonPose::rest_pose(&self.skeleton));
-        let pose = clip.sample_over(base, time)?;
+        }
+        let mut pose = self.local_pose.clone().unwrap_or_else(|| SkeletonPose::rest_pose(&self.skeleton));
+        for (clip, time, weight) in samples {
+            pose = clip.sample_over(pose, time, weight)?;
+        }
         self.action_delta = Some(self.pose_delta(&pose)?);
         Ok(true)
     }
@@ -188,6 +191,7 @@ struct DecodedPartialClip<'a> {
     spline: havok::SplineAnimation<'a>,
     tracks: Vec<Option<usize>>,
     additive: bool,
+    motion_line: u16,
 }
 
 self_cell::self_cell! {
@@ -211,6 +215,14 @@ impl std::fmt::Debug for PartialClip {
 impl PartialClip {
     pub(in crate::scene) fn duration(&self) -> f32 {
         self.0.borrow_dependent().spline.duration_seconds
+    }
+
+    pub(super) fn motion_line(&self) -> u16 {
+        self.0.borrow_dependent().motion_line
+    }
+
+    pub(super) fn frame_duration(&self) -> f32 {
+        self.0.borrow_dependent().spline.frame_duration_seconds
     }
 
     pub(in crate::scene) fn load_face(path: &str, sk: &ModelSkeleton, pap: &[u8], name: &str) -> Result<Self> {
@@ -304,16 +316,17 @@ impl PartialClip {
                 spline,
                 tracks,
                 additive: binding.blend_hint == 1,
+                motion_line: u16::from_le_bytes([record.raw[32], record.raw[33]]),
             })
         })?;
         Ok(Self(owned))
     }
 
     pub(in crate::scene) fn sample(&self, sk: &ModelSkeleton, t: f32) -> Result<SkeletonPose> {
-        self.sample_over(SkeletonPose::rest_pose(sk), t)
+        self.sample_over(SkeletonPose::rest_pose(sk), t, 1.)
     }
 
-    fn sample_over(&self, mut pose: SkeletonPose, t: f32) -> Result<SkeletonPose> {
+    fn sample_over(&self, mut pose: SkeletonPose, t: f32, weight: f32) -> Result<SkeletonPose> {
         let clip = self.0.borrow_dependent();
         let values = clip.spline.sample(f64::from(t) * 1000., 8 << 20, 8 << 20)?;
         ensure!(
@@ -335,9 +348,14 @@ impl PartialClip {
             );
             if clip.additive {
                 let base = pose.transform(i).context("partial track outside target pose")?;
-                t += q * Vec3::from(base.translation);
+                if weight != 1. {
+                    t *= weight;
+                    scale = Vec3::ONE.lerp(scale, weight);
+                    rot = Quat::IDENTITY.lerp(rot, weight);
+                }
+                t += rot * Vec3::from(base.translation);
                 scale *= Vec3::from(base.scale);
-                rot = q * Quat::from_array(base.rotation).normalize();
+                rot *= Quat::from_array(base.rotation).normalize();
             }
             ensure!(
                 t.is_finite() && scale.is_finite() && rot.is_finite(),
