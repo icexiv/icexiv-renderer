@@ -174,7 +174,7 @@
           "name": "AVFX 特效文件格式",
           "status": "supported",
           "summary": "完整解析调度器、时间线、发射器、粒子、绑定器、效果器、曲线与内嵌网格",
-          "details": "icexiv-avfx 独立解析器与 icexiv-data 均支持 AVFX 树结构读取，覆盖全量常见节点、曲线关键帧、贴图槽及发射/绘制模型几何。",
+          "details": "icexiv-avfx 独立解析器与 icexiv-data 均支持 AVFX 树结构读取，覆盖全量常见节点、曲线关键帧、贴图槽及发射/绘制模型几何（另有 4 份原包模型的发射顶点编号 VNum 与顶点数不等长，渲染器已在发射器路径按编号索引取样）。",
           "verification": ["源码核对", "单元测试", "CPU 装配"],
           "coverage": "原包 57,743 份 AVFX",
           "code": [

@@ -1,7 +1,7 @@
 {
   "id": "avfx",
   "name": "特效系统（AVFX）",
-  "summary": "逐项对标 FFXIV AVFX 的调度、发射器、粒子类型、绑定器与效果器算子覆盖表",
+  "summary": "逐项对标 FFXIV AVFX 的调度、发射器、粒子类型、绑定器与效果器算子覆盖表（保留类型 Reserve0 在当前游戏版本零样本，已归档）",
   "groups": [
     {
       "id": "avfx.core",
@@ -251,7 +251,7 @@
           "status": "partial",
           "summary": "已支持轴向、位置历史、目标连接及双列/三列武器挥砍剑光轨迹",
           "gap": "缺少武器双端点（如刀尖/刀柄 ElementId）时退化为单中心轨迹回退",
-          "details": "有完整挂点时可准确绘制挥舞拖尾与丝带 UV 拉伸，并包含黄金夹具测试。",
+          "details": "有完整挂点时可准确绘制挥舞拖尾与丝带 UV 拉伸，并已解析驱动轨迹首/中/尾边缘色（CoEB/CoEC/CoEE），包含黄金夹具测试。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
           "coverage": "原包出现 6,201 次",
           "code": [
@@ -290,7 +290,7 @@
           "name": "Polygon 多边形面片",
           "status": "supported",
           "summary": "完整支持程序化正多边形面片几何生成与纹理渲染",
-          "details": "按边数与缩放曲线构建平面多边形并送入统一 VFX 渲染通道。",
+          "details": "已解析并求值多边形边数曲线（Polygon.Cnt）与缩放曲线，构建平面多边形并送入统一 VFX 渲染通道。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
           "coverage": "原包出现 10 次",
           "code": [
@@ -367,19 +367,6 @@
           "coverage": "原包出现 31 次",
           "code": [
             "crates/avfx/src/sim/playback.rs"
-          ]
-        },
-        {
-          "id": "avfx.ptcl.reserve0",
-          "name": "Reserve0 保留粒子类型",
-          "status": "investigate",
-          "summary": "格式枚举中预留的粒子编号，在当前锁定版本原包中零次出现",
-          "gap": "原包 57,743 份 AVFX 中未观测到任何样本，其实际客户端行为无法核实",
-          "details": "解析器已识别枚举值并显式报告诊断，待未来版本出现真实样本后再补调研。",
-          "verification": ["源码核对"],
-          "coverage": "原包 57,743 份 AVFX 中出现 0 次",
-          "code": [
-            "crates/avfx/src/parser.rs"
           ]
         }
       ]
@@ -561,18 +548,6 @@
           "code": [
             "crates/avfx/src/sim/effector.rs",
             "src/render/model/scene_effects.rs"
-          ]
-        },
-        {
-          "id": "avfx.unknown_fields",
-          "name": "冷门 AVFX 节点未映射子字段",
-          "status": "investigate",
-          "summary": "少数低频 AVFX 节点标签（如 CoEB 等）保留原始字节，尚未确认客户端视觉含义",
-          "gap": "部分罕见子块在不同节点下的运行时作用尚未逆向明确",
-          "details": "解析器对未知字段做安全保留并记录诊断，不影响主渲染路径运行。",
-          "verification": ["源码核对"],
-          "code": [
-            "crates/avfx/src/parser.rs"
           ]
         }
       ]

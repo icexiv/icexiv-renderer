@@ -44,10 +44,10 @@
   "counts": {
     "supported": 76,
     "partial": 43,
-    "missing": 7,
-    "investigate": 4,
-    "total": 130,
-    "supportedRate": 58.5
+    "missing": 11,
+    "investigate": 2,
+    "total": 132,
+    "supportedRate": 57.6
   },
   "modules": [
     {
@@ -303,7 +303,7 @@
               "name": "AVFX 特效文件格式",
               "status": "supported",
               "summary": "完整解析调度器、时间线、发射器、粒子、绑定器、效果器、曲线与内嵌网格",
-              "details": "icexiv-avfx 独立解析器与 icexiv-data 均支持 AVFX 树结构读取，覆盖全量常见节点、曲线关键帧、贴图槽及发射/绘制模型几何。",
+              "details": "icexiv-avfx 独立解析器与 icexiv-data 均支持 AVFX 树结构读取，覆盖全量常见节点、曲线关键帧、贴图槽及发射/绘制模型几何（另有 4 份原包模型的发射顶点编号 VNum 与顶点数不等长，渲染器已在发射器路径按编号索引取样）。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -605,7 +605,7 @@
               "name": "IMC 材质变体与部件掩码选择",
               "status": "supported",
               "summary": "武器、坐骑与装备按实际加载的模型、子集和槽位读取 IMC，使用该条目的材质目录、部件开关与特效 ID",
-              "details": "常规变体加载与部位掩码已接通，但少量多子集（subset）物品在路径推断时未严格按 IMC 目标变体字节选材。",
+              "details": "多子集武器、装备与坐骑均在加载 MDL 后按实际模型与槽位查询对应 IMC 条目，统一应用目标材质目录、部件显隐掩码与特效变体，原审计发现的 498 件变体选材偏差已全部修复。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -774,10 +774,10 @@
       "counts": {
         "supported": 10,
         "partial": 14,
-        "missing": 2,
+        "missing": 4,
         "investigate": 1,
-        "total": 27,
-        "supportedRate": 37.0
+        "total": 29,
+        "supportedRate": 34.5
       },
       "groups": [
         {
@@ -883,7 +883,8 @@
                 "shaders/shading.wesl"
               ],
               "gap": "镜片能透光，但镜片后的场景图像还不会随折射扭曲。",
-              "coverage": "原包 722 份材质"
+              "coverage": "原包 722 份材质",
+              "doc": "../verification/material-features/"
             },
             {
               "id": "material.shpk.charactertransparency",
@@ -1055,7 +1056,7 @@
                 "shaders/surface.wesl",
                 "src/render/model/water_decal.rs"
               ],
-              "gap": "未实现水下屏幕空间折射扭曲、水深吸收渐变与真实场景反射",
+              "gap": "未实现水下屏幕空间折射扭曲、按水深取色模式（water 484 / river 372 份材质）、水深吸收渐变与真实场景反射",
               "coverage": "原包 1,112 份材质（water 739 / river 373）",
               "doc": "../verification/mdl-extra-uv/"
             },
@@ -1118,7 +1119,8 @@
                 "shaders/shading.wesl"
               ],
               "gap": "依赖太阳的 Type1 光柱还不能随太阳方向旋转或按日照变色。",
-              "coverage": "原包 1,921 份材质"
+              "coverage": "原包 1,921 份材质",
+              "doc": "../verification/material-features/"
             }
           ]
         },
@@ -1128,10 +1130,10 @@
           "counts": {
             "supported": 5,
             "partial": 2,
-            "missing": 2,
+            "missing": 4,
             "investigate": 1,
-            "total": 10,
-            "supportedRate": 50.0
+            "total": 12,
+            "supportedRate": 41.7
           },
           "items": [
             {
@@ -1226,7 +1228,7 @@
               "name": "丝绒光泽（Sheen）与球面反射图（SphereMap）",
               "status": "supported",
               "summary": "角色材质按颜色表的强度、染色及光圈生成丝绒边光，并按视角、层号和有符号遮罩采样原包球面反射图",
-              "details": "目前仅在 UnsupportedInputs 调试视图中高亮提示受影响材质。",
+              "details": "着色器按 ColorTable 行控制丝绒强度、染色与掠射角曲线，球面图按视空间法线投影与有符号遮罩叠加或调制间接光；加载器按需读取共用球面图集，已在多件装备、怪物和眼镜上完成原包 GPU 对照。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -1238,7 +1240,8 @@
                 "src/render/model/material/bind_groups.rs",
                 "shaders/surface.wesl",
                 "shaders/shading.wesl"
-              ]
+              ],
+              "doc": "../verification/material-features/"
             },
             {
               "id": "material.feat.toon_outline",
@@ -1260,7 +1263,7 @@
               "name": "顶点风动位移（VertexMovement）与 AO / SSAO 遮罩",
               "status": "partial",
               "summary": "角色顶点按第二组顶点色、风向和材质长度上限摆动，材质 SSAO 权重控制间接光衰减",
-              "details": "参数在加载期已被解析并登记到诊断信息中，待后续场景风场与 SSAO 管线一并补齐。",
+              "details": "角色主通道与轮廓通道共用第二组顶点色驱动的风动位移，材质 SSAO 权重直接调节间接漫反射与环境高光，已在发型与家具上完成原包 GPU 对照。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -1273,7 +1276,8 @@
                 "shaders/main.wesl",
                 "shaders/shading.wesl"
               ],
-              "gap": "风向和遮蔽值由调用方提供，还缺场景风场和逐像素 SSAO。"
+              "gap": "风向和遮蔽值由调用方提供，还缺场景风场和逐像素 SSAO。",
+              "doc": "../verification/material-features/"
             },
             {
               "id": "material.feat.crest_decal",
@@ -1292,11 +1296,44 @@
               "coverage": "原包 39 份 bgcrestchange 材质及装备纹章槽"
             },
             {
+              "id": "material.feat.vertex_color_emissive",
+              "name": "角色顶点色发光模式（VertexColor Emissive）",
+              "status": "missing",
+              "summary": "原包大量角色材质启用顶点色发光模式以切换像素着色程序，当前加载器与着色器尚未接入",
+              "details": "实证原包 39,046 份角色材质声明该模式；固定其余键值时原包像素程序会切换顶点插值通道并改变颜色与发光亮度，当前仅显式装配 ApplyVertexColor。",
+              "verification": [
+                "源码核对"
+              ],
+              "code": [
+                "src/assets/loaders/material.rs",
+                "shaders/shading.wesl"
+              ],
+              "gap": "尚未消费角色材质的顶点色发光模式分支，导致启用该分支的装备颜色与发光输出存在偏差",
+              "coverage": "原包 39,046 份角色材质"
+            },
+            {
+              "id": "material.feat.bg_specular_glare",
+              "name": "BG 镜面颜色与发光眩光强度（SpecularColor / EmissiveGlarePower）",
+              "status": "missing",
+              "summary": "数千份建筑与家具 BG 材质覆盖了非默认镜面颜色与发光眩光强度，当前着色器尚未消费",
+              "details": "实证原包 BG 材质中分别有 5,314 份 SpecularColor 与 6,023 份 EmissiveGlarePower 偏离 SHPK 默认值，原包像素程序直接读取这些分量影响高光与发光路径。",
+              "verification": [
+                "源码核对"
+              ],
+              "code": [
+                "src/assets/loaders/material.rs",
+                "shaders/surface.wesl",
+                "shaders/shading.wesl"
+              ],
+              "gap": "BG 材质路径尚未将 SpecularColor 接入高光计算，也未按 EmissiveGlarePower 调制发光与泛光强度",
+              "coverage": "原包 BG 材质 5,314 份 SpecularColor / 6,023 份 EmissiveGlarePower 偏离默认值"
+            },
+            {
               "id": "material.feat.unknown_shpk_keys",
-              "name": "冷门 SHPK 变体键值与未命名材质常量",
+              "name": "BG 噪声混合分支与少数匿名材质参数",
               "status": "investigate",
-              "summary": "原包 64 个 SHPK 含大量仅以 CRC 标识的材质常量与节点键组合，尚未逐一查明语义",
-              "details": "现有材质系统已覆盖主流高频常量与所有 23 种具名 SHPK，剩余低频 CRC 需结合具体道具与客户端 DXBC 逐步核实。",
+              "summary": "原包 BG 材质存在噪声表混合分支及少数高频偏离默认值的匿名参数，具体混合公式尚未还原",
+              "details": "已消费的三类 UV 缩放与常规诊断命名已归回对应材质能力，高频真缺口已拆出为待实现项；剩余调研聚焦于 BG 噪声表采样分支及上述匿名常量的混合行为。",
               "verification": [
                 "源码核对"
               ],
@@ -1304,8 +1341,8 @@
                 "src/assets/loaders/material.rs",
                 "src/assets/loaders/material_diagnostics.rs"
               ],
-              "gap": "部分冷门材质常量 CRC、多纹理 AlphaMulti 变体与罕见 SHPK 节点分支缺乏客户端逆向语义对照",
-              "coverage": "原包 64 包 / 69,213 选择节点 / 212 种材质常量 ID"
+              "gap": "BG 噪声分支（36f72d5f 的三组非默认值）与匿名参数 f769298e、b8acce58 的混合区间与着色公式尚待逆向确认",
+              "coverage": "原包 BG 噪声分支 6,220 份材质；匿名参数 f769298e（14,127 份偏离）/ b8acce58（3,236 份偏离）"
             }
           ]
         }
@@ -1318,10 +1355,10 @@
       "counts": {
         "supported": 6,
         "partial": 3,
-        "missing": 2,
+        "missing": 4,
         "investigate": 1,
-        "total": 12,
-        "supportedRate": 50.0
+        "total": 14,
+        "supportedRate": 42.9
       },
       "groups": [
         {
@@ -1414,10 +1451,10 @@
           "counts": {
             "supported": 3,
             "partial": 2,
-            "missing": 1,
+            "missing": 3,
             "investigate": 1,
-            "total": 7,
-            "supportedRate": 42.9
+            "total": 9,
+            "supportedRate": 33.3
           },
           "items": [
             {
@@ -1525,19 +1562,51 @@
               "coverage": "原包 C011 17,388 份 / C063 15,222 份 / C006 3,525 份"
             },
             {
+              "id": "anim.tmb_fade_color",
+              "name": "角色渐隐与颜色变换命令（C094 / C093）",
+              "status": "missing",
+              "summary": "技能与怪物出场动作常用的角色透明渐隐（C094）与定时颜色变换（C093）尚未接入时间线执行",
+              "details": "原包独立 TMLB 中分别有 2,347 份含 C094（在指定时间窗内过渡角色透明度端点）与 402 份含 C093（在定时区间内插值两组四分量颜色），均已有明确定位样本。",
+              "verification": [
+                "源码核对"
+              ],
+              "code": [
+                "icexiv-data/src/tmb.rs",
+                "src/scene/timeline.rs"
+              ],
+              "gap": "时间线运行时未执行 C094 角色可见度渐变与 C093 颜色区间插值，出场、隐身与变色类动作缺少对应过渡",
+              "coverage": "原包 C094 2,347 份 / C093 402 份 TMLB"
+            },
+            {
+              "id": "anim.tmb_move_weapon_parts",
+              "name": "动作强制位移与武器部件显隐命令（C117 / C177 / C202 / C031）",
+              "status": "missing",
+              "summary": "动作曲线驱动的角色前后位移（C117 / C177）、武器分部件显隐（C202）与宿主武器/召唤物动画（C031）尚未实现",
+              "details": "原包独立 TMLB 中 C117（1,177 份）与 C177（103 份）按曲线控制前移与后退，影响演员与绑定特效相对位置；C202（275 份）切换武器单部件隐藏状态；C031（495 份）需在带召唤物或武器宿主对象的场景中触发对应时间线。",
+              "verification": [
+                "源码核对"
+              ],
+              "code": [
+                "icexiv-data/src/tmb.rs",
+                "src/scene/timeline.rs"
+              ],
+              "gap": "未执行动作期间的演员强制位移与武器单部件显隐开关，且 C031 依赖挂接武器或召唤物宿主对象驱动目标动画",
+              "coverage": "原包 C117 1,177 份 / C031 495 份 / C202 275 份 / C177 103 份 TMLB"
+            },
+            {
               "id": "anim.tmb_unknown_cmds",
-              "name": "其余低频 TMB 命令类（50 余种未调研 C 命令）",
+              "name": "12 个无名低频 TMB 命令",
               "status": "investigate",
-              "summary": "原包 TMLB 共出现 70 种标签，约 50 种低频 C 命令尚未逐条查明客户端语义",
-              "details": "多数低频命令涉及特定副本机制、语音口型细节或客户端内部状态，需按实际动作需求逐步分析。",
+              "summary": "全包 64 类 TMB 命令分流后仅剩 12 个无可靠命名的低频命令，其中仅 C178 超过 10 份",
+              "details": "高频视觉命令已拆为独立待实现项；C124 可选中、C131 移动打断、纯音频与 C120 手柄震动等非视觉交互命令已移出视觉覆盖范围。剩余 12 个无名低频命令以 C178 为后续首要核对目标。",
               "verification": [
                 "源码核对"
               ],
               "code": [
                 "src/scene/timeline.rs"
               ],
-              "gap": "如 C094/C124/C131/C117/C053 等低频命令的具体视觉效果、参数布局及预览必要性尚待逆向调研",
-              "coverage": "原包 70 种 TMLB 标签中约 50+ 种低频 C 命令"
+              "gap": "C178（208 份，含时长与曲线号）的作用对象与量纲尚未逆向明确，其余 11 个极低频命令各不超过 6 份",
+              "coverage": "12 个无名命令：C178 208 份，其余 11 项均 ≤ 6 份"
             }
           ]
         },
@@ -1575,14 +1644,14 @@
     {
       "id": "avfx",
       "name": "特效系统（AVFX）",
-      "summary": "逐项对标 FFXIV AVFX 的调度、发射器、粒子类型、绑定器与效果器算子覆盖表",
+      "summary": "逐项对标 FFXIV AVFX 的调度、发射器、粒子类型、绑定器与效果器算子覆盖表（保留类型 Reserve0 在当前游戏版本零样本，已归档）",
       "counts": {
         "supported": 22,
         "partial": 16,
         "missing": 0,
-        "investigate": 2,
-        "total": 40,
-        "supportedRate": 55.0
+        "investigate": 0,
+        "total": 38,
+        "supportedRate": 57.9
       },
       "groups": [
         {
@@ -1811,9 +1880,9 @@
             "supported": 11,
             "partial": 4,
             "missing": 0,
-            "investigate": 1,
-            "total": 16,
-            "supportedRate": 68.8
+            "investigate": 0,
+            "total": 15,
+            "supportedRate": 73.3
           },
           "items": [
             {
@@ -1925,7 +1994,7 @@
               "name": "Polyline 拖尾丝带（武器剑光 / 运动轨迹）",
               "status": "partial",
               "summary": "已支持轴向、位置历史、目标连接及双列/三列武器挥砍剑光轨迹",
-              "details": "有完整挂点时可准确绘制挥舞拖尾与丝带 UV 拉伸，并包含黄金夹具测试。",
+              "details": "有完整挂点时可准确绘制挥舞拖尾与丝带 UV 拉伸，并已解析驱动轨迹首/中/尾边缘色（CoEB/CoEC/CoEE），包含黄金夹具测试。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -1977,7 +2046,7 @@
               "name": "Polygon 多边形面片",
               "status": "supported",
               "summary": "完整支持程序化正多边形面片几何生成与纹理渲染",
-              "details": "按边数与缩放曲线构建平面多边形并送入统一 VFX 渲染通道。",
+              "details": "已解析并求值多边形边数曲线（Polygon.Cnt）与缩放曲线，构建平面多边形并送入统一 VFX 渲染通道。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -2078,21 +2147,6 @@
                 "crates/avfx/src/sim/playback.rs"
               ],
               "coverage": "原包出现 31 次"
-            },
-            {
-              "id": "avfx.ptcl.reserve0",
-              "name": "Reserve0 保留粒子类型",
-              "status": "investigate",
-              "summary": "格式枚举中预留的粒子编号，在当前锁定版本原包中零次出现",
-              "details": "解析器已识别枚举值并显式报告诊断，待未来版本出现真实样本后再补调研。",
-              "verification": [
-                "源码核对"
-              ],
-              "code": [
-                "crates/avfx/src/parser.rs"
-              ],
-              "gap": "原包 57,743 份 AVFX 中未观测到任何样本，其实际客户端行为无法核实",
-              "coverage": "原包 57,743 份 AVFX 中出现 0 次"
             }
           ]
         },
@@ -2204,9 +2258,9 @@
             "supported": 3,
             "partial": 4,
             "missing": 0,
-            "investigate": 1,
-            "total": 8,
-            "supportedRate": 37.5
+            "investigate": 0,
+            "total": 7,
+            "supportedRate": 42.9
           },
           "items": [
             {
@@ -2335,20 +2389,6 @@
                 "src/render/model/scene_effects.rs"
               ],
               "coverage": "原包出现 3,644 次（type 6: 2,493 / type 9: 1,151）"
-            },
-            {
-              "id": "avfx.unknown_fields",
-              "name": "冷门 AVFX 节点未映射子字段",
-              "status": "investigate",
-              "summary": "少数低频 AVFX 节点标签（如 CoEB 等）保留原始字节，尚未确认客户端视觉含义",
-              "details": "解析器对未知字段做安全保留并记录诊断，不影响主渲染路径运行。",
-              "verification": [
-                "源码核对"
-              ],
-              "code": [
-                "crates/avfx/src/parser.rs"
-              ],
-              "gap": "部分罕见子块在不同节点下的运行时作用尚未逆向明确"
             }
           ]
         }

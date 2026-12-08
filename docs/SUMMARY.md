@@ -17,6 +17,8 @@
     - [垂直雾的颜色和深度绘制](verification/model-vertical-fog/README.md)
     - [晶体材质的环境立方图验证](verification/model-cube/README.md)
     - [河流白浪与地形板块顶点输入验证](verification/mdl-extra-uv/README.md)
+    - [角色材质与光柱的原包 GPU 对照](verification/material-features/README.md)
+    - [原包天气下的晶体家具](verification/world-environment/README.md)
 - [特效](effects.md)
   - [AVFX 能力与诊断](avfx-capabilities.md)
   - [AVFX 资源扫描](avfx-audit.md)
