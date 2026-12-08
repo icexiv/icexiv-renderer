@@ -424,6 +424,21 @@ impl Scene {
         Ok(())
     }
 
+    /// Change a live entity's company crest, leaving other instances of its asset independent.
+    pub fn set_company_crest(
+        &mut self,
+        assets: &mut Assets,
+        id: InstanceId,
+        texture: Option<crate::assets::model::ModelTexture>,
+        equipment_material_slots: &[usize],
+    ) -> Result<(), SceneError> {
+        let entity = self.entity_mut(id).ok_or_else(|| SceneError::UnknownEntity { id: id.0.to_string() })?;
+        let mut model = assets.model(entity.model)?.clone();
+        model.set_company_crest(texture, equipment_material_slots);
+        entity.model = assets.insert_model(model);
+        Ok(())
+    }
+
     pub fn set_transform(&mut self, id: InstanceId, transform: Mat4) -> Result<(), SceneError> {
         if !motion::valid_transform(transform) {
             return Err(SceneError::InvalidTransform);

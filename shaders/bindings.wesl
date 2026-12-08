@@ -30,7 +30,7 @@ struct Material {
     shader_params: vec4<f32>, // x: normal, y: multi normal, z: detail normal, w: multi detail normal
     tile_params: vec4<f32>, // x: tile index, y: tile alpha, zw: tile repeat uv
     toon_sheen_params: vec4<f32>, // x: toon index, y: toon light scale, z: sheen rate, w: sheen tint rate
-    toon_params: vec4<f32>, // x: light spec aperture, y: reflection scale, z: spec index, w: prepared toon
+    toon_params: vec4<f32>, // x: light spec aperture, y: reflection scale, z: spec index, w: 0 = PBR, -1 = retail ramp, 2–8 = preview bands
     sheen_sphere_params: vec4<f32>, // x: sheen aperture, y: sphere map index, z: baked specular alpha is anisotropy
     detail_params: vec4<f32>, // x: detail id, y: multi detail id, z: GetMultiValues detail blend
     array_params: vec4<f32>, // x: tile layers, y: detail layers, z: has tile pair, w: has detail pair

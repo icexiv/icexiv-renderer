@@ -18,6 +18,12 @@ impl MaterialBinding {
     }
 }
 
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+enum MaterialStorageKey {
+    Diffuse { ramp: Option<usize>, crest: Option<usize> },
+    Sphere(usize),
+}
+
 pub(crate) struct MaterialBindings {
     pub(crate) group: wgpu::BindGroup,
     sources: Option<Box<[MaterialBinding; 34]>>,
@@ -177,7 +183,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     tile_array_pair_view: &wgpu::TextureView,
     detail_array_pair_view: &wgpu::TextureView,
     texture_cache: &mut MaterialTextureCache,
-    material_storage_buffers: &mut HashMap<usize, wgpu::Buffer>,
+    material_storage_buffers: &mut HashMap<MaterialStorageKey, wgpu::Buffer>,
     neutral_colorset: &wgpu::Buffer,
 ) -> (MaterialBindings, wgpu::BindGroup) {
     let effective_mask_texture = effective_mask_texture(material);
@@ -209,22 +215,39 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     });
     // Only the AB ramp reads this slot as an unfiltered texture. Keep exactly
     // the same RGBA16F words in storage when another sampled view can use it.
-    let separate_aura = !material_face_decal
+    let storage_colorset = !material_face_decal
         && (colorset_params[0] == 0.0 || colorset.is_some_and(|(_, texture)| {
             let bytes = 8 + u64::from(texture.width) * u64::from(texture.height) * 8;
             texture.width >= 2 && texture.height != 0 && bytes <= device.limits().max_storage_buffer_binding_size
         }));
-    let colorset_buffer = if let Some((index, source)) =
-        colorset.filter(|_| separate_aura && colorset_params[0] != 0.0)
-    {
-        material_storage_buffers.entry(index).or_insert_with(|| {
-            let (width, height, pixels) = float_ramp_bytes(Some(source), [1.; 4]);
+    let crest = material.crest_texture.filter(|&i| model.textures().get(i).is_some());
+    let housing_crest = crest.filter(|_| material.shader_package_name.as_deref() == Some("bgcrestchange.shpk"));
+    let stored_ramp = colorset.filter(|_| storage_colorset && colorset_params[0] != 0.0);
+    let ramp_bytes = stored_ramp.map_or(16, |(_, t)| 8 + u64::from(t.width) * u64::from(t.height) * 8);
+    let equipment_crest = crest.filter(|&index| {
+        let t = &model.textures()[index];
+        housing_crest.is_none() && t.width > 0 && t.height > 0
+            && t.rgba.len() == usize::from(t.width) * usize::from(t.height) * 4
+            && ramp_bytes + crest_storage_size(t) <= device.limits().max_storage_buffer_binding_size
+    });
+    let mut role_params = draw_role_params(draw_role);
+    if housing_crest.is_some() || equipment_crest.is_some() {
+        role_params[1] = 0.;
+        role_params[3] = if housing_crest.is_some() { 2. } else { 1. };
+    }
+    let colorset_buffer = if stored_ramp.is_some() || equipment_crest.is_some() {
+        let key = MaterialStorageKey::Diffuse { ramp: stored_ramp.map(|(i, _)| i), crest: equipment_crest };
+        material_storage_buffers.entry(key).or_insert_with(|| {
+            let (width, height, pixels) = float_ramp_bytes(stored_ramp.map(|(_, t)| t), [1.; 4]);
             let mut bytes = Vec::with_capacity(8 + pixels.len());
             bytes.extend_from_slice(&width.to_le_bytes());
             bytes.extend_from_slice(&height.to_le_bytes());
             bytes.extend_from_slice(&pixels);
+            if let Some(index) = equipment_crest {
+                append_crest_storage(&mut bytes, &model.textures()[index]);
+            }
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("ColorTable diffuse AB half-float texels"),
+                label: Some("material diffuse AB ramp and equipment crest"),
                 contents: &bytes,
                 usage: wgpu::BufferUsages::STORAGE,
             })
@@ -234,9 +257,14 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     };
     let iris_params = material_iris_params(material, prepared_material);
     let arrays = material_array_params(prepared_material);
-    let has_multi_map = material.multi_map_texture.and_then(|index| model.textures().get(index)).is_some();
-    let noise_slot = if arrays[2] < 0.5 { 1 } else if !has_multi_map { 3 } else { 0 };
-    let distortion_slot = if arrays[3] < 0.5 { 2 } else if !has_multi_map && noise_slot != 3 { 3 } else { 0 };
+    let toon_ramp = material.toon_ramp_texture.filter(|&i| material.toon_bands == 0 && model.textures().get(i).is_some());
+    let multi_map_index = toon_ramp.or(material.multi_map_texture);
+    let has_multi_map = material.multi_map_texture.and_then(|i| model.textures().get(i)).is_some();
+    let free_multi_slot = !has_multi_map && toon_ramp.is_none();
+    let mut toon_params = material_toon_params(material, prepared_material);
+    if toon_ramp.is_some() { toon_params[3] = -1.; }
+    let noise_slot = if arrays[2] < 0.5 { 1 } else if free_multi_slot { 3 } else { 0 };
+    let distortion_slot = if arrays[3] < 0.5 { 2 } else if free_multi_slot && noise_slot != 3 { 3 } else { 0 };
     // One shared RGBA8 buffer per original sphere array. Manual bilinear sampling
     // leaves both the 16 sampled-texture budget and the dissolve slots intact.
     let sphere = material
@@ -250,7 +278,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         });
     let sphere_buffer = if let Some((index, texture)) = sphere {
         material_storage_buffers
-            .entry(index)
+            .entry(MaterialStorageKey::Sphere(index))
             .or_insert_with(|| {
                 device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("character sphere map RGBA8 layers"),
@@ -290,7 +318,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         material_specular_and_vertex_params(material, prepared_material.shader_family);
     let uniform = MaterialUniform {
         dissolve_slots: [
-            noise_slot, distortion_slot, u32::from(has_multi_map), u32::from(separate_aura),
+            noise_slot, distortion_slot, u32::from(has_multi_map), u32::from(storage_colorset),
         ],
         cloth_params: [
             sphere.map_or(0., |(_, t)| f32::from(t.array_size)),
@@ -415,7 +443,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         shader_params: material_shader_params(material),
         tile_params: material_tile_params(material),
         toon_sheen_params: material_toon_sheen_params(material),
-        toon_params: material_toon_params(material, prepared_material),
+        toon_params,
         sheen_sphere_params,
         detail_params: material_detail_params(material, prepared_material),
         array_params: arrays,
@@ -449,7 +477,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         feature_params: material_feature_params(prepared_material),
         family_params: material_family_params(material),
         secondary_map_params: material_secondary_map_params(material, model, prepared_material),
-        draw_role_params: draw_role_params(draw_role),
+        draw_role_params: role_params,
         debug_color: draw_role_debug_color(draw_role),
         unsupported_color: unsupported_inputs_diagnostic_color(prepared_material),
         character_skin: character_channels.skin,
@@ -755,6 +783,10 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
                 "weapon neutral tile/secondary color texture".to_string(),
             )
         });
+    // bgcrestchange PS samples ColorMap1 at map2 UV and blends it over ColorMap0.
+    let tile_key = housing_crest.map_or(tile_key, |index| MaterialTextureKey::Mipped {
+        index, semantic: RgbaMipSemantic::SrgbColor,
+    });
     let tile_properties_texture_view = cached_material_texture(
         device,
         queue,
@@ -946,7 +978,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     )
     .create_view(&wgpu::TextureViewDescriptor::default());
     let colorset_diffuse_texture_view = colorset
-        .filter(|_| !separate_aura && !material_face_decal)
+        .filter(|_| !storage_colorset && !material_face_decal)
         .map(|(index, texture)| {
             cached_material_texture(
                 device, queue, model.textures(), texture_cache,
@@ -954,8 +986,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
                 &format!("weapon colorset diffuse ramp texture {}", texture.path),
             ).create_view(&Default::default())
         });
-    let (multi_map_key, multi_map_label) = material
-        .multi_map_texture
+    let (multi_map_key, multi_map_label) = multi_map_index
         .and_then(|index| model.textures().get(index).map(|texture| (index, texture)))
         .map(|(index, texture)| {
             (
@@ -1075,10 +1106,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     );
     // 面妆 decal：仅 skin family 且数据层挂接了 decal 贴图时非退化；其余材质
     // 绑定 1×1 全零透明占位（has-texture 标记为 0，WGSL 不采样其内容）。
-    let (decal_key, decal_label) = material
-        .character_colors
-        .as_ref()
-        .and_then(|character| character.decal_texture)
+    let (decal_key, decal_label) = material.character_colors.as_ref().and_then(|c| c.decal_texture)
         .and_then(|index| model.textures().get(index).map(|texture| (index, texture)))
         .map(|(index, texture)| {
             (
@@ -1124,7 +1152,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     use MaterialBinding::{Buffer, Sampler, Texture};
     let material_bind_group = MaterialBindings::new(
         device, layout,
-        [noise_slot, distortion_slot], separate_aura,
+        [noise_slot, distortion_slot], storage_colorset,
         [
             Buffer(uniform_buffer),
             Texture(texture_view),

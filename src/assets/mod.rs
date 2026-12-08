@@ -5,6 +5,7 @@
 //! explicit submodules (`formats`, `loaders`, `chara`, `furniture`, `model`, `vfx`).
 
 pub mod chara;
+pub mod crest;
 pub mod formats;
 pub mod furniture;
 pub mod load;

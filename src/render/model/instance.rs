@@ -729,10 +729,7 @@ impl DrawBatch {
 
     pub(crate) fn uses_outline_pass(&self) -> bool {
         self.prepared_material.feature_flags.uses_outline
-            && !self
-                .prepared_material
-                .unsupported_inputs
-                .outline_composition
+            && matches!(self.pass(), PreparedRenderPass::Opaque | PreparedRenderPass::Cutout)
             && matches!(
                 self.draw_role,
                 ModelMeshDrawRole::Normal

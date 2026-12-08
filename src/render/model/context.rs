@@ -3201,6 +3201,23 @@ impl ModelRenderContext {
                 render_pass
                     .set_index_buffer(instance.asset.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
 
+                // Fill the inflated back faces first so the visible surface always
+                // covers its own hull, including thin or double-sided geometry.
+                render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                for batch in instance.batches_for_lod(&lods[index])
+                    .filter(|batch| options.debug_mode == ModelDebugMode::Final && batch.uses_outline_pass())
+                {
+                    self.outline_pipeline.draw(
+                        &mut render_pass,
+                        (index, instance),
+                        batch,
+                        None,
+                        auras,
+                        dissolves,
+                        &mut self.surface_draws,
+                    );
+                }
+
                 for batch in instance.batches_for_lod(&lods[index])
                     .filter(|batch| batch.pass() == PreparedRenderPass::Opaque)
                 {
@@ -3259,20 +3276,6 @@ impl ModelRenderContext {
                         &self.dither_depth_culled_pipeline
                     };
                     pipeline.draw(
-                        &mut render_pass,
-                        (index, instance),
-                        batch,
-                        None,
-                        auras,
-                        dissolves,
-                        &mut self.surface_draws,
-                    );
-                }
-
-                for batch in instance.batches_for_lod(&lods[index])
-                    .filter(|batch| batch.uses_outline_pass())
-                {
-                    self.outline_pipeline.draw(
                         &mut render_pass,
                         (index, instance),
                         batch,
@@ -4012,6 +4015,15 @@ impl ModelInstance {
     ) {
         let mut draw_batches = self.asset.draw_batches.clone();
         for batch in &mut draw_batches {
+            let material = model.materials().get(batch.material_slot);
+            // Preserve atlas/resource validation from batch preparation; style changes only affect these flags.
+            let prepared = crate::assets::model::prepare_material_for_draw_role(material, batch.draw_role);
+            batch.prepared_material.feature_flags.uses_toon = prepared.feature_flags.uses_toon;
+            batch.prepared_material.feature_flags.uses_outline = prepared.feature_flags.uses_outline;
+            batch.prepared_material.unsupported_inputs.toon_lighting = prepared.unsupported_inputs.toon_lighting;
+            batch.prepared_material.unsupported_inputs.outline_composition = prepared.unsupported_inputs.outline_composition;
+            batch.prepared_material.unsupported_inputs.decal_or_crest = prepared.unsupported_inputs.decal_or_crest;
+            batch.prepared_material.runtime_fallbacks = prepared.runtime_fallbacks;
             batch.dissolve_surface_compatible = model.materials().get(batch.material_slot).is_some_and(material_accepts_dissolve);
             batch.face_decal_overlay = model.materials().get(batch.material_slot).is_some_and(material_uses_face_decal_overlay);
             batch.aura_surface_compatible = model
