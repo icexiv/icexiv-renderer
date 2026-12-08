@@ -558,6 +558,7 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
         reference_fallback,
         vertical_fog: (material_shader_family(Some(&shader_package_name)) == MaterialShaderFamily::VerticalFog)
             .then(|| composed_vertical_fog(&semantics)),
+        water_optics: water_optics(&shader_package_name, &semantics),
         shader_package_name: Some(shader_package_name),
         render_mode,
         alpha_mode,
@@ -582,6 +583,7 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
         water_refraction_color,
         water_whitecap_color,
         river_whitecap,
+        lip_roughness_scale: lip_roughness_scale(&semantics),
         alpha_aperture,
         alpha_offset,
         vertex_alpha_to_one,
@@ -1374,6 +1376,57 @@ pub(super) fn composed_material_water_refraction_color(
         G_WATER_REFRACTION_COLOR,
         [0.4117, 0.4313, 0.4509, 1.0],
     )
+}
+
+fn lip_roughness_scale(semantics: &ComposedMaterialSemantics) -> f32 {
+    composed_material_finite_constant(semantics, 0x3632_401a, 0.7).max(0.)
+}
+
+fn water_optics(
+    package: &str,
+    semantics: &ComposedMaterialSemantics,
+) -> Option<crate::assets::model::WaterOptics> {
+    use crate::assets::model::{WaterColorMode, WaterOptics};
+    let river = package.eq_ignore_ascii_case("river.shpk");
+    if !river && !package.eq_ignore_ascii_case("water.shpk") {
+        return None;
+    }
+    let defaults = WaterOptics::package_default(river);
+    let scalar = |id, default| composed_material_finite_constant(semantics, id, default);
+    let color_mode = match semantics.material_key_value(0xf8ef_655e) {
+        Some(0x0840_4ec3) => WaterColorMode::Depth,
+        Some(0xe6a6_ad27) => WaterColorMode::WaterDepth,
+        _ => WaterColorMode::Distance,
+    };
+    let speed = composed_material_finite_vec4_constant(semantics, 0xe4c6_8ff3, [1.; 4]);
+    Some(WaterOptics {
+        color_mode,
+        shore_foam: (!river && semantics.has_material_key(0x2898_1633, 0xdd54_e76c)).then(|| {
+            let noise = composed_material_finite_vec4_constant(semantics, 0x0ff9_5b0c, [0.1; 4]);
+            crate::assets::model::ShoreFoam {
+                scale: scalar(0xa3ea_47ac, 50.),
+                speed: scalar(0x408a_9cde, 15.),
+                depth_rate: scalar(0x5d26_b262, 0.5).max(0.),
+                distortion: [noise[0], noise[1]],
+            }
+        }),
+        depth_rate: scalar(0x1624_f841, defaults.depth_rate).max(0.),
+        reflection_power: scalar(0x223a_3329, defaults.reflection_power),
+        distance_offset: scalar(0xb976_6dbb, defaults.distance_offset),
+        shore_rate: scalar(0x2a57_c3cc, defaults.shore_rate).max(0.),
+        sea_wave_scale: scalar(0xa5ff_109a, defaults.sea_wave_scale),
+        wave_time: [
+            scalar(0x8eb9_d2a6, defaults.wave_time[0]),
+            scalar(0x6ee5_bf35, defaults.wave_time[1]),
+        ],
+        wave_scale: composed_material_finite_vec4_constant(
+            semantics,
+            0x5b22_e864,
+            defaults.wave_scale,
+        ),
+        wave_speed: [speed[0], speed[1]],
+        second_normal_scale: scalar(0x0dd8_3e61, defaults.second_normal_scale),
+    })
 }
 
 fn river_whitecap_parameters(semantics: &ComposedMaterialSemantics) -> crate::assets::model::RiverWhitecap {
@@ -2692,5 +2745,103 @@ pub(super) fn push_loaded_path(paths: &mut Vec<String>, path: String) {
 pub(super) fn push_unique_path(paths: &mut Vec<String>, path: String) {
     if !path.is_empty() && !paths.iter().any(|existing| existing == &path) {
         paths.push(path);
+    }
+}
+
+#[cfg(test)]
+mod skin_water_tests {
+    use super::*;
+    use crate::assets::model::WaterColorMode;
+
+    #[test]
+    fn missing_or_unknown_optical_inputs_use_package_defaults() {
+        let mut semantics = ComposedMaterialSemantics::default();
+        for (package, rate) in [("river.shpk", 50.), ("water.shpk", 100.)] {
+            let p = water_optics(package, &semantics).unwrap();
+            assert_eq!(
+                (p.color_mode, p.depth_rate),
+                (WaterColorMode::Distance, rate)
+            );
+            assert_eq!(p.reflection_power, 0.25);
+        }
+        semantics.apply_material_key(0xf8ef_655e, 1);
+        assert_eq!(
+            water_optics("water.shpk", &semantics).unwrap().color_mode,
+            WaterColorMode::Distance
+        );
+        assert!(water_optics("skin.shpk", &semantics).is_none());
+        assert_eq!(lip_roughness_scale(&semantics), 0.7);
+    }
+
+    #[test]
+    #[ignore = "requires installed Win32 SqPack"]
+    fn retail_skin_and_water_optical_parameters() -> anyhow::Result<()> {
+        use crate::assets::{Resource, SqPackResource};
+        let mut game = SqPackResource::from_existing(std::env::var("XIV_GAME_DIR")?);
+        let mut read = |package: &str, path: &str| -> anyhow::Result<ComposedMaterialSemantics> {
+            let shader_path = format!("shader/sm5/shpk/{package}");
+            let shpk = Resource::read(&mut game, &shader_path)?;
+            let bytes = Resource::read(&mut game, path)?;
+            let material = ParsedMaterial::parse(&bytes)?;
+            assert_eq!(material.shader_package_name, package);
+            Ok(compose_material_semantics(
+                &shader_path,
+                Some(&shpk),
+                &material,
+                &bytes,
+                &mut Vec::new(),
+            ))
+        };
+        let shore = read("water.shpk", "bg/ex1/01_roc_r2/dun/r2d3/material/r2d3_u0_wat01a.mtrl")?;
+        let foam = water_optics("water.shpk", &shore).unwrap().shore_foam.unwrap();
+        assert_eq!((foam.scale, foam.speed, foam.depth_rate, foam.distortion), (0.05, 100., 0.1, [0.1; 2]));
+        let skin = read(
+            "skin.shpk",
+            "chara/human/c0101/obj/face/f0001/material/mt_c0101f0001_fac_a.mtrl",
+        )?;
+        assert_eq!(
+            skin.material_constants[&0x3632_401a].source,
+            "materialOverride"
+        );
+        assert_eq!(lip_roughness_scale(&skin), 0.7);
+        for (package, path, mode, depth, reflection, time) in [
+            (
+                "water.shpk",
+                "bg/ex1/01_roc_r2/dun/r2d2/material/r2d2_a0_wat01a.mtrl",
+                WaterColorMode::Depth,
+                1. / 6.,
+                0.125,
+                0.02,
+            ),
+            (
+                "river.shpk",
+                "bg/ex1/03_abr_a2/fld/a2f2/material/a2f2_w1_wate1a.mtrl",
+                WaterColorMode::WaterDepth,
+                0.002,
+                0.25,
+                0.066,
+            ),
+            (
+                "river.shpk",
+                "bgcommon/hou/outdoor/general/0289/material/gar_b0_m0289_0d.mtrl",
+                WaterColorMode::Distance,
+                0.03125,
+                0.125,
+                0.033,
+            ),
+        ] {
+            let semantics = read(package, path)?;
+            let p = water_optics(package, &semantics).unwrap();
+            assert_eq!(
+                (
+                    p.color_mode,
+                    p.depth_rate,
+                    p.reflection_power,
+                    p.wave_time[0]
+                ),
+                (mode, depth, reflection, time)
+            );
+        }
+        Ok(())
     }
 }

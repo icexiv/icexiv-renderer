@@ -109,6 +109,31 @@ fn resolve_blend_primary_world_normal(
     return normalize(tangent * mapped.x + bitangent * mapped.y + geometric * mapped.z);
 }
 
+// The four-tap water PS combines two XY pairs at distinct scales and clocks.
+fn water_wave_sample(input: VertexOutput) -> vec4<f32> {
+    let uv = select(input.world_position.xz * material.water_flow.w, input.uv0, material.water_flow.z > 0.5);
+    let phase = fract(camera.options.z * material.water_wave.xy);
+    var slope: vec2<f32>;
+    if material.water_flow.z > 0.5 {
+        let coord = uv.xyxy * material.water_wave_scale
+            - vec4<f32>(0., material.water_flow.x, 0., material.water_flow.y) * phase.x;
+        slope = textureSample(normal_texture, normal_sampler, coord.xy).rg
+            + textureSample(normal_texture, normal_sampler, coord.zw).rg - 1.;
+    } else {
+        slope = textureSample(normal_texture, normal_sampler, uv * 4. + vec2<f32>(phase.x, 0.)).rg
+            + textureSample(normal_texture, normal_sampler, uv * 2. + vec2<f32>(0., phase.x)).rg - 1.;
+        if material.water_wave.w > 0.5 {
+            let second = textureSample(sheen_properties_texture, sheen_sampler, uv + phase.y).rg
+                + textureSample(sheen_properties_texture, sheen_sampler, uv * 2. + vec2<f32>(phase.y, 0.)).rg - 1.;
+            slope = slope * material.shader_params.x + second * material.water_wave.z;
+        } else {
+            slope *= material.shader_params.x;
+        }
+    }
+    if material.water_flow.z > 0.5 { slope *= material.shader_params.x; }
+    return vec4<f32>(normalize(vec3<f32>(slope, sqrt(max(1. - dot(slope, slope), 0.01)))).xy * 0.5 + 0.5, 1., 1.);
+}
+
 fn resolve_surface_samples(input: VertexOutput, color_table_weight: f32) -> SurfaceSamples {
     // bg 域逐贴图 UV 缩放（uv_scale_* 仅 Bg 家族非 1；其余家族直乘 1 无操作）。
     let base_uv = resolve_uv(input, material.uv_sources0.x, material.uv_scroll_masks0.x)
@@ -130,6 +155,9 @@ fn resolve_surface_samples(input: VertexOutput, color_table_weight: f32) -> Surf
 
     var out: SurfaceSamples;
     out.normal = textureSampleBias(normal_texture, normal_sampler, normal_uv, mip_bias);
+    if material.feature_params.y > 0.5 && material.params.z > 0.5 {
+        out.normal = water_wave_sample(input);
+    }
     out.secondary_normal = textureSample(
         sheen_properties_texture,
         sheen_sampler,
@@ -182,10 +210,10 @@ struct SurfaceState {
 // river.shpk VS1 + PS6: COLOR0 weights G/R/B from three independently
 // scaled whitecap lookups. TEXCOORD2.xy supplies only the blue layer.
 fn river_whitecap_weight(input: VertexOutput, world_normal: vec3<f32>) -> f32 {
-    let scales = material.river_whitecap[0];
-    let extra = material.river_whitecap[1];
+    let scales = material.whitecap_layers[0];
+    let extra = material.whitecap_layers[1];
     let phase = fract(extra.z * camera.options.z);
-    let scroll = material.river_whitecap[2].xyz * phase;
+    let scroll = material.whitecap_layers[2].xyz * phase;
     let view_xz = vec2<f32>(dot(camera.view_right.xyz, world_normal), dot(camera.view_dir.xyz, world_normal));
     let distortion = length(view_xz);
     let a = input.uv2 * scales.xy - vec2<f32>(0.0, scroll.x) + distortion * vec2<f32>(0.01, 0.02);
@@ -271,13 +299,49 @@ fn resolve_surface_state(
         scroll_base,
         material.secondary_map_params.w > 0.5,
     );
-    out.base = select(
-        family_base,
-        material.water_deep_color.rgb,
-        material.feature_params.y > 0.5,
-    );
-    if material.river_whitecap[1].w > 0.5 {
-        out.base = mix(out.base, material.water_whitecap_color.rgb, river_whitecap_weight(input, out.normal));
+    out.base = family_base;
+    var water_coverage = 1.;
+    if material.feature_params.y > 0.5 {
+        let view = resolve_view_direction(input.world_position);
+        let column = max(input.flow1.w, 0.);
+        let path = column / max(abs(view.y), 0.12);
+        var depth = max(distance(camera.camera_position.xyz, input.world_position) - material.water_optics.w, 0.);
+        if material.water_optics.x > 0.5 {
+            depth = path;
+            if material.water_optics.x > 1.5 { depth += column; }
+        }
+        // Normalize extinction by hue so high-dynamic-range authored colors stay intact.
+        let deep = max(material.water_deep_color.rgb, vec3<f32>(0.));
+        let peak = max(max(deep.r, deep.g), max(deep.b, 0.001));
+        let extinction = vec3<f32>(1.5) - 0.5 * deep / peak;
+        let water_absorption = 1. - exp(-material.water_optics.y * depth * extinction);
+        out.base = mix(material.water_refraction_color.rgb, material.water_deep_color.rgb, water_absorption);
+        water_coverage = 1. - exp(-path * material.water_deep_color.a);
+        out.properties = vec4<f32>(0., 0.18, 0., 1.);
+        out.material_specular = vec3<f32>(0.25);
+    }
+    if material.skin_optics.x > 0.5 {
+        let lip = select(0., clamp(samples.normal.a * material.character_lip.a, 0., 1.), material.params.z > 0.5);
+        out.properties.y *= mix(1., material.skin_optics.y, lip);
+    }
+    var foam = 0.;
+    if material.whitecap_layers[1].w > 1.5 {
+        // Water PS16 samples the red and green crest layers at two warped coordinates.
+        let controls = material.whitecap_layers[0];
+        let uv = input.world_position.xz * controls.x;
+        let noise_uv = uv + fract(camera.options.z * controls.y * 0.01);
+        let noise = textureSample(normal_texture, normal_sampler, noise_uv).rg * 2. - 1.;
+        let offsets = material.whitecap_layers[1].xy;
+        let crests = textureSample(mask_texture, mask_sampler, uv + noise * offsets.x).r
+            + textureSample(mask_texture, mask_sampler, uv + noise.yx * offsets.y).g;
+        let shore = clamp(1. - max(input.flow1.w, 0.) * controls.z, 0., 1.);
+        let weight = clamp(max(input.color.r, shore * input.color.b), 0., 1.);
+        foam = clamp(crests, 0., 1.) * weight * clamp(material.water_whitecap_color.a, 0., 1.);
+    } else if material.whitecap_layers[1].w > 0.5 {
+        foam = river_whitecap_weight(input, out.normal);
+    }
+    if material.whitecap_layers[1].w > 0.5 {
+        out.base = mix(out.base, material.water_whitecap_color.rgb, foam);
     }
     var ring_emission = vec3<f32>(0.0);
     out.base = resolve_character_family_base(input, out.base, samples, &ring_emission);
@@ -297,6 +361,9 @@ fn resolve_surface_state(
         pass_flags.is_crest_fallback,
     );
     out.alpha = select(surface_alpha, out.lightshaft.a, pass_flags.is_lightshaft);
+    if material.feature_params.y > 0.5 {
+        out.alpha *= max(water_coverage, foam);
+    }
     out.emissive = resolve_emissive(samples.emissive, out.base, samples.normal.a);
     if material.crystal_params.y > 0.5 {
         // crystal PS writes sqrt(mixedBase² * emissiveRGB * instanceWeight * specular.a)
@@ -476,7 +543,7 @@ fn resolve_normal(
         decode_normal(normal_sample),
         material.params.z > 0.5,
     );
-    let primary_scale = clamp(material.shader_params.x, 0.0, 4.0);
+    let primary_scale = select(clamp(material.shader_params.x, 0.0, 4.0), 1., material.feature_params.y > 0.5);
     let secondary_scale = clamp(material.shader_params.y, 0.0, 4.0);
     let scaled_primary = normalize(vec3<f32>(
         primary_sampled.xy * primary_scale,

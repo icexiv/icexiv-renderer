@@ -1213,7 +1213,7 @@ fn model_shader_applies_normal_light_once_per_direct_term() {
         .expect("direct diffuse section");
     let direct_specular = surface_output
         .split_once("let ggx_direct_specular")
-        .and_then(|(_, rest)| rest.split_once("let ambient_diffuse"))
+        .and_then(|(_, rest)| rest.split_once("let legacy_direct_lobe"))
         .map(|(section, _)| section)
         .expect("direct specular section");
     assert_eq!(
@@ -1598,7 +1598,7 @@ fn model_shader_keeps_unverified_detail_composition_out_of_final() {
     );
     for empirical_constant in ["* 0.22", "* 0.14", "0.32", "0.073", "* 0.65"] {
         assert!(
-            !shader.contains(empirical_constant),
+            !surface.contains(empirical_constant) && !normal.contains(empirical_constant),
             "detail composition must not restore empirical constant {empirical_constant}"
         );
     }

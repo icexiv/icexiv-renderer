@@ -6,7 +6,7 @@ import package::dissolve::dissolve_color;
 import package::aura::resolve_aura_surface_color;
 import package::bindings::{FragmentOutput, VertexOutput, camera, sphere_pixels, colorset_diffuse_texture, face_decal_sampler, mask_sampler, mask_texture, material, surface_overlay_sampler, surface_overlay_texture};
 import package::world_environment::{weather_fog, weather_sh, weather_sky};
-import package::lighting::{PREVIEW_AMBIENT_SCALE, PREVIEW_DIRECT_DIFFUSE_SCALE, PREVIEW_DIRECT_SPECULAR_SCALE, PREVIEW_KEY_COLOR, PREVIEW_RIM_SCALE, fresnel_schlick, ggx_anisotropic_distribution, ggx_geometry_schlick, hemisphere_irradiance, legacy_camera_reflection_lobe, resolve_anisotropy_frame, studio_environment};
+import package::lighting::{PREVIEW_AMBIENT_SCALE, PREVIEW_DIRECT_DIFFUSE_SCALE, PREVIEW_DIRECT_SPECULAR_SCALE, PREVIEW_KEY_COLOR, PREVIEW_RIM_SCALE, fresnel_schlick, ggx_anisotropic_distribution, ggx_distribution, ggx_geometry_schlick, hemisphere_irradiance, legacy_camera_reflection_lobe, resolve_anisotropy_frame, studio_environment};
 import package::surface::{ExtraProperties, SurfaceSamples, SurfaceState, resolve_specular_mask_factor, resolve_texture_mip_bias, resolve_uv};
 
 fn resolve_character_family_base(
@@ -15,17 +15,15 @@ fn resolve_character_family_base(
     samples: SurfaceSamples,
     ring_emission: ptr<function, vec3<f32>>,
 ) -> vec3<f32> {
-    // MeddleTools 已连节点（node_configs.py skin/hair/iris/charactertattoo）的第一版
-    // 落地；无节点证据的输入（唇形/挑染遮罩通道语义、双眼分侧、g_WhiteEyeColor、
-    // FacePaintUVMultiplier/Offset 运行态值）按近似处理并保留 unsupported 摘要。
+    // Character customization colors are supplied per material.
     var color = base;
     // skin family（Face/Body/BodyJJM 同路径）：diffuse × SkinColor。
     if material.character_skin.a > 0.5 {
-        color = color * material.character_skin.rgb;
-        // LipColor：按 lipstick 开关与唇形遮罩混入。遮罩无节点证据，第一版用脸
-        // 漫反射 alpha（唇区 alpha 非 0），仅脸部件材质由渲染侧填该通道。
-        if material.character_lip.a > 0.5 {
-            let lip_weight = clamp(material.character_lip.a * samples.base.a, 0.0, 1.0);
+        let skin_mask = select(1., samples.normal.b, material.params.z > 0.5);
+        color *= mix(vec3<f32>(1.), material.character_skin.rgb, skin_mask);
+        // Face PS191 uses normal B for the skin tint and A for lipstick.
+        if material.character_lip.a > 0.0 && material.params.z > 0.5 {
+            let lip_weight = clamp(material.character_lip.a * samples.normal.a, 0.0, 1.0);
             color = mix(color, material.character_lip.rgb, lip_weight);
         }
         // 面妆 decal：UV multiplier/offset 运行态值离线不可得，按恒等 UV（uv0）
@@ -229,17 +227,21 @@ fn resolve_surface_output(
         / max(4.0 * normal_view * normal_light, 0.001);
     let diffuse_weight = (vec3<f32>(1.0) - fresnel) * (1.0 - metalness);
     let specular_mask = clamp(resolve_specular_mask_factor(surface.mask.r), 0.0, 1.35);
-    let is_skin = material.character_skin.a > 0.5;
-    let sss_strength = select(0.0, clamp(surface.mask.b, 0.0, 1.0), is_skin);
-    let skin_wrap = 0.45 * sss_strength;
-    let ndl = dot(normal, light);
-    let wrapped_ndl = clamp((ndl + skin_wrap) / (1.0 + skin_wrap), 0.0, 1.0);
-    let scatter = max(wrapped_ndl - normal_light, 0.0) * vec3<f32>(1.0, 0.52, 0.38);
-    let diffuse_term = select(
-        vec3<f32>(normal_light),
-        vec3<f32>(wrapped_ndl) + scatter * 0.45,
-        is_skin,
-    );
+    let is_skin = material.skin_optics.x > 0.5;
+    var diffuse_term = vec3<f32>(normal_light);
+    if is_skin {
+        let scatter = select(0.45, clamp(surface.mask.b, 0., 1.), material.params.w > 0.5);
+        let geometric = orient_geometric_normal_toward_viewer(input.normal, view);
+        let broad_normal = normalize(mix(normal, geometric, 0.65 * scatter));
+        let cosine = dot(broad_normal, light);
+        // Shorter blue/green mean free paths keep the terminator warm. Base
+        // albedo filters the result, including the runtime complexion color.
+        let radius = vec3<f32>(0.8, 0.43, 0.25) * scatter;
+        let wrapped = max((cosine + radius) / (1. + radius), vec3<f32>(0.));
+        let rim = pow(1. - clamp(dot(geometric, view), 0., 1.), 1.4);
+        let transmission = scatter * rim * max(-cosine, 0.) * max(-dot(light, view), 0.);
+        diffuse_term = wrapped + transmission * vec3<f32>(0.90, 0.30, 0.13);
+    }
     let world_active = camera.weather_key.w > 0.;
     let key_color = select(PREVIEW_KEY_COLOR, camera.weather_key.rgb, world_active);
     let direct_diffuse = diffuse_weight
@@ -261,11 +263,25 @@ fn resolve_surface_output(
         * PREVIEW_DIRECT_SPECULAR_SCALE
         * key_color
         * specular_mask;
-    let direct_specular = select(
+    var direct_specular = select(
         ggx_direct_specular,
         legacy_direct_specular,
         uses_legacy_colortable,
     );
+
+    if is_skin {
+        // Broad dermal lobe plus a tighter surface lobe. Mask G sets
+        // roughness, R weights the highlight, and normal detail breaks it up.
+        let nh = clamp(dot(normal, half_dir), 0., 1.);
+        let broad = clamp(roughness * 0.65 + 0.32, 0.32, 0.92);
+        let tight = clamp(roughness * 0.65 + 0.14, 0.2, 0.7);
+        let lobes = mix(ggx_distribution(nh, broad), ggx_distribution(nh, tight), 0.18);
+        let visibility = ggx_geometry_schlick(normal_view, broad) * ggx_geometry_schlick(normal_light, broad);
+        let detail = clamp(dot(normal, orient_geometric_normal_toward_viewer(input.normal, view)), 0., 1.);
+        direct_specular = key_color * fresnel_schlick(view_half, vec3<f32>(0.028))
+            * lobes * visibility * mix(0.4, 1., detail) * specular_strength
+            * PREVIEW_DIRECT_SPECULAR_SCALE / max(4. * normal_view, 0.004);
+    }
 
     let reflection = reflect(-view, normal);
     var ambient = hemisphere_irradiance(normal, view);
@@ -279,10 +295,10 @@ fn resolve_surface_output(
     let ambient_diffuse = diffuse_weight
         * surface.base
         * ambient
-        * (ambient_scale * (1.0 + 0.40 * sss_strength));
+        * ambient_scale;
     let environment_fresnel = fresnel_schlick(normal_view, f0);
     let environment_visibility = mix(0.82, 0.24, roughness);
-    let environment_specular = reflected
+    let environment_specular = select(reflected, vec3<f32>(0.), material.feature_params.y > 0.5)
         * environment_fresnel
         * environment_visibility
         * specular_mask;
@@ -333,6 +349,13 @@ fn resolve_surface_output(
     );
     let color_layers = dissolve_color(dissolve_state, aura.main, aura.emissive);
     out.color = vec4<f32>(color_layers.main + color_layers.emissive, surface.alpha);
+    if material.feature_params.y > 0.5 {
+        let reflection_weight = clamp(material.water_optics.z, 0., 1.)
+            * (0.0204 + 0.9796 * pow(1. - normal_view, 5.));
+        let alpha = surface.alpha + (1. - surface.alpha) * reflection_weight;
+        out.color = vec4<f32>(mix(out.color.rgb, reflected * camera.viewport.w,
+            reflection_weight / max(alpha, 0.001)), alpha);
+    }
     if material.glass_optics.z > 0.5 {
         // The retail shader evaluates the fifth-power edge term with a 0.04 floor,
         // refracts by 1/IOR, and offsets the transmitted ray by authored thickness.

@@ -1,5 +1,5 @@
 //! Render one retail MDL at a fixed camera and clock for material regression comparisons.
-//! Arguments: game directory, output PNG, MDL path, material variant, optional control (no-sheen, no-sphere, glass-control, wind, ao, ao-off).
+//! Arguments: game directory, output PNG, MDL path, material variant, optional control (no-sheen, no-sphere, glass-control, wind, ao, ao-off, skin-{light,dark}-{front,back}, stream, stream-later).
 use anyhow::{Context, Result};
 use icexiv_renderer::assets::model::ModelTextureKind;
 use icexiv_renderer::prelude::*;
@@ -86,6 +86,18 @@ fn main() -> Result<()> {
             m.ssao_mask,
             m.texture_arrays.sphere_map
         );
+        if control.starts_with("skin-") && m.shader_package_name.as_deref() == Some("skin.shpk") {
+            let mut colors = icexiv_renderer::assets::model::ModelMaterialCharacterColors {
+                colors: Default::default(),
+                decal_texture: None,
+            };
+            colors.colors.skin = if control.contains("dark") {
+                [0.34, 0.19, 0.13, 1.0]
+            } else {
+                [0.90, 0.66, 0.53, 1.0]
+            };
+            m.character_colors = Some(colors);
+        }
         if disable_sheen {
             m.sheen_rate = 0.;
         }
@@ -109,10 +121,18 @@ fn main() -> Result<()> {
         ..Default::default()
     };
     match control {
+        "skin-light-front" | "skin-dark-front" => {}
+        "skin-light-back" | "skin-dark-back" => frame.options.light_yaw = 2.8,
+        "stream" | "stream-later" => frame.camera.pitch = 0.78,
         "wind" => frame.options.material_wind = [0.1, 0., 0.03],
         "ao" | "ao-off" => frame.options.ambient_visibility = 0.35,
         "" | "no-sheen" | "no-sphere" | "glass-control" => {}
         _ => anyhow::bail!("unknown control: {control}"),
+    }
+    if control == "stream-later" {
+        for _ in 0..20 {
+            scene.advance(&assets, 0.1)?;
+        }
     }
     renderer.step_and_render(&view, &mut scene, &assets, frame, 0.1)?;
     let pixels = read_pixels(&device, &queue, &texture, size)?;

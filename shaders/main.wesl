@@ -53,6 +53,11 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     out.uv3 = input.texcoord1.zw;
     out.flow0 = input.flow0;
     out.flow1 = input.flow1;
+    if material.feature_params.y > 0.5 {
+        // Unbounded standalone water uses one authored attenuation length.
+        let column = input.flow1.w * length(joint_data.world[1].xyz);
+        out.flow1.w = select(column, 1.0 / max(material.water_optics.y, 0.001), input.flow1.w < 0.0);
+    }
     out.normal1 = normalize(scene_normal(input.normal1));
     out.bitangent1 = vec4<f32>((joint_data.world * vec4<f32>(input.bitangent1.xyz,0.0)).xyz,input.bitangent1.w);
     out.color1 = vec4<f32>(input.color1.rgb, abs(input.color1.a));
@@ -252,7 +257,7 @@ fn shade_material(input: VertexOutput, seed_decal: bool, projected: vec4<f32>) -
         }
     }
     // A clear pane can still reflect at grazing angles. Evaluate its optical alpha in Final.
-    if pass_flags.uses_alpha && surface.alpha < 0.01 && material.movement_shaft.w < 0.0 && material.glass_optics.z < 0.5 {
+    if pass_flags.uses_alpha && surface.alpha < 0.01 && material.movement_shaft.w < 0.0 && material.glass_optics.z < 0.5 && material.feature_params.y < 0.5 {
         discard;
     }
     if seed_decal {
