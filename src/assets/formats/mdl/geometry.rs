@@ -704,6 +704,27 @@ pub(crate) mod tests {
         )
         .expect("extra uv");
 
+        for (usage_index, vertex_type, bytes) in [
+            (2, 13, [0x94, 0x38, 0x7e, 0xc2]), // First #40675 river vertex.
+            (5, 8, [0, 64, 128, 255]),
+        ] {
+            apply_vertex_element(
+                &mut vertex,
+                &bytes,
+                0,
+                VertexElement {
+                    stream: 0,
+                    offset: 0,
+                    vertex_type,
+                    usage: 4,
+                    usage_index,
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(vertex.texcoord2, Some([0.572265625, -3.24609375]));
+        assert_eq!(vertex.texcoord5, Some([0., 64. / 255., 128. / 255., 1.]));
+
         assert_eq!(vertex.uv0, [0.1, 0.2]);
         assert_eq!(vertex.uv1, [0.3, 0.4]);
         assert_eq!(vertex.uv2, [0.9, 0.8]);

@@ -5206,3 +5206,7 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
     assert_eq!(rx.recv()??, bytemuck::cast_slice::<[u8; 4], u8>(&expected));
     Ok(())
 }
+
+#[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
+#[path = "terrain_river_tests.rs"]
+mod terrain_river_tests;
