@@ -44,6 +44,7 @@ fn curve(z: f32) -> AvfxCurve {
 }
 fn player() -> Result<ActionPlayer> {
     let cfg = Preview {
+        visual_commands: vec![],
         controllers: vec![],
         units_per_second: 30.,
         action_end: None,

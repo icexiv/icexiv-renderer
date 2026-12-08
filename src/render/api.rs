@@ -148,7 +148,7 @@ struct InstanceState {
     key: ModelCacheKey,
     instance: ModelInstance,
     inverse: SkeletonInverseBindCache,
-    world: Option<Mat4>,
+    world: Option<(Mat4, glam::Vec3)>,
     terrain_plate_edges: crate::assets::model::TerrainPlateEdges,
     pose_revision: u64,
     resident: Option<ResidentGpuBatch>,
@@ -399,7 +399,7 @@ impl Renderer {
             spheres.clear();
             for entity in world.entities().iter().filter(|e| e.visible) {
                 let gpu = &self.instances[&(world.id(), entity.id)].instance;
-                spheres.push(gpu.world_bounds(entity.world_transform, entity.center_on_target_ring));
+                spheres.push(gpu.world_bounds(entity.world_transform, entity.center_on_target_ring, entity.action_offset));
             }
             let (center, radius) = super::model::scene_bounds_from_spheres(&spheres);
             super::model::camera_uniform_and_vfx_view(center, radius, frame.viewport,
@@ -558,15 +558,17 @@ impl Renderer {
             }
             let state = self.instances.get_mut(&state_key).unwrap();
             state.instance.set_surfaces_visible(entity.visible);
+            state.instance.set_appearance(&self.context, scene.action_appearance(entity));
             if state.terrain_plate_edges != entity.terrain_plate_edges {
                 state.instance.set_terrain_plate_edges(&self.context, entity.terrain_plate_edges);
                 state.terrain_plate_edges = entity.terrain_plate_edges;
             }
-            if state.world != Some(entity.world_transform) {
-                state.world = Some(entity.world_transform);
+            let placement = (entity.world_transform, entity.action_offset);
+            if state.world != Some(placement) {
+                state.world = Some(placement);
                 state
                     .instance
-                    .set_scene_world(&self.context, entity.world_transform, entity.center_on_target_ring);
+                    .set_scene_world(&self.context, entity.world_transform, entity.center_on_target_ring, entity.action_offset);
             }
             if let (Some(skeleton), Some(pose)) = (skeleton, entity.pose.as_ref())
                 && state.pose_revision != entity.pose_revision

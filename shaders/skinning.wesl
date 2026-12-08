@@ -12,6 +12,7 @@ struct JointData {
     plate_edge_x: vec4<f32>,
     plate_edge_z: vec4<f32>,
     plate_edge_bias: vec4<f32>,
+    modulation: vec4<f32>,
     matrices: array<mat4x4<f32>>,
 };
 

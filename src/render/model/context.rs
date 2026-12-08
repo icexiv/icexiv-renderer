@@ -674,6 +674,7 @@ pub struct ModelInstance {
     asset: Arc<GpuModelAsset>,
     world: glam::Mat4,
     surfaces_visible: bool,
+    appearance: crate::scene::timeline::visual::Appearance,
     transparent_index_buffer: wgpu::Buffer,
     bounds_center: [f32; 3],
     bounds_radius: f32,
@@ -2280,6 +2281,7 @@ impl ModelRenderContext {
                 _pad: [0; 3],
                 world: crate::assets::IDENTITY_MAT4,
                 plate_edge: [[0.; 4]; 3],
+                modulation: [1.; 4],
             }),
         );
         if let Some(skeleton) = skeleton.filter(|_| joint_count > 0) {
@@ -3806,11 +3808,14 @@ impl ModelRenderContext {
 }
 
 /// One selection per source MDL, shared by every pass of this frame.
-pub(crate) struct FrameLod(Vec<Option<u8>>);
+pub(crate) struct FrameLod {
+    levels: Vec<Option<u8>>,
+    hidden_parts: u32,
+}
 
 impl FrameLod {
     fn includes(&self, batch: &DrawBatch) -> bool {
-        self.0[batch.lod_group] == Some(batch.lod)
+        self.levels[batch.lod_group] == Some(batch.lod) && batch.aura_parts & self.hidden_parts == 0
     }
 }
 
@@ -3819,10 +3824,11 @@ impl ModelInstance {
         let world = self.world;
         let scale = world.x_axis.length().max(world.y_axis.length())
             .max(world.z_axis.length()).max(f32::EPSILON);
-        FrameLod(self.asset.lod_groups.iter().map(|group| {
+        let levels = self.asset.lod_groups.iter().map(|group| {
             let center = world.transform_point3((group.min + group.max) * 0.5);
             group.lod.selected_level(eye.distance_squared(center) / (scale * scale), forced)
-        }).collect())
+        }).collect();
+        FrameLod { levels, hidden_parts: self.appearance.hidden_parts }
     }
 
     fn batches_for_lod(&self, lod: &FrameLod) -> impl Iterator<Item = &DrawBatch> {
@@ -3858,6 +3864,7 @@ impl ModelInstance {
             asset,
             world: glam::Mat4::IDENTITY,
             surfaces_visible: true,
+            appearance: Default::default(),
             transparent_index_buffer,
             bounds_center,
             bounds_radius,
@@ -3877,24 +3884,39 @@ impl ModelInstance {
         );
     }
 
+    pub(crate) fn set_appearance(
+        &mut self,
+        ctx: &ModelRenderContext,
+        state: crate::scene::timeline::visual::Appearance,
+    ) {
+        if self.appearance.rgba != state.rgba {
+            ctx.queue.write_buffer(
+                &self.joint_buffer,
+                std::mem::offset_of!(JointStorageHeader, modulation) as u64,
+                bytemuck::bytes_of(&state.rgba),
+            );
+        }
+        self.appearance = state;
+    }
+
     /// Object-to-scene transform, independent of the local skin palette.
     pub fn set_world(&mut self, ctx:&ModelRenderContext, world:&[f32;16]) {
         self.world=glam::Mat4::from_cols_array(world);
         ctx.queue.write_buffer(&self.joint_buffer,16,bytemuck::bytes_of(world));
     }
-    pub(crate) fn set_scene_world(&mut self, ctx: &ModelRenderContext, world: glam::Mat4, center_on_ring: bool) {
+    pub(crate) fn set_scene_world(&mut self, ctx: &ModelRenderContext, world: glam::Mat4, center_on_ring: bool, action_offset: glam::Vec3) {
         self.set_world(ctx, &world.to_cols_array());
-        let (center, radius) = self.world_bounds(world, center_on_ring);
+        let (center, radius) = self.world_bounds(world, center_on_ring, action_offset);
         self.set_bounds_sphere(center, radius);
     }
 
-    pub(crate) fn world_bounds(&self, world: glam::Mat4, center_on_ring: bool) -> ([f32; 3], f32) {
+    pub(crate) fn world_bounds(&self, world: glam::Mat4, center_on_ring: bool, action_offset: glam::Vec3) -> ([f32; 3], f32) {
         let scale = world.x_axis.length().max(world.y_axis.length()).max(world.z_axis.length());
         let mut center = self.asset.bounds_center;
         if center_on_ring {
             center = [0., center[1], 0.];
         }
-        (world.transform_point3(center.into()).into(), self.asset.bounds_radius * scale)
+        ((world.transform_point3(center.into()) - action_offset).into(), self.asset.bounds_radius * scale)
     }
 
     /// Hide surface draws while keeping camera framing and pose resources.

@@ -315,8 +315,12 @@ impl SceneViewportEngine {
             Command::EntityState { entity } => {
                 let id = world.id(&entity)?;
                 let e = world.scene.entity(id).unwrap();
+                let mut animations = Vec::new();
+                if let Some((action, age)) = world.scene.action(id).zip(world.scene.action_age(id)) {
+                    action.visit_weapon_animations(age, |event| animations.push(event));
+                }
                 return Ok(
-                    json!({"world":e.world_transform.to_cols_array(),"visible":e.visible,"time":e.clock,"actionTime":world.scene.action_age(id),"actionId":world.actions.get(&id).and_then(|meta|meta.id.as_ref()),"finished":world.scene.action_finished(id)}),
+                    json!({"weaponAnimations":animations,"world":e.world_transform.to_cols_array(),"visible":e.visible,"time":e.clock,"actionTime":world.scene.action_age(id),"actionId":world.actions.get(&id).and_then(|meta|meta.id.as_ref()),"finished":world.scene.action_finished(id)}),
                 );
             }
             Command::EntityWorld { entity, bone } => {

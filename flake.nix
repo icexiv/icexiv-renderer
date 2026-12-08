@@ -129,6 +129,7 @@
               ./tools/action/Cargo.toml
               ./tools/action/Cargo.lock
               ./tools/action/import_action.rs
+              ./tools/action/visual_commands.rs
               ./tools/action/pack_action.rs
               ./tools/action/data_snapshot
             ];

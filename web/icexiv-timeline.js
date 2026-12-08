@@ -230,6 +230,9 @@ export function projectFfxivTimeline(bundle, preview = {}, clipWindows) {
     });
   }
 
+  for (const command of bundle.visualCommands ?? []) {
+    if (isTrackEnabled(command.chain)) maxEnd = Math.max(maxEnd, chainRange(command.chain, units)[1]);
+  }
   let loopRange = null;
   for (const ph of bundle.phases || []) {
     if (ph.kind === "loop" && ph.end > ph.start) {

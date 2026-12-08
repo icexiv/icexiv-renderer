@@ -106,6 +106,8 @@ pub struct Entity {
     pub rigid_anchor: bool,
     pub local_transform: Mat4,
     pub world_transform: Mat4,
+    /// Inherited C117/C177 translation, excluded from automatic camera fitting.
+    pub(crate) action_offset: glam::Vec3,
     pub terrain_plate_edges: crate::assets::model::TerrainPlateEdges,
     pub(crate) center_on_target_ring: bool,
     pub(crate) assembly_piece: bool,
@@ -363,6 +365,7 @@ impl Scene {
             rigid_anchor: spec.rigid_anchor,
             local_transform: spec.transform,
             world_transform: spec.transform,
+            action_offset: glam::Vec3::ZERO,
             center_on_target_ring: false,
             terrain_plate_edges: Default::default(),
             assembly_piece: false,
@@ -546,7 +549,19 @@ impl Scene {
                 }
                 None => self.entities[index].local_transform,
             };
+            let entity = &self.entities[index];
+            let distance = self.actions.get(&entity.id)
+                .filter(|action| !action.stopping)
+                .map_or(0., |action| {
+                    let age = action.tick(self.clock.host_tick) as f64 / 60.;
+                    action.player.visual_displacement(age)
+                });
+            let parent_offset = entity.parent.map_or(glam::Vec3::ZERO, |id| self.entities[self.indices[&id]].action_offset);
+            let offset = world.transform_vector3(glam::Vec3::Z * distance);
+            let mut world = world;
+            world.w_axis += offset.extend(0.);
             let entity = &mut self.entities[index];
+            entity.action_offset = parent_offset + offset;
             entity.world_transform = entity.action_placement.map_or(world, |placement| world * placement);
         }
         Ok(())

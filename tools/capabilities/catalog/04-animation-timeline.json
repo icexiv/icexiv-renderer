@@ -147,29 +147,35 @@
         {
           "id": "anim.tmb_fade_color",
           "name": "角色渐隐与颜色变换命令（C094 / C093）",
-          "status": "missing",
-          "summary": "技能与怪物出场动作常用的角色透明渐隐（C094）与定时颜色变换（C093）尚未接入时间线执行",
-          "gap": "时间线运行时未执行 C094 角色可见度渐变与 C093 颜色区间插值，出场、隐身与变色类动作缺少对应过渡",
-          "details": "原包独立 TMLB 中分别有 2,347 份含 C094（在指定时间窗内过渡角色透明度端点）与 402 份含 C093（在定时区间内插值两组四分量颜色），均已有明确定位样本。",
-          "verification": ["源码核对"],
+          "status": "supported",
+          "summary": "动作可以让角色从透明逐渐显现、渐隐，或在两组颜色间平滑过渡。",
+          "details": "C094 按角色、主手、副手和召唤物掩码设置覆盖率；C093 插值四分量颜色，保留大于 1 的亮色。原包 m0237 出场和 Shipuu 的 RTX Vulkan 关键帧可见过渡，倒拖后像素复现。",
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
           "coverage": "原包 C094 2,347 份 / C093 402 份 TMLB",
           "code": [
-            "icexiv-data/src/tmb.rs",
-            "src/scene/timeline.rs"
+            "tools/action/visual_commands.rs",
+            "src/scene/timeline/visual.rs",
+            "src/scene/runtime/action.rs",
+            "docs/verification/tmb-visual-commands/README.md",
+            "shaders/main.wesl"
           ]
         },
         {
           "id": "anim.tmb_move_weapon_parts",
           "name": "动作强制位移与武器部件显隐命令（C117 / C177 / C202 / C031）",
-          "status": "missing",
-          "summary": "动作曲线驱动的角色前后位移（C117 / C177）、武器分部件显隐（C202）与宿主武器/召唤物动画（C031）尚未实现",
-          "gap": "未执行动作期间的演员强制位移与武器单部件显隐开关，且 C031 依赖挂接武器或召唤物宿主对象驱动目标动画",
-          "details": "原包独立 TMLB 中 C117（1,177 份）与 C177（103 份）按曲线控制前移与后退，影响演员与绑定特效相对位置；C202（275 份）切换武器单部件隐藏状态；C031（495 份）需在带召唤物或武器宿主对象的场景中触发对应时间线。",
-          "verification": ["源码核对"],
+          "status": "partial",
+          "summary": "演员和挂件按动作曲线前进或后退；武器部件按名称独立显隐，宿主可读取指定目标的子动画。",
+          "gap": "前后移动的实际距离还需与客户端标定；C031 需要宿主提供对应武器或召唤物及其动画。",
+          "details": "C117 / C177 采样 TMFC 时间、数值和切线，C202 分别应用开始和结束隐藏位。m0049、后跳与 m0899 部件切换均有 RTX Vulkan 帧对照；KillShot 可向宿主派发目标 0 的动画 17 和本地播放时间。",
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
           "coverage": "原包 C117 1,177 份 / C031 495 份 / C202 275 份 / C177 103 份 TMLB",
           "code": [
-            "icexiv-data/src/tmb.rs",
-            "src/scene/timeline.rs"
+            "tools/action/visual_commands.rs",
+            "src/scene/timeline/visual.rs",
+            "src/scene/runtime/action.rs",
+            "docs/verification/tmb-visual-commands/README.md",
+            "src/scene/runtime.rs",
+            "src/render/model/context.rs"
           ]
         },
         {

@@ -1100,7 +1100,7 @@ export class IcexivViewport extends HTMLElement {
     const [w,h]=this.#resize();
     return {timeline:tl, payload:{
       events: { effects: bundle.effects ?? [], clips: bodyClips }, faceClips,
-      preview: preview ?? { units_per_second: 30, bindings: [], enabled_tracks: [] },
+      preview: {...(preview ?? { units_per_second: 30, bindings: [], enabled_tracks: [] }), visualCommands: bundle.visualCommands ?? []},
       motion, entity, actionId: action.id, props, endpoints,
       loopRange:tl.loopRange,actionEnd:tl.duration,pan:this.#pan,roll:this.#roll,camera:[w,h,this.#yaw,this.#pitch,orbitDistance(this.#zoom,w,h)],
     }};
