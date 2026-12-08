@@ -394,7 +394,7 @@ pub async fn load_character_assembly_with_skeleton_from_async_resource<
             &request.name,
             &HashMap::new(),
         )
-        .await;
+        .await?;
     }
 
     Ok((
@@ -415,10 +415,9 @@ pub async fn load_character_assembly_with_skeleton_from_async_resource<
     ))
 }
 
-/// 角色装配的种族骨变形烘焙：回退文件（mesh.path 的 race code ≠ 角色自身）
-/// 的网格从回退族骨架 rest 烘焙到自身骨架 rest——离线近似游戏的 PBD 骨变形
-/// （维埃拉/硌狮女小衣来自中原女文件、裸肤手来自中原/鲁加/拉拉男文件等）。
-/// 局部骨使用已解析的锚点变换；源基础骨架缺失时，其余骨名保持原始比例。
+/// Bake shared equipment into wearer space before skinning. Prefer the full
+/// human.pbd affine product on its ancestry path. Partial rig anchors and
+/// skeleton rest deltas cover bones without an authored mapping.
 pub(crate) async fn bake_assembly_race_deforms_from_async_resource<R: AsyncResource + ?Sized>(
     resource: &R,
     meshes: &mut Vec<crate::assets::model::ModelMesh>,
@@ -426,7 +425,8 @@ pub(crate) async fn bake_assembly_race_deforms_from_async_resource<R: AsyncResou
     target_skeleton: &ModelSkeleton,
     owner: &str,
     partial_deforms: &HashMap<String, [f32; 16]>,
-) {
+) -> anyhow::Result<()> {
+    use anyhow::Context;
     let mut meshes_by_source_race: HashMap<u16, Vec<usize>> = HashMap::new();
     for (index, mesh) in meshes.iter().enumerate() {
         let Some(source_race) = race_code_from_character_model_path(&mesh.path) else {
@@ -439,7 +439,21 @@ pub(crate) async fn bake_assembly_race_deforms_from_async_resource<R: AsyncResou
                 .push(index);
         }
     }
+    let equipment = |path: &str| {
+        path.starts_with("chara/equipment/") || path.starts_with("chara/accessory/")
+    };
+    let uses_pbd = meshes_by_source_race.values().flatten().any(|&i| equipment(&meshes[i].path));
+    let bytes = if uses_pbd {
+        resource.read_optional(super::race_deform::HUMAN_PBD).await?
+    } else {
+        None
+    };
+    let pbd = bytes.as_deref().map(icexiv_data::pbd::Pbd::parse).transpose()
+        .context("invalid human.pbd")?;
     for (source_race, indices) in meshes_by_source_race {
+        let matrices = pbd.map(|p| super::race_deform::matrices(p, race_code, source_race))
+            .transpose().with_context(|| format!("PBD path c{race_code:04}/c{source_race:04}"))?
+            .unwrap_or_default();
         let source_path = character_skeleton_path(source_race);
         let source_skeleton =
             load_optional_skeleton_from_async_resource(resource, &source_path, owner).await;
@@ -448,9 +462,13 @@ pub(crate) async fn bake_assembly_race_deforms_from_async_resource<R: AsyncResou
             eprintln!("base race deform unavailable for {owner}: c{source_race:04}");
         }
         for index in indices {
+            let use_pbd = equipment(&meshes[index].path);
             let skipped = bake_mesh_deform(&mut meshes[index], |name| {
                 if let Some(matrix) = partial_deforms.get(name) {
                     return *matrix;
+                }
+                if use_pbd && let Some(matrix) = matrices.get(name.as_bytes()) {
+                    return matrix.column_major_4x4();
                 }
                 match (&base_deform, &source_skeleton) {
                     (Some(deform), Some(sk)) => deform.matrix_for_name(sk, name),
@@ -467,6 +485,7 @@ pub(crate) async fn bake_assembly_race_deforms_from_async_resource<R: AsyncResou
     }
     close_bare_limb_junctions(meshes, race_code);
     snap_bare_hand_cuff_to_forearm(meshes, race_code);
+    Ok(())
 }
 
 /// 面妆 decal 贴图加载：按 [`face_paint_decal_texture_candidates`] 降序尝试，

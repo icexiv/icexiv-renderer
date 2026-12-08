@@ -438,6 +438,7 @@ struct Asset {
 struct Live {
     document: crate::render::model::document::ActiveDocument,
     detached_at: Option<f64>,
+    wait_for_tail: bool,
     cue: usize,
     playback: VfxPlayback,
     caster: Arc<[VfxBinderTargetSnapshot]>,
@@ -1079,6 +1080,11 @@ impl ActionPlayer {
                 self.events[c.event].visibility & 1 != 0 && c.end > self.time && c.end < seconds
             })
             .map(|c| c.end)
+            // A coarse step can cross both birth and cleanup of an external
+            // controller. Start it first so its trigger and tail survive.
+            .chain(self.cues[self.next..].iter().take_while(|c| c.start < seconds)
+                .find(|c| self.events[c.event].visibility & 1 != 0 && c.end <= seconds)
+                .map(|c| c.start))
             .chain(self.summon_transitions.get(self.summon_transitions.partition_point(|&t| t <= self.time))
                 .copied().filter(|&t| t < seconds))
             .min_by(f64::total_cmp)
@@ -1175,6 +1181,7 @@ impl ActionPlayer {
             self.live.push(Live {
                 document: self.environment.streams.register(),
                 detached_at: None,
+                wait_for_tail: false,
                 cue: index,
                 playback,
                 caster: Arc::clone(&first.elements),

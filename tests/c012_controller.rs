@@ -16,37 +16,69 @@ fn event(flag: u32) -> Event {
 fn preview() -> Preview {
     serde_json::from_str(include_str!("../examples/stone-preview.json")).unwrap()
 }
-fn trigger_document() -> Vec<u8> {
-    fn block(tag: &[u8; 4], data: &[u8]) -> Vec<u8> {
-        tag.iter()
-            .rev()
-            .copied()
-            .chain((data.len() as u32).to_le_bytes())
-            .chain(data.iter().copied())
-            .collect()
-    }
-    let item = [
-        block(b"bEna", &1u32.to_le_bytes()),
-        block(b"TlNo", &0u32.to_le_bytes()),
+fn block(tag: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    tag.iter()
+        .rev()
+        .copied()
+        .chain((data.len() as u32).to_le_bytes())
+        .chain(data.iter().copied())
+        .collect()
+}
+fn trigger_document(termination: Option<Vec<u8>>) -> Vec<u8> {
+    let mapping = |index: i32| {
+        [
+            block(b"bEna", &1i32.to_le_bytes()),
+            block(b"TlNo", &index.to_le_bytes()),
+        ]
+        .concat()
+    };
+    let scheduler = [
+        block(b"ItCn", &1i32.to_le_bytes()),
+        block(b"Item", &mapping(0)),
+        block(b"Trgr", &mapping(i32::from(termination.is_some()))),
     ]
     .concat();
-    block(
-        b"AVFX",
-        &[
-            block(
-                b"Schd",
-                &[
-                    block(b"ItCn", &1i32.to_le_bytes()),
-                    block(b"Item", &item),
-                    block(b"Trgr", &item),
-                ]
-                .concat(),
-            ),
-            block(b"TmLn", &block(b"Loop", &(-1i32).to_le_bytes())),
-        ]
-        .concat(),
-    )
+    let mut body = [block(b"Schd", &scheduler), block(b"TmLn", &[])].concat();
+    if let Some(timeline) = termination {
+        body.extend(block(b"TmLn", &timeline));
+    }
+    block(b"AVFX", &body)
 }
+#[test]
+fn automatic_manager_waits_for_the_scheduled_end_but_an_explicit_query_can_release_it() -> Result<()>
+{
+    let mut end_clip = [0u8; 164];
+    end_clip[..4].copy_from_slice(&0x454e4420u32.to_le_bytes());
+    let end_item = [
+        block(b"bEna", &1i32.to_le_bytes()),
+        block(b"StTm", &12i32.to_le_bytes()),
+        block(b"EdTm", &13i32.to_le_bytes()),
+        block(b"ClNo", &0i32.to_le_bytes()),
+    ]
+    .concat();
+    let document = trigger_document(Some(
+        [block(b"Item", &end_item), block(b"Clip", &end_clip)].concat(),
+    ));
+    for manager_ready in [None, Some(true)] {
+        let mut config = preview();
+        config.controllers.push(ControllerInput {
+            manager_ready,
+            ..Default::default()
+        });
+        let (mut p, _) = ActionPlayer::load(vec![event(1)], config, |_| Ok(document.clone()))?;
+        p.advance_to(0.1)?;
+        p.end_commands();
+        assert!(p.controller_status(0).unwrap().trigger_attached);
+        p.advance_to(0.11)?;
+        assert_eq!(p.finished(), manager_ready == Some(true));
+        for tick in 7..=120 {
+            p.advance_to(tick as f64 / 60.)?;
+        }
+        assert_eq!(p.controller_status(0).unwrap().phase, Phase::Released);
+    }
+    Ok(())
+}
+
 #[test]
 fn controller_flags_evaluate_separate_queries_for_all_eight_combinations() -> Result<()> {
     for eligible in [None, Some(false), Some(true)] {
@@ -65,7 +97,7 @@ fn controller_flags_evaluate_separate_queries_for_all_eight_combinations() -> Re
                         })
                         .collect();
                     let (mut p, _) = ActionPlayer::load((0..8).map(event).collect(), cfg, |_| {
-                        Ok(trigger_document())
+                        Ok(trigger_document(None))
                     })?;
                     p.advance_to(1. / 30.)?;
                     for flag in 0..8 {
@@ -99,11 +131,11 @@ fn detached_controller_queues_one_trigger_and_outlives_its_command() -> Result<(
     let mut cfg = preview();
     cfg.controllers = vec![ControllerInput {
         occurrence: 0,
-        manager_ready: false,
+        manager_ready: Some(false),
         ..Default::default()
     }];
     let (mut p, _) = ActionPlayer::load(vec![event(7), event(4), event(1)], cfg, |_| {
-        Ok(trigger_document())
+        Ok(trigger_document(None))
     })?;
     for _ in 0..2 {
         p.advance_to(0.1)?;
@@ -111,7 +143,7 @@ fn detached_controller_queues_one_trigger_and_outlives_its_command() -> Result<(
             p.set_controller_input(ControllerInput {
                 occurrence,
                 state_32: true,
-                manager_ready: false,
+                manager_ready: Some(false),
                 ..Default::default()
             })?;
         }
@@ -142,7 +174,10 @@ fn detached_controller_queues_one_trigger_and_outlives_its_command() -> Result<(
         assert_eq!(p.controller_status(2).unwrap().phase, Phase::Released);
         assert_eq!(p.controller_status(0).unwrap().phase, Phase::Detached);
         assert!(!p.finished());
-        p.set_controller_input(ControllerInput::default())?;
+        p.set_controller_input(ControllerInput {
+            manager_ready: Some(true),
+            ..Default::default()
+        })?;
         p.advance_to(2.01)?;
         assert!(p.finished());
         p.reset();
@@ -185,7 +220,7 @@ fn retail_external_shoot_command_renders_during_its_window_and_detaches() -> Res
         p.advance_to(1. / 30.)?;
         p.set_controller_input(ControllerInput {
             state_32: true,
-            manager_ready: false,
+            manager_ready: Some(false),
             ..Default::default()
         })?;
         p.advance_to(1. / 30.)?;
@@ -195,7 +230,7 @@ fn retail_external_shoot_command_renders_during_its_window_and_detaches() -> Res
     }
     let mut cfg = preview();
     cfg.controllers.push(ControllerInput {
-        manager_ready: false,
+        manager_ready: Some(false),
         ..Default::default()
     });
     let (mut p, _) = ActionPlayer::load(vec![event(actual.unwrap())], cfg, |path| {
@@ -212,9 +247,37 @@ fn retail_external_shoot_command_renders_during_its_window_and_detaches() -> Res
         assert_eq!(p.controller_status(0).unwrap().phase, Phase::Detached);
         assert!(p.active_occurrences().next().is_none() && !p.finished());
         p.advance_to(32. / 30.)?;
-        p.set_controller_input(ControllerInput::default())?;
+        p.set_controller_input(ControllerInput {
+            manager_ready: Some(true),
+            ..Default::default()
+        })?;
         p.advance_to(33. / 30.)?;
         assert!(p.finished() && p.sample() == (vec![], vec![]));
+        p.reset();
+    }
+    Ok(())
+}
+
+#[test]
+fn coarse_advance_crosses_external_birth_and_detach_once() -> Result<()> {
+    let mut cfg = preview();
+    cfg.controllers.push(ControllerInput {
+        manager_ready: Some(false),
+        ..Default::default()
+    });
+    let (mut p, _) = ActionPlayer::load(vec![event(1)], cfg, |_| Ok(trigger_document(None)))?;
+    for _ in 0..2 {
+        p.advance_to(2.)?;
+        let state = p.controller_status(0).unwrap();
+        assert_eq!(state.phase, Phase::Detached);
+        assert_eq!(state.trigger_requests, 1);
+        assert!(state.trigger_attached && !p.trigger(0, 0, 1)?);
+        p.set_controller_input(ControllerInput {
+            manager_ready: Some(true),
+            ..Default::default()
+        })?;
+        p.advance_to(2.1)?;
+        assert!(p.finished());
         p.reset();
     }
     Ok(())

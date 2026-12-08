@@ -4328,8 +4328,8 @@ pub const EQUIPMENT_MODEL_FALLBACK_RACE_ID: u16 = 101;
 /// 数据验证与 sqpack 文件存在性一一对应），游戏沿骨变形树向上取最近一个有
 /// 模型的祖先族文件，再按 PBD 变形链烘焙到角色体型（Meddle
 /// `PbdFile.GetDeformers(from, to)` 只能沿祖先链走；运行态每个槽位的变形源族
-/// 由游戏挂在模型上的 `DeformerStruct{DeformerId}` 给出）。这里不解析 EQDP，
-/// 由加载方按候选顺序探测文件存在性，等价于取最近的有模型祖先。
+/// 由游戏挂在模型上的 `DeformerStruct{DeformerId}` 给出）。加载方按 EQDP 的槽位模型位过滤此链；
+/// 只有缺少对应表数据时才直接探测候选 MDL。
 ///
 /// 链取自真实 `human.pbd`（CN 客户端探测）：女系各族（含高地女）→ 中原女
 /// c0201 → c0101；拉拉女 → 拉拉男 c1101 → c0101；硌狮男 → 鲁加男 c0901 →
@@ -4420,8 +4420,7 @@ pub fn equipment_model_candidate_paths(
     }
 
     // 候选 race 按种族骨变形树祖先链（[`equipment_model_race_candidates`]）：
-    // 各 race 是否有模型由 EQDP 决定，这里不做解析，缺失时由加载方按候选顺序
-    // 尝试下一个。
+    // 加载方按装备或配饰的 EQDP 槽位过滤候选，再读取命中的 MDL。
     let race_ids = equipment_model_race_candidates(race_id);
 
     let (root, type_prefix) = if slot.is_accessory {
