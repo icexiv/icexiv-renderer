@@ -39,7 +39,6 @@ fn retail_vertical_fog() -> Result<()> {
     let target = create_target_texture(&device, 384, 384, format);
     let view = target.create_view(&Default::default());
     let mut renderer = Renderer::new(device, queue, format, Default::default())?;
-    renderer.capture_surface_draws(true);
     let mut resources =
         SqPackResource::from_existing(env::var_os("XIV_GAME_DIR").context("XIV_GAME_DIR")?);
     let bytes = resources.read("shader/sm5/shpk/verticalfog.shpk")?;
@@ -103,6 +102,7 @@ fn retail_vertical_fog() -> Result<()> {
             sklb: None,
         };
         renderer.set_msaa_samples(samples)?;
+        renderer.capture_surface_draws(true);
         let mut before = None::<Vec<u8>>;
         for enabled in [false, true] {
             let mut bundle = spec.load(&mut resources, None)?;
