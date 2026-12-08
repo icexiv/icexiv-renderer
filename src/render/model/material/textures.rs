@@ -622,6 +622,35 @@ pub(crate) fn create_rgba_texture(
     texture
 }
 
+pub(crate) fn create_environment_cube(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    source: Option<&ModelTexture>,
+) -> wgpu::Texture {
+    let side = source.map_or(1, |tex| u32::from(tex.width));
+    let levels = source.map_or(1, |tex| tex.cube_mips.len() as u32);
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 6 },
+        mip_level_count: levels, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    for level in 0..levels {
+        let width = side >> level;
+        let data = source.map_or(&[0; 24][..], |tex| tex.cube_mips[level as usize].as_slice());
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo { mip_level: level, ..texture.as_image_copy() },
+            data,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(width) },
+            wgpu::Extent3d { width, height: width, depth_or_array_layers: 6 },
+        );
+    }
+    texture
+}
+
 pub(crate) fn create_tile_matrix_texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -640,7 +669,7 @@ pub(crate) fn create_tile_matrix_texture(
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Rgba32Float,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
     queue.write_texture(

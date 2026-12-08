@@ -122,6 +122,10 @@ fn hash_texture_payload(writer: &mut Sha256Writer, texture: &crate::assets::Mode
         }
         None => writer.0.update([0]),
     }
+    for mip in &texture.cube_mips {
+        writer.0.update((mip.len() as u64).to_le_bytes());
+        writer.0.update(mip);
+    }
     match &texture.bc {
         Some(bc) => {
             writer.0.update([1]);

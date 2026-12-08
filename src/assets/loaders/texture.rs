@@ -339,6 +339,7 @@ pub(super) fn push_or_replace_baked_texture_with_float_channels(
         textures[index] = ModelTexture {
             path,
             kind,
+            cube_mips: Vec::new(),
             texel_layout: ModelTextureTexelLayout::Standard,
             width,
             height,
@@ -355,6 +356,7 @@ pub(super) fn push_or_replace_baked_texture_with_float_channels(
     textures.push(ModelTexture {
         path,
         kind,
+        cube_mips: Vec::new(),
         texel_layout: ModelTextureTexelLayout::Standard,
         width,
         height,
@@ -601,6 +603,7 @@ pub(super) fn fallback_weapon_material(
         shadow_alpha_threshold: 0.5,
         glass_ior: 1.0,
         glass_thickness_max: 0.01,
+        crystal_env_blend: 0.0,
         normal_scale: 1.0,
         multi_normal_scale: 1.0,
         detail_normal_scale: 1.0,
@@ -902,6 +905,7 @@ fn decode_and_push_shared_texture_array(
     textures.push(ModelTexture {
         path: path.to_string(),
         kind,
+        cube_mips: Vec::new(),
         texel_layout: ModelTextureTexelLayout::Standard,
         width: decoded.width,
         height: decoded.height,

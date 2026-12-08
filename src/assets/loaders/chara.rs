@@ -493,7 +493,7 @@ pub(super) async fn load_character_decal_texture_from_async_resource<R: AsyncRes
             Err(crate::assets::resource::ResourceError::FileNotFound { .. }) => continue,
             Err(_) => break,
         };
-        let Some(decoded) = crate::assets::texture_decode::decode_tex_bytes_for_model(&bytes, true)
+        let Some(decoded) = crate::assets::texture_decode::decode_tex_bytes_for_model(&bytes, ModelTextureKind::BaseColor)
         else {
             continue;
         };
@@ -501,6 +501,7 @@ pub(super) async fn load_character_decal_texture_from_async_resource<R: AsyncRes
         textures.push(ModelTexture {
             path: path.clone(),
             kind: ModelTextureKind::BaseColor,
+            cube_mips: Vec::new(),
             texel_layout: ModelTextureTexelLayout::Standard,
             width: decoded.width,
             height: decoded.height,

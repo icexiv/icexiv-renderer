@@ -93,5 +93,5 @@ fn load_packed_tile_properties(uv: vec2<f32>, side: u32) -> vec4<f32> {
 
 fn load_packed_tile_matrix(uv: vec2<f32>, side: u32) -> vec4<f32> {
     let dimensions = textureDimensions(tile_matrix_texture);
-    return textureLoad(tile_matrix_texture, packed_ramp_texel(uv, dimensions, side), 0);
+    return textureLoad(tile_matrix_texture, packed_ramp_texel(uv, dimensions, side));
 }

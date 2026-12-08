@@ -130,6 +130,9 @@ pub(super) const G_GLASS_IOR: u32 = 0x7801_E004;
 
 pub(super) const G_GLASS_THICKNESS_MAX: u32 = 0xC464_7F37;
 
+// crystal.shpk PS material buffer cb0[22].y.
+const CRYSTAL_ENV_BLEND: u32 = 0xEEF5_665F;
+
 pub(super) const G_NORMAL_SCALE: u32 = 0xB554_5FBB;
 
 pub(super) const G_MULTI_NORMAL_SCALE: u32 = 0x793A_C5A3;
@@ -579,6 +582,7 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
         shadow_alpha_threshold,
         glass_ior,
         glass_thickness_max,
+        crystal_env_blend: semantics.material_constant_first_f32(CRYSTAL_ENV_BLEND).unwrap_or(0.0),
         normal_scale,
         multi_normal_scale,
         detail_normal_scale,
@@ -778,6 +782,9 @@ async fn load_weapon_texture_from_async_resource<R: AsyncResource + ?Sized>(
         .enumerate()
     {
         if let Some(index) = textures.iter().position(|texture| texture.path == path) {
+            if !textures[index].cube_mips.is_empty() && kind != ModelTextureKind::Environment {
+                continue;
+            }
             textures[index].kind =
                 merge_texture_kind(textures[index].kind, kind, sampler_kind.is_some());
             #[cfg(feature = "assembly-audit")]
@@ -792,7 +799,7 @@ async fn load_weapon_texture_from_async_resource<R: AsyncResource + ?Sized>(
         };
         let Some(decoded) = crate::assets::texture_decode::decode_tex_bytes_for_model(
             &bytes,
-            kind != ModelTextureKind::Index,
+            kind,
         ) else {
             #[cfg(feature = "assembly-audit")]
             resource.assembly_choice("tex-decode", &path, None, None);
@@ -802,6 +809,7 @@ async fn load_weapon_texture_from_async_resource<R: AsyncResource + ?Sized>(
         textures.push(ModelTexture {
             path: path.clone(),
             kind,
+            cube_mips: decoded.cube_mips,
             texel_layout: ModelTextureTexelLayout::Standard,
             width: decoded.width,
             height: decoded.height,

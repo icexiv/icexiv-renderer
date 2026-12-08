@@ -1,0 +1,272 @@
+{
+  "default": [
+    {
+      "backend": "BrowserWebGpu",
+      "bc": true,
+      "bytes": 23156032,
+      "dependency": {
+        "absentCount": 0,
+        "absentPaths": [],
+        "batches": 17,
+        "bytes": 3233089,
+        "fetchMs": 11.899999916553497,
+        "fileCount": 19,
+        "kind": "furniture",
+        "root": "furniture",
+        "status": "ok",
+        "t": 192.19999998807907,
+        "totalMs": 74.5
+      },
+      "error": null,
+      "errors": [],
+      "id": 6600,
+      "loaded": true,
+      "loss": null,
+      "panics": [],
+      "worker": true
+    },
+    {
+      "backend": "BrowserWebGpu",
+      "bc": true,
+      "bytes": 23942448,
+      "dependency": {
+        "absentCount": 1,
+        "absentPaths": [
+          "bgcommon/hou/indoor/general/0302/collision/fun_b0_m0302.pcb"
+        ],
+        "batches": 33,
+        "bytes": 4021239,
+        "fetchMs": 23.100000083446503,
+        "fileCount": 25,
+        "kind": "furniture",
+        "root": "furniture",
+        "status": "ok",
+        "t": 3996.2999999523163,
+        "totalMs": 80
+      },
+      "error": null,
+      "errors": [],
+      "id": 8785,
+      "loaded": true,
+      "loss": null,
+      "panics": [],
+      "worker": true
+    },
+    {
+      "backend": "BrowserWebGpu",
+      "bc": true,
+      "bytes": 25165744,
+      "dependency": {
+        "absentCount": 1,
+        "absentPaths": [
+          "bgcommon/hou/outdoor/general/0346/collision/gar_b0_m0346.pcb"
+        ],
+        "batches": 6,
+        "bytes": 933519,
+        "fetchMs": 14.400000035762787,
+        "fileCount": 14,
+        "kind": "furniture",
+        "root": "furniture",
+        "status": "ok",
+        "t": 4316.699999988079,
+        "totalMs": 23.80000001192093
+      },
+      "error": null,
+      "errors": [],
+      "id": 46134,
+      "loaded": true,
+      "loss": null,
+      "panics": [],
+      "worker": true
+    },
+    {
+      "backend": "BrowserWebGpu",
+      "bc": true,
+      "bytes": 26083232,
+      "dependency": {
+        "absentCount": 1,
+        "absentPaths": [
+          "bgcommon/hou/indoor/general/1503/collision/fun_b0_m1503.pcb"
+        ],
+        "batches": 14,
+        "bytes": 3359554,
+        "fetchMs": 10.699999928474426,
+        "fileCount": 14,
+        "kind": "furniture",
+        "root": "furniture",
+        "status": "ok",
+        "t": 4632.5,
+        "totalMs": 53.5
+      },
+      "error": null,
+      "errors": [],
+      "id": 48143,
+      "loaded": true,
+      "loss": null,
+      "panics": [],
+      "worker": true
+    },
+    {
+      "backend": "BrowserWebGpu",
+      "bc": true,
+      "bytes": 27306544,
+      "dependency": {
+        "absentCount": 1,
+        "absentPaths": [
+          "bgcommon/hou/outdoor/general/0356/collision/gar_b0_m0356.pcb"
+        ],
+        "batches": 8,
+        "bytes": 3716887,
+        "fetchMs": 16.5,
+        "fileCount": 15,
+        "kind": "furniture",
+        "root": "furniture",
+        "status": "ok",
+        "t": 4982.699999988079,
+        "totalMs": 59.60000002384186
+      },
+      "error": null,
+      "errors": [],
+      "id": 50422,
+      "loaded": true,
+      "loss": null,
+      "panics": [],
+      "worker": true
+    }
+  ],
+  "16": [
+    {
+      "backend": "BrowserWebGpu",
+      "bc": true,
+      "bytes": 23156032,
+      "dependency": {
+        "absentCount": 0,
+        "absentPaths": [],
+        "batches": 17,
+        "bytes": 3233089,
+        "fetchMs": 11.000000059604645,
+        "fileCount": 19,
+        "kind": "furniture",
+        "root": "furniture",
+        "status": "ok",
+        "t": 168.60000002384186,
+        "totalMs": 59.40000003576279
+      },
+      "error": null,
+      "errors": [],
+      "id": 6600,
+      "loaded": true,
+      "loss": null,
+      "panics": [],
+      "worker": true
+    },
+    {
+      "backend": "BrowserWebGpu",
+      "bc": true,
+      "bytes": 23942448,
+      "dependency": {
+        "absentCount": 1,
+        "absentPaths": [
+          "bgcommon/hou/indoor/general/0302/collision/fun_b0_m0302.pcb"
+        ],
+        "batches": 33,
+        "bytes": 4021239,
+        "fetchMs": 15.400000214576721,
+        "fileCount": 25,
+        "kind": "furniture",
+        "root": "furniture",
+        "status": "ok",
+        "t": 593,
+        "totalMs": 70.60000002384186
+      },
+      "error": null,
+      "errors": [],
+      "id": 8785,
+      "loaded": true,
+      "loss": null,
+      "panics": [],
+      "worker": true
+    },
+    {
+      "backend": "BrowserWebGpu",
+      "bc": true,
+      "bytes": 25165744,
+      "dependency": {
+        "absentCount": 1,
+        "absentPaths": [
+          "bgcommon/hou/outdoor/general/0346/collision/gar_b0_m0346.pcb"
+        ],
+        "batches": 6,
+        "bytes": 933519,
+        "fetchMs": 5.300000071525574,
+        "fileCount": 14,
+        "kind": "furniture",
+        "root": "furniture",
+        "status": "ok",
+        "t": 903.3999999761581,
+        "totalMs": 15.5
+      },
+      "error": null,
+      "errors": [],
+      "id": 46134,
+      "loaded": true,
+      "loss": null,
+      "panics": [],
+      "worker": true
+    },
+    {
+      "backend": "BrowserWebGpu",
+      "bc": true,
+      "bytes": 26083232,
+      "dependency": {
+        "absentCount": 1,
+        "absentPaths": [
+          "bgcommon/hou/indoor/general/1503/collision/fun_b0_m1503.pcb"
+        ],
+        "batches": 14,
+        "bytes": 3359554,
+        "fetchMs": 10.900000214576721,
+        "fileCount": 14,
+        "kind": "furniture",
+        "root": "furniture",
+        "status": "ok",
+        "t": 1221.5,
+        "totalMs": 56.10000002384186
+      },
+      "error": null,
+      "errors": [],
+      "id": 48143,
+      "loaded": true,
+      "loss": null,
+      "panics": [],
+      "worker": true
+    },
+    {
+      "backend": "BrowserWebGpu",
+      "bc": true,
+      "bytes": 27306544,
+      "dependency": {
+        "absentCount": 1,
+        "absentPaths": [
+          "bgcommon/hou/outdoor/general/0356/collision/gar_b0_m0356.pcb"
+        ],
+        "batches": 8,
+        "bytes": 3716887,
+        "fetchMs": 10.200000047683716,
+        "fileCount": 15,
+        "kind": "furniture",
+        "root": "furniture",
+        "status": "ok",
+        "t": 1568.8999999761581,
+        "totalMs": 53.5
+      },
+      "error": null,
+      "errors": [],
+      "id": 50422,
+      "loaded": true,
+      "loss": null,
+      "panics": [],
+      "worker": true
+    }
+  ]
+}

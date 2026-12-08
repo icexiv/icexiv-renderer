@@ -663,6 +663,7 @@ fn apply_dressed_piece_stains_restains_only_target_slice() {
             textures: vec![ModelTexture {
                 path: "index.tex".to_string(),
                 kind: ModelTextureKind::Index,
+                cube_mips: Vec::new(),
                 texel_layout: ModelTextureTexelLayout::Standard,
                 width: 1,
                 height: 1,

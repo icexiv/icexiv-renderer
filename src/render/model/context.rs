@@ -538,7 +538,7 @@ fn vfx_scene_texture_layout_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-fn vfx_scene_cube_layout_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+fn cube_texture_layout_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1015,7 +1015,8 @@ impl ModelRenderContext {
         // The decal layout also includes the mesh and Polyline bindings:
         // two storage bindings in VFX group 1, plus decal instances in group 2.
         limits.max_storage_buffers_per_shader_stage = 3;
-        limits.max_storage_textures_per_shader_stage = 1;
+        // The model tile matrix and the decal material resolve both use textureLoad.
+        limits.max_storage_textures_per_shader_stage = 2;
         let largest_binding = JOINT_STORAGE_BUFFER_SIZE
             .max((Self::VFX_PARTICLE_CAPACITY * std::mem::size_of::<GpuVfxMeshInstance>()) as u64)
             .max(
@@ -1242,17 +1243,17 @@ impl ModelRenderContext {
                     wgpu::BindGroupLayoutEntry {
                         binding: 12,
                         visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        ty: wgpu::BindingType::StorageTexture {
+                            access: wgpu::StorageTextureAccess::ReadOnly,
+                            format: wgpu::TextureFormat::Rgba32Float,
                             view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
                         },
                         count: None,
                     },
                     wgpu::BindGroupLayoutEntry {
                         binding: 13,
                         visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                         count: None,
                     },
                     wgpu::BindGroupLayoutEntry {
@@ -1382,6 +1383,7 @@ impl ModelRenderContext {
                         ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
                         count: None,
                     },
+                    cube_texture_layout_entry(32),
                 ],
             });
 
@@ -1804,7 +1806,7 @@ impl ModelRenderContext {
                         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                         count: None,
                     },
-                    vfx_scene_cube_layout_entry(17),
+                    cube_texture_layout_entry(17),
                     vfx_scene_sampler_layout_entry(18),
                 ],
             });
@@ -1814,7 +1816,7 @@ impl ModelRenderContext {
                 entries: &[
                     vfx_scene_texture_layout_entry(2),
                     vfx_scene_texture_layout_entry(3),
-                    vfx_scene_cube_layout_entry(4),
+                    cube_texture_layout_entry(4),
                     vfx_scene_sampler_layout_entry(5),
                     vfx_scene_texture_layout_entry(6),
                     vfx_scene_sampler_layout_entry(7),
@@ -1845,7 +1847,7 @@ impl ModelRenderContext {
                     },
                     vfx_scene_texture_layout_entry(2),
                     vfx_scene_texture_layout_entry(3),
-                    vfx_scene_cube_layout_entry(4),
+                    cube_texture_layout_entry(4),
                     vfx_scene_sampler_layout_entry(5),
                     vfx_scene_texture_layout_entry(6),
                     vfx_scene_sampler_layout_entry(7),
@@ -1887,7 +1889,7 @@ impl ModelRenderContext {
                     },
                     vfx_scene_texture_layout_entry(2),
                     vfx_scene_texture_layout_entry(3),
-                    vfx_scene_cube_layout_entry(4),
+                    cube_texture_layout_entry(4),
                     vfx_scene_sampler_layout_entry(5),
                     vfx_scene_texture_layout_entry(6),
                     vfx_scene_sampler_layout_entry(7),

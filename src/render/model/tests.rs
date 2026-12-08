@@ -222,7 +222,7 @@ fn model_shader_stays_within_material_binding_budget() {
     let overlay_bindings = shader.matches("@group(3) @binding").count();
     let texture_bindings = shader
         .lines()
-        .filter(|line| line.contains("var ") && line.contains("texture_2d"))
+        .filter(|line| line.contains("var ") && (line.contains(": texture_2d") || line.contains(": texture_cube")))
         .count();
     let sampler_bindings = shader
         .lines()
@@ -230,8 +230,8 @@ fn model_shader_stays_within_material_binding_budget() {
         .count();
     assert_eq!(
         material_bindings + overlay_bindings,
-        texture_bindings + sampler_bindings + 4,
-        "material and overlay layouts have three uniforms and one ColorTable storage buffer"
+        texture_bindings + sampler_bindings + 5,
+        "three uniforms, a ColorTable buffer and a read-only tile matrix"
     );
     assert_eq!(overlay_bindings, 4);
     assert!(shader.contains("var<storage, read> colorset_diffuse_words"));
@@ -2840,6 +2840,7 @@ fn array_pair_mips_preserve_halves_layers_and_packed_normal_payloads() {
     let texture = |kind, rgba| crate::render::ModelTexture {
         path: format!("synthetic/{kind:?}.tex"),
         kind,
+        cube_mips: Vec::new(),
         texel_layout: crate::render::ModelTextureTexelLayout::Standard,
         width: 2,
         height: 4,
@@ -4514,6 +4515,7 @@ fn test_texture(kind: crate::render::ModelTextureKind) -> crate::render::ModelTe
     crate::render::ModelTexture {
         path: "test.tex".to_string(),
         kind,
+        cube_mips: Vec::new(),
         texel_layout: crate::render::ModelTextureTexelLayout::Standard,
         width: 1,
         height: 1,
@@ -5025,5 +5027,158 @@ fn retail_point_light_character_shadow_changes_receiver_hdr() -> anyhow::Result<
     let brightened = shaded.iter().zip(&lit).filter(|(a,b)| a[0] - b[0] > 0.008).count();
     eprintln!("retail frame 30: {darkened} darker HDR pixels, {brightened} brighter");
     assert!(darkened > 40 && brightened == 0);
+    Ok(())
+}
+
+#[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "requires XIV_ALLOW_GPU_TESTS=1 and native wgpu"]
+fn crystal_cube_tex_faces_mips_and_reflected_views() -> anyhow::Result<()> {
+    // Each 2x2 face encodes its own face number and both image coordinates.
+    // Mip 1 has a different face-dependent value. Build a real BGRA TEX.
+    use crate::render::ModelTextureKind;
+    use wgpu::util::DeviceExt;
+    crate::render::test_support::require_gpu_test_opt_in().map_err(anyhow::Error::msg)?;
+    let mut bytes = vec![0u8; 80];
+    bytes[..4].copy_from_slice(&0x0200_0000u32.to_le_bytes());
+    bytes[4..8].copy_from_slice(&0x1450u32.to_le_bytes());
+    bytes[8..10].copy_from_slice(&2u16.to_le_bytes());
+    bytes[10..12].copy_from_slice(&2u16.to_le_bytes());
+    bytes[12..14].copy_from_slice(&1u16.to_le_bytes());
+    bytes[14] = 2;
+    bytes[28..32].copy_from_slice(&80u32.to_le_bytes());
+    bytes[32..36].copy_from_slice(&176u32.to_le_bytes());
+
+    let mut expected = Vec::new();
+    let mut views = Vec::new();
+    for face in 0..6u8 {
+        for y in 0..2 {
+            for x in 0..2 {
+                let [r, g, b] = [32 * face + 20, x * 120 + 10, y * 150 + 55];
+                bytes.extend([b, g, r, 255]);
+                expected.push([r, g, b, 200 + face]);
+                let s = f32::from(x) - 0.5;
+                let t = f32::from(y) - 0.5;
+                let [dx, dy, dz] = match face {
+                    0 => [1., -t, -s],
+                    1 => [-1., -t, s],
+                    2 => [s, 1., t],
+                    3 => [s, -1., -t],
+                    4 => [s, -t, 1.],
+                    _ => [-s, -t, -1.],
+                };
+                // Move the camera around the same Y-up surface.
+                views.push([-dx, dy, -dz, 0.]);
+            }
+        }
+    }
+    for face in 0..6 {
+        bytes.extend([0, 0, 200 + face, 255]);
+    }
+    let decode =
+        |data: &[u8], kind| crate::assets::texture_decode::decode_tex_bytes_for_model(data, kind);
+    assert!(decode(&bytes, ModelTextureKind::BaseColor).is_none());
+    assert!(decode(&bytes[..bytes.len() - 1], ModelTextureKind::Environment).is_none());
+    let decoded = decode(&bytes, ModelTextureKind::Environment).unwrap();
+    let mut model = test_texture(ModelTextureKind::Environment);
+    model.width = decoded.width;
+    model.height = decoded.height;
+    model.cube_mips = decoded.cube_mips;
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let cube = create_environment_cube(&device, &queue, "orientation fixture", Some(&model));
+    let view = cube.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::Cube),
+        ..Default::default()
+    });
+    let sampler = device.create_sampler(&Default::default());
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("production crystal sample with fixed surface normal"),
+        source: wgpu::ShaderSource::Wgsl(
+            concat!(
+                include_str!(concat!(env!("OUT_DIR"), "/model.wgsl")),
+                r#"
+@group(0) @binding(3) var<storage, read> views: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read_write> observed: array<u32>;
+@compute @workgroup_size(1)
+fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
+    let v = normalize(views[id.x].xyz);
+    let n = vec3<f32>(0, 1, 0);
+    let rgb = crystal_base_color(vec3<f32>(0), v, n, 1.0);
+    let mip = textureSampleLevel(environment_cube, environment_sampler, reflect(-v,n), 1.0);
+    observed[id.x] = pack4x8unorm(vec4<f32>(sqrt(rgb), mip.r));
+}"#
+            )
+            .into(),
+        ),
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: &shader,
+        entry_point: Some("probe"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let inputs = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: None,
+        contents: bytemuck::cast_slice(&views),
+        usage: wgpu::BufferUsages::STORAGE,
+    });
+    let outputs = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 96,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let group = |slot, entries: &[wgpu::BindGroupEntry]| {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(slot),
+            entries,
+        })
+    };
+    let data = group(
+        0,
+        &[
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: inputs.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: outputs.as_entire_binding(),
+            },
+        ],
+    );
+    let texture = group(
+        1,
+        &[
+            wgpu::BindGroupEntry {
+                binding: 13,
+                resource: wgpu::BindingResource::Sampler(&sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 32,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+        ],
+    );
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &data, &[]);
+        pass.set_bind_group(1, &texture, &[]);
+        pass.dispatch_workgroups(24, 1, 1);
+    }
+    queue.submit([encoder.finish()]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    wgpu::util::DownloadBuffer::read_buffer(&device, &queue, &outputs.slice(..), move |r| {
+        tx.send(r.map(|buf| buf.to_vec())).unwrap();
+    });
+    device.poll(wgpu::PollType::wait_indefinitely())?;
+    assert_eq!(rx.recv()??, bytemuck::cast_slice::<[u8; 4], u8>(&expected));
     Ok(())
 }

@@ -332,7 +332,9 @@ impl Inspector {
         if let Some(t) = model.data.textures.get(self.tex) {
             ui.separator();
             ui.label(&t.path);
-            let payload_info = if let Some(bc) = &t.bc {
+            let payload_info = if !t.cube_mips.is_empty() {
+                format!("Cube · 6 faces · {} RGBA8 mips", t.cube_mips.len())
+            } else if let Some(bc) = &t.bc {
                 let bytes: usize = bc.mips.iter().map(|m| m.data.len()).sum();
                 format!("{:?} · {:?} ({} mips, {} B)", t.texel_layout, bc.format, bc.mips.len(), bytes)
             } else {
@@ -342,7 +344,7 @@ impl Inspector {
             if t.array_size > 1 {
                 ui.add(
                     egui::DragValue::new(&mut self.layer)
-                        .prefix("Array layer ")
+                        .prefix(if t.cube_mips.is_empty() { "Array layer " } else { "Cube face " })
                         .range(0..=usize::from(t.array_size - 1)),
                 );
             }

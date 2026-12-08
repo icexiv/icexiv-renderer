@@ -36,6 +36,7 @@ pub(crate) enum MaterialTextureKey<I = usize> {
     FloatRampFallback {
         neutral: [u32; 4],
     },
+    EnvironmentCube { index: Option<I> },
     TileMatrix {
         index: Option<I>,
     },
@@ -61,6 +62,7 @@ impl MaterialTextureKey {
                 index: content(index),
                 neutral,
             },
+            EnvironmentCube { index } => EnvironmentCube { index: index.map(&mut content) },
             TileMatrix { index } => TileMatrix {
                 index: index.map(content),
             },
@@ -194,6 +196,9 @@ pub(crate) fn cached_material_texture<'a>(
             MaterialTextureKey::FloatRampFallback { neutral } => {
                 create_float_ramp_texture(device, queue, label, None, neutral.map(f32::from_bits))
             }
+            MaterialTextureKey::EnvironmentCube { index } => create_environment_cube(
+                device, queue, label, index.map(|i| &textures[i]),
+            ),
             MaterialTextureKey::TileMatrix { index } => create_tile_matrix_texture(
                 device,
                 queue,
@@ -257,6 +262,7 @@ mod tests {
             let make = |path: &str, value: u8| ModelTexture {
                 path: path.into(),
                 kind: ModelTextureKind::BaseColor,
+                cube_mips: Vec::new(),
                 texel_layout: Default::default(),
                 width: 4,
                 height: 8,
@@ -353,6 +359,7 @@ mod identity_tests {
         let mut texture = ModelTexture {
             path: "common.tex".into(),
             kind: ModelTextureKind::BaseColor,
+            cube_mips: Vec::new(),
             texel_layout: Default::default(),
             width: 4,
             height: 4,
