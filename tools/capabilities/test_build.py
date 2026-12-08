@@ -50,7 +50,15 @@ class BuildValidationTests(unittest.TestCase):
         )
         self.assertGreater(counts["supported"], 50)
         self.assertGreater(counts["partial"], 10)
-        self.assertGreater(counts["missing"], 5)
+        self.assertEqual(
+            counts["missing"],
+            sum(
+                item["status"] == "missing"
+                for module in payload["modules"]
+                for group in module["groups"]
+                for item in group["items"]
+            ),
+        )
         self.assertGreater(counts["investigate"], 0)
 
     def test_partial_without_gap_fails(self) -> None:

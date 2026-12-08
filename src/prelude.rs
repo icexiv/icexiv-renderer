@@ -12,7 +12,7 @@ pub use crate::assets::{
 pub use crate::assets::SqPackResource;
 pub use crate::diagnostics::{DiagnosticCode, DiagnosticDomain, DiagnosticEvent, Severity};
 pub use crate::render::{
-    Camera, ModelDebugMode, ModelRenderOptions, RenderCapabilities, RenderError, RenderFrame,
+    Camera, ColorLut, DepthOfField, ModelDebugMode, ModelRenderOptions, RenderCapabilities, RenderError, RenderFrame,
     RenderSetting, RenderSettingOption, RenderSettingType, RenderSettingValue, Renderer,
     RendererOptions, RendererStats, default_render_capabilities,
 };

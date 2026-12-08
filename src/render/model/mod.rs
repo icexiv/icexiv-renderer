@@ -24,6 +24,8 @@ pub(crate) use context::{GpuModelAsset, ModelCacheKey};
 pub(crate) use instance::{flatten_model_with_options_and_skeleton, scene_bounds_from_spheres};
 mod material;
 mod options;
+mod grading;
+pub use grading::ColorLut;
 mod pipelines;
 mod postprocess;
 pub(crate) mod document;
@@ -38,7 +40,7 @@ pub use context::{
     BatchInspection, FrameAttachments, ModelInstance, ModelRenderContext, ModelRenderer, SurfaceDraw, VfxDissolveResource,
 };
 pub use options::{
-    ModelDebugMode, ModelGlassBlendMode, ModelRenderOptions,
+    DepthOfField, ModelDebugMode, ModelGlassBlendMode, ModelRenderOptions,
 };
 pub use pipelines::PipelineInspection;
 pub use vfx::{

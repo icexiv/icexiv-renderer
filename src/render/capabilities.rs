@@ -82,7 +82,7 @@ pub struct RenderCapabilities {
     pub settings: Vec<RenderSetting>,
 }
 
-fn visibility_setting(id: &str, label: &str, setter: &str) -> RenderSetting {
+fn boolean_setting(id: &str, label: &str, setter: &str) -> RenderSetting {
     RenderSetting {
         id: id.into(), label: label.into(), description: None,
         kind: RenderSettingType::Boolean, default: RenderSettingValue::Bool(false),
@@ -135,8 +135,16 @@ pub fn default_render_capabilities() -> RenderCapabilities {
             runtime_switchable: true,
             getter: "modelLod".into(),
             setter: "setModelLod".into(),
-        }, visibility_setting("shadowsEnabled", "主光阴影", "setShadowsEnabled"),
-           visibility_setting("ssaoEnabled", "环境遮蔽", "setSsaoEnabled")],
+        }, boolean_setting("shadowsEnabled", "主光阴影", "setShadowsEnabled"),
+           boolean_setting("ssaoEnabled", "环境遮蔽", "setSsaoEnabled"),
+           boolean_setting("dofEnabled", "景深", "setDofEnabled"),
+           boolean_setting("taaEnabled", "时间抗锯齿", "setTaaEnabled"),
+           RenderSetting {
+               id:"colorGradeStrength".into(), label:"色彩分级强度".into(), description:None,
+               kind:RenderSettingType::Number, default:RenderSettingValue::Float(0.),
+               values:None, min:Some(0.), max:Some(1.), step:None, runtime_switchable:true,
+               getter:"colorGradeStrength".into(), setter:"setColorGradeStrength".into(),
+           }],
     }
 }
 
@@ -148,8 +156,8 @@ mod tests {
     fn default_capabilities_advertise_msaa_setting() {
         let caps = default_render_capabilities();
         assert_eq!(caps.version, 1);
-        assert_eq!(caps.settings.len(), 4);
-        assert!(caps.settings[2..].iter().all(|s| s.default.as_bool() == Some(false)));
+        assert_eq!(caps.settings.len(), 7);
+        assert!(caps.settings[2..6].iter().all(|s| s.default.as_bool() == Some(false)));
         assert_eq!(caps.settings[0].id, "msaa");
         assert_eq!(caps.settings[0].default.as_u32(), Some(4));
         let json = serde_json::to_value(&caps).unwrap();

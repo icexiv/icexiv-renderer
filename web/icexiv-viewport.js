@@ -237,7 +237,10 @@ export class IcexivViewport extends HTMLElement {
   #lighting = { ...DEFAULT_LIGHTING };
   #msaaSamples = null;
   #modelLod = "auto";
-  #lightingEffects = {shadowsEnabled: false, ssaoEnabled: false};
+  #colorLut = null;
+  #lens = null;
+  #accumulationFrames = 0;
+  #lightingEffects = {shadowsEnabled: false, ssaoEnabled: false, dofEnabled: false, taaEnabled: false, colorGradeStrength: 0};
   #msaaTail = Promise.resolve();
   #renderCapabilities = null;
   #paused = true; #lastTime; #currentTime = 0; #duration = 0; #loopRange = null;
@@ -316,8 +319,45 @@ export class IcexivViewport extends HTMLElement {
   get ssaoEnabled() { return this.#lightingEffects.ssaoEnabled; }
   setShadowsEnabled(value) { return this.#setVisibility("shadowsEnabled", value); }
   setSsaoEnabled(value) { return this.#setVisibility("ssaoEnabled", value); }
+  get dofEnabled() { return this.#lightingEffects.dofEnabled; }
+  get taaEnabled() { return this.#lightingEffects.taaEnabled; }
+  get colorGradeStrength() { return this.#lightingEffects.colorGradeStrength; }
+  async setDepthOfField(lens) {
+    const fields = ["focusDistance", "focusRange", "nearRadius", "farRadius"];
+    if (!fields.every(k => Number.isFinite(lens?.[k]) && lens[k] >= 0)) throw Error("Expected finite nonnegative lens parameters");
+    const settings = Object.fromEntries(fields.map(k => [k, lens[k]]));
+    if (this.#worker) {
+      await this.#loadTail;
+      await this.#send("setDepthOfField", {lens: settings});
+    }
+    this.#lens = settings;
+    this.frame();
+  }
+  async setColorLut(lut) {
+    if (lut !== null && (!Number.isInteger(lut.side) || lut.side < 2 || lut.side > 64 ||
+        !Array.isArray(lut.rgb) || lut.rgb.length !== lut.side ** 3 ||
+        !lut.rgb.every(c => Array.isArray(c) && c.length === 3 && c.every(v => Number.isInteger(v) && v >= 0 && v <= 255)))) {
+      throw Error("Expected a 2..64 RGB cube with red varying fastest");
+    }
+    const cube = structuredClone(lut);
+    if (this.#worker) {
+      await this.#loadTail;
+      await this.#send("setColorLut", cube ?? {side: 0, rgb: null});
+    }
+    this.#colorLut = cube;
+    this.frame();
+  }
+  setDofEnabled(value) { return this.#setVisibility("dofEnabled", value); }
+  setTaaEnabled(value) { return this.#setVisibility("taaEnabled", value); }
+  setColorGradeStrength(value) {
+    if (!Number.isFinite(value) || value < 0 || value > 1) throw Error("Expected LUT strength in [0,1]");
+    return this.#applyEffect("colorGradeStrength", value);
+  }
   async #setVisibility(setting, value) {
     if (typeof value !== "boolean") throw Error(`Expected a boolean for ${setting}`);
+    return this.#applyEffect(setting,value);
+  }
+  async #applyEffect(setting,value) {
     if (this.#worker) {
       await this.#loadTail;
       await this.#send("setRenderSetting", {setting, value});
@@ -568,6 +608,7 @@ export class IcexivViewport extends HTMLElement {
   }
 
   async setCameraPreset(name) {
+    if (this.#worker && this.taaEnabled) await this.#send("resetTemporalHistory");
     const p = PRESETS[name] || HOME;
     this.#yaw = p.yaw; this.#pitch = p.pitch; this.#roll = p.roll ?? 0; this.#zoom = p.zoom; this.#pan = [...p.pan];
     this.#emitCamera();
@@ -702,6 +743,8 @@ export class IcexivViewport extends HTMLElement {
       this.#msaaSamples = msaa.default;
     }
     await this.#send("openScene", {canvas, msaaSamples: this.#msaaSamples}, [canvas]);
+    if (this.#lens) await this.#send("setDepthOfField", {lens: this.#lens});
+    if (this.#colorLut) await this.#send("setColorLut", this.#colorLut);
     for (const [setting, value] of Object.entries(this.#lightingEffects)) {
       if (value) await this.#send("setRenderSetting", {setting, value});
     }
@@ -1265,6 +1308,11 @@ export class IcexivViewport extends HTMLElement {
   }
 
   frame = () => {
+    this.#accumulationFrames = this.taaEnabled ? 15 : 0;
+    this.#scheduleFrame();
+  };
+
+  #scheduleFrame() {
     if (this.#busy) { this.#dirty = true; return; }
     if (this.#assembling || !this.#worker || !this.#loaded || this.#raf) return;
     this.#raf = requestAnimationFrame(async (now) => {
@@ -1282,13 +1330,16 @@ export class IcexivViewport extends HTMLElement {
       } finally {
         if (epoch === this.#epoch) {
           this.#busy = false;
-          if (this.#dirty || this.#pendingSeek !== null || (!this.#paused && (this.#actionActive || this.#actorPlaying || this.#residentPlaying || this.#playback))) {
+          if (this.#accumulationFrames > 0) {
+            this.#accumulationFrames--;
+            this.#scheduleFrame();
+          } else if (this.#dirty || this.#pendingSeek !== null || (!this.#paused && (this.#actionActive || this.#actorPlaying || this.#residentPlaying || this.#playback))) {
             this.frame();
           }
         }
       }
     });
-  };
+  }
 
   clearDiagnosticsLog() {
     this.#logs = [];

@@ -16,6 +16,7 @@ pub struct WorldEnvironment {
     cycle: f32,
     lighting: Keys<GlobalLighting>,
     fog: Option<Keys<HeightFog>>,
+    tone: Option<Keys<envb::ToneMapping>>,
     sky: Vec<[[f32; 9]; 3]>,
 }
 
@@ -27,6 +28,10 @@ pub struct WeatherLighting {
     pub(crate) sh: [Vec3; 9],
     pub(crate) ambient_scale: f32,
     pub(crate) ambient_fill: Vec3,
+    /// Preview LUT controls derived from track 0 and track 9.
+    pub(crate) grade_gain: Vec3,
+    pub(crate) grade_saturation: f32,
+    pub(crate) grade_gamma: f32,
     pub height_fog: Option<WeatherFog>,
 }
 
@@ -149,6 +154,7 @@ impl WorldEnvironment {
             .collect::<Result<Vec<_>>>()?;
         let mut lighting = None;
         let mut fog = None;
+        let mut tone = None;
         for track in section.tracks() {
             let track = track?;
             match track.id {
@@ -161,6 +167,12 @@ impl WorldEnvironment {
                         },
                         cycle,
                     )?)
+                }
+                9 => {
+                    tone = Some(Keys::read(track, |t, i| {
+                        let v = t.tone_mapping(i)?;
+                        Ok((v.seconds, v))
+                    }, cycle)?)
                 }
                 13 => {
                     fog = Some(Keys::read(
@@ -179,6 +191,7 @@ impl WorldEnvironment {
             cycle,
             lighting: lighting.context("section has no global lighting track")?,
             fog,
+            tone,
             sky,
         })
     }
@@ -214,6 +227,18 @@ impl WorldEnvironment {
             ambient_scale: mix(a.ambient_scale, b.ambient_scale, w).max(0.),
             ambient_fill: (radiance(a.extra_ambient) * a.extra_ambient_weight)
                 .lerp(radiance(b.extra_ambient) * b.extra_ambient_weight, w),
+            // Track 9 exposes raw scalars, not a display transform. Use its
+            // authored middle grey and tone scale to shape this preview LUT.
+            grade_gamma: self.tone.as_ref().map_or(1., |keys| {
+                let (a, b, w) = keys.span(self.cycle, seconds);
+                let gamma = |t: envb::ToneMapping| (t.adapted_luminance_wxy[0].max(0.01) / 0.18)
+                    .powf(-0.25) * t.tone_map_yx[0].clamp(0.5, 2.);
+                mix(gamma(a), gamma(b), w).clamp(0.5, 2.)
+            }),
+            grade_saturation: mix(a.ambient_saturation, b.ambient_saturation, w).clamp(0., 2.),
+            grade_gain: if key.max_element() > 0.001 {
+                Vec3::ONE.lerp(key / key.max_element(), 0.4)
+            } else { Vec3::ONE },
             height_fog: None,
         };
         if let Some(fog) = &self.fog {
@@ -275,6 +300,7 @@ mod tests {
             },
             sky: vec![[[0.; 9]; 3], [[1.; 9]; 3]],
             fog: None,
+            tone: None,
         };
         let day = env.sample(43200.).unwrap();
         let midnight = env.sample(0.).unwrap();

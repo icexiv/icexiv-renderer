@@ -164,6 +164,11 @@ pub struct Renderer {
     lod_override: Option<u8>,
     shadows_enabled: bool,
     ssao_enabled: bool,
+    dof_enabled: bool,
+    lens: super::DepthOfField,
+    taa_enabled: bool,
+    color_grade_strength: f32,
+    custom_lut: Option<std::sync::Arc<super::ColorLut>>,
     options: RendererOptions,
     asset_cache: HashMap<ModelCacheKey, std::sync::Arc<GpuModelAsset>>,
     // An address is indexed only while at least one cached model owns its Arc.
@@ -221,6 +226,11 @@ impl Renderer {
             lod_override: None,
             shadows_enabled: false,
             ssao_enabled: false,
+            dof_enabled: false,
+            lens: Default::default(),
+            taa_enabled: false,
+            color_grade_strength: 0.,
+            custom_lut: None,
             options,
             asset_cache: HashMap::new(),
             cached_texture_references: HashMap::new(),
@@ -261,14 +271,40 @@ impl Renderer {
             self.format,
             samples,
         );
+        self.context.set_color_lut(self.custom_lut.clone());
         self.depth = None;
         self.clear_asset_cache();
         Ok(())
     }
 
+    /// Configure the lens used when the persistent dofEnabled setting is active.
+    pub fn set_depth_of_field(&mut self, lens: super::DepthOfField) -> Result<(), RenderError> {
+        if !lens.valid() {
+            return Err(RenderError::InvalidSettingValue {
+                id: "depthOfField".into(), reason: "expected finite, nonnegative lens parameters".into(),
+            });
+        }
+        self.lens = lens;
+        Ok(())
+    }
+
+    /// Supply a display-linear cube for colorGradeStrength; None selects ENVB.
+    pub fn set_color_lut(&mut self, lut: Option<super::ColorLut>) {
+        self.custom_lut = lut.map(std::sync::Arc::new);
+        self.context.set_color_lut(self.custom_lut.clone());
+    }
+
+    /// Discard accumulation on a host camera cut, including same-pose resets.
+    pub fn reset_temporal_history(&mut self) {
+        self.context.reset_temporal_history();
+    }
+
     /// Read a renderer-owned runtime setting advertised by [`Renderer::capabilities`].
     pub fn get_setting(&self, id: &str) -> Result<RenderSettingValue, RenderError> {
         match id {
+            "taaEnabled" => Ok(RenderSettingValue::Bool(self.taa_enabled)),
+            "dofEnabled" => Ok(RenderSettingValue::Bool(self.dof_enabled)),
+            "colorGradeStrength" => Ok(RenderSettingValue::Float(self.color_grade_strength.into())),
             "shadowsEnabled" => Ok(RenderSettingValue::Bool(self.shadows_enabled)),
             "ssaoEnabled" => Ok(RenderSettingValue::Bool(self.ssao_enabled)),
             "modelLod" => Ok(self.lod_override.map_or_else(
@@ -282,14 +318,30 @@ impl Renderer {
     /// Validate and apply a renderer-owned runtime setting advertised by [`Renderer::capabilities`].
     pub fn set_setting(&mut self, id: &str, value: RenderSettingValue) -> Result<(), RenderError> {
         match id {
-            "shadowsEnabled" | "ssaoEnabled" => {
+            "colorGradeStrength" => {
+                let strength = match value {
+                    RenderSettingValue::Float(v) => v,
+                    RenderSettingValue::Int(v) => v as f64,
+                    _ => f64::NAN,
+                };
+                if !(0.0..=1.0).contains(&strength) {
+                    return Err(RenderError::InvalidSettingValue { id:id.into(), reason:"expected a strength in [0,1]".into() });
+                }
+                self.color_grade_strength = strength as f32;
+                Ok(())
+            }
+            "taaEnabled" | "dofEnabled" | "shadowsEnabled" | "ssaoEnabled" => {
                 let enabled = value.as_bool().ok_or_else(|| RenderError::InvalidSettingValue {
                     id: id.into(), reason: "expected a boolean".into(),
                 })?;
-                if id == "shadowsEnabled" {
-                    self.shadows_enabled = enabled;
-                } else {
-                    self.ssao_enabled = enabled;
+                match id {
+                    "taaEnabled" => {
+                        if !enabled { self.context.reset_temporal_history(); }
+                        self.taa_enabled = enabled;
+                    },
+                    "dofEnabled" => self.dof_enabled = enabled,
+                    "shadowsEnabled" => self.shadows_enabled = enabled,
+                    _ => self.ssao_enabled = enabled,
                 }
                 Ok(())
             }
@@ -396,6 +448,7 @@ impl Renderer {
 
         if self.active_scene != Some(scene.id()) {
             self.instances.clear();
+            self.context.reset_temporal_history();
             self.active_scene = Some(scene.id());
             self.action_batches.clear();
         }
@@ -510,6 +563,9 @@ impl Renderer {
         options.lod_override = options.lod_override.or(self.lod_override);
         options.shadows_enabled |= self.shadows_enabled;
         options.ssao_enabled |= self.ssao_enabled;
+        if self.dof_enabled { options.depth_of_field.get_or_insert(self.lens); }
+        options.taa_enabled |= self.taa_enabled;
+        if options.color_grade_strength == 0. { options.color_grade_strength = self.color_grade_strength; }
         options.uv_scroll_time = scene.clock().material_seconds as f32;
         options.vfx_time = scene.clock().tick as f32 / 60.;
         options.msaa_samples = self.options.msaa_samples;

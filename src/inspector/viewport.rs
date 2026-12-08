@@ -228,6 +228,7 @@ impl Viewport {
         self.last = None;
     }
     pub fn reset_camera(&mut self) {
+        self.context.reset_temporal_history();
         self.camera = Camera::default();
     }
 

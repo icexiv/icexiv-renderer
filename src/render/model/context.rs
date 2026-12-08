@@ -13,6 +13,8 @@ use deferred_decal::{MaterialDecalPass, receives_material_decals};
 
 #[path = "point_shadow.rs"]
 mod point_shadow;
+#[path = "lens.rs"]
+mod lens;
 #[path = "visibility.rs"]
 mod visibility;
 
@@ -616,6 +618,10 @@ pub struct ModelRenderContext {
     vfx_depth_copy_pipeline: Option<wgpu::RenderPipeline>,
     vfx_soft_pipeline_layout: wgpu::PipelineLayout,
     vfx_soft_pipelines: HashMap<VfxSoftPipelineKey, wgpu::RenderPipeline>,
+    lens: Option<lens::LensPass>,
+    custom_lut: Option<Arc<ColorLut>>,
+    grade: Option<grading::GradePass>,
+    temporal: lens::TemporalSequence,
     vertical_fog: Option<VerticalFogPass>,
     water_receiver: Option<WaterDecalReceiver>,
     material_decals: Option<MaterialDecalPass>,
@@ -2139,6 +2145,10 @@ impl ModelRenderContext {
             vfx_depth_copy_pipeline: None,
             vfx_soft_pipeline_layout,
             vfx_soft_pipelines: HashMap::new(),
+            lens: None,
+            grade: None,
+            custom_lut: None,
+            temporal: Default::default(),
             vertical_fog: None,
             water_receiver: None,
             material_decals: None,
@@ -2875,6 +2885,9 @@ impl ModelRenderContext {
         );
         let effects = || batches.iter().flat_map(|batch| batch.scene_effects.iter().map(|(_, _, effect)| effect));
         apply_quake(&mut uniform, effects());
+        let focus = bounds_radius.max(0.1) * zoom.max(1.15);
+        let stable_inverse_vp = uniform.inverse_view_proj;
+        let previous = self.temporal.advance(&mut uniform, options.taa_enabled, viewport, focus);
         let (filters, selected_parallel_document) = screen_filters(batches, &uniform);
         visibility::prepare(self, &mut uniform, viewport, bounds_center, bounds_radius, options);
         let shadows = self.light_cameras.prepare(&self.device, &self.queue, &self.camera_layout, &self.visibility_buffer, &mut uniform, batches);
@@ -2929,7 +2942,7 @@ impl ModelRenderContext {
             bytemuck::bytes_of(&PostUniform {
                 params: compose_params,
                 mask: compose_bg,
-                filter: [0.; 4],
+                filter: [options.color_grade_strength, 0., 0., 0.],
             }),
         );
         let sorted_transparent = sorted_scene_transparent_triangles(instances, &lods, yaw, pitch);
@@ -3012,6 +3025,15 @@ impl ModelRenderContext {
             self.post_process.as_mut().unwrap().prepare_effects(
                 &self.device, &self.queue, &self.post_bind_group_layout, &self.post_sampler, &filters,
             );
+        }
+        let lens_enabled = options.taa_enabled || options.depth_of_field.is_some();
+        if lens_enabled && self.lens.is_none() {
+            self.lens = Some(lens::LensPass::new(&self.device, self.msaa_samples));
+        }
+        let grade_enabled = options.color_grade_strength > 0. && (self.custom_lut.is_some() || options.weather.is_some());
+        if grade_enabled {
+            self.grade.get_or_insert_with(|| grading::GradePass::new(&self.device, &self.post_bind_group_layout, self.format))
+                .prepare(&self.device, &self.queue, self.custom_lut.as_ref(), options.weather);
         }
         let post = self
             .post_process
@@ -3720,6 +3742,11 @@ impl ModelRenderContext {
             post.draw_effects(&mut encoder, &self.scene_effect_pipeline.gpu);
         }
 
+        if lens_enabled {
+            self.lens.as_mut().unwrap().draw(&self.device, &self.queue, &mut encoder, post, depth_view,
+                &self.post_sampler, stable_inverse_vp, previous, options, focus);
+        }
+
         {
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("weapon bloom horizontal pass"),
@@ -3781,12 +3808,25 @@ impl ModelRenderContext {
                 timestamp_writes: None,
                 multiview_mask: None,
             });
-            render_pass.set_pipeline(&self.compose_pipeline.gpu);
+            if grade_enabled {
+                self.grade.as_ref().unwrap().bind(&mut render_pass);
+            } else {
+                render_pass.set_pipeline(&self.compose_pipeline.gpu);
+            }
             render_pass.set_bind_group(0, &post.compose_bind_group, &[]);
             render_pass.draw(0..3, 0..1);
         }
 
         self.queue.submit(std::iter::once(encoder.finish()));
+    }
+
+    /// Replace the host look. None restores weather-driven grading.
+    pub fn set_color_lut(&mut self, lut: Option<Arc<ColorLut>>) {
+        self.custom_lut = lut;
+    }
+
+    pub fn reset_temporal_history(&mut self) {
+        self.temporal = Default::default();
     }
 
     pub(crate) fn ensure_post_process_targets(&mut self, viewport: [u32; 2]) {
