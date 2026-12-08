@@ -9,11 +9,21 @@ struct JointData {
     pad1: u32,
     pad2: u32,
     world: mat4x4<f32>,
+    plate_edge_x: vec4<f32>,
+    plate_edge_z: vec4<f32>,
+    plate_edge_bias: vec4<f32>,
     matrices: array<mat4x4<f32>>,
 };
 
 @group(2) @binding(0)
 var<storage, read> joint_data: JointData;
+
+// terrain.shpk edge variants use TEXCOORD5 as weights for an X/Z seam offset.
+fn plate_position(position: vec3<f32>, normal: vec3<f32>, weights: vec4<f32>) -> vec3<f32> {
+    let xz = vec2<f32>(dot(weights, joint_data.plate_edge_x), dot(weights, joint_data.plate_edge_z));
+    let bias = select(0.0, joint_data.plate_edge_bias.x, dot(xz, xz) > 0.1);
+    return position + vec3<f32>(xz.x, 0.0, xz.y) - normal * bias;
+}
 
 fn scene_normal(n:vec3<f32>) -> vec3<f32> {
     let a=joint_data.world[0].xyz;

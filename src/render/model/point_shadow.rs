@@ -114,7 +114,7 @@ impl PointShadowPass {
         }
     }
 
-    pub(super) fn draw(&self, encoder: &mut wgpu::CommandEncoder, buffer: &wgpu::Buffer, models: &[&ModelInstance], lights: &[Option<VfxPointShadow>; 2]) {
+    pub(super) fn draw(&self, encoder: &mut wgpu::CommandEncoder, buffer: &wgpu::Buffer, models: &[&ModelInstance], lods: &[FrameLod], lights: &[Option<VfxPointShadow>; 2]) {
         if std::env::var_os("ICEXIV_POINT_INSPECT").is_some() { for m in models {eprintln!("casters {:?}",m.asset.draw_batches.iter().map(|b| (&b.model_path,b.pass())).collect::<Vec<_>>());} }
         for (slot, light) in lights.iter().enumerate() {
             let Some(light) = light else { continue };
@@ -136,11 +136,11 @@ impl PointShadowPass {
                 for face in 0..4 {
                     pass.set_viewport(((face & 1) as u32 * FACE_SIZE) as f32, ((face >> 1) as u32 * FACE_SIZE) as f32, FACE_SIZE as f32, FACE_SIZE as f32, 0., 1.);
                     pass.set_bind_group(0, &self.faces[slot * 4 + face].1, &[]);
-                    for model in models.iter().filter(|model| model.surfaces_visible) {
+                    for (i, model) in models.iter().enumerate().filter(|(_, model)| model.surfaces_visible) {
                         pass.set_bind_group(2, &model.joint_bind_group, &[]);
                         pass.set_vertex_buffer(0, model.asset.vertex_buffer.slice(..));
                         pass.set_index_buffer(model.asset.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                        for batch in &model.asset.draw_batches {
+                        for batch in model.batches_for_lod(&lods[i]) {
                             let is_character = batch.model_path.starts_with("chara/");
                             let is_map = batch.model_path.starts_with("bg/") || batch.model_path.starts_with("bgcommon/");
                             if !(if class == 0 { is_map } else { is_character }) || batch.index_count < 3 { continue; }

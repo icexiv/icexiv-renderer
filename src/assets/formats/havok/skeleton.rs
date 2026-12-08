@@ -1293,6 +1293,8 @@ mod tests {
             uv1: [0.0; 2],
             uv2: [0.0; 2],
             uv3: [0.0; 2],
+            texcoord2: None,
+            texcoord5: None,
             bitangent: [0.0; 4],
             normal1: None,
             bitangent1: None,
@@ -1302,6 +1304,7 @@ mod tests {
             flow1: None,
         };
         let mut mesh = ModelMesh {
+            lod: Default::default(),
             path: "chara/equipment/e0000/model/c0201e0000_glv.mdl".to_string(),
             part_index: 0,
             mesh_category: None,

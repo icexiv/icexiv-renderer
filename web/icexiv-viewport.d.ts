@@ -255,6 +255,8 @@ export class IcexivViewport extends HTMLElement {
   /** Read a setting advertised by `getRenderCapabilities()`. */
   getRenderSetting(id: string): Promise<RenderSettingValue | null>;
   /** Validate and apply a setting advertised by `getRenderCapabilities()`. */
+  readonly modelLod: "auto" | 0 | 1 | 2;
+  setModelLod(value: "auto" | 0 | 1 | 2): Promise<void>;
   setRenderSetting(id: string, value: RenderSettingValue): Promise<void>;
 
   /** Primary entry point: load a declarative `SceneDocument`. */
@@ -282,6 +284,12 @@ export class IcexivViewport extends HTMLElement {
     rootTransform?: Matrix,
   ): Promise<void>;
   setEntityResidentEnabled(entity: string, enabled: boolean): Promise<void>;
+  /** Per-instance terrain.shpk edge displacement in model space. Defaults to zero. */
+  setTerrainPlateEdges(entity: string, edges: {
+    x: [number, number, number, number];
+    z: [number, number, number, number];
+    normalBias: number;
+  }): Promise<void>;
   replayEntityResident(entity?: string | null): Promise<void>;
   replayScene(seed?: [number, number, number, number] | Uint32Array): Promise<void>;
   randomState(): Promise<[number, number, number, number]>;

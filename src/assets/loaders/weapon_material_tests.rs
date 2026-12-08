@@ -3757,6 +3757,8 @@ fn test_vertex(x: f32) -> ModelVertex {
         uv1: [0.0, 0.0],
         uv2: [0.0, 0.0],
         uv3: [0.0, 0.0],
+        texcoord2: None,
+        texcoord5: None,
         bitangent: [1.0, 0.0, 0.0, 1.0],
         normal1: None,
         bitangent1: None,

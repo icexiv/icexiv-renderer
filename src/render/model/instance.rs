@@ -4,6 +4,7 @@ pub(crate) struct FlattenedModel {
     pub vertices: Vec<GpuVertex>,
     pub indices: Vec<u32>,
     pub draw_batches: Vec<DrawBatch>,
+    pub lod_groups: Vec<ModelLodGroup>,
     pub joint_names: Vec<String>,
     pub mdl_preview_offsets: HashMap<String, [f32; 3]>,
 }
@@ -42,6 +43,8 @@ pub(crate) fn flatten_model_with_options_and_skeleton<M: ModelRenderData + ?Size
     let mut indices = Vec::new();
     let mut draw_batches = Vec::new();
     let mut joint_names: Vec<String> = Vec::new();
+    let mut lod_group_ids = HashMap::new();
+    let mut lod_groups = Vec::<ModelLodGroup>::new();
 
     let prepared_model = prepare_model_for_render_with_options(model, prepared_options.clone());
     let component_offsets =
@@ -103,13 +106,26 @@ pub(crate) fn flatten_model_with_options_and_skeleton<M: ModelRenderData + ?Size
         } else {
             Vec::new()
         };
+        let path = mesh.path.split_once('#').map_or(mesh.path.as_str(), |(path, _)| path);
+        let lod_group = *lod_group_ids.entry(path).or_insert_with(|| {
+            let id = lod_groups.len();
+            lod_groups.push(ModelLodGroup {
+                min: glam::Vec3::splat(f32::INFINITY),
+                max: glam::Vec3::splat(f32::NEG_INFINITY),
+                lod: mesh.lod,
+            });
+            id
+        });
+        let group = &mut lod_groups[lod_group];
+        for vertex in &vertices[base as usize..] {
+            let position = glam::Vec3::from(vertex.position);
+            group.min = group.min.min(position);
+            group.max = group.max.max(position);
+        }
         draw_batches.push(DrawBatch {
-            model_path: mesh
-                .path
-                .split('#')
-                .next()
-                .unwrap_or(&mesh.path)
-                .to_string(),
+            lod: mesh.lod.level,
+            lod_group,
+            model_path: path.to_owned(),
             material_slot: prepared_mesh.material_slot,
             material_bind_group_index: draw_batches.len(),
             aura_parts: mesh.submesh.as_ref().map_or(0, |submesh| {
@@ -152,6 +168,7 @@ pub(crate) fn flatten_model_with_options_and_skeleton<M: ModelRenderData + ?Size
         vertices,
         indices,
         draw_batches,
+        lod_groups,
         joint_names,
         mdl_preview_offsets,
     }
@@ -460,11 +477,12 @@ pub(crate) fn sorted_scene_transparent_batches(
     yaw: f32,
     pitch: f32,
 ) -> SortedSceneTransparentDraws {
-    sorted_scene_transformed_batches(instance_batches,yaw,pitch,|_,c|c)
+    sorted_scene_transformed_batches(instance_batches,yaw,pitch,|_,_|true,|_,c|c)
 }
 pub(crate) fn sorted_scene_transformed_batches(
-    instance_batches:&[&[DrawBatch]],yaw:f32,pitch:f32,world:impl Fn(usize,glam::Vec3)->glam::Vec3,
+    instance_batches:&[&[DrawBatch]],yaw:f32,pitch:f32, visible: impl Fn(usize, &DrawBatch) -> bool, world:impl Fn(usize,glam::Vec3)->glam::Vec3,
 ) -> SortedSceneTransparentDraws {
+    let visible = &visible;
     let sort_dir = transparent_sort_direction(yaw, pitch);
     let mut triangles = instance_batches
         .iter()
@@ -473,7 +491,7 @@ pub(crate) fn sorted_scene_transformed_batches(
             batches
                 .iter()
                 .enumerate()
-                .filter(|(_, batch)| batch.pass().sorts_back_to_front())
+                .filter(move |(_, batch)| visible(instance_index, batch) && batch.pass().sorts_back_to_front())
                 .flat_map(move |(batch_index, batch)| {
                     batch
                         .transparent_triangles
@@ -602,7 +620,16 @@ pub(crate) fn draw_model_batch_range<'a>(
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct ModelLodGroup {
+    pub min: glam::Vec3,
+    pub max: glam::Vec3,
+    pub lod: crate::assets::model::ModelMeshLod,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct DrawBatch {
+    pub(crate) lod: u8,
+    pub(crate) lod_group: usize,
     pub(crate) model_path: String,
     pub(crate) material_slot: usize,
     pub(crate) material_bind_group_index: usize,
@@ -716,12 +743,12 @@ impl DrawBatch {
 pub(crate) struct GpuVertex {
     pub(crate) position: [f32; 3],
     pub(crate) normal: [f32; 3],
-    pub(crate) uv0: [f32; 2],
+    pub(crate) texcoord0: [f32; 4],
     pub(crate) bitangent: [f32; 4],
     pub(crate) color: [f32; 4],
-    pub(crate) uv1: [f32; 2],
-    pub(crate) uv2: [f32; 2],
-    pub(crate) uv3: [f32; 2],
+    pub(crate) texcoord1: [f32; 4],
+    pub(crate) texcoord2: [f32; 2],
+    pub(crate) texcoord5: [f32; 4],
     pub(crate) color1: [f32; 4],
     pub(crate) normal1: [f32; 3],
     pub(crate) bitangent1: [f32; 4],
@@ -751,9 +778,9 @@ impl GpuVertex {
             format: wgpu::VertexFormat::Float32x3,
         },
         wgpu::VertexAttribute {
-            offset: std::mem::offset_of!(GpuVertex, uv0) as wgpu::BufferAddress,
+            offset: std::mem::offset_of!(GpuVertex, texcoord0) as wgpu::BufferAddress,
             shader_location: 2,
-            format: wgpu::VertexFormat::Float32x2,
+            format: wgpu::VertexFormat::Float32x4,
         },
         wgpu::VertexAttribute {
             offset: std::mem::offset_of!(GpuVertex, bitangent) as wgpu::BufferAddress,
@@ -766,19 +793,19 @@ impl GpuVertex {
             format: wgpu::VertexFormat::Float32x4,
         },
         wgpu::VertexAttribute {
-            offset: std::mem::offset_of!(GpuVertex, uv1) as wgpu::BufferAddress,
+            offset: std::mem::offset_of!(GpuVertex, texcoord1) as wgpu::BufferAddress,
             shader_location: 5,
-            format: wgpu::VertexFormat::Float32x2,
+            format: wgpu::VertexFormat::Float32x4,
         },
         wgpu::VertexAttribute {
-            offset: std::mem::offset_of!(GpuVertex, uv2) as wgpu::BufferAddress,
+            offset: std::mem::offset_of!(GpuVertex, texcoord2) as wgpu::BufferAddress,
             shader_location: 6,
             format: wgpu::VertexFormat::Float32x2,
         },
         wgpu::VertexAttribute {
-            offset: std::mem::offset_of!(GpuVertex, uv3) as wgpu::BufferAddress,
+            offset: std::mem::offset_of!(GpuVertex, texcoord5) as wgpu::BufferAddress,
             shader_location: 7,
-            format: wgpu::VertexFormat::Float32x2,
+            format: wgpu::VertexFormat::Float32x4,
         },
         wgpu::VertexAttribute {
             offset: std::mem::offset_of!(GpuVertex, color1) as wgpu::BufferAddress,
@@ -826,12 +853,12 @@ impl GpuVertex {
         Self {
             position: vertex.position,
             normal: vertex.normal,
-            uv0: vertex.uv0,
+            texcoord0: [vertex.uv0[0], vertex.uv0[1], vertex.uv1[0], vertex.uv1[1]],
             bitangent: vertex.bitangent,
             color: vertex.color,
-            uv1: vertex.uv1,
-            uv2: vertex.uv2,
-            uv3: vertex.uv3,
+            texcoord1: [vertex.uv2[0], vertex.uv2[1], vertex.uv3[0], vertex.uv3[1]],
+            texcoord2: vertex.texcoord2.unwrap_or_default(),
+            texcoord5: vertex.texcoord5.unwrap_or_default(),
             color1: vertex.color1.unwrap_or([1.0, 1.0, 1.0, 1.0]),
             normal1: vertex.normal1.unwrap_or(vertex.normal),
             bitangent1: vertex.bitangent1.unwrap_or(vertex.bitangent),

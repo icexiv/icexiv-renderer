@@ -38,6 +38,10 @@ pub(super) enum Command {
         entity: String,
         enabled: bool,
     },
+    SetTerrainPlateEdges {
+        entity: String,
+        edges: crate::assets::model::TerrainPlateEdges,
+    },
     Reparent {
         entity: String,
         parent: Option<String>,
@@ -285,6 +289,10 @@ impl SceneViewportEngine {
             }
             Command::SetEntityVisible { entity, enabled } => {
                 world.scene.set_visible(world.id(&entity)?, enabled)?
+            }
+            Command::SetTerrainPlateEdges { entity, edges } => {
+                let id = world.id(&entity)?;
+                world.scene.entity_mut(id).unwrap().terrain_plate_edges = edges;
             }
             Command::Reparent {
                 entity,

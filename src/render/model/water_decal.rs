@@ -105,6 +105,7 @@ impl WaterDecalReceiver {
         encoder: &mut wgpu::CommandEncoder,
         camera: &wgpu::BindGroup,
         instances: &[&ModelInstance],
+        lods: &[FrameLod],
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("VFX water receiver pass"),
@@ -122,13 +123,11 @@ impl WaterDecalReceiver {
             multiview_mask: None,
         });
         pass.set_bind_group(0, camera, &[]);
-        for &model in instances {
+        for (i, &model) in instances.iter().enumerate() {
             if !model.surfaces_visible {
                 continue;
             }
-            for batch in model.asset
-                .draw_batches
-                .iter()
+            for batch in model.batches_for_lod(&lods[i])
                 .filter(|batch| receives_water_decals(batch))
             {
                 pass.set_pipeline(&self.pipelines[usize::from(!batch.render_backfaces())]);

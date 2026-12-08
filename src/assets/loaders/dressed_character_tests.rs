@@ -13,6 +13,7 @@ use super::staining::apply_dressed_piece_stains;
 
 fn mesh(path: &str, material_name: &str, mask: u32, names: &[&str]) -> ModelMesh {
     ModelMesh {
+        lod: Default::default(),
         path: path.to_string(),
         part_index: 0,
         mesh_category: None,
@@ -246,6 +247,8 @@ fn visibility_hair_rules_follow_met_eqp() {
         uv1: [0.; 2],
         uv2: [0.; 2],
         uv3: [0.; 2],
+        texcoord2: None,
+        texcoord5: None,
         bitangent: [0.; 4],
         normal1: None,
         bitangent1: None,

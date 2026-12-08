@@ -1164,6 +1164,7 @@ mod tests {
 
         fn mesh(mask: u32, names: &[&str]) -> ModelMesh {
             ModelMesh {
+                lod: Default::default(),
                 path: "test.mdl".to_string(),
                 part_index: 0,
                 mesh_category: None,
@@ -1769,6 +1770,8 @@ mod tests {
                 uv1: [0.0; 2],
                 uv2: [0.0; 2],
                 uv3: [0.0; 2],
+                texcoord2: None,
+                texcoord5: None,
                 bitangent: [0.0; 4],
                 normal1: None,
                 bitangent1: None,
@@ -1780,6 +1783,7 @@ mod tests {
         }
         fn limb_mesh(path: &str, material: &str, vertices: Vec<ModelVertex>) -> ModelMesh {
             ModelMesh {
+                lod: Default::default(),
                 path: path.to_string(),
                 part_index: 0,
                 mesh_category: None,
@@ -1925,6 +1929,8 @@ mod tests {
                 uv1: [0.0; 2],
                 uv2: [0.0; 2],
                 uv3: [0.0; 2],
+                texcoord2: None,
+                texcoord5: None,
                 bitangent: [0.0; 4],
                 normal1: None,
                 bitangent1: None,
@@ -1936,6 +1942,7 @@ mod tests {
         }
         fn limb_mesh(path: &str, material: &str, vertices: Vec<ModelVertex>) -> ModelMesh {
             ModelMesh {
+                lod: Default::default(),
                 path: path.to_string(),
                 part_index: 0,
                 mesh_category: None,
@@ -2007,6 +2014,8 @@ mod tests {
                 uv1: [0.0; 2],
                 uv2: [0.0; 2],
                 uv3: [0.0; 2],
+                texcoord2: None,
+                texcoord5: None,
                 bitangent: [0.0; 4],
                 normal1: None,
                 bitangent1: None,
@@ -2018,6 +2027,7 @@ mod tests {
         }
         fn limb_mesh(path: &str, material: &str, vertices: Vec<ModelVertex>) -> ModelMesh {
             ModelMesh {
+                lod: Default::default(),
                 path: path.to_string(),
                 part_index: 0,
                 mesh_category: None,

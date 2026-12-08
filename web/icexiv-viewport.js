@@ -236,6 +236,7 @@ export class IcexivViewport extends HTMLElement {
   #bgMode = "studio"; #bgColor = STUDIO_HEX;
   #lighting = { ...DEFAULT_LIGHTING };
   #msaaSamples = null;
+  #modelLod = "auto";
   #msaaTail = Promise.resolve();
   #renderCapabilities = null;
   #paused = true; #lastTime; #currentTime = 0; #duration = 0; #loopRange = null;
@@ -311,6 +312,17 @@ export class IcexivViewport extends HTMLElement {
   get zoom() { return this.#zoom; }
   get residentEnabled() { return this.#residentPlaying; }
   /** Scene MSAA sample count; null until the renderer has supplied its default. */
+  get modelLod() { return this.#modelLod; }
+  async setModelLod(value) {
+    if (!["auto", 0, 1, 2].includes(value)) throw Error("Invalid model LOD");
+    if (this.#worker) {
+      await this.#loadTail;
+      await this.#send("setRenderSetting", {setting: "modelLod", value});
+    }
+    this.#modelLod = value;
+    this.frame();
+  }
+
   get msaaSamples() { return this.#msaaSamples; }
   set msaaSamples(value) {
     if (value !== 1 && value !== 4) throw Error("MSAA 采样数必须为 1 或 4");
@@ -675,6 +687,7 @@ export class IcexivViewport extends HTMLElement {
       this.#msaaSamples = msaa.default;
     }
     await this.#send("openScene", {canvas, msaaSamples: this.#msaaSamples}, [canvas]);
+    if (this.#modelLod !== "auto") await this.#send("setRenderSetting", {setting: "modelLod", value: this.#modelLod});
     if (epoch !== this.#epoch) return;
     this.#observeCanvas();
     this.frame();
@@ -921,6 +934,12 @@ export class IcexivViewport extends HTMLElement {
     const pending = this.#loadTail.then(run);
     this.#loadTail = pending.catch(() => {});
     return pending;
+  }
+
+  async setTerrainPlateEdges(entity, edges) {
+    await this.#loadTail;
+    await this.#send("setTerrainPlateEdges", {entity, edges});
+    this.frame();
   }
 
   async setEntityResidentEnabled(entity, enabled) {

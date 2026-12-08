@@ -3768,8 +3768,8 @@ fn gpu_vertex_layout_exposes_extended_model_channels() {
             ),
             (
                 2,
-                std::mem::offset_of!(GpuVertex, uv0) as wgpu::BufferAddress,
-                wgpu::VertexFormat::Float32x2
+                std::mem::offset_of!(GpuVertex, texcoord0) as wgpu::BufferAddress,
+                wgpu::VertexFormat::Float32x4
             ),
             (
                 3,
@@ -3783,18 +3783,18 @@ fn gpu_vertex_layout_exposes_extended_model_channels() {
             ),
             (
                 5,
-                std::mem::offset_of!(GpuVertex, uv1) as wgpu::BufferAddress,
-                wgpu::VertexFormat::Float32x2
+                std::mem::offset_of!(GpuVertex, texcoord1) as wgpu::BufferAddress,
+                wgpu::VertexFormat::Float32x4
             ),
             (
                 6,
-                std::mem::offset_of!(GpuVertex, uv2) as wgpu::BufferAddress,
+                std::mem::offset_of!(GpuVertex, texcoord2) as wgpu::BufferAddress,
                 wgpu::VertexFormat::Float32x2
             ),
             (
                 7,
-                std::mem::offset_of!(GpuVertex, uv3) as wgpu::BufferAddress,
-                wgpu::VertexFormat::Float32x2
+                std::mem::offset_of!(GpuVertex, texcoord5) as wgpu::BufferAddress,
+                wgpu::VertexFormat::Float32x4
             ),
             (
                 8,
@@ -3840,7 +3840,7 @@ fn gpu_vertex_layout_exposes_extended_model_channels() {
     );
     assert_eq!(
         std::mem::size_of::<GpuVertex>(),
-        204,
+        228,
         "u32 槽位排在 f32 前，全部字段 4 字节对齐、无填充"
     );
 }
@@ -3923,6 +3923,8 @@ fn flatten_model_preserves_extended_vertex_channels() {
     mesh.vertices[0].uv1 = [0.1, 0.2];
     mesh.vertices[0].uv2 = [0.3, 0.4];
     mesh.vertices[0].uv3 = [0.5, 0.6];
+    mesh.vertices[0].texcoord2 = Some([0.572265625, -3.24609375]);
+    mesh.vertices[0].texcoord5 = Some([0., 1., 0., 0.]);
     mesh.vertices[0].color1 = Some([0.7, 0.8, 0.9, 1.0]);
     mesh.vertices[0].normal1 = Some([1.0, 0.0, 0.0]);
     mesh.vertices[0].bitangent1 = Some([0.0, 1.0, 0.0, -1.0]);
@@ -3937,9 +3939,10 @@ fn flatten_model_preserves_extended_vertex_channels() {
 
     let (vertices, _, _) = flatten_model(&model);
 
-    assert_eq!(vertices[0].uv1, [0.1, 0.2]);
-    assert_eq!(vertices[0].uv2, [0.3, 0.4]);
-    assert_eq!(vertices[0].uv3, [0.5, 0.6]);
+    assert_eq!(vertices[0].texcoord0, [0., 0., 0.1, 0.2]);
+    assert_eq!(vertices[0].texcoord1, [0.3, 0.4, 0.5, 0.6]);
+    assert_eq!(vertices[0].texcoord2, [0.572265625, -3.24609375]);
+    assert_eq!(vertices[0].texcoord5, [0., 1., 0., 0.]);
     assert_eq!(vertices[0].color1, [0.7, 0.8, 0.9, 1.0]);
     assert_eq!(vertices[0].normal1, [1.0, 0.0, 0.0]);
     assert_eq!(vertices[0].bitangent1, [0.0, 1.0, 0.0, -1.0]);
@@ -4000,6 +4003,22 @@ fn skinned_test_skeleton() -> crate::assets::ModelSkeleton {
         rest_pose: vec![crate::assets::BoneTransform::IDENTITY; 2],
         body_scaling: None,
     }
+}
+
+#[test]
+fn mdl_lod_selects_one_authored_level_at_each_boundary() {
+    use crate::assets::model::ModelMeshLod;
+    let full = ModelMeshLod { level: 0, ranges: [Some(4.0), Some(16.0), Some(0.0)] };
+    for (distance, expected) in [(3.99, 0), (4.0, 1), (15.99, 1), (16.0, 2), (100.0, 2)] {
+        assert_eq!(full.selected_level(distance, None), Some(expected));
+    }
+    let sparse = ModelMeshLod { ranges: [Some(4.0), None, Some(0.0)], ..full };
+    assert_eq!(sparse.selected_level(1.0, Some(1)), Some(0));
+    assert_eq!(sparse.selected_level(4.0, None), Some(2));
+    let missing_near = ModelMeshLod { ranges: [None, Some(0.0), Some(0.0)], ..full };
+    assert_eq!(missing_near.selected_level(0.0, Some(0)), Some(1));
+    assert_eq!(missing_near.selected_level(100.0, None), Some(1));
+    assert_eq!(ModelMeshLod::default().selected_level(100.0, Some(2)), Some(0));
 }
 
 #[test]
@@ -4420,6 +4439,8 @@ fn test_batch(material_slot: usize, pass: PreparedRenderPass, center: [f32; 3]) 
         center,
     });
     DrawBatch {
+        lod: 0,
+        lod_group: 0,
         model_path: "test.mdl".to_string(),
         material_slot,
         material_bind_group_index: material_slot,
@@ -4471,6 +4492,7 @@ fn test_sampling(
 
 pub(super) fn test_mesh(category: &str, x: f32) -> crate::render::ModelMesh {
     crate::render::ModelMesh {
+        lod: Default::default(),
         path: format!("test/{category}.mdl"),
         part_index: 0,
         mesh_category: Some(category.to_string()),
@@ -4501,6 +4523,8 @@ fn test_vertex(position: [f32; 3]) -> crate::render::ModelVertex {
         uv1: [0.0, 0.0],
         uv2: [0.0, 0.0],
         uv3: [0.0, 0.0],
+        texcoord2: None,
+        texcoord5: None,
         bitangent: [1.0, 0.0, 0.0, 1.0],
         normal1: None,
         bitangent1: None,
@@ -5182,3 +5206,7 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
     assert_eq!(rx.recv()??, bytemuck::cast_slice::<[u8; 4], u8>(&expected));
     Ok(())
 }
+
+#[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
+#[path = "terrain_river_tests.rs"]
+mod terrain_river_tests;

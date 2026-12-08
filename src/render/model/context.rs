@@ -26,7 +26,7 @@ pub use inspection::{BatchInspection, FrameAttachments, SurfaceDraw};
 /// 远小于此（角色骨架约 200、怪物几十），超出截断并记日志。
 pub(crate) const MAX_JOINTS: usize = 256;
 /// joint storage buffer 头（u32 joint 数 + 12 字节对齐填充）大小。
-pub(crate) const JOINT_STORAGE_HEADER_SIZE: wgpu::BufferAddress = 80;
+pub(crate) const JOINT_STORAGE_HEADER_SIZE: wgpu::BufferAddress = std::mem::size_of::<JointStorageHeader>() as u64;
 /// joint storage buffer 总大小：头 + 256 个 mat4。
 pub(crate) const JOINT_STORAGE_BUFFER_SIZE: wgpu::BufferAddress = JOINT_STORAGE_HEADER_SIZE + (MAX_JOINTS as u64) * 64;
 
@@ -645,6 +645,7 @@ pub(crate) struct GpuModelAsset {
     pub vertex_buffer: wgpu::Buffer,
     pub index_buffer: wgpu::Buffer,
     pub draw_batches: Vec<DrawBatch>,
+    lod_groups: Vec<ModelLodGroup>,
     pub material_bind_groups: Vec<MaterialBindings>,
     pub surface_overlay_bind_groups: Vec<wgpu::BindGroup>,
     pub joint_names: Vec<String>,
@@ -2184,6 +2185,7 @@ impl ModelRenderContext {
             vertices,
             indices,
             draw_batches,
+            lod_groups,
             joint_names,
             mdl_preview_offsets,
         } = flatten_model_with_options_and_skeleton(model, prepared_options, skeleton);
@@ -2216,6 +2218,7 @@ impl ModelRenderContext {
             vertex_buffer,
             index_buffer,
             draw_batches,
+            lod_groups,
             material_bind_groups,
             surface_overlay_bind_groups,
             joint_names,
@@ -2256,6 +2259,7 @@ impl ModelRenderContext {
                 count: joint_count as u32,
                 _pad: [0; 3],
                 world: crate::assets::IDENTITY_MAT4,
+                plate_edge: [[0.; 4]; 3],
             }),
         );
         if let Some(skeleton) = skeleton.filter(|_| joint_count > 0) {
@@ -2863,8 +2867,12 @@ impl ModelRenderContext {
         if let Some(draws) = &mut self.surface_draws {
             draws.clear();
         }
+        let eye = glam::Vec3::from_slice(&uniform.camera_position);
+        let lods: Vec<_> = instances.iter()
+            .map(|instance| instance.select_lods(eye, options.lod_override))
+            .collect();
         let has_water_decals = batches.iter().any(|b| b.decal_draw_ranges.iter().any(|r| matches!(r.depth_type, 1 | 2)))
-            && instances.iter().any(|m| m.surfaces_visible && m.asset.draw_batches.iter().any(receives_water_decals));
+            && instances.iter().zip(&lods).any(|(m, lod)| m.surfaces_visible && m.batches_for_lod(lod).any(receives_water_decals));
         let draws = ordered_vfx_batches(batches, camera_depth_row, has_water_decals);
         self.queue
             .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniform));
@@ -2902,7 +2910,7 @@ impl ModelRenderContext {
                 filter: [0.; 4],
             }),
         );
-        let sorted_transparent = sorted_scene_transparent_triangles(instances, yaw, pitch);
+        let sorted_transparent = sorted_scene_transparent_triangles(instances, &lods, yaw, pitch);
         for (instance, indices) in instances.iter().zip(&sorted_transparent.indices) {
             if !indices.is_empty() {
                 self.queue.write_buffer(
@@ -2926,7 +2934,7 @@ impl ModelRenderContext {
         }
         let mut material_draws = Vec::new();
         if batches.iter().any(|b| b.decal_draw_ranges.iter().any(VfxDecalDrawRange::draws_into_main_gbuffer))
-            && instances.iter().any(|m| m.surfaces_visible && m.asset.draw_batches.iter().any(receives_material_decals)) {
+            && instances.iter().zip(&lods).any(|(m, lod)| m.surfaces_visible && m.batches_for_lod(lod).any(receives_material_decals)) {
             for (i, b) in batches.iter().enumerate() {
                 material_draws.extend(b.decal_draw_ranges.iter()
                     .filter(|r| r.draws_into_main_gbuffer())
@@ -3093,13 +3101,13 @@ impl ModelRenderContext {
                 label: Some("weapon render encoder"),
             });
         if let Some(pass) = &self.point_shadow_pass {
-            pass.draw(&mut encoder, &self.point_shadow_depth, instances, &shadows);
+            pass.draw(&mut encoder, &self.point_shadow_depth, instances, &lods, &shadows);
         }
         if let Some(pass) = material_pass {
-            pass.draw(&mut encoder, self, instances, auras, dissolves, batches, &material_draws, &material_groups);
+            pass.draw(&mut encoder, self, instances, &lods, auras, dissolves, batches, &material_draws, &material_groups);
         }
         if has_water_decals {
-            self.water_receiver.as_ref().unwrap().draw(&mut encoder, &self.camera_bind_group, instances);
+            self.water_receiver.as_ref().unwrap().draw(&mut encoder, &self.camera_bind_group, instances, &lods);
         }
 
         {
@@ -3150,9 +3158,7 @@ impl ModelRenderContext {
                 render_pass
                     .set_index_buffer(instance.asset.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
 
-                for batch in instance.asset
-                    .draw_batches
-                    .iter()
+                for batch in instance.batches_for_lod(&lods[index])
                     .filter(|batch| batch.pass() == PreparedRenderPass::Opaque)
                 {
                     let pass = material_pass.filter(|_| receives_material_decals(batch));
@@ -3175,9 +3181,7 @@ impl ModelRenderContext {
                     );
                 }
 
-                for batch in instance.asset
-                    .draw_batches
-                    .iter()
+                for batch in instance.batches_for_lod(&lods[index])
                     .filter(|batch| batch.pass() == PreparedRenderPass::Cutout)
                 {
                     let pass = material_pass.filter(|_| receives_material_decals(batch));
@@ -3201,9 +3205,7 @@ impl ModelRenderContext {
                 }
 
                 render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                for batch in instance.asset
-                    .draw_batches
-                    .iter()
+                for batch in instance.batches_for_lod(&lods[index])
                     .filter(|batch| {
                         options.dither_depth_prepass && batch.uses_dither_depth_prepass()
                     })
@@ -3224,9 +3226,7 @@ impl ModelRenderContext {
                     );
                 }
 
-                for batch in instance.asset
-                    .draw_batches
-                    .iter()
+                for batch in instance.batches_for_lod(&lods[index])
                     .filter(|batch| batch.uses_outline_pass())
                 {
                     self.outline_pipeline.draw(
@@ -3316,9 +3316,7 @@ impl ModelRenderContext {
                 render_pass.set_vertex_buffer(0, instance.asset.vertex_buffer.slice(..));
                 render_pass
                     .set_index_buffer(instance.asset.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                for batch in instance.asset
-                    .draw_batches
-                    .iter()
+                for batch in instance.batches_for_lod(&lods[index])
                     .filter(|batch| batch.pass().uses_additive_pipeline())
                 {
                     let dedicated = lightshaft_uses_dedicated_pipeline(options.debug_mode);
@@ -3756,7 +3754,30 @@ impl ModelRenderContext {
     }
 }
 
+/// One selection per source MDL, shared by every pass of this frame.
+pub(crate) struct FrameLod(Vec<Option<u8>>);
+
+impl FrameLod {
+    fn includes(&self, batch: &DrawBatch) -> bool {
+        self.0[batch.lod_group] == Some(batch.lod)
+    }
+}
+
 impl ModelInstance {
+    fn select_lods(&self, eye: glam::Vec3, forced: Option<u8>) -> FrameLod {
+        let world = self.world;
+        let scale = world.x_axis.length().max(world.y_axis.length())
+            .max(world.z_axis.length()).max(f32::EPSILON);
+        FrameLod(self.asset.lod_groups.iter().map(|group| {
+            let center = world.transform_point3((group.min + group.max) * 0.5);
+            group.lod.selected_level(eye.distance_squared(center) / (scale * scale), forced)
+        }).collect())
+    }
+
+    fn batches_for_lod(&self, lod: &FrameLod) -> impl Iterator<Item = &DrawBatch> {
+        self.asset.draw_batches.iter().filter(move |batch| lod.includes(batch))
+    }
+
     pub(crate) fn shared_asset(&self) -> &Arc<GpuModelAsset> {
         &self.asset
     }
@@ -3793,6 +3814,16 @@ impl ModelInstance {
             joint_bind_group,
             joint_count,
         }
+    }
+
+    /// Supply terrain.shpk's g_PlateEadg rows and g_EadgBias for this plate's
+    /// active neighboring LODs. Ordinary model instances default to zero.
+    pub fn set_terrain_plate_edges(&mut self, ctx: &ModelRenderContext, edges: crate::assets::model::TerrainPlateEdges) {
+        ctx.queue.write_buffer(
+            &self.joint_buffer,
+            std::mem::offset_of!(JointStorageHeader, plate_edge) as u64,
+            bytemuck::bytes_of(&[edges.x, edges.z, [edges.normal_bias, 0., 0., 0.]]),
+        );
     }
 
     /// Object-to-scene transform, independent of the local skin palette.
@@ -3900,6 +3931,7 @@ impl ModelInstance {
             draw_batches,
             material_bind_groups,
             surface_overlay_bind_groups,
+            lod_groups: self.asset.lod_groups.clone(),
             joint_names: self.asset.joint_names.clone(),
             mdl_preview_offsets: self.asset.mdl_preview_offsets.clone(),
             bounds_center: self.asset.bounds_center,
@@ -4137,6 +4169,7 @@ pub(crate) fn scene_bounds(instances: &[&ModelInstance]) -> ([f32; 3], f32) {
 /// 传入核心排序。
 pub(crate) fn sorted_scene_transparent_triangles(
     instances: &[&ModelInstance],
+    lods: &[FrameLod],
     yaw: f32,
     pitch: f32,
 ) -> SortedSceneTransparentDraws {
@@ -4144,5 +4177,5 @@ pub(crate) fn sorted_scene_transparent_triangles(
         .iter()
         .map(|instance| &instance.asset.draw_batches[..])
         .collect::<Vec<_>>();
-    sorted_scene_transformed_batches(&batches, yaw, pitch, |i,c|instances[i].world.transform_point3(c))
+    sorted_scene_transformed_batches(&batches, yaw, pitch, |i,b| lods[i].includes(b), |i,c|instances[i].world.transform_point3(c))
 }

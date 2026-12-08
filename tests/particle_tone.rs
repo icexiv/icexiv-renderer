@@ -84,6 +84,7 @@ fn particle_scene() -> (
         textures: vec![],
         materials: vec![],
         meshes: vec![icexiv_renderer::render::prepared::ModelMesh {
+            lod: Default::default(),
             path: "tone-test".into(),
             part_index: 0,
             mesh_category: None,
@@ -105,6 +106,8 @@ fn particle_scene() -> (
                     uv1: [0.; 2],
                     uv2: [0.; 2],
                     uv3: [0.; 2],
+                    texcoord2: None,
+                    texcoord5: None,
                     bitangent: [0., 1., 0., 1.],
                     normal1: None,
                     bitangent1: None,

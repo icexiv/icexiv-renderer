@@ -6,6 +6,7 @@ use std::sync::Arc;
 pub struct SurfaceDraw {
     pub instance: usize,
     pub batch: usize,
+    pub lod: u8,
     pub indices: Range<u32>,
     pub sorted: bool,
     pub pipeline: Arc<PipelineInspection>,
@@ -39,6 +40,7 @@ impl SurfacePipeline {
         {
             draws.push(SurfaceDraw {
                 instance: index,
+                lod: batch.lod,
                 batch: batch.material_bind_group_index,
                 indices,
                 sorted: is_sorted,
@@ -82,6 +84,7 @@ impl ModelRenderContext {
 
 /// Source index range before camera-dependent transparent sorting.
 pub struct BatchInspection<'a> {
+    pub lod: u8,
     pub indices: Range<u32>,
     pub material_slot: usize,
     pub material: &'a PreparedMaterial,
@@ -92,6 +95,7 @@ pub struct BatchInspection<'a> {
 impl ModelInstance {
     pub fn batches(&self) -> impl ExactSizeIterator<Item = BatchInspection<'_>> {
         self.asset.draw_batches.iter().map(|b| BatchInspection {
+            lod: b.lod,
             indices: b.index_start..b.index_start + b.index_count,
             material_slot: b.material_slot,
             material: &b.prepared_material,

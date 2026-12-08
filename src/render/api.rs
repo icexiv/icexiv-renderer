@@ -143,6 +143,7 @@ struct InstanceState {
     instance: ModelInstance,
     inverse: SkeletonInverseBindCache,
     world: Option<Mat4>,
+    terrain_plate_edges: crate::assets::model::TerrainPlateEdges,
     pose_revision: u64,
     resident: Option<ResidentGpuBatch>,
 }
@@ -154,6 +155,7 @@ pub struct Renderer {
     queue: wgpu::Queue,
     format: wgpu::TextureFormat,
     context: ModelRenderContext,
+    lod_override: Option<u8>,
     options: RendererOptions,
     asset_cache: HashMap<ModelCacheKey, std::sync::Arc<GpuModelAsset>>,
     // An address is indexed only while at least one cached model owns its Arc.
@@ -208,6 +210,7 @@ impl Renderer {
             queue,
             format,
             context,
+            lod_override: None,
             options,
             asset_cache: HashMap::new(),
             cached_texture_references: HashMap::new(),
@@ -256,6 +259,9 @@ impl Renderer {
     /// Read a renderer-owned runtime setting advertised by [`Renderer::capabilities`].
     pub fn get_setting(&self, id: &str) -> Result<RenderSettingValue, RenderError> {
         match id {
+            "modelLod" => Ok(self.lod_override.map_or_else(
+                || RenderSettingValue::String("auto".into()), |level| RenderSettingValue::Int(level.into())
+            )),
             "msaa" => Ok(RenderSettingValue::Int(i64::from(self.options.msaa_samples))),
             other => Err(RenderError::UnknownSetting(other.to_owned())),
         }
@@ -264,6 +270,16 @@ impl Renderer {
     /// Validate and apply a renderer-owned runtime setting advertised by [`Renderer::capabilities`].
     pub fn set_setting(&mut self, id: &str, value: RenderSettingValue) -> Result<(), RenderError> {
         match id {
+            "modelLod" => {
+                self.lod_override = match value {
+                    RenderSettingValue::String(s) if s == "auto" => None,
+                    v if v.as_u32().is_some_and(|level| level < 3) => v.as_u32().map(|level| level as u8),
+                    _ => return Err(RenderError::InvalidSettingValue {
+                        id: id.into(), reason: "expected auto or an integer from 0 to 2".into(),
+                    }),
+                };
+                Ok(())
+            }
             "msaa" => {
                 let samples = value.as_u32().ok_or_else(|| RenderError::InvalidSettingValue {
                     id: id.to_owned(),
@@ -273,6 +289,11 @@ impl Renderer {
             }
             other => Err(RenderError::UnknownSetting(other.to_owned())),
         }
+    }
+
+    /// Retain submitted surface draws for inspection via the render context.
+    pub fn capture_surface_draws(&mut self, enabled: bool) {
+        self.context.capture_surface_draws(enabled);
     }
 
     pub fn context(&self) -> &ModelRenderContext {
@@ -463,6 +484,7 @@ impl Renderer {
         }
 
         let mut options = frame.scene_options(scene.environment())?;
+        options.lod_override = options.lod_override.or(self.lod_override);
         options.uv_scroll_time = scene.clock().material_seconds as f32;
         options.vfx_time = scene.clock().tick as f32 / 60.;
         options.msaa_samples = self.options.msaa_samples;
@@ -523,12 +545,17 @@ impl Renderer {
                     instance: ModelInstance::from_asset(&self.context, asset, skeleton),
                     inverse: Default::default(),
                     world: None,
+                    terrain_plate_edges: Default::default(),
                     resident: None,
                     pose_revision: u64::MAX,
                 });
             }
             let state = self.instances.get_mut(&state_key).unwrap();
             state.instance.set_surfaces_visible(entity.visible);
+            if state.terrain_plate_edges != entity.terrain_plate_edges {
+                state.instance.set_terrain_plate_edges(&self.context, entity.terrain_plate_edges);
+                state.terrain_plate_edges = entity.terrain_plate_edges;
+            }
             if state.world != Some(entity.world_transform) {
                 state.world = Some(entity.world_transform);
                 state

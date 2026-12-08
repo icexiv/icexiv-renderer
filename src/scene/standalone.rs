@@ -769,6 +769,7 @@ mod tests {
     #[test]
     fn standalone_equipment_visibility_applies_imc_and_strips_embedded_skin() {
         let mesh = |path: &str, mat: &str, mask: u32, x: f32| crate::assets::ModelMesh {
+            lod: Default::default(),
             path: path.into(),
             part_index: 0,
             mesh_category: Some("normal".into()),
@@ -797,6 +798,8 @@ mod tests {
                 uv1: [0.0; 2],
                 uv2: [0.0; 2],
                 uv3: [0.0; 2],
+                texcoord2: None,
+                texcoord5: None,
                 flow0: None,
                 flow1: None,
                 normal1: None,

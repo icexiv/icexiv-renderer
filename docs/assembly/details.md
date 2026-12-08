@@ -47,7 +47,7 @@ flowchart LR
 #pele.diagram(r#"""
 flowchart TB
     direct["直接打开模型"] -->|"给定文件路径"| mdl["MDL"]
-    mdl -->|"LOD 0 顶点、索引、子网格"| mesh["几何"]
+    mdl -->|"各 LOD 顶点、索引、子网格"| mesh["几何"]
     mdl -->|"材质槽引用"| mtrl["MTRL 材质"]
     item["物品或角色配方"] -->|"模型编号、部件与变体"| mdl
     item -->|"染剂 ID"| dye["染色"]
@@ -87,7 +87,7 @@ flowchart TB
 
 #pele.diagram(r#"""
 flowchart TB
-    mdl["MDL 的 LOD 0"] --> verts["顶点流、索引与形状目标"]
+    mdl["MDL 的各级 LOD"] --> verts["顶点流、索引与形状目标"]
     mdl --> sub["子网格范围、属性位、材质编号"]
     imc["IMC 变体显隐位"] --> show["筛选子网格"]
     eqp["EQP 穿戴遮蔽"] -->|"身体、头发、配饰"| show
