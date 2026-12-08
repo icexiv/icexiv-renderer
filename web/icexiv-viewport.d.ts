@@ -82,7 +82,7 @@ export interface EffectCommand {
 }
 export interface ActionCommands {
   effects: EffectCommand[];
-  clips: { name: string; chain: Link[] }[];
+  clips: { name: string; chain: Link[]; sourceFrames?: [number, number] }[];
 }
 export interface ActionBundle extends ActionCommands {
   action: number | null;

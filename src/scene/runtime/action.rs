@@ -217,10 +217,11 @@ impl Scene {
     pub fn set_action_face_layer(
         &mut self,
         owner: InstanceId,
-        layer: crate::scene::actor::face::FaceLayer,
+        mut layer: crate::scene::actor::face::FaceLayer,
     ) -> Result<(), SceneError> {
         let action = self.actions.get_mut(&owner)
             .ok_or_else(|| action_error(owner, "no active action"))?;
+        action.player.add_load_diagnostics(layer.warnings.drain(..));
         action.face_layer = layer;
         Ok(())
     }
@@ -252,6 +253,13 @@ impl Scene {
     pub fn action(&self, owner: InstanceId) -> Option<&ActionPlayer> {
         self.actions.get(&owner).map(|a| &a.player)
     }
+    /// Whether the action's effects and scheduled facial windows have ended.
+    pub fn action_finished(&self, owner: InstanceId) -> Option<bool> {
+        let action = self.actions.get(&owner)?;
+        let age = action.tick(self.clock.host_tick) as f64 / 60.;
+        Some(action.player.finished() && action.face_layer.finished(age))
+    }
+
     pub fn action_mut(&mut self, owner: InstanceId) -> Option<&mut ActionPlayer> {
         self.actions.get_mut(&owner).map(|a| &mut a.player)
     }

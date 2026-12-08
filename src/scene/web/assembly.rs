@@ -320,7 +320,7 @@ impl ViewportScene {
             let id = self.id(name)?;
             let action = self.scene.action(id).context("entity has no action")?;
             return Ok(
-                json!({"age":self.scene.action_age(id),"actionId":self.actions.get(&id).and_then(|a| a.id.as_deref()),"finished":action.finished(),
+                json!({"age":self.scene.action_age(id),"actionId":self.actions.get(&id).and_then(|a| a.id.as_deref()),"finished":self.scene.action_finished(id),
                 "count":action.diagnostics.len(),"warnings":action.diagnostics.get(frame.since..).unwrap_or_default()}),
             );
         }

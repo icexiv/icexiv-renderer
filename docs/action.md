@@ -25,7 +25,7 @@ tool=tools/action/target/release/icexiv-action
 "$tool" --pack "$GAME/game/sqpack" --timeline 6226 objects --actor 1401 --face 2 > grin.json
 ```
 
-`--timelines 4784,4785` 按给定顺序拼接多个阶段。宿主按每个目标及实际角色选择程序，保留 `papSkeletons[记录名]` 和 `papLayers[记录名]`。值为 `face` 的记录在角色已装配的同路径脸部骨架上播放，身体继续使用其待机或同时活动的身体 C010。脸部和身体都跟随动作定位、回放和结束窗口。
+`--timelines 4784,4785` 按给定顺序拼接多个阶段。宿主按每个目标及实际角色选择程序，保留 `papSkeletons[记录名]` 和 `papLayers[记录名]`。值为 `face` 的记录在角色已装配的同路径脸部骨架上播放，身体继续使用其待机或同时活动的身体 C010。脸部和身体都跟随动作定位、回放和结束窗口。 同线的重叠面部命令按交接权重混合，表达与口型可以在不同线上同时生效。C010 启用源帧控制时，导出的 `clips[].sourceFrames` 保存 PAP 的起止帧。[实包窗口、逐帧画面与复验](../tools/action/facial-overlap.md)
 
 导出结果包含：
 

@@ -183,7 +183,18 @@ fn walk_timeline(
             if clips.len() >= 1024 {
                 return Err("C010 occurrence limit".into());
             }
-            clips.push(json!({"chain":calls,"name":name}));
+            let mut clip = json!({"chain":calls,"name":name});
+            if entry.tag == *b"C010" && entry.payload[12] == 1 {
+                let frame = |offset| {
+                    f32::from_le_bytes(entry.payload[offset..offset + 4].try_into().unwrap())
+                };
+                let frames = [frame(16), frame(20)];
+                if !frames.iter().all(|f| f.is_finite()) {
+                    return Err("nonfinite C010 source frames".into());
+                }
+                clip["sourceFrames"] = json!(frames);
+            }
+            clips.push(clip);
         } else {
             if output.len() >= 1024 {
                 return Err("C012 occurrence limit".into());

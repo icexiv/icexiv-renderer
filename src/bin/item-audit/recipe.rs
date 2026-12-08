@@ -1,7 +1,8 @@
 use super::vfs::{Trace, Vfs};
 use anyhow::{Context as _, Result, anyhow};
 use icexiv_renderer::scene::{
-    assembly_audit::inspect_scene_assembly, compile_scene_document, timeline::clip_windows,
+    assembly_audit::inspect_scene_assembly, compile_scene_document,
+    timeline::{clip_windows, reachable_clip_windows},
 };
 use rquickjs::{
     CatchResultExt, Context, Ctx, Exception, Function, Module, Promise, Runtime,
@@ -58,15 +59,18 @@ fn compile_scene(scene: String) -> Result<String> {
     )?)?)
 }
 
-fn schedule_clips(clips: String, preview: String) -> Result<String> {
+fn schedule_clips(clips: String, preview: String, facial: bool) -> Result<String> {
     anyhow::ensure!(
         clips.len() <= 4 << 20 && preview.len() <= 1 << 20,
         "action manifest too large"
     );
-    let windows = clip_windows(
-        serde_json::from_str(&clips)?,
-        &serde_json::from_str(&preview)?,
-    )?;
+    let clips: Vec<_> = serde_json::from_str(&clips)?;
+    let preview = serde_json::from_str(&preview)?;
+    let windows = if facial {
+        reachable_clip_windows(clips.iter(), &preview)
+    } else {
+        clip_windows(clips, &preview)
+    }?;
     Ok(serde_json::to_string(&windows)?)
 }
 
@@ -104,8 +108,8 @@ impl Worker {
             globals.set("compileScene", Func::from(|ctx: Ctx, scene: String| {
                 bridge(&ctx, compile_scene(scene))
             }))?;
-            globals.set("scheduleClips", Func::from(|ctx: Ctx, clips: String, preview: String| {
-                bridge(&ctx, schedule_clips(clips, preview))
+            globals.set("scheduleClips", Func::from(|ctx: Ctx, clips: String, preview: String, facial: bool| {
+                bridge(&ctx, schedule_clips(clips, preview, facial))
             }))?;
             globals.set("inspectAssembly", Func::from(move |plan: String| {
                 let trace = Trace::new(vfs.clone());

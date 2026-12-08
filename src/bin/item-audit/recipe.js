@@ -89,7 +89,7 @@ async function auditItem({id, name, preview, members}) {
       const windows = [], warnings = [];
       for (const group of [bodyClips, faceClips]) {
         if (!group.length) continue;
-        const [active, notes] = JSON.parse(scheduleClips(JSON.stringify(group), JSON.stringify(preview)));
+        const [active, notes] = JSON.parse(scheduleClips(JSON.stringify(group), JSON.stringify(preview), group === faceClips));
         windows.push(...active);
         warnings.push(...notes);
       }

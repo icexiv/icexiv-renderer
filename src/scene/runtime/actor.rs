@@ -87,8 +87,8 @@ impl ActorRig {
         let mut changed = false;
         for rig in &mut self.partials {
             changed |= rig.sample_at(tick).map_err(actor_error)?;
-            let sample = face.and_then(|(layer, time)| layer.active(&rig.path, time));
-            changed |= rig.sample_action(sample).map_err(actor_error)?;
+            let samples = face.map(|(layer, time)| layer.active(&rig.path, time)).into_iter().flatten();
+            changed |= rig.sample_action(samples).map_err(actor_error)?;
         }
         Ok(changed)
     }
