@@ -1,0 +1,401 @@
+{
+  "id": "material",
+  "name": "材质与着色器",
+  "summary": "覆盖原包全部 23 种具名 SHPK 材质族的分派实现，以及 PBR、染色查表与高级着色特性",
+  "groups": [
+    {
+      "id": "material.shpk_chara",
+      "name": "角色与装备着色器族（SHPK）",
+      "items": [
+        {
+          "id": "material.shpk.character",
+          "name": "角色主材质（character / characterlegacy / characterinc）",
+          "status": "supported",
+          "summary": "完整支持 7.0 PBR 与 6.x Legacy 装备/武器着色、ColorTable 查表、法线/金属度/粗糙度与材质切换",
+          "details": "覆盖装备与武器的绝大多数材质，含 Legacy DXBC 实证的光泽度-粗糙度换算（exp2(-Gloss/15)）与高光反射率映射。",
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染", "实机对照"],
+          "coverage": "原包 38,675 份材质（Legacy 31,633 / 7.0 7,029 / Inc 13）",
+          "code": [
+            "src/assets/loaders/material.rs",
+            "shaders/surface.wesl",
+            "shaders/shading.wesl"
+          ]
+        },
+        {
+          "id": "material.shpk.skin",
+          "name": "皮肤与面部材质（skin.shpk）",
+          "status": "partial",
+          "summary": "已实现肤色染色、唇妆混色与面妆贴图叠加，支持脸部与身体皮肤变体",
+          "gap": "未实现次表面散射（SSS），面妆 UV 偏移/缩放和皮肤专用采样器合成仍为简化近似",
+          "details": "正常呈现各族肤色、唇彩与面妆图案，并将 skin 材质固定为不透明通道避免唇妆 alpha 误透明。",
+          "verification": ["源码核对", "单元测试", "GPU 渲染"],
+          "coverage": "原包 570 份材质",
+          "code": [
+            "src/render/model/material/params.rs",
+            "shaders/shading.wesl"
+          ]
+        },
+        {
+          "id": "material.shpk.hair",
+          "name": "毛发、兽耳与尾巴材质（hair.shpk）",
+          "status": "supported",
+          "summary": "支持主发色、挑染（Highlight）、mask 发丝明暗渐变与 Alpha 裁剪渲染",
+          "details": "正确区分 mask R 通道（发丝明暗细节/眉睫压暗）与 G 通道（挑染遮罩），兼容头发、眉毛、尾巴与兔耳材质。",
+          "verification": ["源码核对", "单元测试", "GPU 渲染"],
+          "coverage": "原包 1,187 份材质",
+          "code": [
+            "src/render/model/material/params.rs",
+            "shaders/shading.wesl"
+          ]
+        },
+        {
+          "id": "material.shpk.iris",
+          "name": "虹膜与眼球材质（iris.shpk）",
+          "status": "supported",
+          "summary": "支持左右异色瞳、眼白着色、mask 虹膜过渡及角膜发光环（Limbal Ring）",
+          "details": "按顶点色 G 通道区分左右眼，结合 g_IrisRingColor、半径、淡出宽度和自发光强度参数准确还原敖龙族等角膜发光环。",
+          "verification": ["源码核对", "单元测试", "GPU 渲染"],
+          "coverage": "原包 354 份材质",
+          "code": [
+            "src/assets/loaders/material.rs",
+            "src/render/model/material/params.rs",
+            "shaders/shading.wesl"
+          ]
+        },
+        {
+          "id": "material.shpk.characterglass",
+          "name": "角色玻璃材质（characterglass.shpk）",
+          "status": "partial",
+          "summary": "已分派至专用 Glass 透明管线，读取折射率（IOR）与最大厚度参数",
+          "gap": "缺少屏幕空间背景折射扭曲采样，玻璃菲涅尔透射与厚度着色为近似实现",
+          "details": "眼镜片、水晶配饰与透明面罩可正常透明绘制并保留高光反射，但无法折射背后场景像素。",
+          "verification": ["源码核对", "单元测试", "GPU 渲染"],
+          "coverage": "原包 722 份材质",
+          "code": [
+            "src/assets/loaders/material.rs",
+            "src/render/model/pipelines.rs",
+            "shaders/shading.wesl"
+          ]
+        },
+        {
+          "id": "material.shpk.charactertransparency",
+          "name": "角色半透明材质（charactertransparency.shpk）",
+          "status": "partial",
+          "summary": "已接入半透明混合通道与透明度参数，支持纱质衣料与透明部件显示",
+          "gap": "部分半透明混合细节、深度写入策略与特殊光照分支仍在补齐",
+          "details": "正常路由到透明渲染通道并消费基础透明度、法线与高光贴图。",
+          "verification": ["源码核对", "单元测试", "GPU 渲染"],
+          "coverage": "原包 299 份材质",
+          "code": [
+            "src/assets/model.rs",
+            "src/render/model/material/params.rs"
+          ]
+        },
+        {
+          "id": "material.shpk.characterstockings",
+          "name": "丝袜与透肤织物（characterstockings.shpk）",
+          "status": "partial",
+          "summary": "已识别分派并渲染织物纹理与基础材质通道",
+          "gap": "尚未实现底层动态皮肤材质与丝袜半透明层的真实叠加混合",
+          "details": "可正常显示丝袜基础色彩与纹理，但未将穿戴者运行时肤色按视角厚度动态透出。",
+          "verification": ["源码核对", "单元测试"],
+          "coverage": "原包 53 份材质",
+          "code": [
+            "src/assets/model.rs",
+            "src/render/model/material/params.rs"
+          ]
+        },
+        {
+          "id": "material.shpk.characterscroll",
+          "name": "角色纹理滚动材质（characterscroll.shpk）",
+          "status": "partial",
+          "summary": "已识别分派并支持基础 UV 滚动动画与角色材质着色",
+          "gap": "部分滚动变体（ScrollVariant）与特殊叠加混合模式尚未完整特化",
+          "details": "用于发光武器与特效装备的流动纹路，常规滚动路径可用。",
+          "verification": ["源码核对", "单元测试"],
+          "coverage": "原包 74 份材质",
+          "code": [
+            "src/assets/model.rs",
+            "src/render/model/material/params.rs"
+          ]
+        },
+        {
+          "id": "material.shpk.characterreflection",
+          "name": "角色环境反射材质（characterreflection.shpk）",
+          "status": "partial",
+          "summary": "已识别分派并走角色 PBR 高光反射通道",
+          "gap": "未完整实现角色专用的实时环境反射贴图采样与金属镜面特化",
+          "details": "当前回退到通用摄影棚环境反射近似，高反光镜面装备观感偏柔。",
+          "verification": ["源码核对", "单元测试"],
+          "coverage": "原包 26 份材质",
+          "code": [
+            "src/assets/model.rs",
+            "src/render/model/material/params.rs"
+          ]
+        },
+        {
+          "id": "material.shpk.charactertattoo",
+          "name": "纹身与面部特征材质（charactertattoo.shpk）",
+          "status": "partial",
+          "summary": "已支持角色特征色（OptionColor）着色与法线 Alpha 裁剪",
+          "gap": "复杂贴花色彩模式（DecalColorMode）与细粒度光照分支未完全还原",
+          "details": "常规面部纹身、鳞片与胡须特征可正常按捏脸特征色显示。",
+          "verification": ["源码核对", "单元测试", "GPU 渲染"],
+          "coverage": "原包 180 份材质",
+          "code": [
+            "src/render/model/material/params.rs",
+            "shaders/shading.wesl"
+          ]
+        },
+        {
+          "id": "material.shpk.characterocclusion",
+          "name": "角色遮挡阴影材质（characterocclusion.shpk）",
+          "status": "partial",
+          "summary": "已识别分派并参与角色网格绘制",
+          "gap": "未实现专用子色（SubColor）与环境遮挡暗化合成逻辑",
+          "details": "用于耳廓/口腔/睫毛阴影等辅助暗化片，当前走简化着色路径。",
+          "verification": ["源码核对", "单元测试"],
+          "coverage": "原包 302 份材质",
+          "code": [
+            "src/assets/model.rs",
+            "src/render/model/material/params.rs"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "material.shpk_world",
+      "name": "场景、家具与环境着色器族（SHPK）",
+      "items": [
+        {
+          "id": "material.shpk.bg",
+          "name": "建筑与家具基础材质（bg / bgprop / bgcolorchange / bgcrestchange）",
+          "status": "supported",
+          "summary": "完整支持建筑与家具 PBR 通道、逐贴图 UV 缩放及家具染色 Alpha 遮罩",
+          "details": "覆盖原包数量最多的场景与家具材质，正确区分 bgcolorchange 漫反射 Alpha 作为染色遮罩而非透明度的语义（部队纹章动态贴图合成另列于材质特性）。",
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
+          "coverage": "原包 65,024 份材质（bg 62,860 / colorchange 1,083 / prop 1,042 / crestchange 39）",
+          "code": [
+            "src/assets/loaders/material.rs",
+            "src/render/model/material/params.rs",
+            "shaders/surface.wesl"
+          ]
+        },
+        {
+          "id": "material.shpk.bguvscroll",
+          "name": "场景 UV 滚动材质（bguvscroll.shpk）",
+          "status": "supported",
+          "summary": "完整支持单层与双层（Multi）UV 速度滚动动画及透明混合",
+          "details": "用于瀑布、流动光带、机械传送带等动态表面，按场景时钟实时推进 UV 偏移。",
+          "verification": ["源码核对", "单元测试", "GPU 渲染"],
+          "coverage": "原包 846 份材质",
+          "code": [
+            "src/assets/loaders/material.rs",
+            "shaders/surface.wesl"
+          ]
+        },
+        {
+          "id": "material.shpk.water",
+          "name": "水体与河流材质（water.shpk / river.shpk）",
+          "status": "partial",
+          "summary": "已实现双层波浪法线、深浅水色、白浪纹理（含 TEXCOORD2 驱动）与水面贴花接收",
+          "gap": "未实现水下屏幕空间折射扭曲、水深吸收渐变与真实场景反射",
+          "details": "支持家具水景与河流网格波纹流动及 AVFX 水面涟漪贴花投影，河面白浪已通过双 GPU 后端验证。",
+          "verification": ["源码核对", "单元测试", "GPU 渲染"],
+          "coverage": "原包 1,112 份材质（water 739 / river 373）",
+          "code": [
+            "src/assets/loaders/material.rs",
+            "shaders/surface.wesl",
+            "src/render/model/water_decal.rs"
+          ],
+          "doc": "../verification/mdl-extra-uv/"
+        },
+        {
+          "id": "material.shpk.crystal",
+          "name": "晶体与立方体反射材质（crystal.shpk）",
+          "status": "partial",
+          "summary": "已完整加载并采样 Cube 环境贴图、按副法线重建晶体法线并混合环境反射",
+          "gap": "预览使用静态摄影棚光照，缺少游戏世界环境旋转、动态实例光照与实机同机位色彩校准",
+          "details": "5 件晶体家具已在原生双机位与 WebGPU 上完成环境贴图反射验证。",
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
+          "coverage": "原包 301 份材质（含 5 件晶体家具 GPU 实证）",
+          "code": [
+            "shaders/crystal.wesl",
+            "src/render/model/material/textures.rs",
+            "src/render/model/material/bind_groups.rs"
+          ],
+          "doc": "../verification/model-cube/"
+        },
+        {
+          "id": "material.shpk.verticalfog",
+          "name": "垂直雾效网格（verticalfog.shpk）",
+          "status": "partial",
+          "summary": "已按原版颜色/深度双遍顺序完成基于场景深度的雾层渐变，兼容 1×/4× MSAA 与 LOD 选档",
+          "gap": "预览采用中性天气光照与单位不透明度，尚未接入天气动态噪声与实例门控",
+          "details": "独立垂直雾管线正确读取场景深度缓冲并执行柔和过渡，在三张原包雾地图板上均完成原生 GPU 与 WebGPU 实测。",
+          "verification": ["源码核对", "单元测试", "GPU 渲染"],
+          "coverage": "原包 307 份材质",
+          "code": [
+            "src/render/model/vertical_fog.rs",
+            "shaders/vertical_fog.wesl"
+          ],
+          "doc": "../verification/model-vertical-fog/"
+        },
+        {
+          "id": "material.shpk.lightshaft",
+          "name": "体积光柱材质（lightshaft.shpk）",
+          "status": "partial",
+          "summary": "已分派至光柱通道，支持双层纹理叠加与加色自发光绘制",
+          "gap": "光柱视角边缘衰减、深度软裁切与专用裁剪参数仍为简化近似",
+          "details": "用于窗光、灯柱与圣光柱体，可呈现基本光束效果。",
+          "verification": ["源码核对", "单元测试", "GPU 渲染"],
+          "coverage": "原包 1,921 份材质",
+          "code": [
+            "src/assets/model.rs",
+            "shaders/shading.wesl"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "material.features",
+      "name": "材质通用渲染特性",
+      "items": [
+        {
+          "id": "material.feat.pbr",
+          "name": "法线贴图、高光 / 粗糙度 / 金属度与各向异性 GGX",
+          "status": "supported",
+          "summary": "完整支持切线空间法线解码、Mask/Multi 通道提取、GGX 与各向异性高光分布",
+          "details": "统一支撑 7.0 现代 PBR 与 6.x 高光-光泽度转换，并根据切线/副法线框架驱动金属拉丝与丝绸等各向异性高光。",
+          "verification": ["源码核对", "单元测试", "GPU 渲染"],
+          "code": [
+            "shaders/surface.wesl",
+            "shaders/lighting.wesl",
+            "shaders/shading.wesl"
+          ]
+        },
+        {
+          "id": "material.feat.colortable_arrays",
+          "name": "ColorTable 查表与 7.0 Tile / Detail 纹理数组",
+          "status": "partial",
+          "summary": "已支持 16/32 行 ColorTable 采样、Tile Normal/ORB 与 Detail 纹理数组及 mip 偏置",
+          "gap": "部分 Multi 多层贴图混合模式与 Detail 细节叠加公式仍在与实机细节校对中",
+          "details": "支持根据 Index 贴图查找材质行参数，并采样 Dawntrail 新增的平铺法线/材质数组提升布料皮革微表面细节。",
+          "verification": ["源码核对", "单元测试", "GPU 渲染"],
+          "code": [
+            "shaders/color_table.wesl",
+            "shaders/arrays.wesl",
+            "src/assets/loaders/texture.rs"
+          ]
+        },
+        {
+          "id": "material.feat.alpha_cull",
+          "name": "Alpha 裁剪、半透明混合、双面渲染与 Dither 深度预通道",
+          "status": "supported",
+          "summary": "支持 Opaque/Cutout/Glass/Transparent 四通道、背面法线翻转与可选 Dither 预通道",
+          "details": "按材质标志自动配置背面剔除、alpha 阈值丢弃与混合模式，并支持游戏同款有序抖动深度预通道开关。",
+          "verification": ["源码核对", "单元测试", "GPU 渲染"],
+          "code": [
+            "shaders/alpha.wesl",
+            "src/render/model/pipelines.rs",
+            "src/render/model/options.rs"
+          ]
+        },
+        {
+          "id": "material.feat.emissive_uv",
+          "name": "自发光与 UV 滚动动画",
+          "status": "supported",
+          "summary": "完整支持材质/颜色表 HDR 自发光（触发 Bloom）与时钟驱动 UV 滚动",
+          "details": "在线性 HDR 缓冲中输出超 1.0 自发光亮度供后处理泛光，同时支持多通道独立 UV 滚动速度。",
+          "verification": ["源码核对", "单元测试", "GPU 渲染"],
+          "code": [
+            "shaders/shading.wesl",
+            "shaders/surface.wesl"
+          ]
+        },
+        {
+          "id": "material.feat.cube_env",
+          "name": "Cube 立方体环境贴图采样",
+          "status": "supported",
+          "summary": "完整解码 6 面带 Mip 链的 Cube 纹理并上传 GPU 立方体贴图采样",
+          "details": "已用于 crystal.shpk 晶体环境反射，在原生 Vulkan 与 WebGPU（含 16 纹理槽位约束设备）均验证通过。",
+          "verification": ["源码核对", "单元测试", "GPU 渲染"],
+          "coverage": "原包 2,500 份 Cube 纹理",
+          "code": [
+            "src/assets/formats/tex.rs",
+            "src/render/model/material/textures.rs",
+            "shaders/crystal.wesl"
+          ],
+          "doc": "../verification/model-cube/"
+        },
+        {
+          "id": "material.feat.sheen_sphere",
+          "name": "丝绒光泽（Sheen）与球面反射图（SphereMap）",
+          "status": "missing",
+          "summary": "材质加载层已解析并记录参数，着色器尚未消费 Sheen 与 SphereMap 反射",
+          "gap": "未在着色器中实现布料边缘丝绒光泽（Sheen）与球面反射图（SphereMap）光照叠加",
+          "details": "目前仅在 UnsupportedInputs 调试视图中高亮提示受影响材质。",
+          "verification": ["源码核对"],
+          "code": [
+            "src/assets/model.rs",
+            "src/render/model/material/params.rs"
+          ]
+        },
+        {
+          "id": "material.feat.toon_outline",
+          "name": "卡通光照与轮廓描边（Toon / Outline）",
+          "status": "missing",
+          "summary": "已读取轮廓线宽/颜色及卡通参数，尚未实现卡通色阶与描边通道",
+          "gap": "未实现卡通风格光照曲线及角色/装备描边绘制通道",
+          "details": "少量特殊联动物品或风格化材质会带有非零描边参数，当前忽略描边并走标准 PBR 光照。",
+          "verification": ["源码核对"],
+          "code": [
+            "src/assets/model.rs",
+            "src/render/model/material/params.rs"
+          ]
+        },
+        {
+          "id": "material.feat.vertex_move_ao",
+          "name": "顶点风动位移（VertexMovement）与 AO / SSAO 遮罩",
+          "status": "missing",
+          "summary": "已识别风动参数及 AO/SSAO 遮罩标志，着色器尚未执行对应顶点摆动与遮罩",
+          "gap": "未在顶点着色器实现植被/旗帜风动位移，也未消费材质级 AO/SSAO 遮罩权重",
+          "details": "参数在加载期已被解析并登记到诊断信息中，待后续场景风场与 SSAO 管线一并补齐。",
+          "verification": ["源码核对"],
+          "code": [
+            "src/assets/model.rs",
+            "src/render/model/material/params.rs"
+          ]
+        },
+        {
+          "id": "material.feat.crest_decal",
+          "name": "部队纹章动态贴图合成（CrestChange）",
+          "status": "missing",
+          "summary": "已识别 CrestChange 网格角色与 bgcrestchange 材质，尚未实现纹章图层合成",
+          "gap": "未接入玩家部队纹章的盾形/图案/色彩多层贴图生成与投影替换",
+          "details": "带纹章槽的装备、盾牌和旗帜家具目前渲染基础底材，不显示自定义部队纹章。",
+          "verification": ["源码核对"],
+          "coverage": "原包 39 份 bgcrestchange 材质及装备纹章槽",
+          "code": [
+            "src/assets/model.rs",
+            "src/render/model/material/params.rs"
+          ]
+        },
+        {
+          "id": "material.feat.unknown_shpk_keys",
+          "name": "冷门 SHPK 变体键值与未命名材质常量",
+          "status": "investigate",
+          "summary": "原包 64 个 SHPK 含大量仅以 CRC 标识的材质常量与节点键组合，尚未逐一查明语义",
+          "gap": "部分冷门材质常量 CRC、多纹理 AlphaMulti 变体与罕见 SHPK 节点分支缺乏客户端逆向语义对照",
+          "details": "现有材质系统已覆盖主流高频常量与所有 23 种具名 SHPK，剩余低频 CRC 需结合具体道具与客户端 DXBC 逐步核实。",
+          "verification": ["源码核对"],
+          "coverage": "原包 64 包 / 69,213 选择节点 / 212 种材质常量 ID",
+          "code": [
+            "src/assets/loaders/material.rs",
+            "src/assets/loaders/material_diagnostics.rs"
+          ]
+        }
+      ]
+    }
+  ]
+}

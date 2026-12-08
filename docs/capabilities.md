@@ -1,76 +1,24 @@
-#import "./_components/capabilities/lib.not" as audit;
+#import "./_components/capabilities/lib.not" as capabilities;
 
-# Renderer 能力覆盖审计
+# 能力覆盖统计
 
-展开渲染阶段，查看各条路径的支持状态和证据。每个节点的「完整 X/Y」按唯一能力计数；筛选时分母保留，匹配数另列。
+按 `icexiv-renderer` 的真实渲染链路，对照当前锁定版 `icexiv-data` 与渲染器源码，梳理 FFXIV 模型、材质、动作、特效、场景与平台能力的实现进度。
 
-#audit.view("../renderer-capabilities.json.gz")
+#capabilities.view("../capabilities-data.json")
 
-从物品、原包或源代码声明出发，可以查一项能力经过哪条路径、实际测到了哪一层，以及还缺什么基准。输入为 Win32 游戏 `2026.11.25.0000.0000`，renderer `0.1.2` 审计基线 `05aa8b8`，格式库 `eab4984`。模型 Cube 取证来自 `83dd4fd`。顶点输入取证来自 `7369330`，含多级几何基础 `4db78e2`，已在整合源码 `d49e1d3` 上与 Cube 共同复测。LOD、面部与垂直雾分别来自 `f44b377`、`9451309`、`7d6d12f`，整合源码为 `a219cc9`。原始输入分布沿用 `57274f4`。整合构建的 51,228 件逐 ID 复跑见[八项验收与当前装配查询](verification/integrated/README.md)。可从 `verticalfog.shpk`（原包有、默认 VFS 无）、`Reserve0`（分派有、原包未出现）或 `10132`（真实材质选择偏差）入手。展开记录后可复制底部稳定链接。
+## 状态与验证说明
 
-## 哪些分母有边界
+- **四色主状态**仅反映代码实现程度：**完整支持**（核心与常规路径完整可用）、**部分支持**（主路径可用但有明确缺口或近似）、**待实现**（机制明确但尚未实现）、**待调研**（游戏机制或冷门字段本身尚未逆向明确）。
+- **验证深度**（源码核对 / 单元测试 / CPU 装配 / GPU 渲染 / 实机对照）作为独立标签展示，不降级主状态。
+- **游戏覆盖面**引用锁定游戏版本（`Win32 2026.11.25.0000.0000`）原包扫描与 51,228 件物品装配审计（见[物品装配审计](render-inventory.md)与[八项能力整合回归](verification/integrated/README.md)）的实测统计，帮助评估优先级。
 
-- **默认物品。** 51,228 个唯一 ID 与 DB routes、native JSONL 逐行八列相符。34,383 件有默认配方，整合构建其中 29,730 件无提示、4,653 件有提示、0 件中断。历史 `57274f4` 的无提示／有提示为 29,729／4,654。16,845 件无默认配方。Native 只选默认演员和模式、首个形态或部件、不染色；其终点是 CPU 批次或动作资源准备。7 类场景实体中 6 类出现在默认场景图，裸 Mesh 可由宿主创建。查询具体 ID 的完整装配链见[物品装配审计](render-inventory.md)。
-- **游戏声明。** 59 张 Win32 主索引的 1,803,008 个物理位置，按标准条目解压魔数和结构识别。AVFX 57,743 份，枚举根标签、六类节点的直接字段、发射项和部分离散选择值。保留节点原始数值、未显式出现的已知类型和失败样本。解析器具名而本版原包零出现的粒子 Reserve0 保留在清单中。24,344 份以 TMLB 开头的条目中有 6 份不满足此封装规则，未将它们内部的字节计为命令。独立 TMB 的原始标签计数不含 CUTB 内嵌命令。每份文件按每个取值最多计一次；同内容不同物理位置可分别计。
-- **VFS 输入。** 默认快照固定根下有 168,028 条逻辑路径。枚举扩展名、模型层级与部件、MDL 版本、LOD 和顶点声明、TEX/ATEX 的格式和布局、材质包名、显式 key/value、常量及 sampler ID。MTRL 原包扫描补入 VFS 外的声明。程序包、材质引用和 native 批次各有自己的计数。读到含某键值的文件，只说明物品接触过该输入。
-- **规范与实现。** 游戏没有一份覆盖所有路线的公开规范。锁定格式库的选定声明、renderer 类型、命令导入器、装配/绘制入口、GPU 程序和未实现诊断与上面三组数据取并集。多行可描述同一条链的不同环节。行数只统计登记的查询项。独立证据、已知条件和待补基准的设计参考了 [RTen 的算子跟踪清单](https://github.com/robertknight/rten/issues/14)。
+## 更新与校验
 
-### 原包里有、默认装配看不到的输入
-
-| 维度 | 原包 | 默认 VFS | 能从差集看出什么 |
-| --- | ---: | ---: | --- |
-| MDL / 顶点声明（usage、index、type 三元组） | 187,050 份 / 19 种 | 39,047 路径 / 17 种 | 1,655 份模型含 TEXCOORD2 half2，20,690 份含 TEXCOORD5 UNORM8×4。#40675 实测前者寻址河面白浪图蓝通道，地形板块 0186 实测后者按宿主参数移动顶点。 |
-| MTRL / 引用的包名 | 111,954 份 / 24 种 | 29,495 路径 / 22 种 | 307 份引用 `verticalfog.shpk`，另 1 份原始字符串为 `.shpk`。verticalfog.shpk 与 VerticalFog 角色组合时进入专用颜色和深度通道；后一个包名没有具名族分派。 |
-| MTRL 显式 key / key-value 对 / 常量 / sampler ID | 35 / 58 / 212 / 26 | 27 / 42 / 139 / 19 | 包含未在默认资源集中出现的 ID。单个声明不能说明对应 shader 分支在某帧执行过。 |
-| SHPK 程序包 / 选择节点 / pass 记录 | 64 包 / 69,213 节点 / 216,891 条 | 22 包 / 0 节点 / 0 条 | VFS 包含材质参数、资源名和默认键，默认预览用 renderer 自身的着色程序。 |
-| 纹理容器 | 405,706 个 type-4，含 2,500 个 Cube、482 个 Volume | 59,312 个 TEX，15,357 个 ATEX | 类型与布局分别统计；相同底层解码器的模型和特效适配器有不同限制。 |
-
-原包的两个 SHPK 版本均为 DX11。Vertex、Pixel、Geometry 阶段分别有 1,670、32,382、2 个程序记录，Hull、Domain 在这 64 包中均为零。可查各组默认键、节点实际声明的键值、具名资源、参数 ID 和 19 个不同的 pass ID。2,115,326 条选择器别名可指向同一节点，不能据此推算具体物品执行了多少种变体。
-
-MTRL 原包筛选识别头版本 `0x01030000` 并检查记录边界，其他版本要由命名路径或新头布局补入。独立 TMLB 的 70 种标签里，57 种 C 命令没有进入当前动作导入器的输出。对其语义、视觉影响及预览是否需要逐条取证。`pack.json` 保留了失败文件的全部位置。
-
-在 RTX 和 llvmpipe 两个 Vulkan 后端，#40675 河面的 TEXCOORD2 清零分别改变 9,782 与 9,819 个像素；固定蓝通道后差异均为零。0186 地形板块由宿主提供边缘系数，隔离 mesh9 的 GPU 位移与独立 CPU 求值画面在两端均一致。客户端的河面最终合成、板块邻接与逐帧系数仍待比对。[顶点声明与 GPU 对照](verification/mdl-extra-uv/README.md)
-
-## 如何读结果
-
-实现语义限于行内指定的路径和条件。**完整**要求在所述边界内有分派与基准，**部分**表示有实现且受输入、近似或宿主限制，**缺失**表示已确认需要实现且有具体的跳过、拒绝或未接入依据，**未知**表示仍缺足以判断语义的资料。诊断模板和保留编号允许留在未知。缺少计数表示没有对应观测；在明示分母上扫描得到的零单独标出。
-
-每层的四色计数分别累计全部后代叶子。材质树中「VFS 样本」取已记录的第一条样本路径；同一声明可见于其他着色器包，每个 ID 在树中只计一次。单一状态直接沿用其名称；有已支持项且包含多种状态时显示「支持程度混合」，只有缺失与未知时显示「缺失与未知」。只有全数完整的节点显示绿色完整比。
-
-验证层次可分别查 **fixture**（构造输入）、**CPU**（原生装配、准备、受控采样）、**GPU**（指定设备、帧和输入对照）与**客户端程序**（原始函数或 shader 的受控差分）。fixture 场景协议复跑使用已有 WASM，SHA-256 为 `d59287ea3f6b9306b421ff60a4ff87b7bb1d7380d59ed315ef727b96135d7dd7`。目前没有全库客户端同场景逐帧对照。游戏原包复读另证实 #6002 的 EID 有 28 个点、#6479 指定 PCB 有 88 面。历史和整合默认 CPU 运行的源码分别为 `57274f4` 与 `a219cc9`，DB 配方为 `ee1b8ed`。两组二进制、配方和输入指纹见[整合全量对照](verification/integrated/README.md)。
-
-## 建议先验收的缺口
-
-1. **IMC 材质选择。** 对照实际路径与 IMC 目标字节，498 件不同，其中 205 件无提示。#10132 手锯选了 v0001，subset 4 指向 v0003，同机位更换材料改变 8,600 个像素。以 #2146 梣木巫书、#7846 土妖笛和 #8212 雷妖笛复核武器与坐骑两条路径。
-2. **纹理与几何。** 旧快照中 5 件晶体家具有 TEX 未选中与解码诊断。`83dd4fd` 复测五件均选中实际环境贴图，两机位均测到反射，#6600 无提示，其余四件仅缺独立 PCB。客户端同机位色彩和场景光照仍待比对。详见[五件原生与 GPU 实证](verification/model-cube/README.md)。默认 VFS 内有 38,790 条 MDL 声明 LOD1，36,752 条声明 LOD2。普通模型的三档几何、双档和单档回退已有原生及浏览器实绘。客户端的对象距离、权重与流式驻留策略仍待同帧核对。[选档与逐帧提交](verification/model-lod/README.md)
-3. **宿主依赖。** 998 件家具缺 VFS 碰撞，780 件角色类物品至少缺一个 EID 独有端点。#6479 的缺口可用射线验收，#6002 的缺口可用挂点查询验收。普通静态图可能看不出两者。
-4. **时序与节点。** 固定宿主的一秒历史探针有 611 份先遇到表面或槽位输入回退。常驻路径专项另见 37 件文件警告未进入原装配摘要。记录执行节点、实际出生、绑定对象和时刻后，再挑选客户端轨迹。历史探针条件及样本见[AVFX 资源扫描](avfx-audit.md)。
-
-## 刷新与扩展
-
-在仓库根使用 Python 3.11 或更新版本。普通生成只需要已提交的摘要；`--check` 重建并比较发布内容。通过 `--query`、`--stage`、`--path`、`--status` 可筛成 JSON Lines。
+能力目录按一级模块存放在 `tools/capabilities/catalog/*.json`，修改后运行构建与校验：
 
 ```sh
-python tools/capabilities/build.py
-python tools/capabilities/build.py --check
-node --test tools/capabilities/tests/tree.test.js
-python tools/capabilities/build.py --path 'TMB / 动作导入' --status 未知
+python3 tools/capabilities/build.py
+python3 tools/capabilities/build.py --check
+python3 -m unittest discover -s tools/capabilities -p 'test_*.py' -v
+node --test tools/capabilities/test_tree.mjs
 ```
-
-更换输入版本时，按下列顺序刷新对应摘要，然后再运行生成命令。变量指向已有数据的只读位置。`STUDY` 为同快照的专项取证目录（本次为 `/tmp/renderer-hints-0sRA8G`），其中的输入及报告 SHA-256 和抽取的物品 ID 已归档。版本不匹配应重新取证或明确撤下旧结论。需重建 native 记录时见[原生审计步骤](render-inventory.md)。
-
-```sh
-python tools/capabilities/schema.py "$DATA_REPO" tools/capabilities/schema.json
-python tools/capabilities/pack.py "$SQPACK" tools/capabilities/pack.json
-python tools/capabilities/inputs.py "$NATIVE_JSONL" "$DB" tools/capabilities/inputs.json
-python tools/capabilities/study.py "$STUDY" "$DB/cdn/assets" tools/capabilities/study.json
-python tools/capabilities/build.py
-```
-
-新版本若尚无匹配的专项取证目录，可先运行 `python tools/capabilities/build.py --without-study`。这会保留人工登记的能力和待补基准，将其语义和验证层次重置为未知及无逐项观测。复核这些行并刷新专项摘要后可恢复普通生成。页面上方的统计随生成数据更新。具名复测注明各自的源码提交。整合全库结果另存于 `verification/integrated/`；生成器逐 ID 核对其变更集合、状态转移及新旧发布摘要。格式和 VFS 输入分布保留初版基线。
-
-SHPK 表已用锁定格式库的 `validate_materials` 交叉核对了全部 64 个原包和 22 条 VFS 路径。编译该库的同名 example 后，运行 `python tools/capabilities/shader.py "$VALIDATE_MATERIALS" sample.shpk`。它逐包比对各阶段程序数、节点数、别名数、参数 ID、具名资源及默认键值。
-
-新补丁先比较原包魔数、失败条目、离散编号、VFS 路径与头部，再看数据层 enum 和 renderer 分派差集。对新增类型保留稳定键及首个真实样本，在 `reviews.tsv` 登记语义范围和可复查基准。新入口、全新资源容器、扩展的节点层级和 Rust 类型组需人工加入枚举器。历史研究由专项脚本和手工复核行维护，应随源码和游戏版本复审。
-
-未穷举的组合包括种族与性别、装备与染色、形态与子件、模型与 SHPK key 的笛卡尔积、LOD 与距离、轨道条件与姿势层、随机种子与时间、绑定对象与碰撞面、场景光照、GPU 后端与驱动。原包索引主要提供哈希，不提供每个资源的逻辑名。当前取证只包括指定安装、格式族及宿主，SHPK 所有程序组合、嵌套 AVFX 的全部字段和游戏中所有运行时决策仍是开放分母。

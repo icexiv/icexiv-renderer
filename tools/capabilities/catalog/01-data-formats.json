@@ -1,0 +1,232 @@
+{
+  "id": "data",
+  "name": "资源格式解析",
+  "summary": "icexiv-data 格式库与渲染器内置读取器对 FFXIV 二进制资源的解析覆盖",
+  "groups": [
+    {
+      "id": "data.container",
+      "name": "归档容器与数据表",
+      "items": [
+        {
+          "id": "data.sqpack",
+          "name": "SqPack 归档与索引读取",
+          "status": "supported",
+          "summary": "支持 index/index2 索引及标准、模型、纹理三类条目解压，兼容本地与 Web HTTP Range",
+          "details": "icexiv-data 提供纯字节 SqPack 解析，区分标准二进制（Type 2）、模型（Type 3）和纹理组（Type 4），渲染器通过统一 Resource 抽象支持本地文件和浏览器按需分段读取。",
+          "verification": ["源码核对", "单元测试", "CPU 装配"],
+          "coverage": "原包 59 张主索引 / 1,803,008 条记录",
+          "code": [
+            "icexiv-data/src/sqpack/mod.rs",
+            "src/assets/storage/sqpack.rs",
+            "src/assets/storage/resource.rs"
+          ]
+        },
+        {
+          "id": "data.excel",
+          "name": "Excel 游戏数据表（EXH / EXD）",
+          "status": "supported",
+          "summary": "完整解析表头、分页、多语言与复合子行，支持命名 Schema 映射",
+          "details": "支持按表头定义读取强类型列、子行和分页数据，渲染器已用于 TerritoryType 地形碰撞定位与过场动画 NPC 查表。",
+          "verification": ["源码核对", "单元测试", "CPU 装配"],
+          "code": [
+            "icexiv-data/src/excel/mod.rs",
+            "src/scene/territory.rs",
+            "src/scene/cutscene.rs"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "data.visual",
+      "name": "几何、骨架、贴图与材质格式",
+      "items": [
+        {
+          "id": "data.mdl",
+          "name": "MDL 3D 模型（v5 / v6）",
+          "status": "supported",
+          "summary": "完整解析 3 级 LOD、网格角色、顶点声明、骨表、形变（Shape）与 ElementId",
+          "details": "支持 0x01000005 与 0x01000006 两种版本，零拷贝借用网格缓冲并按顶点声明解码位置、法线、切线、多组 UV、蒙皮权重与地形阴影网格。",
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
+          "coverage": "原包 187,050 份 MDL（v6 186,454 / v5 596）",
+          "code": [
+            "icexiv-data/src/mdl/mod.rs",
+            "src/assets/formats/mdl/geometry.rs",
+            "src/assets/formats/mdl/metadata.rs"
+          ]
+        },
+        {
+          "id": "data.sklb",
+          "name": "SKLB 骨架与 Havok 骨骼图",
+          "status": "supported",
+          "summary": "完整解析 1110/1200/1300/1301 容器及内嵌 Havok v3 骨骼层级与 Rest Pose",
+          "details": "覆盖全部 4 种 Win32 SKLB 头版本，通过纯 Rust 的 Havok binary tagfile v3 解析器提取骨骼父子关系与绑定姿态，无外部 SDK 依赖。",
+          "verification": ["源码核对", "单元测试", "CPU 装配"],
+          "code": [
+            "icexiv-data/src/sklb.rs",
+            "icexiv-data/src/havok/skeleton.rs",
+            "src/assets/formats/havok/skeleton.rs"
+          ]
+        },
+        {
+          "id": "data.tex_formats",
+          "name": "TEX / ATEX 纹理像素格式解码",
+          "status": "supported",
+          "summary": "覆盖原包全部 14 种像素格式（BC1–BC7、未压缩与浮点格式），支持硬件 BC 直通",
+          "details": "格式库支持 L8、A8、B4G4R4A4、B5G5R5A1、BGRA8、BGRX8、BC1–BC5、BC6H、BC7 及 R16F/R32F/RGBA16F/RGBA32F 等浮点格式；2D 模型路径支持 BC1/2/3/5/7 压缩块直接上传 GPU。",
+          "verification": ["源码核对", "单元测试", "GPU 渲染"],
+          "coverage": "原包 405,706 份纹理（14 种实测像素格式）",
+          "code": [
+            "icexiv-data/src/tex/mod.rs",
+            "src/assets/formats/tex.rs",
+            "crates/avfx/src/tex.rs"
+          ]
+        },
+        {
+          "id": "data.tex_layouts",
+          "name": "TEX 纹理维度布局（2D / Array / Cube / Volume）",
+          "status": "partial",
+          "summary": "支持 2D、2D 数组与 Cube 立方体环境贴图上传，尚未消费 3D Volume 纹理",
+          "gap": "icexiv-data 已支持全部 4 种布局解码，但渲染器适配层尚未接入 Volume 3D 纹理采样",
+          "details": "2D 贴图、Dawntrail Tile/Detail 2D 数组以及 6 面多级 Mip Cube 环境贴图均已接通 GPU 管线；原包中的 Volume 3D 纹理（多用于查表/体积特效）尚无 GPU 消费路径。",
+          "verification": ["源码核对", "单元测试", "GPU 渲染"],
+          "coverage": "原包 2D 402,715 / Cube 2,500 / Volume 482 / 2DArray 9",
+          "code": [
+            "icexiv-data/src/tex/mod.rs",
+            "src/assets/formats/tex.rs",
+            "src/render/model/material/textures.rs"
+          ],
+          "doc": "../verification/model-cube/"
+        },
+        {
+          "id": "data.mtrl",
+          "name": "MTRL 材质与颜色/染色表",
+          "status": "supported",
+          "summary": "完整解析材质贴图路径、Shader Key、常量、采样器及 Legacy/Dawntrail 颜色染色表",
+          "details": "完整读取 0x01030000 材质文件，提取贴图槽、参数常量、UV/颜色集名以及 16/32 行半浮点 ColorTable 与染色覆盖配置。",
+          "verification": ["源码核对", "单元测试", "CPU 装配"],
+          "coverage": "原包 111,954 份 MTRL",
+          "code": [
+            "icexiv-data/src/mtrl.rs",
+            "src/assets/loaders/mtrl_adapter.rs"
+          ]
+        },
+        {
+          "id": "data.shpk",
+          "name": "SHPK 着色器包元数据",
+          "status": "supported",
+          "summary": "完整解析 DX11 v0d01/v0e01 的资源名、默认键值、材质参数偏移与选择节点",
+          "details": "用于在加载材质时按名称 CRC 还原贴图逻辑角色、默认 Shader Key 与材质常量缺省值；渲染器使用自研 WGSL/WESL 着色器而非直接转译 DXBC 字节码。",
+          "verification": ["源码核对", "单元测试", "CPU 装配"],
+          "coverage": "原包 64 个 SHPK（v0e01 59 / v0d01 5）",
+          "code": [
+            "icexiv-data/src/shpk.rs",
+            "src/assets/loaders/material.rs"
+          ]
+        },
+        {
+          "id": "data.stm",
+          "name": "STM 染色模板（Legacy / Dawntrail）",
+          "status": "supported",
+          "summary": "完整解析 0x0101 与 0x0201 染色模板及零/均匀/稠密/调色板压缩列",
+          "details": "支持 7.0 双染与旧版单染模板解码，与 MTRL ColorTable 联动执行无损半浮点染剂覆盖。",
+          "verification": ["源码核对", "单元测试", "CPU 装配"],
+          "code": [
+            "icexiv-data/src/stm.rs",
+            "src/assets/formats/stm.rs",
+            "src/assets/loaders/staining.rs"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "data.meta",
+      "name": "动作、特效与角色/场景元数据",
+      "items": [
+        {
+          "id": "data.pap",
+          "name": "PAP 骨骼动画与样条压缩轨",
+          "status": "supported",
+          "summary": "完整解析动画条目、Havok 绑定表、样条压缩 TRS 轨迹与内嵌时间线",
+          "details": "纯 Rust 实现 Havok Spline 压缩动画采样与骨骼索引绑定，同时保留条目内嵌的 TMLB 时间线字节供动作播放消费。",
+          "verification": ["源码核对", "单元测试", "CPU 装配"],
+          "code": [
+            "icexiv-data/src/pap.rs",
+            "icexiv-data/src/havok/spline.rs",
+            "src/assets/formats/havok/animation.rs"
+          ]
+        },
+        {
+          "id": "data.tmb",
+          "name": "TMB / TMLB 动作时间线封装",
+          "status": "partial",
+          "summary": "完整解析时间线封装、Actor/Track/TMTR 条件与核心动作/特效命令",
+          "gap": "仅结构化解析了 C002/C009/C010/C012/C063 等核心命令，其余 50 余种低频 C 命令保留原始字节",
+          "details": "覆盖独立 TMB 文件与 PAP 内嵌 TMLB 的标准容器结构、命令链接与轨道条件，为动作回放提供核心事件流。",
+          "verification": ["源码核对", "单元测试", "CPU 装配"],
+          "coverage": "原包 24,344 份 TMLB（70 种标签）",
+          "code": [
+            "icexiv-data/src/tmb.rs",
+            "src/scene/timeline.rs"
+          ]
+        },
+        {
+          "id": "data.avfx",
+          "name": "AVFX 特效文件格式",
+          "status": "supported",
+          "summary": "完整解析调度器、时间线、发射器、粒子、绑定器、效果器、曲线与内嵌网格",
+          "details": "icexiv-avfx 独立解析器与 icexiv-data 均支持 AVFX 树结构读取，覆盖全量常见节点、曲线关键帧、贴图槽及发射/绘制模型几何。",
+          "verification": ["源码核对", "单元测试", "CPU 装配"],
+          "coverage": "原包 57,743 份 AVFX",
+          "code": [
+            "crates/avfx/src/parser.rs",
+            "icexiv-data/src/avfx.rs"
+          ]
+        },
+        {
+          "id": "data.chara_tables",
+          "name": "角色与装备配置表（IMC / EQP / EQDP / CMP / PBD / EST）",
+          "status": "supported",
+          "summary": "格式层完整解析变体表、遮挡位表、捏脸调色板、骨变形矩阵与额外骨架表",
+          "details": "IMC、EQP、EQDP、CMP（含 8 种族调色板与体型参数）、PBD/EPBD 在 icexiv-data 中均已完整解析；EST 额外骨架表由渲染器内建解析器读取。",
+          "verification": ["源码核对", "单元测试", "CPU 装配"],
+          "code": [
+            "icexiv-data/src/imc.rs",
+            "icexiv-data/src/eqp.rs",
+            "icexiv-data/src/eqdp.rs",
+            "icexiv-data/src/cmp.rs",
+            "icexiv-data/src/pbd/mod.rs",
+            "src/scene/actor/est.rs"
+          ]
+        },
+        {
+          "id": "data.eid_pcb",
+          "name": "挂点表（EID）与碰撞网格（PCB）",
+          "status": "supported",
+          "summary": "完整解析角色/怪物 EID 挂点定义及 Win32 v1/v4 二叉树碰撞网格",
+          "details": "支持 die/eid 挂点表读取与骨骼名映射，以及家具/地图 PCB 的浮点与量化顶点三角形解码。",
+          "verification": ["源码核对", "单元测试", "CPU 装配"],
+          "code": [
+            "src/scene/eid.rs",
+            "src/assets/formats/pcb.rs"
+          ]
+        },
+        {
+          "id": "data.scene_env",
+          "name": "场景与环境表（SGB / LVB / ENVB / AMB）",
+          "status": "partial",
+          "summary": "SGB 家具场景已接入渲染；LVB/ENVB/AMB 在格式库已解析但渲染器尚未消费",
+          "gap": "格式库已实现 ENVB 天气环境表、AMB 球谐环境光和 LVB 环境引用读取，但尚未接到渲染器场景管线",
+          "details": "SGB1/SCN1 家具层级与碰撞实例已被家具加载器完整消费；世界环境相关的 LVB、ENVB v6、AMB v1 仍仅停留在 icexiv-data 解析层。",
+          "verification": ["源码核对", "单元测试"],
+          "code": [
+            "icexiv-data/src/sgb.rs",
+            "icexiv-data/src/lvb.rs",
+            "icexiv-data/src/envb.rs",
+            "icexiv-data/src/amb.rs",
+            "src/assets/furniture.rs"
+          ]
+        }
+      ]
+    }
+  ]
+}

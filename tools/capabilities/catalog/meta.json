@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 2,
+  "title": "icexiv-renderer 能力覆盖统计",
+  "subtitle": "按真实渲染链路梳理 FFXIV 模型、材质、动作、特效与场景能力的支持进度、具体缺口与调研边界",
+  "baseline": {
+    "gameVersion": "Win32 2026.11.25.0000.0000",
+    "rendererVersion": "0.1.2",
+    "dataCrateRev": "eab4984",
+    "itemAuditSummary": "51,228 件物品默认装配：34,383 件可预览（29,730 无提示 / 4,653 有提示 / 0 失败）"
+  },
+  "statuses": [
+    {
+      "id": "supported",
+      "label": "完整支持",
+      "shortLabel": "完整",
+      "description": "核心及常规游戏路径已完整实现，可正常解析、装配或渲染对应资源"
+    },
+    {
+      "id": "partial",
+      "label": "部分支持",
+      "shortLabel": "部分",
+      "description": "主路径可用，但存在明确的功能缺口、近似简化或宿主限制"
+    },
+    {
+      "id": "missing",
+      "label": "待实现",
+      "shortLabel": "待实现",
+      "description": "游戏渲染明确需要且机制清晰，但当前代码尚未实现或显式跳过"
+    },
+    {
+      "id": "investigate",
+      "label": "待调研",
+      "shortLabel": "待调研",
+      "description": "游戏底层机制、冷门格式字段或客户端规则本身尚未逆向明确"
+    }
+  ],
+  "verificationLevels": [
+    "源码核对",
+    "单元测试",
+    "CPU 装配",
+    "GPU 渲染",
+    "实机对照"
+  ]
+}

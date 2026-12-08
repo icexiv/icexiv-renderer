@@ -17,7 +17,7 @@ flowchart TB
 - 接入 Web 或 Native：[宿主集成](integration.md)
 - 构建场景、挂载实体和播放动作：[场景接口](preview-scene.md)
 - 查看物品实际装到哪一步：[物品装配审计](render-inventory.md)
-- 按能力查实现边界和验证样本：[Renderer 能力覆盖审计](capabilities.md)
+- 按渲染链路查看已支持能力、缺口与待调研项：[能力覆盖统计](capabilities.md)
 - 理解资源如何变成画面：[加载链路](renderer.md)
 
 ## 常用能力

@@ -1,247 +1,309 @@
-"""Join declarations, source dispatch and observations. Run offline with Python 3.11+."""
+#!/usr/bin/env python3
+"""Build and validate the semantic capability coverage data for icexiv-renderer."""
+
+from __future__ import annotations
 
 import argparse
-import csv
-import gzip
-import hashlib
 import json
-from collections import Counter
+import sys
+from pathlib import Path
 
-from effects import pack_rows
-from files import publish
-from formats import schemas
-from hierarchy import groups
-from model_cube import apply_model_cube
-from record import INPUTS, PACK, STUDY, read
-from schema import HERE, ROOT, locked_revision
-from surfaces import implementation_rows, native_issues
+ROOT = Path(__file__).resolve().parents[2]
+CATALOG_DIR = Path(__file__).resolve().parent / "catalog"
+DEFAULT_OUTPUT = ROOT / "docs" / "capabilities-data.json"
+DOCS_CAPABILITIES_DIR = ROOT / "docs" / "capabilities"
 
-from assets import asset_rows
-
-OUTPUT = ROOT / "docs/renderer-capabilities.json.gz"
+VALID_STATUSES = ("supported", "partial", "missing", "investigate")
+VALID_VERIFICATIONS = ("源码核对", "单元测试", "CPU 装配", "GPU 渲染", "实机对照")
+LOCAL_CODE_PREFIXES = ("src/", "crates/", "shaders/", "web/", "tools/", "docs/")
 
 
-def integrated_assembly(rows, historical, historical_hash):
-    directory = ROOT / "docs/verification/integrated"
-    delta = json.loads((directory / "comparison.json").read_text())
-    snapshot = (directory / "item-assembly.json.gz").read_bytes()
-    if (
-        delta["baselineSnapshotSha256"] != historical_hash
-        or delta["snapshotSha256"] != hashlib.sha256(snapshot).hexdigest()
-    ):
-        raise ValueError("integrated assembly comparison does not match published snapshots")
-    current = json.loads(gzip.decompress(snapshot))
-    if current["source"] != delta["source"] or historical["source"] != delta["mainSource"]:
-        raise ValueError("integrated assembly source mismatch")
-    transitions = Counter()
-    changes = []
-    unresolved = Counter()
-    for old, new in zip(historical["rows"], current["rows"], strict=True):
-        if old[0] != new[0]:
-            raise ValueError("integrated assembly ID mismatch")
-        transitions[old[3], new[3]] += 1
-        if old != new:
-            changes.append(
+class ValidationError(ValueError):
+    """Raised when the capability catalog violates schema or integrity rules."""
+
+
+def empty_counts() -> dict[str, int]:
+    return {status: 0 for status in VALID_STATUSES} | {"total": 0}
+
+
+def add_counts(target: dict[str, int], source: dict[str, int]) -> None:
+    for key in (*VALID_STATUSES, "total"):
+        target[key] += source[key]
+
+
+def with_rate(counts: dict[str, int]) -> dict[str, int | float]:
+    total = counts["total"]
+    rate = round((counts["supported"] / total) * 100, 1) if total else 0.0
+    return {**counts, "supportedRate": rate}
+
+
+def validate_code_path(path_str: str, repo_root: Path, item_id: str) -> None:
+    if not isinstance(path_str, str) or not path_str.strip():
+        raise ValidationError(f"{item_id}: code path must be a non-empty string")
+    if path_str.startswith(LOCAL_CODE_PREFIXES):
+        full = repo_root / path_str.rstrip("/")
+        if not full.exists():
+            raise ValidationError(f"{item_id}: local code path does not exist: {path_str}")
+
+
+def validate_doc_link(doc_link: str, repo_root: Path, item_id: str) -> None:
+    if not isinstance(doc_link, str) or not doc_link.strip():
+        raise ValidationError(f"{item_id}: doc link must be a non-empty string")
+    if doc_link.startswith(("http://", "https://")):
+        return
+    # Links are authored relative to /capabilities/ (i.e. docs/capabilities/).
+    rel = doc_link.split("#", 1)[0].rstrip("/")
+    target = (repo_root / "docs" / "capabilities" / rel).resolve()
+    candidates = [
+        target.with_suffix(".md"),
+        target / "README.md",
+        target / "index.md",
+        target,
+    ]
+    if not any(candidate.exists() for candidate in candidates):
+        raise ValidationError(f"{item_id}: doc link target does not exist: {doc_link}")
+
+
+def validate_item(
+    raw: dict,
+    seen_ids: set[str],
+    repo_root: Path,
+    check_paths: bool,
+) -> dict:
+    item_id = raw.get("id")
+    if not isinstance(item_id, str) or not item_id.strip():
+        raise ValidationError("capability item missing non-empty 'id'")
+    if item_id in seen_ids:
+        raise ValidationError(f"duplicate id: {item_id}")
+    seen_ids.add(item_id)
+
+    name = raw.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise ValidationError(f"{item_id}: missing non-empty 'name'")
+
+    status = raw.get("status")
+    if status not in VALID_STATUSES:
+        raise ValidationError(f"{item_id}: invalid status '{status}'")
+
+    summary = raw.get("summary")
+    if not isinstance(summary, str) or not summary.strip():
+        raise ValidationError(f"{item_id}: missing non-empty 'summary'")
+
+    gap = raw.get("gap")
+    if status in ("partial", "missing", "investigate"):
+        if not isinstance(gap, str) or not gap.strip():
+            raise ValidationError(
+                f"{item_id}: status '{status}' requires a plain-language 'gap' description"
+            )
+    elif gap is not None and (not isinstance(gap, str) or not gap.strip()):
+        raise ValidationError(f"{item_id}: optional 'gap' must be a non-empty string")
+
+    details = raw.get("details")
+    if not isinstance(details, str) or not details.strip():
+        raise ValidationError(f"{item_id}: missing non-empty 'details'")
+
+    verification = raw.get("verification")
+    if not isinstance(verification, list) or not verification:
+        raise ValidationError(f"{item_id}: 'verification' must be a non-empty list")
+    for badge in verification:
+        if badge not in VALID_VERIFICATIONS:
+            raise ValidationError(f"{item_id}: invalid verification level '{badge}'")
+
+    code = raw.get("code", [])
+    if not isinstance(code, list) or not code:
+        raise ValidationError(f"{item_id}: 'code' must be a non-empty list of paths")
+    if check_paths:
+        for code_path in code:
+            validate_code_path(code_path, repo_root, item_id)
+
+    coverage = raw.get("coverage")
+    if coverage is not None and (not isinstance(coverage, str) or not coverage.strip()):
+        raise ValidationError(f"{item_id}: optional 'coverage' must be a non-empty string")
+
+    doc = raw.get("doc")
+    if doc is not None and check_paths:
+        validate_doc_link(doc, repo_root, item_id)
+
+    normalized: dict = {
+        "id": item_id,
+        "name": name.strip(),
+        "status": status,
+        "summary": summary.strip(),
+        "details": details.strip(),
+        "verification": verification,
+        "code": code,
+    }
+    if gap:
+        normalized["gap"] = gap.strip()
+    if coverage:
+        normalized["coverage"] = coverage.strip()
+    if doc:
+        normalized["doc"] = doc.strip()
+    return normalized
+
+
+def build_payload(
+    catalog_dir: Path = CATALOG_DIR,
+    repo_root: Path = ROOT,
+    check_paths: bool = True,
+) -> dict:
+    meta_path = catalog_dir / "meta.json"
+    if not meta_path.exists():
+        raise ValidationError(f"missing metadata file: {meta_path}")
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+
+    module_files = sorted(
+        p for p in catalog_dir.glob("*.json") if p.name != "meta.json"
+    )
+    if not module_files:
+        raise ValidationError(f"no module catalog files found in {catalog_dir}")
+
+    seen_ids: set[str] = set()
+    total_counts = empty_counts()
+    modules: list[dict] = []
+
+    for mod_path in module_files:
+        raw_mod = json.loads(mod_path.read_text(encoding="utf-8"))
+        mod_id = raw_mod.get("id")
+        if not isinstance(mod_id, str) or not mod_id.strip():
+            raise ValidationError(f"{mod_path.name}: module missing 'id'")
+        if mod_id in seen_ids:
+            raise ValidationError(f"duplicate id: {mod_id}")
+        seen_ids.add(mod_id)
+
+        mod_name = raw_mod.get("name")
+        mod_summary = raw_mod.get("summary")
+        if not isinstance(mod_name, str) or not mod_name.strip():
+            raise ValidationError(f"{mod_id}: missing module 'name'")
+        if not isinstance(mod_summary, str) or not mod_summary.strip():
+            raise ValidationError(f"{mod_id}: missing module 'summary'")
+
+        raw_groups = raw_mod.get("groups")
+        if not isinstance(raw_groups, list) or not raw_groups:
+            raise ValidationError(f"{mod_id}: module must have at least one group")
+
+        mod_counts = empty_counts()
+        groups: list[dict] = []
+        for raw_grp in raw_groups:
+            grp_id = raw_grp.get("id")
+            if not isinstance(grp_id, str) or not grp_id.strip():
+                raise ValidationError(f"{mod_id}: group missing 'id'")
+            if grp_id in seen_ids:
+                raise ValidationError(f"duplicate id: {grp_id}")
+            seen_ids.add(grp_id)
+
+            grp_name = raw_grp.get("name")
+            if not isinstance(grp_name, str) or not grp_name.strip():
+                raise ValidationError(f"{grp_id}: missing group 'name'")
+
+            raw_items = raw_grp.get("items")
+            if not isinstance(raw_items, list) or not raw_items:
+                raise ValidationError(f"{grp_id}: group must have at least one item")
+
+            grp_counts = empty_counts()
+            items: list[dict] = []
+            for raw_item in raw_items:
+                item = validate_item(raw_item, seen_ids, repo_root, check_paths)
+                grp_counts[item["status"]] += 1
+                grp_counts["total"] += 1
+                items.append(item)
+
+            add_counts(mod_counts, grp_counts)
+            groups.append(
                 {
-                    "id": old[0],
-                    "before": old[3],
-                    "after": new[3],
-                    "columns": [i for i, (a, b) in enumerate(zip(old, new, strict=True)) if a != b],
-                    "removed": [v for v in old[6] if v not in new[6]],
-                    "added": [v for v in new[6] if v not in old[6]],
+                    "id": grp_id,
+                    "name": grp_name.strip(),
+                    "counts": with_rate(grp_counts),
+                    "items": items,
                 }
             )
-        unresolved.update(layer for kind, layer, *_ in new[6] if kind == "unresolved")
-    if changes != delta["changedPublishedRows"] or transitions != {
-        (a, b): n for a, b, n in delta["transitions"]
-    }:
-        raise ValueError("integrated assembly per-item changes differ from the comparison")
-    for r in rows:
-        if r["id"] in ("native/unresolved/tex", "native/unresolved/tex-decode"):
-            layer = r["id"].split("/")[-1]
-            r["proof"] += f" a219cc9 全量复跑同类提示 {unresolved[layer]} 条。"
-        if r["id"] in delta["capabilityIds"] or r["id"] in (
-            "native/unresolved/tex",
-            "native/unresolved/tex-decode",
-        ):
-            r["source"] += " · docs/verification/integrated/README.md"
-    return {
-        "revision": delta["revision"],
-        "source": current["source"],
-        "snapshotSha256": delta["snapshotSha256"],
-        "nativeJsonlSha256": delta["afterJsonlSha256"],
-        "items": dict(Counter(r[3] for r in current["rows"])),
-    }
 
-
-def build(include_study=True):
-    inputs = json.loads(read(INPUTS))
-    pack = json.loads(read(PACK))
-    study = json.loads(read(STUDY)) if include_study else None
-    schema = json.loads(read("tools/capabilities/schema.json"))
-    snapshot = ROOT / "docs/item-assembly.json.gz"
-    snapshot_bytes = snapshot.read_bytes()
-    snapshot_hash = hashlib.sha256(snapshot_bytes).hexdigest()
-    doc = json.loads(gzip.decompress(snapshot_bytes))
-    items = {r[0]: r for r in doc["rows"]}
-    if len(items) != len(doc["rows"]) or len(items) != doc["source"]["items"]:
-        raise ValueError("duplicate or missing assembly IDs")
-    if sum(v for k, v in pack["stats"].items() if k.startswith("entryKind.")) != pack["stats"]["locations"]:
-        raise ValueError("SqPack container denominator")
-    if inputs["source"] != doc["source"] or pack["version"] != doc["source"]["gameVersion"]:
-        raise ValueError("incompatible versions")
-    if (study and study["snapshot"] != snapshot_hash) or schema["revision"] != locked_revision():
-        raise ValueError("refresh the corresponding input or use its version")
-    rows = []
-    with (HERE / "reviews.tsv").open() as f:
-        for r in csv.DictReader(f, delimiter="\t"):
-            if not (ROOT / r["source"]).is_file():
-                raise ValueError(r["source"])
-            key = r["id"].replace("avfx-union", "avfx union")
-            if not study:
-                r.update(status="未知", level="无逐项观测", condition="此版本待复核适用条件。", proof="")
-            elif key in study["groups"]:
-                ids = study["groups"][key]
-                r.update(
-                    ids=ids,
-                    routes=dict(Counter(items[i][2] for i in ids)),
-                    source=r["source"] + " · " + STUDY,
-                )
-                r["proof"] += f" 涉及 {len(ids)} 个不同物品 ID。"
-            r["id"] = "review/" + r["id"]
-            rows.append(r)
-    for collection in [
-        schemas(schema, inputs["entries"], study),
-        pack_rows(pack, schema, inputs),
-        asset_rows(inputs, items, pack, include_study),
-        implementation_rows(),
-        native_issues(items),
-    ]:
-        rows.extend(sorted(collection, key=lambda r: r["id"]))
-    cube = apply_model_cube(rows, doc["source"]) if study else None
-    if study and pack["version"] == "2026.11.25.0000.0000":
-        fog_ids = {
-            "data/src/mdl/mod.rs/MeshRole/VerticalFog",
-            "rust/src/assets/model.rs/ModelMeshDrawRole/VerticalFog",
-            "rust/src/assets/model.rs/MaterialShaderFamily/VerticalFog",
-            "rust/src/assets/model.rs/PreparedRenderPass/VerticalFog",
-            "rust/src/render/model/pipelines.rs/ModelPipelineBlend/VerticalFog",
-            "rust/src/render/model/pipelines.rs/ModelPipelineBlend/VerticalFogDepth",
-            "assets/shader/verticalfog.shpk",
-        }
-        for r in rows:
-            if r["id"] in fog_ids or r["id"].startswith("wesl/vertical_fog/"):
-                r.update(
-                    status="部分",
-                    level="CPU + GPU + 客户端程序",
-                    condition="VerticalFog 角色与有效雾材质组合时，在已选 LOD 按顺序提交基础雾色和雾面深度。",
-                    next="补环境实例门控、动态噪声、天气散射、其他水面叠加及客户端同机位对照。",
-                )
-                r["source"] += " · docs/verification/model-vertical-fog/README.md"
-                r["proof"] += " 0098 三档的两遍提交各用 96/36/27 个索引，0050 各 30，0111 各 0。HDR 接收面三组各核对 1,444 个像素。"
-    current = integrated_assembly(rows, doc, snapshot_hash) if study else None
-    parameter_names = {
-        r["id"].split("/")[-1]: name for r in rows if r["id"].startswith("assets/mtrl-constant/")
-        and (name := r["title"].strip().partition(" ")[2])
-    }
-    for r in rows:
-        if r["id"].startswith("pack/shpk-parameter/") and r["title"] in parameter_names:
-            r["title"] += " " + parameter_names[r["title"]]
-            r["source"] += " · src/assets/loaders/material.rs"
-        r["groups"] = groups(r, inputs["entries"])
-    ids = [r["id"] for r in rows]
-    id_set = set(ids)
-    if len(id_set) != len(ids):
-        raise ValueError(f"duplicate rows: {[k for k, v in Counter(ids).items() if v > 1]}")
-    if {r["status"] for r in rows} - {"完整", "部分", "缺失", "未知"}:
-        raise ValueError("unknown implementation status")
-    if any(
-        not r.get(f)
-        for r in rows
-        for f in ["id", "stage", "path", "status", "condition", "source", "next", "level"]
-    ):
-        raise ValueError("incomplete capability row")
-    # Reconcile each counted unit once in its own denominator.
-    for family, denominator, unit in [
-        ("extension", inputs["vfsPaths"], "paths"),
-        ("route", len(items), "items"),
-        ("header/.mdl", inputs["entries"]["extension/.mdl"]["paths"][0], "paths"),
-        ("layout/.tex", inputs["entries"]["extension/.tex"]["paths"][0], "paths"),
-    ]:
-        total = sum(v[unit][0] for k, v in inputs["entries"].items() if k.startswith(family + "/"))
-        if total != denominator:
-            raise ValueError(f"{family}: {total} != {denominator}")
-    all_pack = pack["declarations"]
-    for k in all_pack:
-        target = (
-            "assets/shader/" + k.split("/", 1)[1]
-            if k.startswith("mtrl-package/")
-            else ("assets/" + k if k.startswith(("mtrl-", "vertex/", "lod/")) else "pack/" + k)
+        add_counts(total_counts, mod_counts)
+        modules.append(
+            {
+                "id": mod_id,
+                "name": mod_name.strip(),
+                "summary": mod_summary.strip(),
+                "counts": with_rate(mod_counts),
+                "groups": groups,
+            }
         )
-        if target not in id_set:
-            raise ValueError("missing original declaration: " + target)
-    for k, obs in inputs["entries"].items():
-        group, val = k.split("/", 1)
-        if group == "entity":
-            included = (
-                any(r["path"] == "EntityAssetSpec" and r["title"].lower() == val for r in rows)
-                or "assets/" + k in id_set
-            )
-        elif group == "mtrl-package":
-            included = "assets/shader/" + val in id_set
-        elif group.startswith("shpk-"):
-            included = "pack/" + k in id_set
-        else:
-            included = "assets/" + k in id_set
-        if not included:
-            raise ValueError("missing native/VFS category: " + k)
-        if "native" in obs and sum(obs["routes"].values()) != obs["native"][0]:
-            raise ValueError("invalid native route count: " + k)
+
     return {
-        "version": 1,
-        "source": inputs["source"],
-        "provenance": {
-            **({"integratedAssembly": current} if current else {}),
-            **({"modelCube": cube} if cube else {}),
-            "formatRevision": schema["revision"],
-            "nativeJsonlSha256": inputs["nativeSha256Jsonl"],
-            "assemblySnapshotSha256": snapshot_hash,
-            "studyFilesSha256": study["files"] if study else {},
-        },
-        "vfsPaths": inputs["vfsPaths"],
-        "vfsShpkTotals": inputs["vfsShpkTotals"],
-        "pack": pack["stats"],
-        "indexes": pack["indexes"],
-        "items": dict(Counter(r[3] for r in items.values())),
-        "stages": dict(Counter(r["stage"] for r in rows)),
-        "statuses": dict.fromkeys(("完整", "部分", "缺失", "未知"), 0) | dict(Counter(r["status"] for r in rows)),
-        "rows": rows,
+        "schemaVersion": meta["schemaVersion"],
+        "title": meta["title"],
+        "subtitle": meta["subtitle"],
+        "baseline": meta["baseline"],
+        "statuses": meta["statuses"],
+        "verificationLevels": meta["verificationLevels"],
+        "counts": with_rate(total_counts),
+        "modules": modules,
     }
+
+
+def serialize(payload: dict) -> str:
+    return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+
+
+def print_summary(payload: dict) -> None:
+    c = payload["counts"]
+    print(
+        f"Total: {c['total']} | 完整 {c['supported']} ({c['supportedRate']}%) | "
+        f"部分 {c['partial']} | 待实现 {c['missing']} | 待调研 {c['investigate']}"
+    )
+    print("-" * 76)
+    for mod in payload["modules"]:
+        mc = mod["counts"]
+        print(
+            f"{mod['name']:<22} {mc['supported']:>2}/{mc['total']:<2} ({mc['supportedRate']:>5.1f}%)  "
+            f"绿:{mc['supported']:<2} 橙:{mc['partial']:<2} 红:{mc['missing']:<2} 灰:{mc['investigate']:<2}"
+        )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=DEFAULT_OUTPUT,
+        help="Destination JSON file (default: docs/capabilities-data.json)",
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Validate catalog and verify output file matches without writing",
+    )
+    parser.add_argument(
+        "--summary",
+        action="store_true",
+        help="Print module-by-module summary counts",
+    )
+    args = parser.parse_args(argv)
+
+    payload = build_payload()
+    rendered = serialize(payload)
+
+    if args.check:
+        if not args.output.exists():
+            print(f"ERROR: output file missing: {args.output}", file=sys.stderr)
+            return 1
+        current = args.output.read_text(encoding="utf-8")
+        if current != rendered:
+            print(
+                f"ERROR: {args.output} is out of date; run `python3 tools/capabilities/build.py`",
+                file=sys.stderr,
+            )
+            return 1
+        print(f"OK: {args.output} is valid and up to date.")
+    else:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(rendered, encoding="utf-8")
+        print(f"Wrote {args.output} ({len(rendered.encode('utf-8')):,} bytes)")
+
+    if args.summary or not args.check:
+        print_summary(payload)
+    return 0
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--check", action="store_true", help="fail on stale published inventory")
-    p.add_argument(
-        "--without-study", action="store_true", help="reset reviewed observations for a new baseline"
-    )
-    p.add_argument("--query", help="substring of row or evidence (JSON Lines)")
-    p.add_argument("--stage")
-    p.add_argument("--path")
-    p.add_argument("--status")
-    a = p.parse_args()
-    d = build(include_study=not a.without_study)
-    if any([a.query, a.stage, a.path, a.status]):
-        for r in d["rows"]:
-            if all(not getattr(a, k) or getattr(a, k) == r[k] for k in ("stage", "path", "status")):
-                line = json.dumps(r, ensure_ascii=False)
-                if not a.query or a.query.casefold() in line.casefold():
-                    print(line)
-    else:
-        raw = json.dumps(d, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
-        if a.check:
-            if gzip.decompress(OUTPUT.read_bytes()) != raw:
-                raise SystemExit("stale snapshot; run build.py")
-        else:
-            publish(OUTPUT, gzip.compress(raw, compresslevel=9, mtime=0))
-        print(len(d["rows"]), d["statuses"], d["stages"])
+    raise SystemExit(main())

@@ -10,7 +10,7 @@
 - [理解渲染流程](renderer.md)
   - [各阶段装配详图](assembly/details.md)
   - [物品装配审计](render-inventory.md)
-  - [Renderer 能力覆盖审计](capabilities.md)
+  - [能力覆盖统计](capabilities.md)
     - [八项能力整合与全库回归](verification/integrated/README.md)
     - [模型 LOD 的绘制与自动切换](verification/model-lod/README.md)
     - [面部 C010 重叠窗口](verification/facial-overlap/README.md)

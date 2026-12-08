@@ -1,0 +1,274 @@
+{
+  "id": "assembly",
+  "name": "模型与角色装配",
+  "summary": "从游戏资产 ID 拼装玩家角色、装备武器、坐骑家具、部件显隐规则、染色与多级几何",
+  "groups": [
+    {
+      "id": "assembly.entities",
+      "name": "实体装配路径",
+      "items": [
+        {
+          "id": "assembly.character",
+          "name": "玩家角色拼装（种族 / 性别 / 体型 / 捏脸）",
+          "status": "supported",
+          "summary": "完整支持 18 种族性别骨架、脸型、发型、耳尾、小衣、CMP 调色板与 RGSP 体型缩放",
+          "details": "根据捏脸参数拼装头部、身体、发型、尾巴及耳朵模型，应用 human.cmp 肤色/发色/瞳色/唇妆/面妆与种族体型骨骼缩放系数。",
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
+          "coverage": "全库物品审计覆盖 1,345 件角色/外观/情感动作",
+          "code": [
+            "src/assets/chara/assemble.rs",
+            "src/assets/chara/make.rs",
+            "src/assets/chara/scaling.rs",
+            "src/scene/actor.rs"
+          ]
+        },
+        {
+          "id": "assembly.equipment",
+          "name": "装备、饰品与面饰穿戴",
+          "status": "supported",
+          "summary": "支持全装备槽位、饰品、眼镜面饰及套装整体替换，自动补齐裸露肢体与种族回退",
+          "details": "处理头/身/手/腿/脚及耳环/项链/手镯/戒指与面饰槽位的加载和动态换装，并自动拼接裸手、裸腿等基础身体部件。",
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
+          "coverage": "全库物品审计覆盖 20,584 件装备与面饰（0 失败）",
+          "code": [
+            "src/assets/loaders/equipment.rs",
+            "src/assets/loaders/outfit.rs",
+            "src/scene/runtime/actor.rs"
+          ]
+        },
+        {
+          "id": "assembly.weapon",
+          "name": "武器、副手与双持装配",
+          "status": "supported",
+          "summary": "支持主手、副手、双持武器加载、拔刀/收刀挂点切换及武器常驻特效挂载",
+          "details": "处理单手/双手武器、盾牌及双持副手路径，支持按角色战斗/收刀状态切换骨骼挂点，并自动装载武器关联的常驻 AVFX。",
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
+          "coverage": "全库物品审计覆盖 8,788 件武器与 473 件手持道具",
+          "code": [
+            "src/assets/loaders/weapon.rs",
+            "src/assets/loaders/vfx.rs",
+            "src/scene/runtime/actor.rs"
+          ]
+        },
+        {
+          "id": "assembly.chara_npc",
+          "name": "坐骑、宠物、怪物与时尚配饰",
+          "status": "supported",
+          "summary": "支持怪物/亚人/坐骑/宠物模型、陆行鸟半装甲拼装与角色骑乘挂载",
+          "details": "覆盖 monster/demihuman 独立模型、带甲陆行鸟多部件装配、坐骑与骑手骨骼挂载以及阳伞/翅膀等时尚配饰。",
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
+          "coverage": "审计覆盖宠物 584 / 坐骑 356 / 陆行鸟甲 104 / 配饰 52",
+          "code": [
+            "src/assets/chara/models.rs",
+            "src/assets/loaders/chara.rs",
+            "src/scene/standalone.rs"
+          ]
+        },
+        {
+          "id": "assembly.furniture",
+          "name": "家具与庭具（SGB 复合场景）",
+          "status": "supported",
+          "summary": "递归展开 SGB 内的 BG 模型、SharedGroup 嵌套与局部变换，支持室内外家具",
+          "details": "解析家具 SGB 图元层级与共享组引用，组合所有子模型与材质变体，同时提取附带碰撞网格。",
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
+          "coverage": "审计覆盖 2,097 件家具（室内 1,718 / 室外 379）",
+          "code": [
+            "src/assets/furniture.rs",
+            "src/assets/loaders/furniture.rs",
+            "src/assets/furniture/collision.rs"
+          ]
+        },
+        {
+          "id": "assembly.props",
+          "name": "情感动作与交互手持道具（C198）",
+          "status": "supported",
+          "summary": "支持骨骼挂载的 3D 动作道具（茶杯、扫帚、书籍、食物等）与时间窗口显隐",
+          "details": "将情感动作引用的独立模型绑定到角色指定骨骼节点，并按 TMB 时间线窗口动态控制出现与消失。",
+          "verification": ["源码核对", "单元测试", "CPU 装配"],
+          "code": [
+            "src/scene/prop.rs",
+            "src/scene/timeline.rs",
+            "src/scene/runtime/actor.rs"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "assembly.rules",
+      "name": "部件可见性、变形与染色",
+      "items": [
+        {
+          "id": "assembly.atr_eqp",
+          "name": "部件显隐与装备遮挡规则（ATR / EQP）",
+          "status": "supported",
+          "summary": "消费 EQP 装备规则与 MDL ATR 属性位，自动隐藏被头盔/护手/长靴遮挡的部位",
+          "details": "结合装备 EQP 标志与网格 ATR 属性掩码，正确处理耳朵隐藏、头发裁切、手腕/脚踝防穿模遮蔽。",
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
+          "code": [
+            "src/assets/formats/eqp.rs",
+            "src/assets/chara/assemble.rs",
+            "src/assets/model.rs"
+          ]
+        },
+        {
+          "id": "assembly.shapes",
+          "name": "网格形变目标（MDL Shape Key）",
+          "status": "supported",
+          "summary": "按启用形变掩码烘焙顶点位移（帽檐压发、袖口/靴筒收束等）",
+          "details": "在模型准备阶段根据部位规则启用对应 Shape Key，将 MDL 形变增量应用到顶点缓冲。",
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
+          "code": [
+            "src/assets/formats/mdl/geometry.rs",
+            "src/assets/model.rs"
+          ]
+        },
+        {
+          "id": "assembly.race_deform",
+          "name": "跨种族装备骨骼变形（PBD / EQDP）",
+          "status": "partial",
+          "summary": "已实现跨种族回退模型的离线骨架变形烘焙，使不同种族可穿戴共享装备",
+          "gap": "当前用回退族与目标族骨架 Rest Pose 差值离线近似，尚未直接消费 human.pbd / EPBD 变形矩阵与动态 EQDP 位表",
+          "details": "对于非原生建模型的种族装备，渲染器按静态骨变形祖先链查找回退族网格，再通过两族骨架绑定姿态差值做顶点烘焙，常规穿戴形态自然，但细节比例与客户端 PBD 矩阵存在轻微偏差。",
+          "verification": ["源码核对", "单元测试", "CPU 装配"],
+          "code": [
+            "src/assets/loaders/chara.rs",
+            "src/assets/chara/assemble.rs",
+            "src/assets/formats/havok/skeleton.rs"
+          ]
+        },
+        {
+          "id": "assembly.partial_skeleton",
+          "name": "局部附加骨架（EST 脸部 / 发型 / 装备摆件）",
+          "status": "supported",
+          "summary": "按 EST 索引加载脸部、发型、裙摆等独立局部 SKLB 并与主骨架合帧蒙皮",
+          "details": "为每份局部骨架维护独立骨骼命名空间，防止骨骼重名冲突，保证表情、发丝与装备附带骨骼独立驱动。",
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
+          "code": [
+            "src/scene/actor/est.rs",
+            "src/scene/actor/partial.rs",
+            "src/scene/actor.rs"
+          ]
+        },
+        {
+          "id": "assembly.imc_variant",
+          "name": "IMC 材质变体与部件掩码选择",
+          "status": "partial",
+          "summary": "主路径已消费 IMC 材质变体号、部件开关与特效 ID，支持大多数装备与武器",
+          "gap": "部分武器与坐骑的 subset 材质映射与原包 IMC 目标字节存在偏差（审计发现 498 件差异，如 #10132 手锯）",
+          "details": "常规变体加载与部位掩码已接通，但少量多子集（subset）物品在路径推断时未严格按 IMC 目标变体字节选材。",
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
+          "coverage": "核对发现 498 件武器/坐骑存在 IMC 材质映射差异",
+          "code": [
+            "src/assets/formats/imc.rs",
+            "src/assets/loaders/weapon.rs",
+            "src/assets/loaders/outfit.rs"
+          ]
+        },
+        {
+          "id": "assembly.staining",
+          "name": "装备/武器/家具染色（单染与 7.0 双通道染色）",
+          "status": "supported",
+          "summary": "完整支持旧版单通道与 Dawntrail 双通道染剂覆盖，作用于 ColorTable 与变色家具",
+          "details": "按 STM 染色模板实时重写材质颜色表的漫反射、高光、自发光、光泽与金属度通道，支持任意染剂组合即时预览。",
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
+          "code": [
+            "src/assets/loaders/staining.rs",
+            "src/assets/formats/stm.rs",
+            "src/assets/loaders/material.rs"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "assembly.geometry",
+      "name": "几何管线、多级 LOD 与挂载点",
+      "items": [
+        {
+          "id": "assembly.skinning",
+          "name": "GPU 骨骼蒙皮（4 权重 / 骨表映射）",
+          "status": "supported",
+          "summary": "完整支持 MDL 局部骨表映射、每顶点 4 骨骼加权蒙皮与法线/切线同步变换",
+          "details": "每实例上传关节矩阵 Storage Buffer，支持无骨架静态网格零开销直通与带骨架动态蒙皮。",
+          "verification": ["源码核对", "单元测试", "GPU 渲染"],
+          "code": [
+            "shaders/skinning.wesl",
+            "src/assets/formats/mdl/geometry.rs"
+          ]
+        },
+        {
+          "id": "assembly.lod",
+          "name": "多级细节（LOD0 / LOD1 / LOD2）准备与自动切换",
+          "status": "supported",
+          "summary": "完整准备普通 MDL 全部可用 LOD，支持按距离阈值自动切档、少档回退与手动锁定",
+          "details": "在原生 GPU 与 WebGPU 均验证了三档几何绘制、同帧双实例不同档位以及少档模型安全回退，并通过统一能力设置暴露自动/手动 LOD 选择。",
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
+          "coverage": "原包 LOD1 143,239 份 / LOD2 131,250 份（VFS 38,790 / 36,752）",
+          "code": [
+            "src/assets/formats/mdl/geometry.rs",
+            "src/render/model/context.rs",
+            "src/render/capabilities.rs"
+          ],
+          "doc": "../verification/model-lod/"
+        },
+        {
+          "id": "assembly.vertex_base",
+          "name": "基础顶点属性（位置 / 法线 / 切线 / 双 UV / 顶点色）",
+          "status": "supported",
+          "summary": "完整解码 MDL 压缩顶点声明，支持 UV0/UV1、双顶点色与手性副法线重构",
+          "details": "兼容浮点、半浮点、UNORM/SNORM 压缩格式，正确传递 UV 通道、顶点色及切线空间手性符号。",
+          "verification": ["源码核对", "单元测试", "GPU 渲染"],
+          "code": [
+            "src/assets/formats/mdl/geometry.rs",
+            "shaders/main.wesl"
+          ]
+        },
+        {
+          "id": "assembly.vertex_extra",
+          "name": "河面与地形额外顶点通道（TEXCOORD2 / TEXCOORD5）",
+          "status": "partial",
+          "summary": "已解码并驱动河面白浪遮罩（TEXCOORD2）与地形板块边缘衔接位移（TEXCOORD5）",
+          "gap": "GPU 位移与白浪路径已实测通过，但地形板块邻接系数仍需由宿主外部传入，尚未接入完整大地图流式邻接",
+          "details": "在 RTX 与 llvmpipe 及 WebGPU 上分别验证了河面 TEXCOORD2 蓝通道白浪控制与地形板块 TEXCOORD5 边缘位移（与独立 CPU 求值零误差）。",
+          "verification": ["源码核对", "单元测试", "GPU 渲染"],
+          "coverage": "原包 TEXCOORD2 1,655 份 / TEXCOORD5 20,690 份",
+          "code": [
+            "src/assets/formats/mdl/geometry.rs",
+            "shaders/surface.wesl",
+            "shaders/skinning.wesl"
+          ],
+          "doc": "../verification/mdl-extra-uv/"
+        },
+        {
+          "id": "assembly.eid_attach",
+          "name": "角色与武器特效挂点（MDL ElementId & EID）",
+          "status": "partial",
+          "summary": "已完整接通 MDL ElementId 与 .eid 挂点解析及随骨骼实时变换",
+          "gap": "引擎路径完整，但当前默认 VFS 资产包缺失部分角色类物品的 .eid 文件（涉及 780 件物品的独有挂点）",
+          "details": "武器剑身基部/中部/尖部及角色 EID 挂点均可实时输出世界矩阵供 AVFX Binder 绑定；补齐对应 .eid 资源即可消除缺失。",
+          "verification": ["源码核对", "单元测试", "CPU 装配"],
+          "coverage": "默认 VFS 存在 780 件角色类物品缺独有 EID 端点",
+          "code": [
+            "src/assets/formats/mdl/metadata.rs",
+            "src/scene/eid.rs",
+            "src/assets/vfx.rs"
+          ]
+        },
+        {
+          "id": "assembly.pcb_collision",
+          "name": "家具与地形碰撞网格（PCB）",
+          "status": "partial",
+          "summary": "已支持家具 PCB 及按 TerritoryType 加载的地形碰撞射线查询，驱动粒子落地与反弹",
+          "gap": "默认 VFS 缺失 998 件家具的独立 PCB 文件，且尚未支持角色动态胶囊体碰撞",
+          "details": "静态家具碰撞与大地图地形碰撞已接入场景 runtime 的地面/反弹查询接口，供 AVFX 粒子碰撞和 FitGround 绑定使用。",
+          "verification": ["源码核对", "单元测试", "CPU 装配"],
+          "coverage": "默认 VFS 存在 998 件家具缺独立 PCB",
+          "code": [
+            "src/assets/furniture/collision.rs",
+            "src/scene/territory.rs",
+            "src/scene/runtime/action.rs"
+          ]
+        }
+      ]
+    }
+  ]
+}

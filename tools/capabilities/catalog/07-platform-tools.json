@@ -1,0 +1,109 @@
+{
+  "id": "platform",
+  "name": "平台、运行环境与工具链",
+  "summary": "Native GPU、WebGPU/WASM 浏览器 SDK、无头审计、桌面检查器与调试可视化能力",
+  "groups": [
+    {
+      "id": "platform.hosts",
+      "name": "运行平台与工具入口",
+      "items": [
+        {
+          "id": "plat.native_gpu",
+          "name": "原生 GPU 与软件光栅渲染（wgpu）",
+          "status": "supported",
+          "summary": "完整支持原生桌面硬件 GPU（Vulkan 等）及 llvmpipe 无头离屏渲染与 PNG 截图读回",
+          "details": "一套 wgpu 渲染核心支撑交互窗口与自动化 GPU 回归测试，支持像素级差异比对。",
+          "verification": ["源码核对", "单元测试", "GPU 渲染"],
+          "code": [
+            "src/render/model/context.rs",
+            "src/render/api.rs"
+          ]
+        },
+        {
+          "id": "plat.web_wasm",
+          "name": "Web / WASM 浏览器 SDK（WebGPU）",
+          "status": "supported",
+          "summary": "提供统一 Web Component 视口、Worker 异步特效仿真、多轨时间线面板与 TypeScript 协议声明",
+          "details": "单 WASM 产物配合 icexiv-viewport、icexiv-controls、icexiv-timeline 与 effect-worker，在浏览器端与原生共享同一套场景协议与渲染核心。",
+          "verification": ["源码核对", "单元测试", "GPU 渲染"],
+          "code": [
+            "src/scene/web.rs",
+            "web/icexiv-viewport.js",
+            "web/effect-worker.js",
+            "web/icexiv-timeline.js",
+            "web/icexiv-controls.js"
+          ]
+        },
+        {
+          "id": "plat.headless_audit",
+          "name": "无头全库装配审计工具（icexiv-item-audit）",
+          "status": "supported",
+          "summary": "支持多线程分片无头装配全库 51,228 件物品、导出结构化诊断与版本差异对比",
+          "details": "复用与 Web SDK 一致的配方和加载路径，在无需窗口的环境下批量回归验证全量物品。",
+          "verification": ["源码核对", "单元测试", "CPU 装配"],
+          "coverage": "覆盖 51,228 件全库物品（34,383 件可预览 0 崩溃）",
+          "code": [
+            "src/bin/item-audit/main.rs",
+            "src/scene/assembly_audit.rs"
+          ],
+          "doc": "../render-inventory/"
+        },
+        {
+          "id": "plat.inspector",
+          "name": "原生桌面检查器（icexiv-inspector）",
+          "status": "supported",
+          "summary": "基于 eframe 的本地 SqPack 模型、动画与帧诊断浏览器",
+          "details": "可直接指向本地游戏目录，浏览归档资产、骨架曲线、时间线控制与实时渲染视口。",
+          "verification": ["源码核对"],
+          "code": [
+            "src/bin/icexiv-inspector.rs",
+            "src/inspector/mod.rs"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "platform.debug_audio",
+      "name": "调试视图、动态设置与音频",
+      "items": [
+        {
+          "id": "plat.debug_views",
+          "name": "材质与着色器诊断调试视图",
+          "status": "supported",
+          "summary": "内置法线、UV、绘制角色及 UnsupportedInputs 缺口高亮调试模式",
+          "details": "可在视口中一键高亮所有仍存在简化或未支持着色特性的材质区域，避免视觉近似被悄悄掩盖。",
+          "verification": ["源码核对", "单元测试", "GPU 渲染"],
+          "code": [
+            "src/render/model/options.rs",
+            "shaders/debug.wesl",
+            "src/render/model/material/params.rs"
+          ]
+        },
+        {
+          "id": "plat.render_settings",
+          "name": "统一运行时能力配置（MSAA / LOD）",
+          "status": "supported",
+          "summary": "Native 与 Web 共享的设置 Schema，支持运行时动态切换抗锯齿（1×/4×）与模型 LOD",
+          "details": "通过 RenderCapabilities 自动驱动宿主设置面板，避免多端重复维护默认值和选项列表。",
+          "verification": ["源码核对", "单元测试", "GPU 渲染"],
+          "code": [
+            "src/render/capabilities.rs",
+            "src/scene/protocol_ts.rs"
+          ]
+        },
+        {
+          "id": "plat.audio",
+          "name": "游戏音频解码与播放（SCD 音效 / 音乐）",
+          "status": "missing",
+          "summary": "尚未集成 FFXIV .scd 音频格式解码与原生/Web Audio 播放后端",
+          "gap": "不支持解析 .scd 音频容器及播放动作/技能音效（C063）与环境背景音",
+          "details": "当前渲染器专注视觉画面输出，音频播放列为后续独立能力模块。",
+          "verification": ["源码核对"],
+          "code": [
+            "icexiv-data/src/tmb.rs"
+          ]
+        }
+      ]
+    }
+  ]
+}

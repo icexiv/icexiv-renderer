@@ -1,0 +1,2732 @@
+{
+  "schemaVersion": 2,
+  "title": "icexiv-renderer 能力覆盖统计",
+  "subtitle": "按真实渲染链路梳理 FFXIV 模型、材质、动作、特效与场景能力的支持进度、具体缺口与调研边界",
+  "baseline": {
+    "gameVersion": "Win32 2026.11.25.0000.0000",
+    "rendererVersion": "0.1.2",
+    "dataCrateRev": "eab4984",
+    "itemAuditSummary": "51,228 件物品默认装配：34,383 件可预览（29,730 无提示 / 4,653 有提示 / 0 失败）"
+  },
+  "statuses": [
+    {
+      "id": "supported",
+      "label": "完整支持",
+      "shortLabel": "完整",
+      "description": "核心及常规游戏路径已完整实现，可正常解析、装配或渲染对应资源"
+    },
+    {
+      "id": "partial",
+      "label": "部分支持",
+      "shortLabel": "部分",
+      "description": "主路径可用，但存在明确的功能缺口、近似简化或宿主限制"
+    },
+    {
+      "id": "missing",
+      "label": "待实现",
+      "shortLabel": "待实现",
+      "description": "游戏渲染明确需要且机制清晰，但当前代码尚未实现或显式跳过"
+    },
+    {
+      "id": "investigate",
+      "label": "待调研",
+      "shortLabel": "待调研",
+      "description": "游戏底层机制、冷门格式字段或客户端规则本身尚未逆向明确"
+    }
+  ],
+  "verificationLevels": [
+    "源码核对",
+    "单元测试",
+    "CPU 装配",
+    "GPU 渲染",
+    "实机对照"
+  ],
+  "counts": {
+    "supported": 74,
+    "partial": 42,
+    "missing": 10,
+    "investigate": 4,
+    "total": 130,
+    "supportedRate": 56.9
+  },
+  "modules": [
+    {
+      "id": "data",
+      "name": "资源格式解析",
+      "summary": "icexiv-data 格式库与渲染器内置读取器对 FFXIV 二进制资源的解析覆盖",
+      "counts": {
+        "supported": 12,
+        "partial": 3,
+        "missing": 0,
+        "investigate": 0,
+        "total": 15,
+        "supportedRate": 80.0
+      },
+      "groups": [
+        {
+          "id": "data.container",
+          "name": "归档容器与数据表",
+          "counts": {
+            "supported": 2,
+            "partial": 0,
+            "missing": 0,
+            "investigate": 0,
+            "total": 2,
+            "supportedRate": 100.0
+          },
+          "items": [
+            {
+              "id": "data.sqpack",
+              "name": "SqPack 归档与索引读取",
+              "status": "supported",
+              "summary": "支持 index/index2 索引及标准、模型、纹理三类条目解压，兼容本地与 Web HTTP Range",
+              "details": "icexiv-data 提供纯字节 SqPack 解析，区分标准二进制（Type 2）、模型（Type 3）和纹理组（Type 4），渲染器通过统一 Resource 抽象支持本地文件和浏览器按需分段读取。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配"
+              ],
+              "code": [
+                "icexiv-data/src/sqpack/mod.rs",
+                "src/assets/storage/sqpack.rs",
+                "src/assets/storage/resource.rs"
+              ],
+              "coverage": "原包 59 张主索引 / 1,803,008 条记录"
+            },
+            {
+              "id": "data.excel",
+              "name": "Excel 游戏数据表（EXH / EXD）",
+              "status": "supported",
+              "summary": "完整解析表头、分页、多语言与复合子行，支持命名 Schema 映射",
+              "details": "支持按表头定义读取强类型列、子行和分页数据，渲染器已用于 TerritoryType 地形碰撞定位与过场动画 NPC 查表。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配"
+              ],
+              "code": [
+                "icexiv-data/src/excel/mod.rs",
+                "src/scene/territory.rs",
+                "src/scene/cutscene.rs"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "data.visual",
+          "name": "几何、骨架、贴图与材质格式",
+          "counts": {
+            "supported": 6,
+            "partial": 1,
+            "missing": 0,
+            "investigate": 0,
+            "total": 7,
+            "supportedRate": 85.7
+          },
+          "items": [
+            {
+              "id": "data.mdl",
+              "name": "MDL 3D 模型（v5 / v6）",
+              "status": "supported",
+              "summary": "完整解析 3 级 LOD、网格角色、顶点声明、骨表、形变（Shape）与 ElementId",
+              "details": "支持 0x01000005 与 0x01000006 两种版本，零拷贝借用网格缓冲并按顶点声明解码位置、法线、切线、多组 UV、蒙皮权重与地形阴影网格。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配",
+                "GPU 渲染"
+              ],
+              "code": [
+                "icexiv-data/src/mdl/mod.rs",
+                "src/assets/formats/mdl/geometry.rs",
+                "src/assets/formats/mdl/metadata.rs"
+              ],
+              "coverage": "原包 187,050 份 MDL（v6 186,454 / v5 596）"
+            },
+            {
+              "id": "data.sklb",
+              "name": "SKLB 骨架与 Havok 骨骼图",
+              "status": "supported",
+              "summary": "完整解析 1110/1200/1300/1301 容器及内嵌 Havok v3 骨骼层级与 Rest Pose",
+              "details": "覆盖全部 4 种 Win32 SKLB 头版本，通过纯 Rust 的 Havok binary tagfile v3 解析器提取骨骼父子关系与绑定姿态，无外部 SDK 依赖。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配"
+              ],
+              "code": [
+                "icexiv-data/src/sklb.rs",
+                "icexiv-data/src/havok/skeleton.rs",
+                "src/assets/formats/havok/skeleton.rs"
+              ]
+            },
+            {
+              "id": "data.tex_formats",
+              "name": "TEX / ATEX 纹理像素格式解码",
+              "status": "supported",
+              "summary": "覆盖原包全部 14 种像素格式（BC1–BC7、未压缩与浮点格式），支持硬件 BC 直通",
+              "details": "格式库支持 L8、A8、B4G4R4A4、B5G5R5A1、BGRA8、BGRX8、BC1–BC5、BC6H、BC7 及 R16F/R32F/RGBA16F/RGBA32F 等浮点格式；2D 模型路径支持 BC1/2/3/5/7 压缩块直接上传 GPU。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "icexiv-data/src/tex/mod.rs",
+                "src/assets/formats/tex.rs",
+                "crates/avfx/src/tex.rs"
+              ],
+              "coverage": "原包 405,706 份纹理（14 种实测像素格式）"
+            },
+            {
+              "id": "data.tex_layouts",
+              "name": "TEX 纹理维度布局（2D / Array / Cube / Volume）",
+              "status": "partial",
+              "summary": "支持 2D、2D 数组与 Cube 立方体环境贴图上传，尚未消费 3D Volume 纹理",
+              "details": "2D 贴图、Dawntrail Tile/Detail 2D 数组以及 6 面多级 Mip Cube 环境贴图均已接通 GPU 管线；原包中的 Volume 3D 纹理（多用于查表/体积特效）尚无 GPU 消费路径。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "icexiv-data/src/tex/mod.rs",
+                "src/assets/formats/tex.rs",
+                "src/render/model/material/textures.rs"
+              ],
+              "gap": "icexiv-data 已支持全部 4 种布局解码，但渲染器适配层尚未接入 Volume 3D 纹理采样",
+              "coverage": "原包 2D 402,715 / Cube 2,500 / Volume 482 / 2DArray 9",
+              "doc": "../verification/model-cube/"
+            },
+            {
+              "id": "data.mtrl",
+              "name": "MTRL 材质与颜色/染色表",
+              "status": "supported",
+              "summary": "完整解析材质贴图路径、Shader Key、常量、采样器及 Legacy/Dawntrail 颜色染色表",
+              "details": "完整读取 0x01030000 材质文件，提取贴图槽、参数常量、UV/颜色集名以及 16/32 行半浮点 ColorTable 与染色覆盖配置。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配"
+              ],
+              "code": [
+                "icexiv-data/src/mtrl.rs",
+                "src/assets/loaders/mtrl_adapter.rs"
+              ],
+              "coverage": "原包 111,954 份 MTRL"
+            },
+            {
+              "id": "data.shpk",
+              "name": "SHPK 着色器包元数据",
+              "status": "supported",
+              "summary": "完整解析 DX11 v0d01/v0e01 的资源名、默认键值、材质参数偏移与选择节点",
+              "details": "用于在加载材质时按名称 CRC 还原贴图逻辑角色、默认 Shader Key 与材质常量缺省值；渲染器使用自研 WGSL/WESL 着色器而非直接转译 DXBC 字节码。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配"
+              ],
+              "code": [
+                "icexiv-data/src/shpk.rs",
+                "src/assets/loaders/material.rs"
+              ],
+              "coverage": "原包 64 个 SHPK（v0e01 59 / v0d01 5）"
+            },
+            {
+              "id": "data.stm",
+              "name": "STM 染色模板（Legacy / Dawntrail）",
+              "status": "supported",
+              "summary": "完整解析 0x0101 与 0x0201 染色模板及零/均匀/稠密/调色板压缩列",
+              "details": "支持 7.0 双染与旧版单染模板解码，与 MTRL ColorTable 联动执行无损半浮点染剂覆盖。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配"
+              ],
+              "code": [
+                "icexiv-data/src/stm.rs",
+                "src/assets/formats/stm.rs",
+                "src/assets/loaders/staining.rs"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "data.meta",
+          "name": "动作、特效与角色/场景元数据",
+          "counts": {
+            "supported": 4,
+            "partial": 2,
+            "missing": 0,
+            "investigate": 0,
+            "total": 6,
+            "supportedRate": 66.7
+          },
+          "items": [
+            {
+              "id": "data.pap",
+              "name": "PAP 骨骼动画与样条压缩轨",
+              "status": "supported",
+              "summary": "完整解析动画条目、Havok 绑定表、样条压缩 TRS 轨迹与内嵌时间线",
+              "details": "纯 Rust 实现 Havok Spline 压缩动画采样与骨骼索引绑定，同时保留条目内嵌的 TMLB 时间线字节供动作播放消费。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配"
+              ],
+              "code": [
+                "icexiv-data/src/pap.rs",
+                "icexiv-data/src/havok/spline.rs",
+                "src/assets/formats/havok/animation.rs"
+              ]
+            },
+            {
+              "id": "data.tmb",
+              "name": "TMB / TMLB 动作时间线封装",
+              "status": "partial",
+              "summary": "完整解析时间线封装、Actor/Track/TMTR 条件与核心动作/特效命令",
+              "details": "覆盖独立 TMB 文件与 PAP 内嵌 TMLB 的标准容器结构、命令链接与轨道条件，为动作回放提供核心事件流。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配"
+              ],
+              "code": [
+                "icexiv-data/src/tmb.rs",
+                "src/scene/timeline.rs"
+              ],
+              "gap": "仅结构化解析了 C002/C009/C010/C012/C063 等核心命令，其余 50 余种低频 C 命令保留原始字节",
+              "coverage": "原包 24,344 份 TMLB（70 种标签）"
+            },
+            {
+              "id": "data.avfx",
+              "name": "AVFX 特效文件格式",
+              "status": "supported",
+              "summary": "完整解析调度器、时间线、发射器、粒子、绑定器、效果器、曲线与内嵌网格",
+              "details": "icexiv-avfx 独立解析器与 icexiv-data 均支持 AVFX 树结构读取，覆盖全量常见节点、曲线关键帧、贴图槽及发射/绘制模型几何。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配"
+              ],
+              "code": [
+                "crates/avfx/src/parser.rs",
+                "icexiv-data/src/avfx.rs"
+              ],
+              "coverage": "原包 57,743 份 AVFX"
+            },
+            {
+              "id": "data.chara_tables",
+              "name": "角色与装备配置表（IMC / EQP / EQDP / CMP / PBD / EST）",
+              "status": "supported",
+              "summary": "格式层完整解析变体表、遮挡位表、捏脸调色板、骨变形矩阵与额外骨架表",
+              "details": "IMC、EQP、EQDP、CMP（含 8 种族调色板与体型参数）、PBD/EPBD 在 icexiv-data 中均已完整解析；EST 额外骨架表由渲染器内建解析器读取。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配"
+              ],
+              "code": [
+                "icexiv-data/src/imc.rs",
+                "icexiv-data/src/eqp.rs",
+                "icexiv-data/src/eqdp.rs",
+                "icexiv-data/src/cmp.rs",
+                "icexiv-data/src/pbd/mod.rs",
+                "src/scene/actor/est.rs"
+              ]
+            },
+            {
+              "id": "data.eid_pcb",
+              "name": "挂点表（EID）与碰撞网格（PCB）",
+              "status": "supported",
+              "summary": "完整解析角色/怪物 EID 挂点定义及 Win32 v1/v4 二叉树碰撞网格",
+              "details": "支持 die/eid 挂点表读取与骨骼名映射，以及家具/地图 PCB 的浮点与量化顶点三角形解码。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配"
+              ],
+              "code": [
+                "src/scene/eid.rs",
+                "src/assets/formats/pcb.rs"
+              ]
+            },
+            {
+              "id": "data.scene_env",
+              "name": "场景与环境表（SGB / LVB / ENVB / AMB）",
+              "status": "partial",
+              "summary": "SGB 家具场景已接入渲染；LVB/ENVB/AMB 在格式库已解析但渲染器尚未消费",
+              "details": "SGB1/SCN1 家具层级与碰撞实例已被家具加载器完整消费；世界环境相关的 LVB、ENVB v6、AMB v1 仍仅停留在 icexiv-data 解析层。",
+              "verification": [
+                "源码核对",
+                "单元测试"
+              ],
+              "code": [
+                "icexiv-data/src/sgb.rs",
+                "icexiv-data/src/lvb.rs",
+                "icexiv-data/src/envb.rs",
+                "icexiv-data/src/amb.rs",
+                "src/assets/furniture.rs"
+              ],
+              "gap": "格式库已实现 ENVB 天气环境表、AMB 球谐环境光和 LVB 环境引用读取，但尚未接到渲染器场景管线"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "assembly",
+      "name": "模型与角色装配",
+      "summary": "从游戏资产 ID 拼装玩家角色、装备武器、坐骑家具、部件显隐规则、染色与多级几何",
+      "counts": {
+        "supported": 13,
+        "partial": 5,
+        "missing": 0,
+        "investigate": 0,
+        "total": 18,
+        "supportedRate": 72.2
+      },
+      "groups": [
+        {
+          "id": "assembly.entities",
+          "name": "实体装配路径",
+          "counts": {
+            "supported": 6,
+            "partial": 0,
+            "missing": 0,
+            "investigate": 0,
+            "total": 6,
+            "supportedRate": 100.0
+          },
+          "items": [
+            {
+              "id": "assembly.character",
+              "name": "玩家角色拼装（种族 / 性别 / 体型 / 捏脸）",
+              "status": "supported",
+              "summary": "完整支持 18 种族性别骨架、脸型、发型、耳尾、小衣、CMP 调色板与 RGSP 体型缩放",
+              "details": "根据捏脸参数拼装头部、身体、发型、尾巴及耳朵模型，应用 human.cmp 肤色/发色/瞳色/唇妆/面妆与种族体型骨骼缩放系数。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/assets/chara/assemble.rs",
+                "src/assets/chara/make.rs",
+                "src/assets/chara/scaling.rs",
+                "src/scene/actor.rs"
+              ],
+              "coverage": "全库物品审计覆盖 1,345 件角色/外观/情感动作"
+            },
+            {
+              "id": "assembly.equipment",
+              "name": "装备、饰品与面饰穿戴",
+              "status": "supported",
+              "summary": "支持全装备槽位、饰品、眼镜面饰及套装整体替换，自动补齐裸露肢体与种族回退",
+              "details": "处理头/身/手/腿/脚及耳环/项链/手镯/戒指与面饰槽位的加载和动态换装，并自动拼接裸手、裸腿等基础身体部件。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/assets/loaders/equipment.rs",
+                "src/assets/loaders/outfit.rs",
+                "src/scene/runtime/actor.rs"
+              ],
+              "coverage": "全库物品审计覆盖 20,584 件装备与面饰（0 失败）"
+            },
+            {
+              "id": "assembly.weapon",
+              "name": "武器、副手与双持装配",
+              "status": "supported",
+              "summary": "支持主手、副手、双持武器加载、拔刀/收刀挂点切换及武器常驻特效挂载",
+              "details": "处理单手/双手武器、盾牌及双持副手路径，支持按角色战斗/收刀状态切换骨骼挂点，并自动装载武器关联的常驻 AVFX。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/assets/loaders/weapon.rs",
+                "src/assets/loaders/vfx.rs",
+                "src/scene/runtime/actor.rs"
+              ],
+              "coverage": "全库物品审计覆盖 8,788 件武器与 473 件手持道具"
+            },
+            {
+              "id": "assembly.chara_npc",
+              "name": "坐骑、宠物、怪物与时尚配饰",
+              "status": "supported",
+              "summary": "支持怪物/亚人/坐骑/宠物模型、陆行鸟半装甲拼装与角色骑乘挂载",
+              "details": "覆盖 monster/demihuman 独立模型、带甲陆行鸟多部件装配、坐骑与骑手骨骼挂载以及阳伞/翅膀等时尚配饰。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/assets/chara/models.rs",
+                "src/assets/loaders/chara.rs",
+                "src/scene/standalone.rs"
+              ],
+              "coverage": "审计覆盖宠物 584 / 坐骑 356 / 陆行鸟甲 104 / 配饰 52"
+            },
+            {
+              "id": "assembly.furniture",
+              "name": "家具与庭具（SGB 复合场景）",
+              "status": "supported",
+              "summary": "递归展开 SGB 内的 BG 模型、SharedGroup 嵌套与局部变换，支持室内外家具",
+              "details": "解析家具 SGB 图元层级与共享组引用，组合所有子模型与材质变体，同时提取附带碰撞网格。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/assets/furniture.rs",
+                "src/assets/loaders/furniture.rs",
+                "src/assets/furniture/collision.rs"
+              ],
+              "coverage": "审计覆盖 2,097 件家具（室内 1,718 / 室外 379）"
+            },
+            {
+              "id": "assembly.props",
+              "name": "情感动作与交互手持道具（C198）",
+              "status": "supported",
+              "summary": "支持骨骼挂载的 3D 动作道具（茶杯、扫帚、书籍、食物等）与时间窗口显隐",
+              "details": "将情感动作引用的独立模型绑定到角色指定骨骼节点，并按 TMB 时间线窗口动态控制出现与消失。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配"
+              ],
+              "code": [
+                "src/scene/prop.rs",
+                "src/scene/timeline.rs",
+                "src/scene/runtime/actor.rs"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "assembly.rules",
+          "name": "部件可见性、变形与染色",
+          "counts": {
+            "supported": 4,
+            "partial": 2,
+            "missing": 0,
+            "investigate": 0,
+            "total": 6,
+            "supportedRate": 66.7
+          },
+          "items": [
+            {
+              "id": "assembly.atr_eqp",
+              "name": "部件显隐与装备遮挡规则（ATR / EQP）",
+              "status": "supported",
+              "summary": "消费 EQP 装备规则与 MDL ATR 属性位，自动隐藏被头盔/护手/长靴遮挡的部位",
+              "details": "结合装备 EQP 标志与网格 ATR 属性掩码，正确处理耳朵隐藏、头发裁切、手腕/脚踝防穿模遮蔽。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/assets/formats/eqp.rs",
+                "src/assets/chara/assemble.rs",
+                "src/assets/model.rs"
+              ]
+            },
+            {
+              "id": "assembly.shapes",
+              "name": "网格形变目标（MDL Shape Key）",
+              "status": "supported",
+              "summary": "按启用形变掩码烘焙顶点位移（帽檐压发、袖口/靴筒收束等）",
+              "details": "在模型准备阶段根据部位规则启用对应 Shape Key，将 MDL 形变增量应用到顶点缓冲。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/assets/formats/mdl/geometry.rs",
+                "src/assets/model.rs"
+              ]
+            },
+            {
+              "id": "assembly.race_deform",
+              "name": "跨种族装备骨骼变形（PBD / EQDP）",
+              "status": "partial",
+              "summary": "已实现跨种族回退模型的离线骨架变形烘焙，使不同种族可穿戴共享装备",
+              "details": "对于非原生建模型的种族装备，渲染器按静态骨变形祖先链查找回退族网格，再通过两族骨架绑定姿态差值做顶点烘焙，常规穿戴形态自然，但细节比例与客户端 PBD 矩阵存在轻微偏差。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配"
+              ],
+              "code": [
+                "src/assets/loaders/chara.rs",
+                "src/assets/chara/assemble.rs",
+                "src/assets/formats/havok/skeleton.rs"
+              ],
+              "gap": "当前用回退族与目标族骨架 Rest Pose 差值离线近似，尚未直接消费 human.pbd / EPBD 变形矩阵与动态 EQDP 位表"
+            },
+            {
+              "id": "assembly.partial_skeleton",
+              "name": "局部附加骨架（EST 脸部 / 发型 / 装备摆件）",
+              "status": "supported",
+              "summary": "按 EST 索引加载脸部、发型、裙摆等独立局部 SKLB 并与主骨架合帧蒙皮",
+              "details": "为每份局部骨架维护独立骨骼命名空间，防止骨骼重名冲突，保证表情、发丝与装备附带骨骼独立驱动。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/scene/actor/est.rs",
+                "src/scene/actor/partial.rs",
+                "src/scene/actor.rs"
+              ]
+            },
+            {
+              "id": "assembly.imc_variant",
+              "name": "IMC 材质变体与部件掩码选择",
+              "status": "partial",
+              "summary": "主路径已消费 IMC 材质变体号、部件开关与特效 ID，支持大多数装备与武器",
+              "details": "常规变体加载与部位掩码已接通，但少量多子集（subset）物品在路径推断时未严格按 IMC 目标变体字节选材。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/assets/formats/imc.rs",
+                "src/assets/loaders/weapon.rs",
+                "src/assets/loaders/outfit.rs"
+              ],
+              "gap": "部分武器与坐骑的 subset 材质映射与原包 IMC 目标字节存在偏差（审计发现 498 件差异，如 #10132 手锯）",
+              "coverage": "核对发现 498 件武器/坐骑存在 IMC 材质映射差异"
+            },
+            {
+              "id": "assembly.staining",
+              "name": "装备/武器/家具染色（单染与 7.0 双通道染色）",
+              "status": "supported",
+              "summary": "完整支持旧版单通道与 Dawntrail 双通道染剂覆盖，作用于 ColorTable 与变色家具",
+              "details": "按 STM 染色模板实时重写材质颜色表的漫反射、高光、自发光、光泽与金属度通道，支持任意染剂组合即时预览。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/assets/loaders/staining.rs",
+                "src/assets/formats/stm.rs",
+                "src/assets/loaders/material.rs"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "assembly.geometry",
+          "name": "几何管线、多级 LOD 与挂载点",
+          "counts": {
+            "supported": 3,
+            "partial": 3,
+            "missing": 0,
+            "investigate": 0,
+            "total": 6,
+            "supportedRate": 50.0
+          },
+          "items": [
+            {
+              "id": "assembly.skinning",
+              "name": "GPU 骨骼蒙皮（4 权重 / 骨表映射）",
+              "status": "supported",
+              "summary": "完整支持 MDL 局部骨表映射、每顶点 4 骨骼加权蒙皮与法线/切线同步变换",
+              "details": "每实例上传关节矩阵 Storage Buffer，支持无骨架静态网格零开销直通与带骨架动态蒙皮。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "shaders/skinning.wesl",
+                "src/assets/formats/mdl/geometry.rs"
+              ]
+            },
+            {
+              "id": "assembly.lod",
+              "name": "多级细节（LOD0 / LOD1 / LOD2）准备与自动切换",
+              "status": "supported",
+              "summary": "完整准备普通 MDL 全部可用 LOD，支持按距离阈值自动切档、少档回退与手动锁定",
+              "details": "在原生 GPU 与 WebGPU 均验证了三档几何绘制、同帧双实例不同档位以及少档模型安全回退，并通过统一能力设置暴露自动/手动 LOD 选择。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/assets/formats/mdl/geometry.rs",
+                "src/render/model/context.rs",
+                "src/render/capabilities.rs"
+              ],
+              "coverage": "原包 LOD1 143,239 份 / LOD2 131,250 份（VFS 38,790 / 36,752）",
+              "doc": "../verification/model-lod/"
+            },
+            {
+              "id": "assembly.vertex_base",
+              "name": "基础顶点属性（位置 / 法线 / 切线 / 双 UV / 顶点色）",
+              "status": "supported",
+              "summary": "完整解码 MDL 压缩顶点声明，支持 UV0/UV1、双顶点色与手性副法线重构",
+              "details": "兼容浮点、半浮点、UNORM/SNORM 压缩格式，正确传递 UV 通道、顶点色及切线空间手性符号。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/assets/formats/mdl/geometry.rs",
+                "shaders/main.wesl"
+              ]
+            },
+            {
+              "id": "assembly.vertex_extra",
+              "name": "河面与地形额外顶点通道（TEXCOORD2 / TEXCOORD5）",
+              "status": "partial",
+              "summary": "已解码并驱动河面白浪遮罩（TEXCOORD2）与地形板块边缘衔接位移（TEXCOORD5）",
+              "details": "在 RTX 与 llvmpipe 及 WebGPU 上分别验证了河面 TEXCOORD2 蓝通道白浪控制与地形板块 TEXCOORD5 边缘位移（与独立 CPU 求值零误差）。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/assets/formats/mdl/geometry.rs",
+                "shaders/surface.wesl",
+                "shaders/skinning.wesl"
+              ],
+              "gap": "GPU 位移与白浪路径已实测通过，但地形板块邻接系数仍需由宿主外部传入，尚未接入完整大地图流式邻接",
+              "coverage": "原包 TEXCOORD2 1,655 份 / TEXCOORD5 20,690 份",
+              "doc": "../verification/mdl-extra-uv/"
+            },
+            {
+              "id": "assembly.eid_attach",
+              "name": "角色与武器特效挂点（MDL ElementId & EID）",
+              "status": "partial",
+              "summary": "已完整接通 MDL ElementId 与 .eid 挂点解析及随骨骼实时变换",
+              "details": "武器剑身基部/中部/尖部及角色 EID 挂点均可实时输出世界矩阵供 AVFX Binder 绑定；补齐对应 .eid 资源即可消除缺失。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配"
+              ],
+              "code": [
+                "src/assets/formats/mdl/metadata.rs",
+                "src/scene/eid.rs",
+                "src/assets/vfx.rs"
+              ],
+              "gap": "引擎路径完整，但当前默认 VFS 资产包缺失部分角色类物品的 .eid 文件（涉及 780 件物品的独有挂点）",
+              "coverage": "默认 VFS 存在 780 件角色类物品缺独有 EID 端点"
+            },
+            {
+              "id": "assembly.pcb_collision",
+              "name": "家具与地形碰撞网格（PCB）",
+              "status": "partial",
+              "summary": "已支持家具 PCB 及按 TerritoryType 加载的地形碰撞射线查询，驱动粒子落地与反弹",
+              "details": "静态家具碰撞与大地图地形碰撞已接入场景 runtime 的地面/反弹查询接口，供 AVFX 粒子碰撞和 FitGround 绑定使用。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配"
+              ],
+              "code": [
+                "src/assets/furniture/collision.rs",
+                "src/scene/territory.rs",
+                "src/scene/runtime/action.rs"
+              ],
+              "gap": "默认 VFS 缺失 998 件家具的独立 PCB 文件，且尚未支持角色动态胶囊体碰撞",
+              "coverage": "默认 VFS 存在 998 件家具缺独立 PCB"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "material",
+      "name": "材质与着色器",
+      "summary": "覆盖原包全部 23 种具名 SHPK 材质族的分派实现，以及 PBR、染色查表与高级着色特性",
+      "counts": {
+        "supported": 9,
+        "partial": 13,
+        "missing": 4,
+        "investigate": 1,
+        "total": 27,
+        "supportedRate": 33.3
+      },
+      "groups": [
+        {
+          "id": "material.shpk_chara",
+          "name": "角色与装备着色器族（SHPK）",
+          "counts": {
+            "supported": 3,
+            "partial": 8,
+            "missing": 0,
+            "investigate": 0,
+            "total": 11,
+            "supportedRate": 27.3
+          },
+          "items": [
+            {
+              "id": "material.shpk.character",
+              "name": "角色主材质（character / characterlegacy / characterinc）",
+              "status": "supported",
+              "summary": "完整支持 7.0 PBR 与 6.x Legacy 装备/武器着色、ColorTable 查表、法线/金属度/粗糙度与材质切换",
+              "details": "覆盖装备与武器的绝大多数材质，含 Legacy DXBC 实证的光泽度-粗糙度换算（exp2(-Gloss/15)）与高光反射率映射。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配",
+                "GPU 渲染",
+                "实机对照"
+              ],
+              "code": [
+                "src/assets/loaders/material.rs",
+                "shaders/surface.wesl",
+                "shaders/shading.wesl"
+              ],
+              "coverage": "原包 38,675 份材质（Legacy 31,633 / 7.0 7,029 / Inc 13）"
+            },
+            {
+              "id": "material.shpk.skin",
+              "name": "皮肤与面部材质（skin.shpk）",
+              "status": "partial",
+              "summary": "已实现肤色染色、唇妆混色与面妆贴图叠加，支持脸部与身体皮肤变体",
+              "details": "正常呈现各族肤色、唇彩与面妆图案，并将 skin 材质固定为不透明通道避免唇妆 alpha 误透明。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/render/model/material/params.rs",
+                "shaders/shading.wesl"
+              ],
+              "gap": "未实现次表面散射（SSS），面妆 UV 偏移/缩放和皮肤专用采样器合成仍为简化近似",
+              "coverage": "原包 570 份材质"
+            },
+            {
+              "id": "material.shpk.hair",
+              "name": "毛发、兽耳与尾巴材质（hair.shpk）",
+              "status": "supported",
+              "summary": "支持主发色、挑染（Highlight）、mask 发丝明暗渐变与 Alpha 裁剪渲染",
+              "details": "正确区分 mask R 通道（发丝明暗细节/眉睫压暗）与 G 通道（挑染遮罩），兼容头发、眉毛、尾巴与兔耳材质。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/render/model/material/params.rs",
+                "shaders/shading.wesl"
+              ],
+              "coverage": "原包 1,187 份材质"
+            },
+            {
+              "id": "material.shpk.iris",
+              "name": "虹膜与眼球材质（iris.shpk）",
+              "status": "supported",
+              "summary": "支持左右异色瞳、眼白着色、mask 虹膜过渡及角膜发光环（Limbal Ring）",
+              "details": "按顶点色 G 通道区分左右眼，结合 g_IrisRingColor、半径、淡出宽度和自发光强度参数准确还原敖龙族等角膜发光环。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/assets/loaders/material.rs",
+                "src/render/model/material/params.rs",
+                "shaders/shading.wesl"
+              ],
+              "coverage": "原包 354 份材质"
+            },
+            {
+              "id": "material.shpk.characterglass",
+              "name": "角色玻璃材质（characterglass.shpk）",
+              "status": "partial",
+              "summary": "已分派至专用 Glass 透明管线，读取折射率（IOR）与最大厚度参数",
+              "details": "眼镜片、水晶配饰与透明面罩可正常透明绘制并保留高光反射，但无法折射背后场景像素。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/assets/loaders/material.rs",
+                "src/render/model/pipelines.rs",
+                "shaders/shading.wesl"
+              ],
+              "gap": "缺少屏幕空间背景折射扭曲采样，玻璃菲涅尔透射与厚度着色为近似实现",
+              "coverage": "原包 722 份材质"
+            },
+            {
+              "id": "material.shpk.charactertransparency",
+              "name": "角色半透明材质（charactertransparency.shpk）",
+              "status": "partial",
+              "summary": "已接入半透明混合通道与透明度参数，支持纱质衣料与透明部件显示",
+              "details": "正常路由到透明渲染通道并消费基础透明度、法线与高光贴图。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/assets/model.rs",
+                "src/render/model/material/params.rs"
+              ],
+              "gap": "部分半透明混合细节、深度写入策略与特殊光照分支仍在补齐",
+              "coverage": "原包 299 份材质"
+            },
+            {
+              "id": "material.shpk.characterstockings",
+              "name": "丝袜与透肤织物（characterstockings.shpk）",
+              "status": "partial",
+              "summary": "已识别分派并渲染织物纹理与基础材质通道",
+              "details": "可正常显示丝袜基础色彩与纹理，但未将穿戴者运行时肤色按视角厚度动态透出。",
+              "verification": [
+                "源码核对",
+                "单元测试"
+              ],
+              "code": [
+                "src/assets/model.rs",
+                "src/render/model/material/params.rs"
+              ],
+              "gap": "尚未实现底层动态皮肤材质与丝袜半透明层的真实叠加混合",
+              "coverage": "原包 53 份材质"
+            },
+            {
+              "id": "material.shpk.characterscroll",
+              "name": "角色纹理滚动材质（characterscroll.shpk）",
+              "status": "partial",
+              "summary": "已识别分派并支持基础 UV 滚动动画与角色材质着色",
+              "details": "用于发光武器与特效装备的流动纹路，常规滚动路径可用。",
+              "verification": [
+                "源码核对",
+                "单元测试"
+              ],
+              "code": [
+                "src/assets/model.rs",
+                "src/render/model/material/params.rs"
+              ],
+              "gap": "部分滚动变体（ScrollVariant）与特殊叠加混合模式尚未完整特化",
+              "coverage": "原包 74 份材质"
+            },
+            {
+              "id": "material.shpk.characterreflection",
+              "name": "角色环境反射材质（characterreflection.shpk）",
+              "status": "partial",
+              "summary": "已识别分派并走角色 PBR 高光反射通道",
+              "details": "当前回退到通用摄影棚环境反射近似，高反光镜面装备观感偏柔。",
+              "verification": [
+                "源码核对",
+                "单元测试"
+              ],
+              "code": [
+                "src/assets/model.rs",
+                "src/render/model/material/params.rs"
+              ],
+              "gap": "未完整实现角色专用的实时环境反射贴图采样与金属镜面特化",
+              "coverage": "原包 26 份材质"
+            },
+            {
+              "id": "material.shpk.charactertattoo",
+              "name": "纹身与面部特征材质（charactertattoo.shpk）",
+              "status": "partial",
+              "summary": "已支持角色特征色（OptionColor）着色与法线 Alpha 裁剪",
+              "details": "常规面部纹身、鳞片与胡须特征可正常按捏脸特征色显示。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/render/model/material/params.rs",
+                "shaders/shading.wesl"
+              ],
+              "gap": "复杂贴花色彩模式（DecalColorMode）与细粒度光照分支未完全还原",
+              "coverage": "原包 180 份材质"
+            },
+            {
+              "id": "material.shpk.characterocclusion",
+              "name": "角色遮挡阴影材质（characterocclusion.shpk）",
+              "status": "partial",
+              "summary": "已识别分派并参与角色网格绘制",
+              "details": "用于耳廓/口腔/睫毛阴影等辅助暗化片，当前走简化着色路径。",
+              "verification": [
+                "源码核对",
+                "单元测试"
+              ],
+              "code": [
+                "src/assets/model.rs",
+                "src/render/model/material/params.rs"
+              ],
+              "gap": "未实现专用子色（SubColor）与环境遮挡暗化合成逻辑",
+              "coverage": "原包 302 份材质"
+            }
+          ]
+        },
+        {
+          "id": "material.shpk_world",
+          "name": "场景、家具与环境着色器族（SHPK）",
+          "counts": {
+            "supported": 2,
+            "partial": 4,
+            "missing": 0,
+            "investigate": 0,
+            "total": 6,
+            "supportedRate": 33.3
+          },
+          "items": [
+            {
+              "id": "material.shpk.bg",
+              "name": "建筑与家具基础材质（bg / bgprop / bgcolorchange / bgcrestchange）",
+              "status": "supported",
+              "summary": "完整支持建筑与家具 PBR 通道、逐贴图 UV 缩放及家具染色 Alpha 遮罩",
+              "details": "覆盖原包数量最多的场景与家具材质，正确区分 bgcolorchange 漫反射 Alpha 作为染色遮罩而非透明度的语义（部队纹章动态贴图合成另列于材质特性）。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/assets/loaders/material.rs",
+                "src/render/model/material/params.rs",
+                "shaders/surface.wesl"
+              ],
+              "coverage": "原包 65,024 份材质（bg 62,860 / colorchange 1,083 / prop 1,042 / crestchange 39）"
+            },
+            {
+              "id": "material.shpk.bguvscroll",
+              "name": "场景 UV 滚动材质（bguvscroll.shpk）",
+              "status": "supported",
+              "summary": "完整支持单层与双层（Multi）UV 速度滚动动画及透明混合",
+              "details": "用于瀑布、流动光带、机械传送带等动态表面，按场景时钟实时推进 UV 偏移。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/assets/loaders/material.rs",
+                "shaders/surface.wesl"
+              ],
+              "coverage": "原包 846 份材质"
+            },
+            {
+              "id": "material.shpk.water",
+              "name": "水体与河流材质（water.shpk / river.shpk）",
+              "status": "partial",
+              "summary": "已实现双层波浪法线、深浅水色、白浪纹理（含 TEXCOORD2 驱动）与水面贴花接收",
+              "details": "支持家具水景与河流网格波纹流动及 AVFX 水面涟漪贴花投影，河面白浪已通过双 GPU 后端验证。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/assets/loaders/material.rs",
+                "shaders/surface.wesl",
+                "src/render/model/water_decal.rs"
+              ],
+              "gap": "未实现水下屏幕空间折射扭曲、水深吸收渐变与真实场景反射",
+              "coverage": "原包 1,112 份材质（water 739 / river 373）",
+              "doc": "../verification/mdl-extra-uv/"
+            },
+            {
+              "id": "material.shpk.crystal",
+              "name": "晶体与立方体反射材质（crystal.shpk）",
+              "status": "partial",
+              "summary": "已完整加载并采样 Cube 环境贴图、按副法线重建晶体法线并混合环境反射",
+              "details": "5 件晶体家具已在原生双机位与 WebGPU 上完成环境贴图反射验证。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配",
+                "GPU 渲染"
+              ],
+              "code": [
+                "shaders/crystal.wesl",
+                "src/render/model/material/textures.rs",
+                "src/render/model/material/bind_groups.rs"
+              ],
+              "gap": "预览使用静态摄影棚光照，缺少游戏世界环境旋转、动态实例光照与实机同机位色彩校准",
+              "coverage": "原包 301 份材质（含 5 件晶体家具 GPU 实证）",
+              "doc": "../verification/model-cube/"
+            },
+            {
+              "id": "material.shpk.verticalfog",
+              "name": "垂直雾效网格（verticalfog.shpk）",
+              "status": "partial",
+              "summary": "已按原版颜色/深度双遍顺序完成基于场景深度的雾层渐变，兼容 1×/4× MSAA 与 LOD 选档",
+              "details": "独立垂直雾管线正确读取场景深度缓冲并执行柔和过渡，在三张原包雾地图板上均完成原生 GPU 与 WebGPU 实测。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/render/model/vertical_fog.rs",
+                "shaders/vertical_fog.wesl"
+              ],
+              "gap": "预览采用中性天气光照与单位不透明度，尚未接入天气动态噪声与实例门控",
+              "coverage": "原包 307 份材质",
+              "doc": "../verification/model-vertical-fog/"
+            },
+            {
+              "id": "material.shpk.lightshaft",
+              "name": "体积光柱材质（lightshaft.shpk）",
+              "status": "partial",
+              "summary": "已分派至光柱通道，支持双层纹理叠加与加色自发光绘制",
+              "details": "用于窗光、灯柱与圣光柱体，可呈现基本光束效果。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/assets/model.rs",
+                "shaders/shading.wesl"
+              ],
+              "gap": "光柱视角边缘衰减、深度软裁切与专用裁剪参数仍为简化近似",
+              "coverage": "原包 1,921 份材质"
+            }
+          ]
+        },
+        {
+          "id": "material.features",
+          "name": "材质通用渲染特性",
+          "counts": {
+            "supported": 4,
+            "partial": 1,
+            "missing": 4,
+            "investigate": 1,
+            "total": 10,
+            "supportedRate": 40.0
+          },
+          "items": [
+            {
+              "id": "material.feat.pbr",
+              "name": "法线贴图、高光 / 粗糙度 / 金属度与各向异性 GGX",
+              "status": "supported",
+              "summary": "完整支持切线空间法线解码、Mask/Multi 通道提取、GGX 与各向异性高光分布",
+              "details": "统一支撑 7.0 现代 PBR 与 6.x 高光-光泽度转换，并根据切线/副法线框架驱动金属拉丝与丝绸等各向异性高光。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "shaders/surface.wesl",
+                "shaders/lighting.wesl",
+                "shaders/shading.wesl"
+              ]
+            },
+            {
+              "id": "material.feat.colortable_arrays",
+              "name": "ColorTable 查表与 7.0 Tile / Detail 纹理数组",
+              "status": "partial",
+              "summary": "已支持 16/32 行 ColorTable 采样、Tile Normal/ORB 与 Detail 纹理数组及 mip 偏置",
+              "details": "支持根据 Index 贴图查找材质行参数，并采样 Dawntrail 新增的平铺法线/材质数组提升布料皮革微表面细节。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "shaders/color_table.wesl",
+                "shaders/arrays.wesl",
+                "src/assets/loaders/texture.rs"
+              ],
+              "gap": "部分 Multi 多层贴图混合模式与 Detail 细节叠加公式仍在与实机细节校对中"
+            },
+            {
+              "id": "material.feat.alpha_cull",
+              "name": "Alpha 裁剪、半透明混合、双面渲染与 Dither 深度预通道",
+              "status": "supported",
+              "summary": "支持 Opaque/Cutout/Glass/Transparent 四通道、背面法线翻转与可选 Dither 预通道",
+              "details": "按材质标志自动配置背面剔除、alpha 阈值丢弃与混合模式，并支持游戏同款有序抖动深度预通道开关。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "shaders/alpha.wesl",
+                "src/render/model/pipelines.rs",
+                "src/render/model/options.rs"
+              ]
+            },
+            {
+              "id": "material.feat.emissive_uv",
+              "name": "自发光与 UV 滚动动画",
+              "status": "supported",
+              "summary": "完整支持材质/颜色表 HDR 自发光（触发 Bloom）与时钟驱动 UV 滚动",
+              "details": "在线性 HDR 缓冲中输出超 1.0 自发光亮度供后处理泛光，同时支持多通道独立 UV 滚动速度。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "shaders/shading.wesl",
+                "shaders/surface.wesl"
+              ]
+            },
+            {
+              "id": "material.feat.cube_env",
+              "name": "Cube 立方体环境贴图采样",
+              "status": "supported",
+              "summary": "完整解码 6 面带 Mip 链的 Cube 纹理并上传 GPU 立方体贴图采样",
+              "details": "已用于 crystal.shpk 晶体环境反射，在原生 Vulkan 与 WebGPU（含 16 纹理槽位约束设备）均验证通过。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/assets/formats/tex.rs",
+                "src/render/model/material/textures.rs",
+                "shaders/crystal.wesl"
+              ],
+              "coverage": "原包 2,500 份 Cube 纹理",
+              "doc": "../verification/model-cube/"
+            },
+            {
+              "id": "material.feat.sheen_sphere",
+              "name": "丝绒光泽（Sheen）与球面反射图（SphereMap）",
+              "status": "missing",
+              "summary": "材质加载层已解析并记录参数，着色器尚未消费 Sheen 与 SphereMap 反射",
+              "details": "目前仅在 UnsupportedInputs 调试视图中高亮提示受影响材质。",
+              "verification": [
+                "源码核对"
+              ],
+              "code": [
+                "src/assets/model.rs",
+                "src/render/model/material/params.rs"
+              ],
+              "gap": "未在着色器中实现布料边缘丝绒光泽（Sheen）与球面反射图（SphereMap）光照叠加"
+            },
+            {
+              "id": "material.feat.toon_outline",
+              "name": "卡通光照与轮廓描边（Toon / Outline）",
+              "status": "missing",
+              "summary": "已读取轮廓线宽/颜色及卡通参数，尚未实现卡通色阶与描边通道",
+              "details": "少量特殊联动物品或风格化材质会带有非零描边参数，当前忽略描边并走标准 PBR 光照。",
+              "verification": [
+                "源码核对"
+              ],
+              "code": [
+                "src/assets/model.rs",
+                "src/render/model/material/params.rs"
+              ],
+              "gap": "未实现卡通风格光照曲线及角色/装备描边绘制通道"
+            },
+            {
+              "id": "material.feat.vertex_move_ao",
+              "name": "顶点风动位移（VertexMovement）与 AO / SSAO 遮罩",
+              "status": "missing",
+              "summary": "已识别风动参数及 AO/SSAO 遮罩标志，着色器尚未执行对应顶点摆动与遮罩",
+              "details": "参数在加载期已被解析并登记到诊断信息中，待后续场景风场与 SSAO 管线一并补齐。",
+              "verification": [
+                "源码核对"
+              ],
+              "code": [
+                "src/assets/model.rs",
+                "src/render/model/material/params.rs"
+              ],
+              "gap": "未在顶点着色器实现植被/旗帜风动位移，也未消费材质级 AO/SSAO 遮罩权重"
+            },
+            {
+              "id": "material.feat.crest_decal",
+              "name": "部队纹章动态贴图合成（CrestChange）",
+              "status": "missing",
+              "summary": "已识别 CrestChange 网格角色与 bgcrestchange 材质，尚未实现纹章图层合成",
+              "details": "带纹章槽的装备、盾牌和旗帜家具目前渲染基础底材，不显示自定义部队纹章。",
+              "verification": [
+                "源码核对"
+              ],
+              "code": [
+                "src/assets/model.rs",
+                "src/render/model/material/params.rs"
+              ],
+              "gap": "未接入玩家部队纹章的盾形/图案/色彩多层贴图生成与投影替换",
+              "coverage": "原包 39 份 bgcrestchange 材质及装备纹章槽"
+            },
+            {
+              "id": "material.feat.unknown_shpk_keys",
+              "name": "冷门 SHPK 变体键值与未命名材质常量",
+              "status": "investigate",
+              "summary": "原包 64 个 SHPK 含大量仅以 CRC 标识的材质常量与节点键组合，尚未逐一查明语义",
+              "details": "现有材质系统已覆盖主流高频常量与所有 23 种具名 SHPK，剩余低频 CRC 需结合具体道具与客户端 DXBC 逐步核实。",
+              "verification": [
+                "源码核对"
+              ],
+              "code": [
+                "src/assets/loaders/material.rs",
+                "src/assets/loaders/material_diagnostics.rs"
+              ],
+              "gap": "部分冷门材质常量 CRC、多纹理 AlphaMulti 变体与罕见 SHPK 节点分支缺乏客户端逆向语义对照",
+              "coverage": "原包 64 包 / 69,213 选择节点 / 212 种材质常量 ID"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "animation",
+      "name": "动画与时间线（PAP / TMB）",
+      "summary": "骨骼动画采样、多轨表情混合、TMB 动作时间线调度与过场事件解析",
+      "counts": {
+        "supported": 6,
+        "partial": 3,
+        "missing": 2,
+        "investigate": 1,
+        "total": 12,
+        "supportedRate": 50.0
+      },
+      "groups": [
+        {
+          "id": "animation.skeletal",
+          "name": "骨骼动画与姿势混合",
+          "counts": {
+            "supported": 3,
+            "partial": 1,
+            "missing": 0,
+            "investigate": 0,
+            "total": 4,
+            "supportedRate": 75.0
+          },
+          "items": [
+            {
+              "id": "anim.pap_sample",
+              "name": "PAP 骨骼动画采样与循环播放",
+              "status": "supported",
+              "summary": "完整采样 Havok 样条压缩位置/旋转/缩放曲线，支持任意时刻定位与循环",
+              "details": "直接基于 SKLB 与 PAP 字节构建采样器，支持单动画循环、动作切换、进度条拖拽及逐帧骨骼世界矩阵查询。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/animation.rs",
+                "src/assets/formats/havok/animation.rs"
+              ]
+            },
+            {
+              "id": "anim.pose_blend",
+              "name": "骨骼姿势混合与叠加层（Additive / Blend）",
+              "status": "supported",
+              "summary": "支持双姿势平滑插值与叠加动画层合成，兼容上下半身及表情层叠",
+              "details": "通过 PapPose::with_additive 与 blend_current 在骨骼空间执行 TRS 混合与叠加，稳定支持动作过渡与局部动作叠放。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/animation.rs",
+                "src/scene/runtime/motion.rs"
+              ]
+            },
+            {
+              "id": "anim.facial_overlap",
+              "name": "面部表情与口型多轨叠加（C010 重叠窗口）",
+              "status": "partial",
+              "summary": "已实现脸部骨架驱动及 C010 同线交接、异相位与表情/口型跨线叠加混合",
+              "details": "支持情感动作与技能中的多段面部动画同步混合，倒回与重播结果一致。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/scene/actor/face.rs",
+                "src/animation.rs"
+              ],
+              "gap": "重叠窗口的混合结果已通过原始 PAP 骨矩阵与 GPU 渲染对照，但客户端逐帧权重曲线、跨线优先级与特殊标志位仍待实机精细对齐",
+              "doc": "../verification/facial-overlap/"
+            },
+            {
+              "id": "anim.partial_rig",
+              "name": "局部骨架与挂件联动（发型 / 武器 / 坐骑）",
+              "status": "supported",
+              "summary": "父先序求值角色与子实体变换，支持局部骨架独立动画与武器/骑乘实时跟随",
+              "details": "在每帧统一更新主骨架、局部骨架和父子实体世界矩阵，确保武器、盾牌、手持道具和骑手随动画精准同步。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/scene/actor/partial.rs",
+                "src/scene/runtime/motion.rs"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "animation.timeline",
+          "name": "TMB 时间线与命令调度",
+          "counts": {
+            "supported": 3,
+            "partial": 2,
+            "missing": 1,
+            "investigate": 1,
+            "total": 7,
+            "supportedRate": 42.9
+          },
+          "items": [
+            {
+              "id": "anim.tmtr_condition",
+              "name": "TMTR 轨道条件表达式求值",
+              "status": "supported",
+              "summary": "完整还原轨道条件表达式构建与有符号整数求值，正确筛选生效轨道",
+              "details": "按实机分发逻辑解析轨道条件节点，根据演员状态（如性别、武器状态、目标条件）裁剪不可达命令分支。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "实机对照"
+              ],
+              "code": [
+                "src/scene/timeline/condition.rs"
+              ],
+              "coverage": "原包 24,334 份 TMLB 含 TMTR 轨道"
+            },
+            {
+              "id": "anim.tmb_anim_sub",
+              "name": "动作片段与子时间线展开（C002 / C009 / C010）",
+              "status": "supported",
+              "summary": "支持 C002 嵌套子时间线递归展开及 C009/C010 身体与面部动作窗口调度",
+              "details": "准确计算动作片段起止时间窗口并与场景动作时钟联动，支撑技能连段和复合情感动作播放。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配"
+              ],
+              "code": [
+                "src/scene/timeline.rs",
+                "src/scene/actor/face.rs",
+                "tools/action/import_action.rs"
+              ],
+              "coverage": "原包 C010 17,773 份 / C002 1,120 份"
+            },
+            {
+              "id": "anim.tmb_vfx",
+              "name": "特效触发与控制器管理（C012）",
+              "status": "partial",
+              "summary": "主路径已支持按 C012 生成独立 AVFX 实例、绑定骨骼/挂点、方向查询与脱离控制",
+              "details": "实现 C012 命令所有权与 AVFX Document 生命周期解耦，支持施法者/目标双端绑定及 8 种标志位查询。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/scene/timeline.rs",
+                "src/scene/timeline/controller.rs",
+                "src/scene/timeline/directional_goal.rs"
+              ],
+              "gap": "控制器结束与释放边界下，个别脱离后的特效尾部寿命尚未按预期完全释放（已有 2 个失败回归用例定位）",
+              "coverage": "原包 17,702 份 TMLB 含 C012"
+            },
+            {
+              "id": "anim.tmb_prop_weapon",
+              "name": "武器显隐切换与情感道具窗口（C043 / C198）",
+              "status": "supported",
+              "summary": "支持 C043 武器显隐状态及 C198 情感动作 3D 道具的挂载时间窗口计算",
+              "details": "供情感动作和技能在特定帧显示/隐藏武器或召唤临时手持道具。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配"
+              ],
+              "code": [
+                "src/scene/timeline.rs",
+                "src/scene/prop.rs",
+                "tools/action/import_action.rs"
+              ],
+              "coverage": "原包 C043 158 份 / C198 32 份"
+            },
+            {
+              "id": "anim.cutscene_c049",
+              "name": "过场动画特效与 NPC 提取（CUTB / C049）",
+              "status": "partial",
+              "summary": "支持从单个 CUTB 时间线中提取 C049 特效事件与对应 NPC 演员模型",
+              "details": "可用于预览过场专属特效与特定剧情 NPC 外观，但不构成完整剧情回放器。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配"
+              ],
+              "code": [
+                "src/scene/cutscene.rs"
+              ],
+              "gap": "尚未实现完整过场动画的多镜头切换、对白字幕与复杂角色走位编排"
+            },
+            {
+              "id": "anim.tmb_audio_combat",
+              "name": "音效播放、受击结算与镜头/材质命令（C063 / C011 / C006 等）",
+              "status": "missing",
+              "summary": "部分命令（如 C063 音效）已解析资源路径，但运行时未接入音频、受击、镜头与材质动画执行",
+              "details": "当前动作预览专注视觉模型与 AVFX 特效，尚未接入音频系统与战斗/镜头指令。",
+              "verification": [
+                "源码核对"
+              ],
+              "code": [
+                "icexiv-data/src/tmb.rs",
+                "src/scene/timeline.rs"
+              ],
+              "gap": "未实现 TMB 音效触发（C063）、战斗受击/伤害判定（C011）、角色位移/缩放、材质参数动画与脚本镜头控制",
+              "coverage": "原包 C011 17,388 份 / C063 15,222 份 / C006 3,525 份"
+            },
+            {
+              "id": "anim.tmb_unknown_cmds",
+              "name": "其余低频 TMB 命令类（50 余种未调研 C 命令）",
+              "status": "investigate",
+              "summary": "原包 TMLB 共出现 70 种标签，约 50 种低频 C 命令尚未逐条查明客户端语义",
+              "details": "多数低频命令涉及特定副本机制、语音口型细节或客户端内部状态，需按实际动作需求逐步分析。",
+              "verification": [
+                "源码核对"
+              ],
+              "code": [
+                "src/scene/timeline.rs"
+              ],
+              "gap": "如 C094/C124/C131/C117/C053 等低频命令的具体视觉效果、参数布局及预览必要性尚待逆向调研",
+              "coverage": "原包 70 种 TMLB 标签中约 50+ 种低频 C 命令"
+            }
+          ]
+        },
+        {
+          "id": "animation.physics",
+          "name": "布料与柔体物理",
+          "counts": {
+            "supported": 0,
+            "partial": 0,
+            "missing": 1,
+            "investigate": 0,
+            "total": 1,
+            "supportedRate": 0.0
+          },
+          "items": [
+            {
+              "id": "anim.cloth_physics",
+              "name": "布料、披风与长发动态物理（Havok 柔体）",
+              "status": "missing",
+              "summary": "当前仅按关键帧动画或 Rest Pose 蒙皮，未模拟风力与运动惯性摆动",
+              "details": "附加骨架的骨骼层级本身已正常加载与蒙皮，缺少驱动物理骨骼的实时动力学求解器。",
+              "verification": [
+                "源码核对"
+              ],
+              "code": [
+                "src/assets/formats/havok/skeleton.rs",
+                "src/scene/actor/partial.rs"
+              ],
+              "gap": "未集成 Havok 柔体/布料物理仿真与角色碰撞体约束，披风、裙摆与长发在运动时保持静态姿态"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "avfx",
+      "name": "特效系统（AVFX）",
+      "summary": "逐项对标 FFXIV AVFX 的调度、发射器、粒子类型、绑定器与效果器算子覆盖表",
+      "counts": {
+        "supported": 22,
+        "partial": 16,
+        "missing": 0,
+        "investigate": 2,
+        "total": 40,
+        "supportedRate": 55.0
+      },
+      "groups": [
+        {
+          "id": "avfx.core",
+          "name": "调度、曲线、贴图与碰撞",
+          "counts": {
+            "supported": 3,
+            "partial": 2,
+            "missing": 0,
+            "investigate": 0,
+            "total": 5,
+            "supportedRate": 60.0
+          },
+          "items": [
+            {
+              "id": "avfx.scheduler_timeline",
+              "name": "Scheduler 调度器与 Timeline 时间线（含 7 类 Clip）",
+              "status": "supported",
+              "summary": "完整驱动 Scheduler 触发、Timeline 帧推进与 Kill/Reset/End/FadeIn/UnlockLoopPoint/Trigger/RandomTrigger",
+              "details": "独立仿真引擎按固定帧率推进特效生命周期，支持循环点解锁与随机分支触发。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配",
+                "GPU 渲染"
+              ],
+              "code": [
+                "crates/avfx/src/sim/scheduling.rs",
+                "crates/avfx/src/sim/timeline.rs",
+                "crates/avfx/src/sim/scheduler_ordinary.rs"
+              ],
+              "coverage": "原包 57,743 份 AVFX"
+            },
+            {
+              "id": "avfx.curves_random",
+              "name": "标量 / 矢量 / 色彩曲线与客户端确定性 RNG",
+              "status": "supported",
+              "summary": "完整支持关键帧插值、随机振幅、色彩相位曲线及客户端一致的随机数/三角近似",
+              "details": "多项黄金夹具（golden fixture）验证曲线求值、色彩相位和客户端随机序列。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "实机对照"
+              ],
+              "code": [
+                "crates/avfx/src/sim/color_curves.rs",
+                "crates/avfx/src/sim/particle_curves.rs",
+                "crates/avfx/src/sim/vector_curves.rs",
+                "crates/avfx/src/sim/client_random.rs"
+              ]
+            },
+            {
+              "id": "avfx.param_link",
+              "name": "参数链接（PrLk）与父子继承",
+              "status": "partial",
+              "summary": "普通粒子、延迟出生粒子与直接子发射器已共享参数链接对象与变换继承",
+              "details": "支持常规粒子间颜色、缩放与位置参数传递，极端嵌套触发场景仍在补全。",
+              "verification": [
+                "源码核对",
+                "单元测试"
+              ],
+              "code": [
+                "crates/avfx/src/sim/parameter_link.rs",
+                "crates/avfx/src/sim/inheritance.rs"
+              ],
+              "gap": "结束触发（on-end）和带参数链接的延迟子发射器仍存在部分回退路径"
+            },
+            {
+              "id": "avfx.textures_shading",
+              "name": "4 槽贴图合成、UV 曲线、软粒子与色调（bATM）",
+              "status": "supported",
+              "summary": "完整支持 TC1–TC4 混合、法线/反射/调色板槽、UV 曲线、深度偏移、软粒子、近远淡出及粒子曝光色调",
+              "details": "在 vfx.wesl 统一实现粒子贴图叠加、场景深度差软粒子淡出，以及按分组标志独立合批的雾/环境光/平行光。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "shaders/vfx.wesl",
+                "crates/avfx/src/sim/uv_curves.rs",
+                "crates/avfx/src/sim/depth_offset.rs",
+                "crates/avfx/src/sim/common_fade.rs"
+              ]
+            },
+            {
+              "id": "avfx.collision",
+              "name": "粒子表面碰撞反弹（PCB / 地形）",
+              "status": "partial",
+              "summary": "已支持粒子与家具 PCB 及宿主提供的地形三角形碰撞反弹",
+              "details": "常规实时帧推进中的落地火花、碎片反弹均已工作，需场景提供碰撞几何。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配"
+              ],
+              "code": [
+                "crates/avfx/src/sim/playback.rs",
+                "src/scene/timeline/ground.rs"
+              ],
+              "gap": "粒子出生预推进（pre-roll）阶段的碰撞状态保持尚不完整"
+            }
+          ]
+        },
+        {
+          "id": "avfx.emitter",
+          "name": "发射器（Emitter，覆盖原包全部 6 种）",
+          "counts": {
+            "supported": 5,
+            "partial": 1,
+            "missing": 0,
+            "investigate": 0,
+            "total": 6,
+            "supportedRate": 83.3
+          },
+          "items": [
+            {
+              "id": "avfx.emit.point",
+              "name": "Point 点发射器",
+              "status": "supported",
+              "summary": "从单点或局部偏移按速度/方向/旋转曲线发射粒子与子发射器",
+              "details": "覆盖游戏中使用频率最高的点状发射场景，支持出生率、速度分散与子发射器链。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "crates/avfx/src/sim/emitter_shape.rs",
+                "crates/avfx/src/sim/playback.rs"
+              ],
+              "coverage": "原包出现 56,451 次"
+            },
+            {
+              "id": "avfx.emit.cone",
+              "name": "Cone 圆锥发射器",
+              "status": "supported",
+              "summary": "沿圆锥张角与半径范围分布发射方向与初始位置",
+              "details": "完整实现圆锥内外角、高度与切向速度采样。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "crates/avfx/src/sim/cone.rs",
+                "crates/avfx/src/sim/playback.rs"
+              ],
+              "coverage": "原包出现 924 次"
+            },
+            {
+              "id": "avfx.emit.cone_model",
+              "name": "ConeModel 圆锥网格发射器",
+              "status": "supported",
+              "summary": "沿参数化圆锥网格顶点/分段生成粒子位置与法线方向",
+              "details": "完整按圆锥分段数、内外半径与旋转参数生成发射点集。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "crates/avfx/src/sim/cone_model.rs",
+                "crates/avfx/src/sim/playback.rs"
+              ],
+              "coverage": "原包出现 720 次"
+            },
+            {
+              "id": "avfx.emit.sphere_model",
+              "name": "SphereModel 球面网格发射器",
+              "status": "supported",
+              "summary": "沿参数化球面经纬网格分布粒子出生点与外法线",
+              "details": "支持球面分段、半径曲线与顺序/随机索引发射。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "crates/avfx/src/sim/sphere_model.rs",
+                "crates/avfx/src/sim/playback.rs"
+              ],
+              "coverage": "原包出现 7,031 次"
+            },
+            {
+              "id": "avfx.emit.cylinder_model",
+              "name": "CylinderModel 圆柱网格发射器",
+              "status": "supported",
+              "summary": "沿参数化圆柱面顶点分布粒子出生点与径向方向",
+              "details": "支持圆柱高度、半径、分段及上下端分布曲线。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "crates/avfx/src/sim/cylinder_model.rs",
+                "crates/avfx/src/sim/playback.rs"
+              ],
+              "coverage": "原包出现 6,004 次"
+            },
+            {
+              "id": "avfx.emit.model",
+              "name": "Model 模型表面发射器（含 Smpl 顶点采样）",
+              "status": "partial",
+              "summary": "支持内嵌 AVFX 网格与 Smpl 顶点出生、法线朝向及跟随顶点运动",
+              "details": "常规武器/角色表面附着发射已接通，内嵌网格发射器可直接离线工作。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "crates/avfx/src/sim/playback.rs",
+                "src/scene/timeline/surfaces.rs"
+              ],
+              "gap": "缺少模型槽位原值时依赖宿主显式传入目标网格表面，独立播放无宿主时回退",
+              "coverage": "原包出现 12,640 次"
+            }
+          ]
+        },
+        {
+          "id": "avfx.particle",
+          "name": "粒子类型（Particle，覆盖原包全部已知类型）",
+          "counts": {
+            "supported": 11,
+            "partial": 4,
+            "missing": 0,
+            "investigate": 1,
+            "total": 16,
+            "supportedRate": 68.8
+          },
+          "items": [
+            {
+              "id": "avfx.ptcl.quad",
+              "name": "Quad 公告板 / 朝向面片",
+              "status": "supported",
+              "summary": "完整支持相机公告板、树状/轴向朝向、混合模式与 4 槽贴图动画",
+              "details": "最核心的面片粒子类型，支持所有标准朝向基、深度偏移与软粒子。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "crates/avfx/src/sim/playback.rs",
+                "shaders/vfx.wesl"
+              ],
+              "coverage": "原包出现 30,890 次"
+            },
+            {
+              "id": "avfx.ptcl.powder",
+              "name": "Powder 轻量粒子群（Simple）",
+              "status": "supported",
+              "summary": "完整实现客户端 Powder 运动步进、色彩曲线与批量面片绘制",
+              "details": "通过黄金夹具验证步进运动与槽位构造行为，广泛用于星尘、火星、烟雾与魔法微粒。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染",
+                "实机对照"
+              ],
+              "code": [
+                "crates/avfx/src/sim/powder.rs",
+                "crates/avfx/src/sim/powder/client.rs",
+                "shaders/vfx.wesl"
+              ],
+              "coverage": "原包出现 37,217 次"
+            },
+            {
+              "id": "avfx.ptcl.model",
+              "name": "Model 3D 网格粒子（含双模型 Morph 形变）",
+              "status": "supported",
+              "summary": "支持内嵌 3D 网格渲染及双网格顶点位置/颜色/法线/切线插值形变（允许顶点数不同）",
+              "details": "覆盖法阵立体柱体、刀气模型、结晶碎片与形变动画特效。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "crates/avfx/src/sim/playback.rs",
+                "shaders/vfx.wesl"
+              ],
+              "coverage": "原包出现 34,558 次"
+            },
+            {
+              "id": "avfx.ptcl.light_model",
+              "name": "LightModel 光照网格粒子",
+              "status": "supported",
+              "summary": "支持带法线光照响应的 3D 特效网格与自发光/纹理合成",
+              "details": "与 Model 粒子共享网格提交与形变路径，并消费场景光照与特效光源。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "crates/avfx/src/sim/playback.rs",
+                "shaders/vfx.wesl"
+              ],
+              "coverage": "原包出现 34,081 次"
+            },
+            {
+              "id": "avfx.ptcl.disc",
+              "name": "Disc 圆盘 / 环形扇面粒子",
+              "status": "supported",
+              "summary": "完整程序化生成圆盘/环形网格、内外径曲线、角度裁剪与 UV 映射",
+              "details": "广泛用于地面冲击波、光环扩散与魔法阵底盘，已通过几何黄金夹具校验。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "crates/avfx/src/sim/disc.rs",
+                "src/render/model/vfx.rs"
+              ],
+              "coverage": "原包出现 10,980 次"
+            },
+            {
+              "id": "avfx.ptcl.windmill",
+              "name": "Windmill 风车交叉面片",
+              "status": "supported",
+              "summary": "完整支持风车多面片几何构建、曲线驱动与纹理混合渲染",
+              "details": "常用于火焰涡流、旋风与立体星芒效果。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "crates/avfx/src/sim/playback.rs",
+                "src/render/model/vfx.rs"
+              ],
+              "coverage": "原包出现 7,017 次"
+            },
+            {
+              "id": "avfx.ptcl.polyline",
+              "name": "Polyline 拖尾丝带（武器剑光 / 运动轨迹）",
+              "status": "partial",
+              "summary": "已支持轴向、位置历史、目标连接及双列/三列武器挥砍剑光轨迹",
+              "details": "有完整挂点时可准确绘制挥舞拖尾与丝带 UV 拉伸，并包含黄金夹具测试。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "crates/avfx/src/sim/polyline.rs",
+                "src/render/model/vfx.rs"
+              ],
+              "gap": "缺少武器双端点（如刀尖/刀柄 ElementId）时退化为单中心轨迹回退",
+              "coverage": "原包出现 6,201 次"
+            },
+            {
+              "id": "avfx.ptcl.line",
+              "name": "Line 线段粒子",
+              "status": "supported",
+              "summary": "完整支持线段几何构建、线宽曲线与槽位独立寿命控制",
+              "details": "常用于电弧、雨丝、速度线与瞬发射线，已通过几何与寿命黄金夹具校验。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "crates/avfx/src/sim/line.rs",
+                "src/render/model/vfx.rs"
+              ],
+              "coverage": "原包出现 2,522 次"
+            },
+            {
+              "id": "avfx.ptcl.laser",
+              "name": "Laser 激光束粒子",
+              "status": "supported",
+              "summary": "完整支持起止点激光束几何生成、粗细与贴图滚动绘制",
+              "details": "用于连线光束与射线类技能，已通过几何与绘制夹具验证。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "crates/avfx/src/sim/laser.rs",
+                "src/render/model/vfx.rs"
+              ],
+              "coverage": "原包出现 605 次"
+            },
+            {
+              "id": "avfx.ptcl.polygon",
+              "name": "Polygon 多边形面片",
+              "status": "supported",
+              "summary": "完整支持程序化正多边形面片几何生成与纹理渲染",
+              "details": "按边数与缩放曲线构建平面多边形并送入统一 VFX 渲染通道。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "crates/avfx/src/sim/polygon.rs",
+                "src/render/model/vfx.rs"
+              ],
+              "coverage": "原包出现 10 次"
+            },
+            {
+              "id": "avfx.ptcl.decal",
+              "name": "Decal 投影贴花（地面 / 水面 / 延迟材质）",
+              "status": "partial",
+              "summary": "已实现基于场景深度的前向投影贴花（Multiply/Screen/Blend）、水面贴花与材质 G-Buffer 贴花",
+              "details": "支持 1×/4× MSAA 深度还原与局部投影空间重构，用于地面焦痕、魔法阵与水面波纹。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "crates/avfx/src/sim/decal.rs",
+                "src/render/model/deferred_decal.rs",
+                "src/render/model/water_decal.rs",
+                "shaders/vfx_decal_common.wesl"
+              ],
+              "gap": "水面投影贴花依赖场景已加载对应水面网格；延迟材质贴花在极复杂材质组合下仍有简化",
+              "coverage": "原包出现 7,309 次"
+            },
+            {
+              "id": "avfx.ptcl.decal_ring",
+              "name": "DecalRing 环形投影贴花",
+              "status": "partial",
+              "summary": "与 Decal 共享深度投影管线，支持内外径环形范围裁剪与边缘渐变",
+              "details": "常用于 Boss 技能提示圈、环形扩散波与地面裂纹环。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "crates/avfx/src/sim/decal.rs",
+                "shaders/vfx_decal_common.wesl"
+              ],
+              "gap": "与 Decal 相同，水面接收依赖场景水面网格，部分边缘混合模式为近似",
+              "coverage": "原包出现 4,177 次"
+            },
+            {
+              "id": "avfx.ptcl.modelskin",
+              "name": "ModelSkin 表面光环 / Aura",
+              "status": "partial",
+              "summary": "已实现三平面投影、颜色曲线与角色/武器宿主表面的 Aura 叠加渲染",
+              "details": "用于发光武器附魔、角色周身气场与 Buff 表面流光。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "crates/avfx/src/sim/model_skin_target.rs",
+                "crates/avfx/src/sim/model_skin_curves.rs",
+                "shaders/aura.wesl"
+              ],
+              "gap": "极少数使用 FrsT=3 特殊朝向基的 ModelSkin 粒子仍会触发回退，且依赖宿主提供兼容表面绑定",
+              "coverage": "原包出现 455 次"
+            },
+            {
+              "id": "avfx.ptcl.dissolve",
+              "name": "Dissolve 材质溶解效果",
+              "status": "supported",
+              "summary": "完整实现三平面噪声纹理采样、形状距离场裁切与溶解边缘渐变发光",
+              "details": "支持角色/怪物召唤消散与装备显隐过渡效果，使用独立 Storage 纹理绑定避免占用主材质纹理槽。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "crates/avfx/src/sim/playback/dissolve.rs",
+                "src/render/model/dissolve.rs",
+                "shaders/dissolve.wesl"
+              ],
+              "coverage": "原包出现 192 次"
+            },
+            {
+              "id": "avfx.ptcl.parameter",
+              "name": "Parameter 辅助控制粒子（无几何）",
+              "status": "supported",
+              "summary": "支持不产生渲染几何的参数容器粒子，用于驱动曲线状态与子发射器",
+              "details": "在仿真层完整维护其寿命、变换与参数链接，不提交多余绘制批次。",
+              "verification": [
+                "源码核对",
+                "单元测试"
+              ],
+              "code": [
+                "crates/avfx/src/sim/playback.rs"
+              ],
+              "coverage": "原包出现 31 次"
+            },
+            {
+              "id": "avfx.ptcl.reserve0",
+              "name": "Reserve0 保留粒子类型",
+              "status": "investigate",
+              "summary": "格式枚举中预留的粒子编号，在当前锁定版本原包中零次出现",
+              "details": "解析器已识别枚举值并显式报告诊断，待未来版本出现真实样本后再补调研。",
+              "verification": [
+                "源码核对"
+              ],
+              "code": [
+                "crates/avfx/src/parser.rs"
+              ],
+              "gap": "原包 57,743 份 AVFX 中未观测到任何样本，其实际客户端行为无法核实",
+              "coverage": "原包 57,743 份 AVFX 中出现 0 次"
+            }
+          ]
+        },
+        {
+          "id": "avfx.binder",
+          "name": "绑定器（Binder，覆盖原包全部 5 种）",
+          "counts": {
+            "supported": 0,
+            "partial": 5,
+            "missing": 0,
+            "investigate": 0,
+            "total": 5,
+            "supportedRate": 0.0
+          },
+          "items": [
+            {
+              "id": "avfx.bind.point",
+              "name": "Point 单点绑定（含骨骼 / ElementId / FitGround / DamageCircle）",
+              "status": "partial",
+              "summary": "支持原点、贴地、伤害圈（EID 61）、按骨骼名与 ElementId 挂点、环形参数及弹簧曲线",
+              "details": "覆盖绝大多数角色与武器常驻/技能特效的挂点定位需求。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "crates/avfx/src/sim/binder.rs",
+                "src/scene/damage_circle.rs"
+              ],
+              "gap": "部分高级变换标志（bFTO/bDSE/bATS/bTSc 等）及 Data 原始扩展运动块尚未完全采样",
+              "coverage": "原包出现 44,276 次"
+            },
+            {
+              "id": "avfx.bind.camera",
+              "name": "Camera 相机绑定",
+              "status": "partial",
+              "summary": "支持跟随实时相机视点、距离曲线及 bAGS 辅助矩阵计算",
+              "details": "用于屏幕前置特效、镜头雨雪光晕与全屏覆层粒子。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "crates/avfx/src/sim/camera_binder.rs"
+              ],
+              "gap": "复杂随机距离曲线输入与非标准连接模式仍存在限制",
+              "coverage": "原包出现 4,165 次"
+            },
+            {
+              "id": "avfx.bind.linear",
+              "name": "Linear 双端线性飞行绑定",
+              "status": "partial",
+              "summary": "已实现起止点本地矩阵插值、方向目标查询与 COF 惯性因子",
+              "details": "用于投射物、火球、箭矢等从施法者飞向目标的直线弹道特效。",
+              "verification": [
+                "源码核对",
+                "单元测试"
+              ],
+              "code": [
+                "crates/avfx/src/sim/binder.rs",
+                "crates/avfx/src/sim/point_factory.rs",
+                "src/scene/timeline/directional_goal.rs"
+              ],
+              "gap": "跨实体的动态外部目标追踪与完整 Data 运动曲线仍在补全",
+              "coverage": "原包出现 2,269 次"
+            },
+            {
+              "id": "avfx.bind.linear_adjust",
+              "name": "LinearAdjust 自适应线性绑定",
+              "status": "partial",
+              "summary": "支持双端全局方向计算与 COF 惯性系数插值",
+              "details": "常用于需自动拉伸/对齐两端距离的光束与连线类技能。",
+              "verification": [
+                "源码核对",
+                "单元测试"
+              ],
+              "code": [
+                "crates/avfx/src/sim/binder.rs",
+                "crates/avfx/src/sim/point_factory.rs"
+              ],
+              "gap": "与 Linear 类似，动态外部目标联动及部分完整 motion 字段尚未全量覆盖",
+              "coverage": "原包出现 167 次"
+            },
+            {
+              "id": "avfx.bind.spline",
+              "name": "Spline 贝塞尔 / 样条曲线轨迹绑定",
+              "status": "partial",
+              "summary": "已实现多控制点样条轨迹求值与子动画跟随（含黄金夹具验证）",
+              "details": "用于弧线飞行的魔法弹、回旋镖与环绕轨迹特效。",
+              "verification": [
+                "源码核对",
+                "单元测试"
+              ],
+              "code": [
+                "crates/avfx/src/sim/spline_binder.rs",
+                "crates/avfx/src/sim/binder_curves.rs"
+              ],
+              "gap": "复杂外部目标实时联动与部分保留载荷字段仍可能回退",
+              "coverage": "原包出现 160 次"
+            }
+          ]
+        },
+        {
+          "id": "avfx.effector",
+          "name": "效果器（Effector，覆盖原包全部 7 类 / 8 编号）",
+          "counts": {
+            "supported": 3,
+            "partial": 4,
+            "missing": 0,
+            "investigate": 1,
+            "total": 8,
+            "supportedRate": 37.5
+          },
+          "items": [
+            {
+              "id": "avfx.efct.point_light",
+              "name": "PointLight 动态点光源（含实时阴影）",
+              "status": "supported",
+              "summary": "完整支持点光源色彩、距离衰减曲线与双点光源实时阴影贴图",
+              "details": "技能爆发或武器发光产生的动态点光源可实时照亮角色和场景，并投射 ShadowOnly/不透明阴影。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "crates/avfx/src/sim/effector.rs",
+                "src/render/model/point_shadow.rs"
+              ],
+              "coverage": "原包出现 6,011 次"
+            },
+            {
+              "id": "avfx.efct.dir_light",
+              "name": "DirectionalLight 动态平行光与环境光偏移",
+              "status": "supported",
+              "summary": "完整支持特效方向光、强度曲线与环境光色调实时注入",
+              "details": "常用于大型技能/LB 瞬间的全场压暗或闪光染色。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "crates/avfx/src/sim/effector.rs",
+                "shaders/camera.wesl"
+              ],
+              "coverage": "原包出现 533 次"
+            },
+            {
+              "id": "avfx.efct.radial_blur",
+              "name": "RadialBlur 径向模糊",
+              "status": "partial",
+              "summary": "已完整接通径向模糊后处理通道、强度曲线与内外径渐变遮罩",
+              "details": "常用于爆发、冲刺与重击技能的镜头冲击感。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "crates/avfx/src/sim/effector.rs",
+                "src/render/model/scene_effects.rs",
+                "shaders/postprocess.wesl"
+              ],
+              "gap": "多个 AVFX Document 并发触发后处理时共享有限后处理槽位",
+              "coverage": "原包出现 9,349 次"
+            },
+            {
+              "id": "avfx.efct.gaussian_blur",
+              "name": "GaussianBlur 高斯模糊",
+              "status": "partial",
+              "summary": "已接通高斯模糊后处理与半径/强度渐变遮罩",
+              "details": "用于闪回、眩晕或局部柔焦特效。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "crates/avfx/src/sim/effector.rs",
+                "src/render/model/scene_effects.rs",
+                "shaders/postprocess.wesl"
+              ],
+              "gap": "多个 Document 并发时共享有限后处理槽位",
+              "coverage": "原包出现 30 次"
+            },
+            {
+              "id": "avfx.efct.directional_blur",
+              "name": "DirectionalBlur 方向运动模糊",
+              "status": "partial",
+              "summary": "已接通方向角度、单侧开关与长度强度曲线驱动的定向模糊",
+              "details": "用于高速斩击与方向性冲击波的屏幕拖影。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "crates/avfx/src/sim/effector.rs",
+                "src/render/model/scene_effects.rs",
+                "shaders/postprocess.wesl"
+              ],
+              "gap": "多个 Document 并发时共享有限后处理槽位",
+              "coverage": "原包出现 20 次"
+            },
+            {
+              "id": "avfx.efct.chromatic",
+              "name": "ChromaticAberration 屏幕色散",
+              "status": "partial",
+              "summary": "已完整实现红蓝通道折射分离、强度曲线与内外径衰减",
+              "details": "用于空间扭曲、暴击冲击与魔法共鸣的边缘色差效果。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "crates/avfx/src/sim/effector.rs",
+                "src/render/model/scene_effects.rs",
+                "shaders/postprocess.wesl"
+              ],
+              "gap": "多个 Document 并发时与模糊共用后处理槽位",
+              "coverage": "原包出现 90 次"
+            },
+            {
+              "id": "avfx.efct.quake",
+              "name": "CameraQuake 镜头震动（含两种变体）",
+              "status": "supported",
+              "summary": "完整支持位置/旋转震动曲线、随机振幅与内外半径距离衰减",
+              "details": "涵盖原包编号 6 与编号 9 两类镜头震动效果器，直接叠加至渲染相机矩阵。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "crates/avfx/src/sim/effector.rs",
+                "src/render/model/scene_effects.rs"
+              ],
+              "coverage": "原包出现 3,644 次（type 6: 2,493 / type 9: 1,151）"
+            },
+            {
+              "id": "avfx.unknown_fields",
+              "name": "冷门 AVFX 节点未映射子字段",
+              "status": "investigate",
+              "summary": "少数低频 AVFX 节点标签（如 CoEB 等）保留原始字节，尚未确认客户端视觉含义",
+              "details": "解析器对未知字段做安全保留并记录诊断，不影响主渲染路径运行。",
+              "verification": [
+                "源码核对"
+              ],
+              "code": [
+                "crates/avfx/src/parser.rs"
+              ],
+              "gap": "部分罕见子块在不同节点下的运行时作用尚未逆向明确"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pipeline",
+      "name": "场景、光照与后处理",
+      "summary": "光照模型、实时阴影、雾效、透明渲染排序、多实例场景图及后处理管线",
+      "counts": {
+        "supported": 6,
+        "partial": 2,
+        "missing": 3,
+        "investigate": 0,
+        "total": 11,
+        "supportedRate": 54.5
+      },
+      "groups": [
+        {
+          "id": "pipeline.lighting",
+          "name": "光照与阴影",
+          "counts": {
+            "supported": 2,
+            "partial": 0,
+            "missing": 2,
+            "investigate": 0,
+            "total": 4,
+            "supportedRate": 50.0
+          },
+          "items": [
+            {
+              "id": "pipe.studio_light",
+              "name": "预览摄影棚光照（主光 / 半球环境光 / 轮廓光）",
+              "status": "supported",
+              "summary": "提供稳定线性 HDR 摄影棚光照契约，含相机相对主光、天地半球环境光与 GGX 反射环境",
+              "details": "保证单件装备、角色与家具在脱离游戏大地图时色彩还原准确、明暗层次清晰，并叠加 AVFX 实时动态光源。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "shaders/lighting.wesl",
+                "src/render/model/context.rs"
+              ]
+            },
+            {
+              "id": "pipe.world_env",
+              "name": "游戏世界光照与天气环境表（ENVB / AMB / IBL）",
+              "status": "missing",
+              "summary": "尚未接入大地图 ENVB 天气光照、昼夜插值、AMB 球谐环境光与天空盒预滤波 IBL",
+              "details": "icexiv-data 已具备 ENVB/AMB 解析能力，待场景级地图渲染需求时接入管线。",
+              "verification": [
+                "源码核对"
+              ],
+              "code": [
+                "icexiv-data/src/envb.rs",
+                "icexiv-data/src/amb.rs"
+              ],
+              "gap": "未消费 ENVB/AMB 驱动真实世界天气光照、云层/星空背景与基于天空盒的物理 IBL 环境反射"
+            },
+            {
+              "id": "pipe.point_shadow",
+              "name": "AVFX 动态点光源阴影贴图",
+              "status": "supported",
+              "summary": "支持最多 2 盏 AVFX 动态点光源为不透明与 ShadowOnly 网格生成实时阴影",
+              "details": "独立 PointShadowPass 渲染点光深度图并在主着色器中计算阴影可见度。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/render/model/point_shadow.rs",
+                "shaders/point_shadow.wesl"
+              ]
+            },
+            {
+              "id": "pipe.dir_shadow",
+              "name": "场景主方向光阴影（CSM）与屏幕空间环境遮蔽（SSAO）",
+              "status": "missing",
+              "summary": "尚未实现平行光级联阴影贴图（CSM）与屏幕空间环境光遮蔽",
+              "details": "当前阴影仅覆盖 AVFX 动态点光源路径，静态展示场景无平行光投影。",
+              "verification": [
+                "源码核对"
+              ],
+              "code": [
+                "src/render/model/context.rs"
+              ],
+              "gap": "缺少主方向光级联阴影（角色自阴影/地面投影）与 SSAO/HBAO 接触阴影"
+            }
+          ]
+        },
+        {
+          "id": "pipeline.scene_transparency",
+          "name": "雾效、透明排序与场景图",
+          "counts": {
+            "supported": 1,
+            "partial": 2,
+            "missing": 0,
+            "investigate": 0,
+            "total": 3,
+            "supportedRate": 33.3
+          },
+          "items": [
+            {
+              "id": "pipe.fog",
+              "name": "雾效（VerticalFog 深度雾与粒子全局雾）",
+              "status": "partial",
+              "summary": "已实现 VerticalFog 双遍深度雾通道与 AVFX 粒子全局雾开关",
+              "details": "VerticalFog 已在 1×/4× MSAA 下验证颜色与深度双遍绘制，大地图全局距离/高度雾待世界环境管线补齐。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/render/model/vertical_fog.rs",
+                "shaders/vertical_fog.wesl",
+                "shaders/vfx.wesl"
+              ],
+              "gap": "未接入游戏大地图 ENVB HeightFog 高度雾、距离雾曲线与天气动态雾效",
+              "doc": "../verification/model-vertical-fog/"
+            },
+            {
+              "id": "pipe.transparency_sort",
+              "name": "透明通道分层与特效排序",
+              "status": "partial",
+              "summary": "已按 Opaque → Cutout → Glass → Transparent → VerticalFog → VFX 分通道绘制，并对 VFX Document 按客户端规则排序",
+              "details": "透明通道关闭深度写入并按标准 Alpha 混合，VFX Document 组内遵循客户端排序键。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/render/model/context.rs",
+                "src/render/model/pipelines.rs"
+              ],
+              "gap": "普通半透明模型网格之间未做逐批次/逐三角形深度排序，复杂多层透明叠放可能出现穿插"
+            },
+            {
+              "id": "pipe.scene_graph",
+              "name": "多实例场景图、声明式协议与三时钟同步",
+              "status": "supported",
+              "summary": "支持 SceneDocument 声明式场景编译、父子骨骼挂载（骑乘/手持）与场景/动作/特效三时钟解耦",
+              "details": "统一 Native 与 Web 的场景图编译器与运行时，支持自由相机、轨道相机及多实例同帧独立控制。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/scene/runtime.rs",
+                "src/scene/protocol.rs",
+                "src/scene/clock.rs"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "pipeline.postprocess",
+          "name": "后处理与抗锯齿",
+          "counts": {
+            "supported": 3,
+            "partial": 0,
+            "missing": 1,
+            "investigate": 0,
+            "total": 4,
+            "supportedRate": 75.0
+          },
+          "items": [
+            {
+              "id": "pipe.bloom_tonemap",
+              "name": "HDR Bloom 泛光与 PBR Neutral 色调映射",
+              "status": "supported",
+              "summary": "完整实现线性亮部提取、多级高斯模糊 Bloom、曝光控制、Khronos PBR Neutral 色调映射与透明背景合成",
+              "details": "支持自定义纯色或透明画布背景输出，自动适配 sRGB 与非 sRGB 目标表面编码。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/render/model/postprocess.rs",
+                "shaders/postprocess.wesl"
+              ]
+            },
+            {
+              "id": "pipe.msaa",
+              "name": "多重采样抗锯齿（1× / 4× MSAA）",
+              "status": "supported",
+              "summary": "支持运行时动态切换 1× 与 4× MSAA，兼容 VerticalFog、材质贴花、水面贴花与 Bloom",
+              "details": "4× MSAA 在 HDR 场景目标解析后再进入后处理，同时保持 4× 深度读取供贴花与垂直雾精确采样。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/render/model/postprocess.rs",
+                "src/render/capabilities.rs"
+              ]
+            },
+            {
+              "id": "pipe.screen_effects",
+              "name": "特效触发的屏幕滤镜（模糊 / 色散 / 镜头震动）",
+              "status": "supported",
+              "summary": "后处理管线完整承接 AVFX 效果器产出的径向/高斯/方向模糊、屏幕色散与相机抖动",
+              "details": "支持内外径渐变遮罩与屏幕空间坐标映射。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/render/model/scene_effects.rs",
+                "shaders/postprocess.wesl"
+              ]
+            },
+            {
+              "id": "pipe.game_post_fx",
+              "name": "游戏高级后处理（景深 DOF / TAA / 色彩分级 LUT）",
+              "status": "missing",
+              "summary": "尚未实现景深虚化、时域抗锯齿（TAA）与游戏天气色彩查找表（LUT）",
+              "details": "当前聚焦模型与特效清晰展示，抗锯齿由 4× MSAA 承担。",
+              "verification": [
+                "源码核对"
+              ],
+              "code": [
+                "src/render/model/postprocess.rs"
+              ],
+              "gap": "缺少景深（DOF）、TAA 抗锯齿、水下屏幕畸变及 ENVB 色彩分级 LUT 后处理"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "platform",
+      "name": "平台、运行环境与工具链",
+      "summary": "Native GPU、WebGPU/WASM 浏览器 SDK、无头审计、桌面检查器与调试可视化能力",
+      "counts": {
+        "supported": 6,
+        "partial": 0,
+        "missing": 1,
+        "investigate": 0,
+        "total": 7,
+        "supportedRate": 85.7
+      },
+      "groups": [
+        {
+          "id": "platform.hosts",
+          "name": "运行平台与工具入口",
+          "counts": {
+            "supported": 4,
+            "partial": 0,
+            "missing": 0,
+            "investigate": 0,
+            "total": 4,
+            "supportedRate": 100.0
+          },
+          "items": [
+            {
+              "id": "plat.native_gpu",
+              "name": "原生 GPU 与软件光栅渲染（wgpu）",
+              "status": "supported",
+              "summary": "完整支持原生桌面硬件 GPU（Vulkan 等）及 llvmpipe 无头离屏渲染与 PNG 截图读回",
+              "details": "一套 wgpu 渲染核心支撑交互窗口与自动化 GPU 回归测试，支持像素级差异比对。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/render/model/context.rs",
+                "src/render/api.rs"
+              ]
+            },
+            {
+              "id": "plat.web_wasm",
+              "name": "Web / WASM 浏览器 SDK（WebGPU）",
+              "status": "supported",
+              "summary": "提供统一 Web Component 视口、Worker 异步特效仿真、多轨时间线面板与 TypeScript 协议声明",
+              "details": "单 WASM 产物配合 icexiv-viewport、icexiv-controls、icexiv-timeline 与 effect-worker，在浏览器端与原生共享同一套场景协议与渲染核心。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/scene/web.rs",
+                "web/icexiv-viewport.js",
+                "web/effect-worker.js",
+                "web/icexiv-timeline.js",
+                "web/icexiv-controls.js"
+              ]
+            },
+            {
+              "id": "plat.headless_audit",
+              "name": "无头全库装配审计工具（icexiv-item-audit）",
+              "status": "supported",
+              "summary": "支持多线程分片无头装配全库 51,228 件物品、导出结构化诊断与版本差异对比",
+              "details": "复用与 Web SDK 一致的配方和加载路径，在无需窗口的环境下批量回归验证全量物品。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "CPU 装配"
+              ],
+              "code": [
+                "src/bin/item-audit/main.rs",
+                "src/scene/assembly_audit.rs"
+              ],
+              "coverage": "覆盖 51,228 件全库物品（34,383 件可预览 0 崩溃）",
+              "doc": "../render-inventory/"
+            },
+            {
+              "id": "plat.inspector",
+              "name": "原生桌面检查器（icexiv-inspector）",
+              "status": "supported",
+              "summary": "基于 eframe 的本地 SqPack 模型、动画与帧诊断浏览器",
+              "details": "可直接指向本地游戏目录，浏览归档资产、骨架曲线、时间线控制与实时渲染视口。",
+              "verification": [
+                "源码核对"
+              ],
+              "code": [
+                "src/bin/icexiv-inspector.rs",
+                "src/inspector/mod.rs"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "platform.debug_audio",
+          "name": "调试视图、动态设置与音频",
+          "counts": {
+            "supported": 2,
+            "partial": 0,
+            "missing": 1,
+            "investigate": 0,
+            "total": 3,
+            "supportedRate": 66.7
+          },
+          "items": [
+            {
+              "id": "plat.debug_views",
+              "name": "材质与着色器诊断调试视图",
+              "status": "supported",
+              "summary": "内置法线、UV、绘制角色及 UnsupportedInputs 缺口高亮调试模式",
+              "details": "可在视口中一键高亮所有仍存在简化或未支持着色特性的材质区域，避免视觉近似被悄悄掩盖。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/render/model/options.rs",
+                "shaders/debug.wesl",
+                "src/render/model/material/params.rs"
+              ]
+            },
+            {
+              "id": "plat.render_settings",
+              "name": "统一运行时能力配置（MSAA / LOD）",
+              "status": "supported",
+              "summary": "Native 与 Web 共享的设置 Schema，支持运行时动态切换抗锯齿（1×/4×）与模型 LOD",
+              "details": "通过 RenderCapabilities 自动驱动宿主设置面板，避免多端重复维护默认值和选项列表。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/render/capabilities.rs",
+                "src/scene/protocol_ts.rs"
+              ]
+            },
+            {
+              "id": "plat.audio",
+              "name": "游戏音频解码与播放（SCD 音效 / 音乐）",
+              "status": "missing",
+              "summary": "尚未集成 FFXIV .scd 音频格式解码与原生/Web Audio 播放后端",
+              "details": "当前渲染器专注视觉画面输出，音频播放列为后续独立能力模块。",
+              "verification": [
+                "源码核对"
+              ],
+              "code": [
+                "icexiv-data/src/tmb.rs"
+              ],
+              "gap": "不支持解析 .scd 音频容器及播放动作/技能音效（C063）与环境背景音"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

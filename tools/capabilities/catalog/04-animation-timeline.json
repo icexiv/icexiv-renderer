@@ -1,0 +1,182 @@
+{
+  "id": "animation",
+  "name": "动画与时间线（PAP / TMB）",
+  "summary": "骨骼动画采样、多轨表情混合、TMB 动作时间线调度与过场事件解析",
+  "groups": [
+    {
+      "id": "animation.skeletal",
+      "name": "骨骼动画与姿势混合",
+      "items": [
+        {
+          "id": "anim.pap_sample",
+          "name": "PAP 骨骼动画采样与循环播放",
+          "status": "supported",
+          "summary": "完整采样 Havok 样条压缩位置/旋转/缩放曲线，支持任意时刻定位与循环",
+          "details": "直接基于 SKLB 与 PAP 字节构建采样器，支持单动画循环、动作切换、进度条拖拽及逐帧骨骼世界矩阵查询。",
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
+          "code": [
+            "src/animation.rs",
+            "src/assets/formats/havok/animation.rs"
+          ]
+        },
+        {
+          "id": "anim.pose_blend",
+          "name": "骨骼姿势混合与叠加层（Additive / Blend）",
+          "status": "supported",
+          "summary": "支持双姿势平滑插值与叠加动画层合成，兼容上下半身及表情层叠",
+          "details": "通过 PapPose::with_additive 与 blend_current 在骨骼空间执行 TRS 混合与叠加，稳定支持动作过渡与局部动作叠放。",
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
+          "code": [
+            "src/animation.rs",
+            "src/scene/runtime/motion.rs"
+          ]
+        },
+        {
+          "id": "anim.facial_overlap",
+          "name": "面部表情与口型多轨叠加（C010 重叠窗口）",
+          "status": "partial",
+          "summary": "已实现脸部骨架驱动及 C010 同线交接、异相位与表情/口型跨线叠加混合",
+          "gap": "重叠窗口的混合结果已通过原始 PAP 骨矩阵与 GPU 渲染对照，但客户端逐帧权重曲线、跨线优先级与特殊标志位仍待实机精细对齐",
+          "details": "支持情感动作与技能中的多段面部动画同步混合，倒回与重播结果一致。",
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
+          "code": [
+            "src/scene/actor/face.rs",
+            "src/animation.rs"
+          ],
+          "doc": "../verification/facial-overlap/"
+        },
+        {
+          "id": "anim.partial_rig",
+          "name": "局部骨架与挂件联动（发型 / 武器 / 坐骑）",
+          "status": "supported",
+          "summary": "父先序求值角色与子实体变换，支持局部骨架独立动画与武器/骑乘实时跟随",
+          "details": "在每帧统一更新主骨架、局部骨架和父子实体世界矩阵，确保武器、盾牌、手持道具和骑手随动画精准同步。",
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
+          "code": [
+            "src/scene/actor/partial.rs",
+            "src/scene/runtime/motion.rs"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "animation.timeline",
+      "name": "TMB 时间线与命令调度",
+      "items": [
+        {
+          "id": "anim.tmtr_condition",
+          "name": "TMTR 轨道条件表达式求值",
+          "status": "supported",
+          "summary": "完整还原轨道条件表达式构建与有符号整数求值，正确筛选生效轨道",
+          "details": "按实机分发逻辑解析轨道条件节点，根据演员状态（如性别、武器状态、目标条件）裁剪不可达命令分支。",
+          "verification": ["源码核对", "单元测试", "实机对照"],
+          "coverage": "原包 24,334 份 TMLB 含 TMTR 轨道",
+          "code": [
+            "src/scene/timeline/condition.rs"
+          ]
+        },
+        {
+          "id": "anim.tmb_anim_sub",
+          "name": "动作片段与子时间线展开（C002 / C009 / C010）",
+          "status": "supported",
+          "summary": "支持 C002 嵌套子时间线递归展开及 C009/C010 身体与面部动作窗口调度",
+          "details": "准确计算动作片段起止时间窗口并与场景动作时钟联动，支撑技能连段和复合情感动作播放。",
+          "verification": ["源码核对", "单元测试", "CPU 装配"],
+          "coverage": "原包 C010 17,773 份 / C002 1,120 份",
+          "code": [
+            "src/scene/timeline.rs",
+            "src/scene/actor/face.rs",
+            "tools/action/import_action.rs"
+          ]
+        },
+        {
+          "id": "anim.tmb_vfx",
+          "name": "特效触发与控制器管理（C012）",
+          "status": "partial",
+          "summary": "主路径已支持按 C012 生成独立 AVFX 实例、绑定骨骼/挂点、方向查询与脱离控制",
+          "gap": "控制器结束与释放边界下，个别脱离后的特效尾部寿命尚未按预期完全释放（已有 2 个失败回归用例定位）",
+          "details": "实现 C012 命令所有权与 AVFX Document 生命周期解耦，支持施法者/目标双端绑定及 8 种标志位查询。",
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
+          "coverage": "原包 17,702 份 TMLB 含 C012",
+          "code": [
+            "src/scene/timeline.rs",
+            "src/scene/timeline/controller.rs",
+            "src/scene/timeline/directional_goal.rs"
+          ]
+        },
+        {
+          "id": "anim.tmb_prop_weapon",
+          "name": "武器显隐切换与情感道具窗口（C043 / C198）",
+          "status": "supported",
+          "summary": "支持 C043 武器显隐状态及 C198 情感动作 3D 道具的挂载时间窗口计算",
+          "details": "供情感动作和技能在特定帧显示/隐藏武器或召唤临时手持道具。",
+          "verification": ["源码核对", "单元测试", "CPU 装配"],
+          "coverage": "原包 C043 158 份 / C198 32 份",
+          "code": [
+            "src/scene/timeline.rs",
+            "src/scene/prop.rs",
+            "tools/action/import_action.rs"
+          ]
+        },
+        {
+          "id": "anim.cutscene_c049",
+          "name": "过场动画特效与 NPC 提取（CUTB / C049）",
+          "status": "partial",
+          "summary": "支持从单个 CUTB 时间线中提取 C049 特效事件与对应 NPC 演员模型",
+          "gap": "尚未实现完整过场动画的多镜头切换、对白字幕与复杂角色走位编排",
+          "details": "可用于预览过场专属特效与特定剧情 NPC 外观，但不构成完整剧情回放器。",
+          "verification": ["源码核对", "单元测试", "CPU 装配"],
+          "code": [
+            "src/scene/cutscene.rs"
+          ]
+        },
+        {
+          "id": "anim.tmb_audio_combat",
+          "name": "音效播放、受击结算与镜头/材质命令（C063 / C011 / C006 等）",
+          "status": "missing",
+          "summary": "部分命令（如 C063 音效）已解析资源路径，但运行时未接入音频、受击、镜头与材质动画执行",
+          "gap": "未实现 TMB 音效触发（C063）、战斗受击/伤害判定（C011）、角色位移/缩放、材质参数动画与脚本镜头控制",
+          "details": "当前动作预览专注视觉模型与 AVFX 特效，尚未接入音频系统与战斗/镜头指令。",
+          "verification": ["源码核对"],
+          "coverage": "原包 C011 17,388 份 / C063 15,222 份 / C006 3,525 份",
+          "code": [
+            "icexiv-data/src/tmb.rs",
+            "src/scene/timeline.rs"
+          ]
+        },
+        {
+          "id": "anim.tmb_unknown_cmds",
+          "name": "其余低频 TMB 命令类（50 余种未调研 C 命令）",
+          "status": "investigate",
+          "summary": "原包 TMLB 共出现 70 种标签，约 50 种低频 C 命令尚未逐条查明客户端语义",
+          "gap": "如 C094/C124/C131/C117/C053 等低频命令的具体视觉效果、参数布局及预览必要性尚待逆向调研",
+          "details": "多数低频命令涉及特定副本机制、语音口型细节或客户端内部状态，需按实际动作需求逐步分析。",
+          "verification": ["源码核对"],
+          "coverage": "原包 70 种 TMLB 标签中约 50+ 种低频 C 命令",
+          "code": [
+            "src/scene/timeline.rs"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "animation.physics",
+      "name": "布料与柔体物理",
+      "items": [
+        {
+          "id": "anim.cloth_physics",
+          "name": "布料、披风与长发动态物理（Havok 柔体）",
+          "status": "missing",
+          "summary": "当前仅按关键帧动画或 Rest Pose 蒙皮，未模拟风力与运动惯性摆动",
+          "gap": "未集成 Havok 柔体/布料物理仿真与角色碰撞体约束，披风、裙摆与长发在运动时保持静态姿态",
+          "details": "附加骨架的骨骼层级本身已正常加载与蒙皮，缺少驱动物理骨骼的实时动力学求解器。",
+          "verification": ["源码核对"],
+          "code": [
+            "src/assets/formats/havok/skeleton.rs",
+            "src/scene/actor/partial.rs"
+          ]
+        }
+      ]
+    }
+  ]
+}
