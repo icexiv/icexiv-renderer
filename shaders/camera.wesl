@@ -20,6 +20,11 @@ struct Camera {
     directional_ambient: array<vec4<f32>, 2>,
     point_shadow_projection: array<mat4x4<f32>, 8>,
     point_shadow_size: vec4<u32>,
+    weather_key: vec4<f32>,
+    weather_fill: vec4<f32>,
+    weather_sh: array<vec4<f32>, 9>,
+    weather_fog: vec4<f32>,
+    weather_fog_color: vec4<f32>,
 };
 
 

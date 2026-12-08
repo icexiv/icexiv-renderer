@@ -27,6 +27,7 @@ use crate::assets::{AssetId, Assets};
 use crate::diagnostics::DiagnosticEvent;
 
 use super::SceneClock;
+use super::world_environment::WeatherLighting;
 use super::error::SceneError;
 use super::protocol::{EntityMotionSpec, MotionClockMode, SceneEnvironment};
 
@@ -140,6 +141,7 @@ pub struct Scene {
     clock: SceneClock,
     paused: bool,
     environment: SceneEnvironment,
+    weather: Option<WeatherLighting>,
     entities: Vec<Entity>,
     indices: HashMap<InstanceId, usize>,
     names: HashMap<String, InstanceId>,
@@ -169,6 +171,7 @@ impl Scene {
             clock: SceneClock::default(),
             paused: false,
             environment: SceneEnvironment::default(),
+            weather: None,
             entities: Vec::new(),
             indices: HashMap::new(),
             names: HashMap::new(),
@@ -235,6 +238,16 @@ impl Scene {
     pub fn set_environment(&mut self, environment: SceneEnvironment) {
         self.environment = environment;
         self.revision += 1;
+    }
+
+    /// Apply a sampled weather state. Pass None to restore studio lighting.
+    pub fn set_weather(&mut self, weather: Option<WeatherLighting>) {
+        self.weather = weather;
+        self.revision += 1;
+    }
+
+    pub fn weather(&self) -> Option<WeatherLighting> {
+        self.weather
     }
 
     pub fn diagnostics(&self) -> &[DiagnosticEvent] {

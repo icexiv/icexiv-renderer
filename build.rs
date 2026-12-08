@@ -2,6 +2,7 @@
 //!
 //! Compiles `shaders/*.wesl` into plain WGSL artifacts in `OUT_DIR`.
 fn main() {
+    println!("cargo:rerun-if-changed=shaders");
     let mut compiler = wesl::Wesl::new("shaders");
     compiler
         .set_mangler(wesl::ManglerKind::None)

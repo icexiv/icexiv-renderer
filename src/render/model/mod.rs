@@ -21,7 +21,6 @@ use crate::render::{
 mod context;
 mod instance;
 pub(crate) use context::{GpuModelAsset, ModelCacheKey};
-pub(crate) use material::srgb_to_linear;
 pub(crate) use instance::{flatten_model_with_options_and_skeleton, scene_bounds_from_spheres};
 mod material;
 mod options;

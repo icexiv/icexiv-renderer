@@ -589,6 +589,7 @@ pub struct ModelRenderContext {
     additive_culled_pipeline: SurfacePipeline,
     lightshaft_pipeline: SurfacePipeline,
     lightshaft_culled_pipeline: SurfacePipeline,
+    sky_pipeline: wgpu::RenderPipeline,
     blur_pipeline: SurfacePipeline,
     compose_pipeline: SurfacePipeline,
     scene_effect_pipeline: SurfacePipeline,
@@ -2040,6 +2041,7 @@ impl ModelRenderContext {
             ..Default::default()
         });
 
+        let sky_pipeline = create_sky_pipeline(&device, &shader, &camera_bind_group_layout, msaa_samples);
         let blur_pipeline = create_post_pipeline(
             &device,
             &post_shader,
@@ -2102,6 +2104,7 @@ impl ModelRenderContext {
             lightshaft_pipeline,
             lightshaft_culled_pipeline,
             blur_pipeline,
+            sky_pipeline,
             compose_pipeline,
             scene_effect_pipeline,
             camera_buffer,
@@ -3165,6 +3168,10 @@ impl ModelRenderContext {
             });
 
             render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
+            if options.weather.is_some() && options.background_color.is_none() {
+                render_pass.set_pipeline(&self.sky_pipeline);
+                render_pass.draw(0..3, 0..1);
+            }
             for (index, &instance) in instances.iter().enumerate() {
                 if !instance.surfaces_visible || instance.asset.index_buffer.size() == 0 || instance.asset.vertex_buffer.size() == 0 {
                     continue;

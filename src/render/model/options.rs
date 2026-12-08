@@ -92,6 +92,8 @@ pub enum ModelGlassBlendMode {
 pub struct ModelRenderOptions {
     /// Force a mesh detail level (0–2). By default each MDL uses its distance ranges.
     pub lod_override: Option<u8>,
+    /// Optional frame override for the scene’s sampled world lighting.
+    pub weather: Option<crate::scene::world_environment::WeatherLighting>,
     pub normal_mapping: bool,
     pub normal_y_sign: f32,
     pub bloom: bool,
@@ -139,6 +141,7 @@ impl Default for ModelRenderOptions {
     fn default() -> Self {
         Self {
             lod_override: None,
+            weather: None,
             normal_mapping: true,
             normal_y_sign: -1.0,
             bloom: true,
@@ -169,6 +172,7 @@ impl ModelRenderOptions {
         Self {
             lod_override: self.lod_override.map(|level| level.min(2)),
             normal_mapping: self.normal_mapping,
+            weather: self.weather,
             normal_y_sign: if self.normal_y_sign < 0.0 { -1.0 } else { 1.0 },
             bloom: self.bloom,
             bloom_strength: self.bloom_strength.clamp(0.0, 2.0),

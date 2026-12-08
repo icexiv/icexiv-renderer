@@ -4,6 +4,7 @@
 // per-layer color-to-alpha and per-group draw mode, fed by the CPU avfx sampler
 // (`xiv_companion_data::avfx_sim`).
 
+import package::world_environment::weather_fog;
 import package::camera::{Camera, effector_irradiance};
 
 struct VfxGroupParams {
@@ -1204,9 +1205,8 @@ fn particle_base_color(input: VfxVertexOutput) -> vec4<f32> {
         let factor = pow(max(abs(dot(view, normal)), 1e-5), exponent);
         color *= mix(fresnel_begin, fresnel_end, factor);
     }
-    // EnvT/DirT and bAFg are preview-scene inputs. The client reads the live
-    // Apricot scene; the offline preview uses the same camera key light and a
-    // neutral studio fog so both flags remain distinguishable from no-ops.
+    // EnvT/DirT use the preview light factors. bAFg selects scene weather
+    // fog when present and the studio distance curve otherwise.
     let scene_flags = (vfx_params.flags >> 19u) & 7u;
     let lighting_normal = select(-normalize(camera.view_dir.xyz), normal, dot(normal, normal) > 1e-16);
     if (scene_flags & 6u) != 0u {
@@ -1234,18 +1234,15 @@ fn particle_base_color(input: VfxVertexOutput) -> vec4<f32> {
     color = vec4<f32>(color.rgb * (vec3<f32>(1.0) + incident), color.a);
     color *= vfx_params.document_color;
     if (scene_flags & 1u) != 0u {
-        let screen_uv = input.clip_position.xy / camera.viewport.xy;
-        let ndc = vec3<f32>(
-            screen_uv.x * 2.0 - 1.0,
-            screen_uv.y * -2.0 + 1.0,
-            input.clip_position.z,
-        );
-        let world_h = camera.inverse_view_proj * vec4<f32>(ndc, 1.0);
-        if abs(world_h.w) > 1.0e-8 {
-            let world = world_h.xyz / world_h.w;
-            let distance = length(world - camera.camera_position.xyz);
-            let factor = 1.0 - exp(-max(distance, 0.0) * 0.010);
-            color = vec4<f32>(mix(color.rgb, vec3<f32>(0.012, 0.015, 0.016), factor), color.a);
+        if abs(light_world_h.w) > 1.0e-8 {
+            let world = light_world_h.xyz / light_world_h.w;
+            if camera.weather_key.w > 0. {
+                color = vec4<f32>(weather_fog(camera, color.rgb, world), color.a);
+            } else {
+                let distance = length(world - camera.camera_position.xyz);
+                let factor = 1.0 - exp(-max(distance, 0.0) * 0.010);
+                color = vec4<f32>(mix(color.rgb, vec3<f32>(0.012, 0.015, 0.016), factor), color.a);
+            }
         }
     }
     let rgb = select(max(color.rgb, vec3<f32>(0.0)), color.rgb, powder);

@@ -17,6 +17,7 @@ pub mod runtime;
 pub mod standalone;
 mod territory;
 pub mod timeline;
+pub mod world_environment;
 #[cfg(target_arch = "wasm32")]
 mod web;
 #[cfg(all(not(target_arch = "wasm32"), feature = "assembly-audit"))]

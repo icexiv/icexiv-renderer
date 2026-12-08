@@ -1,3 +1,19 @@
+pub(crate) fn validate_game_path(path: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        path.len() <= 1023
+            && path.split('/').all(|component| {
+                !component.is_empty()
+                    && component != "."
+                    && component != ".."
+                    && component
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+            }),
+        "invalid game resource path"
+    );
+    Ok(())
+}
+
 /// Ordered logical MTRL candidates for a model reference. Only continue to
 /// the next candidate after confirmed absence, not an I/O or decode error.
 pub fn material_paths(model: &str, reference: &str, mut variant: Option<u16>) -> Vec<String> {

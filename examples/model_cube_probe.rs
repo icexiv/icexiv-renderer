@@ -1,4 +1,7 @@
 //! Reproduce the offline crystal controls using the audit's standalone item manifests and CAS.
+//! Optionally append game directory, logical LVB path, weather owner ID and game seconds
+//! to run the same crystal controls under sampled world lighting. An optional
+//! model scale and `--no-fog` switch reproduce the distant fog control.
 use anyhow::{Context, Result, ensure};
 use icexiv_renderer::prelude::*;
 use icexiv_renderer::scene::standalone::StandaloneSpec;
@@ -20,6 +23,35 @@ fn main() -> Result<()> {
     let desc: Manifest = serde_json::from_slice(&fs::read(manifest)?)?;
     let root = args.next().context("missing CAS directory")?;
     let out = args.next().context("missing output directory")?;
+    let mut weather = if let Some(game) = args.next() {
+        let layout = args.next().context("missing LVB path")?;
+        let weather_id = args.next().context("missing weather owner ID")?;
+        let seconds = args.next().context("missing game seconds")?;
+        let env = icexiv_renderer::scene::world_environment::WorldEnvironment::from_lvb(
+            &mut SqPackResource::from_existing(game),
+            layout.to_str().context("invalid LVB path")?,
+            0,
+            0,
+            weather_id.to_string_lossy().parse()?,
+        )?;
+        Some(env.sample(seconds.to_string_lossy().parse()?)?)
+    } else {
+        None
+    };
+    // Distance control for fog: camera framing follows the scaled bounds.
+    let scale: f32 = args
+        .next()
+        .map(|s| s.to_string_lossy().parse())
+        .transpose()?
+        .unwrap_or(1.);
+    ensure!(scale.is_finite() && scale > 0., "invalid model scale");
+    if let Some(flag) = args.next() {
+        ensure!(flag.as_os_str() == "--no-fog", "expected --no-fog");
+        weather
+            .as_mut()
+            .context("missing weather for fog control")?
+            .height_fog = None;
+    }
     fs::create_dir_all(&out)?;
     let mut files = HashMap::new();
     for (path, hash) in desc.files {
@@ -93,8 +125,16 @@ fn main() -> Result<()> {
             }
         }
         let mut scene = Scene::new();
+        scene.set_weather(weather);
         let mut assets = Assets::new();
-        scene.spawn(&mut assets, EntitySpec::default(), bundle)?;
+        scene.spawn(
+            &mut assets,
+            EntitySpec {
+                transform: glam::Mat4::from_scale(glam::Vec3::splat(scale)),
+                ..Default::default()
+            },
+            bundle,
+        )?;
         for (i, (yaw, pitch)) in [(0.65, 0.35), (-0.9, 0.12)].into_iter().enumerate() {
             let frame = RenderFrame {
                 viewport: [S; 2],
