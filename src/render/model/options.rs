@@ -88,12 +88,43 @@ pub enum ModelGlassBlendMode {
     Additive,
 }
 
+/// Lens controls in scene units and full-resolution pixels.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DepthOfField {
+    /// Camera-axis distance. Zero focuses on the orbit target.
+    pub focus_distance: f32,
+    /// Half width of the sharp band, in world units.
+    pub focus_range: f32,
+    /// Blur radius multiplier for relative near/far defocus, in pixels.
+    pub near_radius: f32,
+    pub far_radius: f32,
+}
+
+impl DepthOfField {
+    pub(crate) fn valid(&self) -> bool {
+        [self.focus_distance, self.focus_range, self.near_radius, self.far_radius]
+            .iter().all(|v| v.is_finite() && *v >= 0.)
+    }
+}
+
+impl Default for DepthOfField {
+    fn default() -> Self {
+        Self { focus_distance: 0., focus_range: 0.02, near_radius: 12., far_radius: 12. }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ModelRenderOptions {
     /// Force a mesh detail level (0–2). By default each MDL uses its distance ranges.
     pub lod_override: Option<u8>,
     /// Optional frame override for the scene’s sampled world lighting.
     pub weather: Option<crate::scene::world_environment::WeatherLighting>,
+    /// Weight of the display-linear LUT. Zero bypasses grading.
+    pub color_grade_strength: f32,
+    /// Signed CoC is zero in the focus band and grows independently on either side.
+    pub depth_of_field: Option<DepthOfField>,
+    pub taa_enabled: bool,
     pub normal_mapping: bool,
     /// Cast two cascades from the active preview or weather key light.
     pub shadows_enabled: bool,
@@ -150,6 +181,9 @@ impl Default for ModelRenderOptions {
         Self {
             lod_override: None,
             weather: None,
+            color_grade_strength: 0.,
+            depth_of_field: None,
+            taa_enabled: false,
             normal_mapping: true,
             shadows_enabled: false,
             ssao_enabled: false,
@@ -183,6 +217,9 @@ impl ModelRenderOptions {
     pub(crate) fn normalized(self) -> Self {
         Self {
             lod_override: self.lod_override.map(|level| level.min(2)),
+            color_grade_strength: if self.color_grade_strength.is_finite() { self.color_grade_strength.clamp(0., 1.) } else { 0. },
+            depth_of_field: self.depth_of_field.filter(DepthOfField::valid),
+            taa_enabled: self.taa_enabled,
             normal_mapping: self.normal_mapping,
             shadows_enabled: self.shadows_enabled,
             ssao_enabled: self.ssao_enabled,

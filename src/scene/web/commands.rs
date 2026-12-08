@@ -130,6 +130,9 @@ pub(super) enum Command {
     SceneEnvironment {
         environment: SceneEnvironment,
     },
+    ResetTemporalHistory,
+    SetDepthOfField { lens: crate::render::DepthOfField },
+    SetColorLut { side: u32, rgb: Option<Vec<[u8; 3]>> },
     SetRenderSetting {
         setting: String,
         value: RenderSettingValue,
@@ -451,6 +454,12 @@ impl SceneViewportEngine {
             Command::SceneEnvironment { environment } => {
                 self.frame.scene_options(&environment)?;
                 world.scene.set_environment(environment);
+            }
+            Command::SetDepthOfField { lens } => self.renderer.set_depth_of_field(lens)?,
+            Command::ResetTemporalHistory => self.renderer.reset_temporal_history(),
+            Command::SetColorLut { side, rgb } => {
+                let lut = rgb.map(|rgb| crate::render::model::ColorLut::new(side, rgb)).transpose()?;
+                self.renderer.set_color_lut(lut);
             }
             Command::SetRenderSetting { setting, value } => {
                 self.renderer.set_setting(&setting, value)?

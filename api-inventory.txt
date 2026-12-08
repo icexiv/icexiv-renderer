@@ -16,7 +16,7 @@ pub mod inspector;
 pub use crate::assets::{ AssetError, AssetId, AssetRequest, AssetResponse, Assets, AsyncResource, LoadedModel, MemoryResource, ModelAsset, ModelSkeleton, Platform, Resource, ResourceError, SkeletonPose, SyncResource, };
 pub use crate::assets::SqPackResource;
 pub use crate::diagnostics::{DiagnosticCode, DiagnosticDomain, DiagnosticEvent, Severity};
-pub use crate::render::{ Camera, ModelDebugMode, ModelRenderOptions, RenderCapabilities, RenderError, RenderFrame, RenderSetting, RenderSettingOption, RenderSettingType, RenderSettingValue, Renderer, RendererOptions, RendererStats, default_render_capabilities, };
+pub use crate::render::{ Camera, ColorLut, DepthOfField, ModelDebugMode, ModelRenderOptions, RenderCapabilities, RenderError, RenderFrame, RenderSetting, RenderSettingOption, RenderSettingType, RenderSettingValue, Renderer, RendererOptions, RendererStats, default_render_capabilities, };
 pub use crate::scene::{ ActionPoseMode, AnimationBinding, AnimationState, AttachmentKind, CompiledSceneGraph, Entity, EntityAssetSpec, EntityBundle, EntityPiece, EntitySpec, InstanceId, Scene, SceneAttachmentDoc, SceneClock, SceneDocument, SceneEntityDoc, SceneEnvironment, SceneError, SceneId, SceneSelection, compile_scene_document, };
 
 [src/diagnostics.rs]
@@ -60,7 +60,7 @@ pub mod prepared;
 pub mod test_support;
 pub use api::{Camera, RenderError, RenderFrame, Renderer, RendererOptions, RendererStats};
 pub use capabilities::{ RenderCapabilities, RenderSetting, RenderSettingOption, RenderSettingType, RenderSettingValue, default_render_capabilities, };
-pub use model::{ModelDebugMode, ModelGlassBlendMode, ModelRenderOptions};
+pub use model::{ColorLut, DepthOfField, ModelDebugMode, ModelGlassBlendMode, ModelRenderOptions};
 pub mod low_level
 pub use super::model::{ BatchInspection, FrameAttachments, GpuVfxDecalInstance, GpuVfxQuad, ModelInstance, ModelRenderContext, ModelRenderer, ParticleMaterials, PipelineInspection, SurfaceDraw, VfxAuraGpuTexture, VfxAuraTextureUploadError, VfxDissolveResource, VfxParticleStyle, VfxParticles, VfxTextureCubeMipInput, VfxTextureInput, VfxTextureMipInput, VfxTextureMipRgba16fInput, WeaponVfxAuraBindings, WeaponVfxAuraInput, WeaponVfxAuraInstance, WeaponVfxAuraResource, WeaponVfxParticles, WeaponVfxPlayback, prepare_weapon_vfx_aura_inputs, };
 

@@ -265,6 +265,14 @@ export class IcexivViewport extends HTMLElement {
   getRenderSetting(id: string): Promise<RenderSettingValue | null>;
   /** Automatic camera-distance selection or the requested model detail level. */
   readonly shadowsEnabled: boolean;
+  readonly taaEnabled: boolean;
+  readonly dofEnabled: boolean;
+  readonly colorGradeStrength: number;
+  setDepthOfField(lens: {focusDistance: number; focusRange: number; nearRadius: number; farRadius: number}): Promise<void>;
+  setColorLut(lut: {side: number; rgb: [number, number, number][]} | null): Promise<void>;
+  setTaaEnabled(value: boolean): Promise<void>;
+  setDofEnabled(value: boolean): Promise<void>;
+  setColorGradeStrength(value: number): Promise<void>;
   readonly ssaoEnabled: boolean;
   setShadowsEnabled(value: boolean): Promise<void>;
   setSsaoEnabled(value: boolean): Promise<void>;

@@ -71,18 +71,36 @@ fn blur_fs(input: VertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(color, 1.0);
 }
 
+@group(1) @binding(0) var grade_lut: texture_3d<f32>;
+
 @fragment
 fn compose_fs(input: VertexOutput) -> @location(0) vec4<f32> {
+    let scene = tone_mapped(input);
+    return composite_background(scene.rgb, scene.a);
+}
+
+@fragment
+fn graded_fs(input: VertexOutput) -> @location(0) vec4<f32> {
+    let scene = tone_mapped(input);
+    let n = vec3<f32>(textureDimensions(grade_lut));
+    let uvw = (clamp(scene.rgb, vec3<f32>(0.), vec3<f32>(1.)) * (n - 1.) + 0.5) / n;
+    let color = mix(scene.rgb, textureSampleLevel(grade_lut, source_sampler, uvw, 0.).rgb, post.filter_params.x);
+    return composite_background(color, scene.a);
+}
+
+fn tone_mapped(input: VertexOutput) -> vec4<f32> {
     let sampled = textureSample(source_texture, source_sampler, input.uv);
-    let scene = sampled.rgb;
     let bloom = textureSample(bloom_texture, source_sampler, input.uv).rgb;
-    let strength = post.params.x;
     let exposure = post.params.y;
-    var color = (scene + bloom * strength) * exposure;
-    color = tonemap_pbr_neutral(color);
+    let color = (sampled.rgb + bloom * post.params.x) * exposure;
+    return vec4<f32>(tonemap_pbr_neutral(color), sampled.a);
+}
+
+fn composite_background(rgb: vec3<f32>, coverage: f32) -> vec4<f32> {
+    var color = rgb;
     var out_alpha = 1.0;
     if post.params.w > 0.5 {
-        let cov = clamp(sampled.a, 0.0, 1.0);
+        let cov = clamp(coverage, 0.0, 1.0);
         let peak_srgb = linear_to_srgb_channel(max(color.r, max(color.g, color.b)));
         let fg_alpha = clamp(max(cov, peak_srgb), 0.0, 1.0);
         let bg_linear = post.mask.rgb;

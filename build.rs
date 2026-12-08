@@ -10,6 +10,10 @@ fn main() {
             strip: false,
             ..Default::default()
         });
+    for (multisampled, artifact) in [(false, "lens_1x"), (true, "lens_4x")] {
+        compiler.set_feature("msaa_depth", multisampled);
+        compiler.build_artifact(&"package::lens".parse().unwrap(), artifact);
+    }
     compiler.set_feature("hardware_dissolve", false);
     compiler.build_artifact(&"package::main".parse().unwrap(), "model");
     compiler.set_feature("hardware_dissolve", true);

@@ -156,13 +156,19 @@
         {
           "id": "pipe.game_post_fx",
           "name": "游戏高级后处理（景深 DOF / TAA / 色彩分级 LUT）",
-          "status": "missing",
-          "summary": "尚未实现景深虚化、时域抗锯齿（TAA）与游戏天气色彩查找表（LUT）",
-          "gap": "缺少景深（DOF）、TAA 抗锯齿、水下屏幕畸变及 ENVB 色彩分级 LUT 后处理",
-          "details": "当前聚焦模型与特效清晰展示，抗锯齿由 4× MSAA 承担。",
-          "verification": ["源码核对"],
+          "status": "supported",
+          "summary": "支持 ENVB 天气或宿主 3D LUT 分级、主深度景深和基于相机重投影的 TAA，三项均可独立开关。",
+          "gap": "快速运动的蒙皮与粒子缺少逐物体运动向量；透明表面的景深取决于主深度写入。",
+          "details": "HDR 阶段按 Halton 亚像素序列累积历史，使用 3×3 邻域夹紧，再以近远分离的散景核处理焦外像素。Bloom 与 PBR Neutral 合成后在显示线性空间采样 3D LUT。天气 LUT 来自 ENVB 已解码光色与色调字段的预览映射。RTX Vulkan 验证了 1×/4× MSAA、16 槽、resize 和默认逐像素一致性。",
+          "verification": ["源码核对", "单元测试", "GPU 渲染"],
           "code": [
-            "src/render/model/postprocess.rs"
+            "src/render/model/context.rs",
+            "src/render/model/grading.rs",
+            "src/render/model/lens.rs",
+            "src/scene/world_environment.rs",
+            "shaders/lens.wesl",
+            "shaders/postprocess.wesl",
+            "examples/game_post_fx.rs"
           ]
         }
       ]

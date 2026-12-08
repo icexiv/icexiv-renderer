@@ -19,7 +19,7 @@ pub use capabilities::{
     RenderCapabilities, RenderSetting, RenderSettingOption, RenderSettingType, RenderSettingValue,
     default_render_capabilities,
 };
-pub use model::{ModelDebugMode, ModelGlassBlendMode, ModelRenderOptions};
+pub use model::{ColorLut, DepthOfField, ModelDebugMode, ModelGlassBlendMode, ModelRenderOptions};
 
 /// Advanced/low-level GPU rendering primitives for custom passes and inspectors.
 pub mod low_level {
