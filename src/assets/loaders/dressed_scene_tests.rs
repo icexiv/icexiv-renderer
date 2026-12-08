@@ -6,6 +6,7 @@ use super::outfit::{DressedPieceModel, WEAPON_ATTACH_BONE_MAIN_HAND, WeaponAttac
 
 fn body_mesh(path: &str, material_name: &str) -> ModelMesh {
     ModelMesh {
+        lod: Default::default(),
         path: path.to_string(),
         part_index: 0,
         mesh_category: None,

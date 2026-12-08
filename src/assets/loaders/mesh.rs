@@ -21,10 +21,11 @@ use std::rc::Rc;
 pub fn meshes_from_mdl_bytes(path: &str, bytes: &[u8]) -> anyhow::Result<Vec<ModelMesh>> {
     use anyhow::{Context, anyhow};
 
-    let raw_meshes = crate::assets::mdl_geometry::extract_mdl_lod0_geometry(path, bytes)
+    let raw_meshes = crate::assets::mdl_geometry::extract_mdl_geometry(path, bytes)
         .with_context(|| format!("failed to extract raw geometry from {path}"))?;
 
     let mut meshes = Vec::new();
+    let mut ranges = [None; 3];
     for mesh in raw_meshes {
         if mesh.vertices.is_empty() || mesh.indices.is_empty() {
             continue;
@@ -45,7 +46,9 @@ pub fn meshes_from_mdl_bytes(path: &str, bytes: &[u8]) -> anyhow::Result<Vec<Mod
                 .iter()
                 .map(|target| target.shape.clone())
                 .collect();
+            ranges[usize::from(mesh.level)] = Some(if mesh.model_range.is_finite() { mesh.model_range } else { 0.0 });
             meshes.push(ModelMesh {
+                lod: crate::assets::model::ModelMeshLod { level: mesh.level, ..Default::default() },
                 path: mesh_path_with_submesh(path, mesh.mesh_index, range.submesh_index),
                 part_index: mesh.mesh_index as u32,
                 mesh_category: Some(mesh.category.clone()),
@@ -63,6 +66,9 @@ pub fn meshes_from_mdl_bytes(path: &str, bytes: &[u8]) -> anyhow::Result<Vec<Mod
         }
     }
 
+    for mesh in &mut meshes {
+        mesh.lod.ranges = ranges;
+    }
     (!meshes.is_empty())
         .then_some(meshes)
         .ok_or_else(|| anyhow!("model {path} contains no renderable meshes"))

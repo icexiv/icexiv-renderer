@@ -304,6 +304,7 @@ mod tests {
     fn model() -> ModelAsset {
         ModelAsset {
             meshes: vec![ModelMesh {
+                lod: Default::default(),
                 path: "weapon.mdl#0".into(),
                 part_index: 0,
                 mesh_category: None,

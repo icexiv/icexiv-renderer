@@ -1302,6 +1302,7 @@ mod tests {
             flow1: None,
         };
         let mut mesh = ModelMesh {
+            lod: Default::default(),
             path: "chara/equipment/e0000/model/c0201e0000_glv.mdl".to_string(),
             part_index: 0,
             mesh_category: None,

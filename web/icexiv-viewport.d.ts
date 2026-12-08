@@ -255,6 +255,8 @@ export class IcexivViewport extends HTMLElement {
   /** Read a setting advertised by `getRenderCapabilities()`. */
   getRenderSetting(id: string): Promise<RenderSettingValue | null>;
   /** Validate and apply a setting advertised by `getRenderCapabilities()`. */
+  readonly modelLod: "auto" | 0 | 1 | 2;
+  setModelLod(value: "auto" | 0 | 1 | 2): Promise<void>;
   setRenderSetting(id: string, value: RenderSettingValue): Promise<void>;
 
   /** Primary entry point: load a declarative `SceneDocument`. */

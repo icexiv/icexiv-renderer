@@ -4003,6 +4003,22 @@ fn skinned_test_skeleton() -> crate::assets::ModelSkeleton {
 }
 
 #[test]
+fn mdl_lod_selects_one_authored_level_at_each_boundary() {
+    use crate::assets::model::ModelMeshLod;
+    let full = ModelMeshLod { level: 0, ranges: [Some(4.0), Some(16.0), Some(0.0)] };
+    for (distance, expected) in [(3.99, 0), (4.0, 1), (15.99, 1), (16.0, 2), (100.0, 2)] {
+        assert_eq!(full.selected_level(distance, None), Some(expected));
+    }
+    let sparse = ModelMeshLod { ranges: [Some(4.0), None, Some(0.0)], ..full };
+    assert_eq!(sparse.selected_level(1.0, Some(1)), Some(0));
+    assert_eq!(sparse.selected_level(4.0, None), Some(2));
+    let missing_near = ModelMeshLod { ranges: [None, Some(0.0), Some(0.0)], ..full };
+    assert_eq!(missing_near.selected_level(0.0, Some(0)), Some(1));
+    assert_eq!(missing_near.selected_level(100.0, None), Some(1));
+    assert_eq!(ModelMeshLod::default().selected_level(100.0, Some(2)), Some(0));
+}
+
+#[test]
 fn flatten_model_with_skeleton_builds_joint_table_and_remaps_vertices() {
     let model = crate::render::ModelData {
         bounds: crate::render::ModelBounds::default(),
@@ -4420,6 +4436,8 @@ fn test_batch(material_slot: usize, pass: PreparedRenderPass, center: [f32; 3]) 
         center,
     });
     DrawBatch {
+        lod: 0,
+        lod_group: 0,
         model_path: "test.mdl".to_string(),
         material_slot,
         material_bind_group_index: material_slot,
@@ -4471,6 +4489,7 @@ fn test_sampling(
 
 pub(super) fn test_mesh(category: &str, x: f32) -> crate::render::ModelMesh {
     crate::render::ModelMesh {
+        lod: Default::default(),
         path: format!("test/{category}.mdl"),
         part_index: 0,
         mesh_category: Some(category.to_string()),

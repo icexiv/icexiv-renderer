@@ -137,6 +137,7 @@ pub struct Viewport {
     camera: Camera,
     pub output: Output,
     pub options: ModelRenderOptions,
+    solo_lod: Option<u8>,
     pub exposure: f32,
     last: Option<(Camera, ModelRenderOptions)>,
     displayed: Option<(Output, f32)>,
@@ -197,6 +198,7 @@ impl Viewport {
             camera: Camera::default(),
             output: Output::Compose,
             options: ModelRenderOptions::default(),
+            solo_lod: None,
             exposure: 0.,
             last: None,
             displayed: None,
@@ -210,6 +212,7 @@ impl Viewport {
         let mut options = PreparedModelOptions::default()
             .with_component_preview_layout(false)
             .with_enabled_attribute_mask(u32::MAX);
+        self.solo_lod = solo.map(|index| model.data.meshes[index].lod.level);
         if let Some(index) = solo {
             options = options.with_hidden_mesh_indices(
                 (0..model.data.meshes.len())
@@ -295,7 +298,9 @@ impl Viewport {
     fn render(&mut self, size: [u32; 2]) -> TextureId {
         self.resize(size);
         let t = self.targets.as_ref().unwrap();
-        let key = (self.camera, self.options);
+        let mut options = self.options;
+        options.lod_override = self.solo_lod.or(options.lod_override);
+        let key = (self.camera, options);
         if self.last != Some(key) {
             let c = self.camera;
             self.context.render_scene(
@@ -307,7 +312,7 @@ impl Viewport {
                 c.pitch,
                 c.distance,
                 c.pan,
-                self.options,
+                options,
                 None,
                 &[],
                 &[],
