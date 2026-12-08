@@ -859,7 +859,8 @@ impl GpuVertex {
             texcoord1: [vertex.uv2[0], vertex.uv2[1], vertex.uv3[0], vertex.uv3[1]],
             texcoord2: vertex.texcoord2.unwrap_or_default(),
             texcoord5: vertex.texcoord5.unwrap_or_default(),
-            color1: vertex.color1.unwrap_or([1.0, 1.0, 1.0, 1.0]),
+            // Negative alpha marks a missing stream for wind; the vertex shader restores opaque white.
+            color1: vertex.color1.unwrap_or([1.0, 1.0, 1.0, -1.0]),
             normal1: vertex.normal1.unwrap_or(vertex.normal),
             bitangent1: vertex.bitangent1.unwrap_or(vertex.bitangent),
             flow0: vertex.flow0.unwrap_or([0.0; 4]),

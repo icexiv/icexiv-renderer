@@ -1,4 +1,5 @@
 use super::*;
+use crate::assets::model::texture_array_layout_is_valid;
 
 pub(crate) fn material_array_params(prepared_material: PreparedMaterial) -> [f32; 4] {
     let tile = prepared_material.resource_availability.tile_array;
@@ -140,15 +141,6 @@ pub(crate) fn texture_array_pair_is_compatible(
         && first.height == second.height
         && first.array_size == second.array_size
         && first.array_layer_height == second.array_layer_height
-}
-
-pub(crate) fn texture_array_layout_is_valid(texture: &ModelTexture) -> bool {
-    texture.width != 0
-        && texture.array_size > 1
-        && texture.array_layer_height != 0
-        && u32::from(texture.height)
-            == u32::from(texture.array_size) * u32::from(texture.array_layer_height)
-        && texture.rgba.len() == usize::from(texture.width) * usize::from(texture.height) * 4
 }
 
 pub(crate) fn fallback_material() -> ModelMaterial {
@@ -661,6 +653,43 @@ pub(crate) fn material_iris_params(
             0.0,
         ],
     )
+}
+
+pub(crate) fn material_glass_optics(
+    material: &ModelMaterial,
+    family: MaterialShaderFamily,
+) -> [f32; 4] {
+    if family != MaterialShaderFamily::CharacterGlass {
+        return [0.; 4];
+    }
+    [
+        finite_or(material.glass_ior, 1.).max(0.001),
+        finite_or(material.glass_thickness_max, 0.01).max(0.),
+        1.,
+        0.,
+    ]
+}
+
+pub(crate) fn material_movement_and_shaft(
+    material: &ModelMaterial,
+    family: MaterialShaderFamily,
+) -> [f32; 4] {
+    let movement = if family.has_character_wind() {
+        finite_or(material.vertex_movement_scale, 1.).max(0.)
+    } else {
+        0.
+    };
+    let near_clip = if family == MaterialShaderFamily::LightShaft {
+        finite_or(material.lightshaft_near_clip, 0.25).max(0.)
+    } else {
+        -1.
+    };
+    [
+        movement,
+        finite_or(material.vertex_movement_max_length, 1.).max(0.) * 0.01,
+        finite_or(material.lightshaft_angle_clip, 0.).clamp(0., 1.),
+        near_clip,
+    ]
 }
 
 pub(crate) fn material_lightshaft_color(material: &ModelMaterial) -> [f32; 4] {

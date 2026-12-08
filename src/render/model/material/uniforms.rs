@@ -133,12 +133,18 @@ pub(crate) fn camera_uniform_and_vfx_view(
             options.dynamic_emissive_color[2],
             0.0,
         ],
-        instance_env_parameter: [options.instance_env_parameter_w, 0.0, 0.0, 0.0],
+        // The unused lanes carry model-only inputs without changing the shared camera ABI.
+        instance_env_parameter: [
+            options.instance_env_parameter_w,
+            options.material_wind[0],
+            options.material_wind[1],
+            options.material_wind[2],
+        ],
         particle_tone: [
             options.particle_tone[0],
             options.particle_tone[1],
             options.particle_tone[2],
-            0.,
+            options.ambient_visibility,
         ],
         point_position: options.vfx_point_position,
         point_shadow_projection: [[[0.; 4]; 4]; 8],

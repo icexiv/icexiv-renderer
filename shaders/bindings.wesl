@@ -84,6 +84,9 @@ struct Material {
     fog_color: vec4<f32>,
     fog_params: vec4<f32>, // signed density, radial fade start/end, flags (1: vertex alpha, 2: radial fade)
 
+    cloth_params: vec4<f32>, // sphere layers, character cloth, iris reflection, sphere width
+    glass_optics: vec4<f32>, // IOR, maximum thickness, glass enabled
+    movement_shaft: vec4<f32>, // movement scale and limit (m), shaft angle floor and near scale
 };
 
 struct VertexInput {
@@ -168,6 +171,9 @@ var tile_matrix_texture: texture_storage_2d<rgba32float, read>;
 
 @group(1) @binding(32)
 var environment_cube: texture_cube<f32>;
+
+@group(1) @binding(33)
+var<storage, read> sphere_pixels: array<u32>;
 
 @group(1) @binding(13)
 var environment_sampler: sampler;

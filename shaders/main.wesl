@@ -8,6 +8,20 @@ import package::shading::{resolve_lightshaft_color, resolve_surface_output};
 import package::skinning::{joint_data, plate_position, skin_vertex, scene_normal};
 import package::surface::{resolve_color_table_blend, resolve_extra_properties, resolve_surface_pass_flags, resolve_surface_samples, resolve_surface_state, resolve_texture_mip_bias, resolve_uv};
 
+// Character VS48 uses COLOR1.r squared for the weight and COLOR1.g to the fifth
+// power for the spatial frequency. Preview wind uses a smooth procedural noise phase.
+fn character_wind(input: VertexInput) -> vec3<f32> {
+    let wind = camera.instance_env_parameter.yzw;
+    let weight = input.color1.r * input.color1.r * material.movement_shaft.x;
+    if input.color1.a < 0.0 || weight <= 0.0 || dot(wind, wind) <= 0.0 { return vec3<f32>(0.0); }
+    let coord = input.position.xz * pow(abs(input.color1.g), 5.0) + vec2<f32>(0.5);
+    let noise = 0.5 + 0.5 * sin(coord.x * 4.0) * cos(coord.y * 4.0);
+    let phase = camera.options.z * 6.2831853 / (noise + 0.1);
+    let wave = sin(phase) + 0.9 * sin(2.0 * phase + noise);
+    let offset = wind * wave * weight;
+    return offset * min(1.0, material.movement_shaft.y / max(length(offset), 0.00001));
+}
+
 @vertex
 fn vs_main(input: VertexInput) -> VertexOutput {
     var position = vec4<f32>(plate_position(input.position, input.normal, input.texcoord5), 1.0);
@@ -24,6 +38,7 @@ fn vs_main(input: VertexInput) -> VertexOutput {
         normal = skinned.normal;
     }
     position = joint_data.world * position;
+    position = vec4<f32>(position.xyz + character_wind(input), position.w);
     normal = scene_normal(normal);
     var out: VertexOutput;
     out.clip_position = camera.view_proj * position;
@@ -39,7 +54,19 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     out.flow1 = input.flow1;
     out.normal1 = normalize(scene_normal(input.normal1));
     out.bitangent1 = vec4<f32>((joint_data.world * vec4<f32>(input.bitangent1.xyz,0.0)).xyz,input.bitangent1.w);
-    out.color1 = input.color1;
+    out.color1 = vec4<f32>(input.color1.rgb, abs(input.color1.a));
+    if material.movement_shaft.w >= 0.0 {
+        let rotation = mat3x3<f32>(normalize(joint_data.world[0].xyz),
+            normalize(joint_data.world[1].xyz), normalize(joint_data.world[2].xyz));
+        let axis_u = rotation * material.lightshaft_tex_u.xyz;
+        let axis_v = rotation * material.lightshaft_tex_v.xyz;
+        let coordinate = vec2<f32>(dot(axis_u, position.xyz), dot(axis_v, position.xyz));
+        out.uv1 = coordinate + round(material.lightshaft_tex_anim.xy) * camera.options.z / 2048.0;
+        let facing = dot(normalize(normal), camera.view_dir.xyz);
+        let angle = mix(facing * facing, 1.0, material.movement_shaft.z);
+        let distance_to_instance = distance(camera.camera_position.xyz, joint_data.world[3].xyz);
+        out.color.a *= angle * clamp(distance_to_instance * material.movement_shaft.w - 1.0, 0.0, 1.0);
+    }
     out.world_position = position.xyz;
     out.model_position = input.position;
     return out;
@@ -67,6 +94,7 @@ fn vs_outline(input: VertexInput) -> VertexOutput {
         normal = skinned.normal;
     }
     position = joint_data.world * position;
+    position = vec4<f32>(position.xyz + character_wind(input), position.w);
     normal = scene_normal(normal);
     var out: VertexOutput;
     out.clip_position = camera.view_proj * vec4<f32>(position.xyz + normalize(normal) * width, 1.0);
@@ -82,7 +110,7 @@ fn vs_outline(input: VertexInput) -> VertexOutput {
     out.flow1 = input.flow1;
     out.normal1 = normalize(input.normal1);
     out.bitangent1 = input.bitangent1;
-    out.color1 = input.color1;
+    out.color1 = vec4<f32>(input.color1.rgb, abs(input.color1.a));
     out.world_position = position.xyz + normalize(normal) * width;
     out.model_position = input.position;
     return out;
@@ -222,7 +250,8 @@ fn shade_material(input: VertexOutput, seed_decal: bool, projected: vec4<f32>) -
             discard;
         }
     }
-    if pass_flags.uses_alpha && surface.alpha < 0.01 {
+    // A clear pane can still reflect at grazing angles. Evaluate its optical alpha in Final.
+    if pass_flags.uses_alpha && surface.alpha < 0.01 && material.movement_shaft.w < 0.0 && material.glass_optics.z < 0.5 {
         discard;
     }
     if seed_decal {
@@ -233,18 +262,18 @@ fn shade_material(input: VertexOutput, seed_decal: bool, projected: vec4<f32>) -
         out.color = surface.lightshaft;
         return out;
     }
-    return resolve_surface_output(surface, input, dissolve_state);
+    return resolve_surface_output(surface, input, dissolve_state, extra);
 }
 
 @fragment
 fn fs_lightshaft(input: VertexOutput) -> FragmentOutput {
     let base_uv = resolve_uv(input, material.uv_sources0.x, material.uv_scroll_masks0.x);
-    let secondary_base_uv = resolve_uv(input, material.uv_sources2.x, material.uv_scroll_masks2.x);
+    let secondary_base_uv = select(resolve_uv(input, material.uv_sources2.x, material.uv_scroll_masks2.x), input.uv1, material.movement_shaft.w >= 0.0);
     let primary = textureSample(base_color_texture, base_color_sampler, base_uv).rgb;
     let secondary = textureSample(tile_properties_texture, tile_sampler, secondary_base_uv).rgb;
     let lightshaft = resolve_lightshaft_color(primary, secondary, input.color);
     let is_mask = material.render.z > 0.5 && material.render.z < 1.5;
-    if lightshaft.a < 0.01 || (is_mask && lightshaft.a < material.render.w) {
+    if material.movement_shaft.w < 0.0 && (lightshaft.a < 0.01 || (is_mask && lightshaft.a < material.render.w)) {
         discard;
     }
 

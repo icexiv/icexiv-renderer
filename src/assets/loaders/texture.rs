@@ -213,6 +213,7 @@ fn assign_weapon_texture_slot_from_kind(
         | ModelTextureKind::TileOrbArray
         | ModelTextureKind::DetailDiffuseArray
         | ModelTextureKind::DetailNormalArray
+        | ModelTextureKind::SphereMapArray
         | ModelTextureKind::Other => {}
     }
 }
@@ -737,12 +738,45 @@ fn material_needs_detail_arrays(material: &ModelMaterial) -> bool {
         .uses_detail
 }
 
+pub(super) async fn attach_sphere_array_from_async_resource<R: AsyncResource + ?Sized>(
+    resource: &R,
+    materials: &mut [ModelMaterial],
+    textures: &mut Vec<ModelTexture>,
+    loaded_paths: &mut Vec<String>,
+) {
+    use crate::assets::model::{material_has_sphere_input, material_shader_family};
+    let consumers: Vec<_> = materials
+        .iter_mut()
+        .filter(|m| {
+            material_shader_family(m.shader_package_name.as_deref()).uses_sphere_map()
+                && material_has_sphere_input(m, textures)
+        })
+        .collect();
+    if consumers.is_empty() {
+        return;
+    }
+    let sphere = Some(
+        load_shared_texture_array_from_async_resource(
+            resource,
+            "chara/common/texture/sphere_d_array.tex",
+            ModelTextureKind::SphereMapArray,
+            textures,
+            loaded_paths,
+        )
+        .await,
+    );
+    for material in consumers {
+        apply_shared_array_result(material, &sphere, SharedArraySlot::SphereMap);
+    }
+}
+
 pub(super) async fn attach_shared_material_arrays_from_async_resource<R: AsyncResource + ?Sized>(
     resource: &R,
     materials: &mut [ModelMaterial],
     textures: &mut Vec<ModelTexture>,
     loaded_paths: &mut Vec<String>,
 ) {
+    attach_sphere_array_from_async_resource(resource, materials, textures, loaded_paths).await;
     let needs_tile = materials.iter().any(material_needs_tile_arrays);
     let needs_detail = materials.iter().any(material_needs_detail_arrays);
     let tile_normal = if needs_tile {
@@ -820,6 +854,7 @@ enum SharedArraySlot {
     TileOrb,
     DetailDiffuse,
     DetailNormal,
+    SphereMap,
 }
 
 fn apply_shared_array_result(
@@ -833,6 +868,7 @@ fn apply_shared_array_result(
     match result {
         Ok(index) => {
             let target = match slot {
+                SharedArraySlot::SphereMap => &mut material.texture_arrays.sphere_map,
                 SharedArraySlot::TileNormal => &mut material.texture_arrays.tile_normal,
                 SharedArraySlot::TileOrb => &mut material.texture_arrays.tile_orb,
                 SharedArraySlot::DetailDiffuse => &mut material.texture_arrays.detail_diffuse,

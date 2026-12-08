@@ -1020,7 +1020,8 @@ impl ModelRenderContext {
         let mut limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter_limits);
         // The decal layout also includes the mesh and Polyline bindings:
         // two storage bindings in VFX group 1, plus decal instances in group 2.
-        limits.max_storage_buffers_per_shader_stage = 3;
+        // Model fallback additionally combines colorset, sphere, shadow and dissolve storage.
+        limits.max_storage_buffers_per_shader_stage = 4;
         // The model tile matrix and the decal material resolve both use textureLoad.
         limits.max_storage_textures_per_shader_stage = 2;
         let largest_binding = JOINT_STORAGE_BUFFER_SIZE
@@ -1390,6 +1391,16 @@ impl ModelRenderContext {
                         count: None,
                     },
                     cube_texture_layout_entry(32),
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 33,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
                 ],
             });
 

@@ -928,6 +928,8 @@ pub struct ModelMaterialTextureArrays {
     pub detail_diffuse: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail_normal: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sphere_map: Option<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<String>,
 }
@@ -1076,6 +1078,36 @@ pub enum MaterialShaderFamily {
     Water,
     #[default]
     Unknown,
+}
+
+impl MaterialShaderFamily {
+    pub(crate) fn has_cloth_lighting(self) -> bool {
+        matches!(
+            self,
+            Self::Character
+                | Self::CharacterGlass
+                | Self::CharacterStockings
+                | Self::CharacterTransparency
+                | Self::CharacterScroll
+        )
+    }
+
+    pub(crate) fn uses_sphere_map(self) -> bool {
+        self.has_cloth_lighting() || self == Self::Iris
+    }
+
+    pub(crate) fn has_character_wind(self) -> bool {
+        self.has_cloth_lighting()
+            || matches!(
+                self,
+                Self::Hair
+                    | Self::Skin
+                    | Self::Iris
+                    | Self::CharacterOcclusion
+                    | Self::CharacterTattoo
+                    | Self::CharacterReflection
+            )
+    }
 }
 
 pub fn material_shader_family(shader_package_name: Option<&str>) -> MaterialShaderFamily {
@@ -1523,12 +1555,10 @@ pub struct PreparedMaterialUnsupportedInputs {
     pub ambient_occlusion_mask: bool,
     #[serde(default)]
     pub ssao_mask: bool,
-    /// Sheen inputs are parsed and baked, but the checked MeddleTools character
-    /// material graph does not connect them to a final BSDF output.
+    /// Active sheen inputs on a family without the character cloth lighting path.
     #[serde(default)]
     pub sheen_lighting: bool,
-    /// Sphere-map inputs are parsed and baked, but their final reflection
-    /// composition is not present in the checked MeddleTools graph.
+    /// Active sphere inputs without a supported family or shared array.
     #[serde(default)]
     pub sphere_lighting: bool,
     /// Toon constants have no MeddleTools node equivalent. Only non-default
@@ -2036,7 +2066,7 @@ pub fn prepare_model_for_render_with_options<M: ModelRenderData + ?Sized>(
                         model.materials().get(mesh.material_slot),
                         model.textures(),
                     );
-                let (sheen_lighting, sphere_lighting) = prepared_unverified_extra_lighting_inputs(
+                let (sheen_lighting, sphere_lighting) = material_extra_lighting_inputs(
                     model.materials().get(mesh.material_slot),
                     model.textures(),
                 );
@@ -2046,8 +2076,20 @@ pub fn prepare_model_for_render_with_options<M: ModelRenderData + ?Sized>(
                 {
                     prepared_material.unsupported_inputs.environment_mapping = false;
                 }
-                prepared_material.unsupported_inputs.sheen_lighting |= sheen_lighting;
-                prepared_material.unsupported_inputs.sphere_lighting |= sphere_lighting;
+                let supported_family = prepared_material.shader_family.has_cloth_lighting();
+                prepared_material.unsupported_inputs.sheen_lighting =
+                    sheen_lighting && !supported_family;
+                let sphere_ready = model
+                    .materials()
+                    .get(mesh.material_slot)
+                    .and_then(|m| m.texture_arrays.sphere_map)
+                    .and_then(|i| model.textures().get(i))
+                    .is_some_and(|texture| {
+                        texture.kind == ModelTextureKind::SphereMapArray
+                            && texture_array_layout_is_valid(texture)
+                    });
+                prepared_material.unsupported_inputs.sphere_lighting = sphere_lighting
+                    && !(prepared_material.shader_family.uses_sphere_map() && sphere_ready);
                 prepared_material.unsupported_inputs.tile_array =
                     prepared_material.feature_flags.uses_tile
                         && !matches!(
@@ -2294,11 +2336,7 @@ fn prepared_specular_texture_color_space(
     }
 }
 
-/// Meddle/MeddleTools establish the ColorTable field layout and baked ramp
-/// channels, but the checked character node graph leaves Sheen and Sphere at a
-/// dead-end mix-group interface. Keep nonzero inputs visible to diagnostics
-/// until a final shader composition is supported by stronger evidence.
-fn prepared_unverified_extra_lighting_inputs(
+fn material_extra_lighting_inputs(
     material: Option<&ModelMaterial>,
     textures: &[ModelTexture],
 ) -> (bool, bool) {
@@ -2312,14 +2350,26 @@ fn prepared_unverified_extra_lighting_inputs(
             ModelTextureKind::SheenProperties,
             0,
         );
-    let sphere_lighting = material_scalar_differs(material.sphere_map_index, 0.0)
+    (
+        sheen_lighting,
+        material_has_sphere_input(material, textures),
+    )
+}
+
+pub(crate) fn material_has_sphere_input(
+    material: &ModelMaterial,
+    textures: &[ModelTexture],
+) -> bool {
+    let iris_layer = material_shader_family(material.shader_package_name.as_deref())
+        == MaterialShaderFamily::Iris
+        && material.sphere_map_index >= 0.0;
+    iris_layer
         || prepared_texture_channel_has_nonzero_value(
             material.sphere_properties_texture,
             textures,
             ModelTextureKind::SphereProperties,
             1,
-        );
-    (sheen_lighting, sphere_lighting)
+        )
 }
 
 fn prepared_texture_channel_has_nonzero_value(
@@ -2676,17 +2726,20 @@ pub fn prepared_material_unsupported_inputs(
         character_reflection: matches!(shader_family, MaterialShaderFamily::CharacterReflection),
         character_scroll_variant: matches!(shader_family, MaterialShaderFamily::CharacterScroll),
         glass_shader_parameters: matches!(shader_family, MaterialShaderFamily::CharacterGlass),
-        ambient_occlusion_mask: material
-            .is_some_and(|material| material.ambient_occlusion_mask.is_some()),
-        ssao_mask: material
-            .is_some_and(|material| material_scalar_differs(material.ssao_mask, 1.0)),
-        sheen_lighting: material
+        ambient_occlusion_mask: material.is_some_and(|m| m.ambient_occlusion_mask.is_some()),
+        ssao_mask: false,
+        sheen_lighting: !shader_family.has_cloth_lighting() && material
             .is_some_and(|material| material_scalar_differs(material.sheen_rate, 0.0)),
-        sphere_lighting: material
-            .is_some_and(|material| material_scalar_differs(material.sphere_map_index, 0.0)),
+        sphere_lighting: false, // Resolved from the signed mask and array in model preparation.
         toon_lighting: feature_flags.uses_toon
             && material.is_some_and(material_has_nondefault_toon_inputs),
-        lightshaft_clip: matches!(shader_family, MaterialShaderFamily::LightShaft),
+        lightshaft_clip: shader_family == MaterialShaderFamily::LightShaft
+            && material.is_some_and(|m| {
+                matches!(
+                    m.lightshaft_type,
+                    MaterialLightShaftType::Type1 | MaterialLightShaftType::Unknown
+                )
+            }),
         decal_color_mode: material.is_some_and(|material| {
             !matches!(material.decal_color_mode, MaterialDecalColorMode::Off)
         }),
@@ -2724,7 +2777,7 @@ pub fn prepared_material_unsupported_inputs(
         // Installed character DXBC proves this value is the additive bias for
         // the Tile Normal/ORB array LOD path; the renderer consumes it.
         tile_mip_bias_offset: false,
-        vertex_movement_parameters: material.is_some_and(|material| {
+        vertex_movement_parameters: !shader_family.has_character_wind() && material.is_some_and(|material| {
             material_scalar_differs(material.vertex_movement_scale, 1.0)
                 || material_scalar_differs(material.vertex_movement_max_length, 1.0)
         }),
@@ -2844,7 +2897,7 @@ fn prepared_texture_array_resource(
     }
 }
 
-fn texture_array_layout_is_valid(texture: &ModelTexture) -> bool {
+pub(crate) fn texture_array_layout_is_valid(texture: &ModelTexture) -> bool {
     let expected_rgba_len = usize::from(texture.width)
         .checked_mul(usize::from(texture.height))
         .and_then(|pixel_count| pixel_count.checked_mul(4));
@@ -2941,6 +2994,11 @@ pub fn prepared_texture_sampling_for_kind(kind: ModelTextureKind) -> PreparedTex
             color_space: PreparedTextureColorSpace::Srgb,
             filter: PreparedTextureFilter::Linear,
             address_mode: PreparedTextureAddressMode::Repeat,
+        },
+        ModelTextureKind::SphereMapArray => PreparedTextureSampling {
+            color_space: PreparedTextureColorSpace::NonColor,
+            filter: PreparedTextureFilter::Linear,
+            address_mode: PreparedTextureAddressMode::ClampToEdge,
         },
         ModelTextureKind::Index
         | ModelTextureKind::TileProperties
@@ -3040,7 +3098,9 @@ fn prepared_render_pass(
     {
         return PreparedRenderPass::VerticalFog;
     }
-    if matches!(draw_role, ModelMeshDrawRole::LightShaft) {
+    if draw_role == ModelMeshDrawRole::LightShaft
+        || shader_family == MaterialShaderFamily::LightShaft
+    {
         return PreparedRenderPass::AdditiveLightShaft;
     }
     if matches!(draw_role, ModelMeshDrawRole::CrestChange) {
@@ -3384,6 +3444,7 @@ pub enum ModelTextureKind {
     TileOrbArray,
     DetailDiffuseArray,
     DetailNormalArray,
+    SphereMapArray,
     WaterWave,
     WaterWaveSecondary,
     WaterWhitecap,
@@ -5234,7 +5295,7 @@ mod color_table_bake_tests {
 
         material.ssao_mask = 0.9;
         assert!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
+            !prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
                 .unsupported_inputs
                 .ssao_mask
         );
@@ -5356,9 +5417,10 @@ mod color_table_bake_tests {
         );
 
         material.tile_mip_bias_offset = 0.0;
+        material.shader_package_name = Some("hair.shpk".into());
         material.vertex_movement_scale = 0.5;
         assert!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
+            !prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
                 .unsupported_inputs
                 .vertex_movement_parameters
         );
@@ -5366,7 +5428,7 @@ mod color_table_bake_tests {
         material.vertex_movement_scale = 1.0;
         material.vertex_movement_max_length = 2.0;
         assert!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
+            !prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
                 .unsupported_inputs
                 .vertex_movement_parameters
         );
@@ -5569,7 +5631,7 @@ mod color_table_bake_tests {
     }
 
     #[test]
-    fn prepared_model_exposes_nonzero_unverified_extra_lighting_inputs() {
+    fn prepared_model_reports_missing_sphere_array_for_active_mask() {
         let extra_texture = |kind| ModelTexture {
             path: "baked://test.mtrl#colorset-extra".to_string(),
             kind,
@@ -5609,7 +5671,7 @@ mod color_table_bake_tests {
         let mut active_sheen = neutral.clone();
         active_sheen[0].rgba[0] = 1;
         let unsupported = prepare(material.clone(), active_sheen);
-        assert!(unsupported.sheen_lighting);
+        assert!(!unsupported.sheen_lighting);
         assert!(!unsupported.sphere_lighting);
 
         let mut active_sphere = neutral.clone();
@@ -5618,16 +5680,32 @@ mod color_table_bake_tests {
         assert!(!unsupported.sheen_lighting);
         assert!(unsupported.sphere_lighting);
 
+        let mut signed = neutral.clone();
+        signed[1].rgba_f32 = Some(vec![[0.0, -0.5, 0.0, 1.0]]);
+        assert!(prepare(material.clone(), signed.clone()).sphere_lighting);
+        let mut array = extra_texture(ModelTextureKind::SphereMapArray);
+        array.array_size = 2;
+        array.array_layer_height = 1;
+        array.height = 2;
+        array.rgba = vec![255; 8];
+        signed.push(array);
+        material.texture_arrays.sphere_map = Some(2);
+        assert!(!prepare(material.clone(), signed).sphere_lighting);
+
         material.sheen_rate = 0.25;
         material.sphere_map_index = 2.0;
         let unsupported = prepare(material, neutral);
-        assert!(unsupported.sheen_lighting);
-        assert!(unsupported.sphere_lighting);
+        assert!(!unsupported.sheen_lighting);
+        assert!(!unsupported.sphere_lighting);
     }
 
     #[test]
     fn prepared_texture_sampling_covers_every_texture_kind() {
+        let sphere = prepared_texture_sampling_for_kind(ModelTextureKind::SphereMapArray);
+        assert_eq!(sphere.filter, PreparedTextureFilter::Linear);
+        assert_eq!(sphere.address_mode, PreparedTextureAddressMode::ClampToEdge);
         let expected = [
+            (ModelTextureKind::SphereMapArray, PreparedTextureColorSpace::NonColor),
             (ModelTextureKind::BaseColor, PreparedTextureColorSpace::Srgb),
             (
                 ModelTextureKind::SecondaryBaseColor,

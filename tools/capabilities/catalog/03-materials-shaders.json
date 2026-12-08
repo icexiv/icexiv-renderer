@@ -66,14 +66,14 @@
           "id": "material.shpk.characterglass",
           "name": "角色玻璃材质（characterglass.shpk）",
           "status": "partial",
-          "summary": "已分派至专用 Glass 透明管线，读取折射率（IOR）与最大厚度参数",
-          "gap": "缺少屏幕空间背景折射扭曲采样，玻璃菲涅尔透射与厚度着色为近似实现",
+          "summary": "角色玻璃按折射率和厚度近似透射吸收，正面保留透明度，斜视时增强菲涅尔反射",
+          "gap": "镜片能透光，但镜片后的场景图像还不会随折射扭曲。",
           "details": "眼镜片、水晶配饰与透明面罩可正常透明绘制并保留高光反射，但无法折射背后场景像素。",
-          "verification": ["源码核对", "单元测试", "GPU 渲染"],
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
           "coverage": "原包 722 份材质",
           "code": [
-            "src/assets/loaders/material.rs",
-            "src/render/model/pipelines.rs",
+            "src/render/model/material/params.rs",
+            "shaders/main.wesl",
             "shaders/shading.wesl"
           ]
         },
@@ -245,13 +245,15 @@
           "id": "material.shpk.lightshaft",
           "name": "体积光柱材质（lightshaft.shpk）",
           "status": "partial",
-          "summary": "已分派至光柱通道，支持双层纹理叠加与加色自发光绘制",
-          "gap": "光柱视角边缘衰减、深度软裁切与专用裁剪参数仍为简化近似",
+          "summary": "光柱按侧视角和相机距离衰减，叠乘主纹理与滚动投影纹理，并按材质颜色加色混合",
+          "gap": "依赖太阳的 Type1 光柱还不能随太阳方向旋转或按日照变色。",
           "details": "用于窗光、灯柱与圣光柱体，可呈现基本光束效果。",
-          "verification": ["源码核对", "单元测试", "GPU 渲染"],
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
           "coverage": "原包 1,921 份材质",
           "code": [
             "src/assets/model.rs",
+            "src/render/model/material/params.rs",
+            "shaders/main.wesl",
             "shaders/shading.wesl"
           ]
         }
@@ -331,14 +333,15 @@
         {
           "id": "material.feat.sheen_sphere",
           "name": "丝绒光泽（Sheen）与球面反射图（SphereMap）",
-          "status": "missing",
-          "summary": "材质加载层已解析并记录参数，着色器尚未消费 Sheen 与 SphereMap 反射",
-          "gap": "未在着色器中实现布料边缘丝绒光泽（Sheen）与球面反射图（SphereMap）光照叠加",
+          "status": "supported",
+          "summary": "角色材质按颜色表的强度、染色及光圈生成丝绒边光，并按视角、层号和有符号遮罩采样原包球面反射图",
           "details": "目前仅在 UnsupportedInputs 调试视图中高亮提示受影响材质。",
-          "verification": ["源码核对"],
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
           "code": [
-            "src/assets/model.rs",
-            "src/render/model/material/params.rs"
+            "src/assets/loaders/texture.rs",
+            "src/render/model/material/bind_groups.rs",
+            "shaders/surface.wesl",
+            "shaders/shading.wesl"
           ]
         },
         {
@@ -357,14 +360,16 @@
         {
           "id": "material.feat.vertex_move_ao",
           "name": "顶点风动位移（VertexMovement）与 AO / SSAO 遮罩",
-          "status": "missing",
-          "summary": "已识别风动参数及 AO/SSAO 遮罩标志，着色器尚未执行对应顶点摆动与遮罩",
-          "gap": "未在顶点着色器实现植被/旗帜风动位移，也未消费材质级 AO/SSAO 遮罩权重",
+          "status": "partial",
+          "summary": "角色顶点按第二组顶点色、风向和材质长度上限摆动，材质 SSAO 权重控制间接光衰减",
+          "gap": "风向和遮蔽值由调用方提供，还缺场景风场和逐像素 SSAO。",
           "details": "参数在加载期已被解析并登记到诊断信息中，待后续场景风场与 SSAO 管线一并补齐。",
-          "verification": ["源码核对"],
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
           "code": [
-            "src/assets/model.rs",
-            "src/render/model/material/params.rs"
+            "src/render/model/options.rs",
+            "src/render/model/material/params.rs",
+            "shaders/main.wesl",
+            "shaders/shading.wesl"
           ]
         },
         {

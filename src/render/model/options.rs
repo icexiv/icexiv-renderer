@@ -97,6 +97,10 @@ pub struct ModelRenderOptions {
     pub bloom: bool,
     pub bloom_strength: f32,
     pub uv_scroll_time: f32,
+    /// World-space character wind vector. Zero selects the default no-movement permutation.
+    pub material_wind: [f32; 3],
+    /// Ambient visibility supplied by the caller (1 = unoccluded).
+    pub ambient_visibility: f32,
     /// Camera roll around the view direction, in radians.
     pub camera_roll: f32,
     /// Optional custom scene background in linear RGB + alpha (`[0.0..=1.0; 4]`).
@@ -144,6 +148,8 @@ impl Default for ModelRenderOptions {
             bloom: true,
             bloom_strength: DEFAULT_BLOOM_STRENGTH,
             uv_scroll_time: 0.0,
+            material_wind: [0.; 3],
+            ambient_visibility: 1.0,
             camera_roll: 0.0,
             background_color: None,
             light_yaw: 0.0,
@@ -172,6 +178,14 @@ impl ModelRenderOptions {
             normal_y_sign: if self.normal_y_sign < 0.0 { -1.0 } else { 1.0 },
             bloom: self.bloom,
             bloom_strength: self.bloom_strength.clamp(0.0, 2.0),
+            material_wind: self
+                .material_wind
+                .map(|v| if v.is_finite() { v } else { 0. }),
+            ambient_visibility: if self.ambient_visibility.is_finite() {
+                self.ambient_visibility.clamp(0., 1.)
+            } else {
+                1.
+            },
             uv_scroll_time: if self.uv_scroll_time.is_finite() {
                 self.uv_scroll_time
             } else {
