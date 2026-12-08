@@ -18,14 +18,19 @@ pub struct FaceClip {
     pub pap: String,
     #[serde(rename = "sourceFrames")]
     pub source_frames: Option<[f32; 2]>,
+    #[serde(default, rename = "neutralBlendFrames")]
+    pub neutral_blend_frames: u8,
     #[serde(flatten)]
     pub clip: NamedClip,
 }
 
 impl FaceClip {
-    fn source_time(&self, units: f64) -> Option<([f32; 2], f64, f64)> {
-        let frames = self.source_frames?;
-        let leaf = self.clip.chain.last()?;
+    fn source_time(&self, units: f64) -> (f64, f64) {
+        let leaf = self
+            .clip
+            .chain
+            .last()
+            .expect("reachable window has a command");
         let start: i64 = self
             .clip
             .chain
@@ -34,31 +39,69 @@ impl FaceClip {
                 i64::from(link.actor_start) + i64::from(link.track_start) + i64::from(link.start)
             })
             .sum();
-        Some((
-            frames,
-            start as f64 / units,
-            f64::from(leaf.duration) / units,
-        ))
+        (start as f64 / units, f64::from(leaf.duration) / units)
     }
 }
 
 struct Window {
     command: ClipWindow,
+    neutral_blend: f64,
+    line: LineEnvelope,
+    handoff: Option<f64>,
     clip: Arc<PartialClip>,
     // Start and duration before C002 clipping, in preview seconds.
-    source: Option<([f32; 2], f64, f64)>,
+    source: (f64, f64),
+    frames: Option<[f32; 2]>,
 }
 
 impl Window {
     fn sample_time(&self, time: f64) -> f32 {
-        if let Some(([first, last], start, duration)) = self.source {
+        let (start, duration) = self.source;
+        if let Some([first, last]) = self.frames {
             let progress = ((time - start) / duration).clamp(0., 1.);
             let frame = f64::from(first) + (f64::from(last) - f64::from(first)) * progress;
             return (frame * f64::from(self.clip.frame_duration()))
                 .clamp(0., f64::from(self.clip.duration())) as f32;
         }
-        ((time - self.command.start) as f32).min(self.clip.duration())
+        ((time - start) as f32).min(self.clip.duration())
     }
+}
+
+#[derive(Clone, Copy, Default)]
+struct LineEnvelope {
+    start: f64,
+    attack: f64,
+    end: f64,
+    release: f64,
+}
+
+impl LineEnvelope {
+    fn gain(self, time: f64) -> f32 {
+        ease(time - self.start, self.attack) * ease(self.end - time, self.release)
+    }
+}
+
+/// The preceding branch's end is fixed when the new control starts. Recomputing
+/// it from whichever sibling is still live produces a jump in a three-way blend.
+fn handoff_gain(start: f64, end: f64, previous_end: Option<f64>, time: f64) -> f32 {
+    let Some(previous_end) = previous_end else {
+        return 1.;
+    };
+    let elapsed = time - start;
+    if end < previous_end {
+        // Return to the continuing branch on exit from a contained window.
+        ease(elapsed.min(end - time), (end - start) * 0.5)
+    } else {
+        ease(elapsed, previous_end - start)
+    }
+}
+
+fn ease(elapsed: f64, duration: f64) -> f32 {
+    if duration <= 0. {
+        return 1.;
+    }
+    let u = (elapsed / duration).clamp(0., 1.);
+    (u * u * (3. - 2. * u)) as f32
 }
 
 #[derive(Default)]
@@ -127,9 +170,55 @@ impl FaceLayer {
                 .or_default()
                 .push(Window {
                     command: window,
+                    neutral_blend: f64::from(occurrence.neutral_blend_frames)
+                        / preview.units_per_second,
+                    line: LineEnvelope::default(),
+                    handoff: None,
                     clip,
                     source: occurrence.source_time(preview.units_per_second),
+                    frames: occurrence.source_frames,
                 });
+        }
+        for line in layer
+            .windows
+            .values_mut()
+            .flat_map(|lines| lines.values_mut())
+        {
+            let mut rest = line.as_mut_slice();
+            while let Some(first) = rest.first() {
+                let start = first.command.start;
+                let attack = first.neutral_blend;
+                let mut end = first.command.end;
+                let mut release = first.neutral_blend;
+                let mut count = 1;
+                for w in &rest[1..] {
+                    if w.command.start >= end {
+                        break;
+                    }
+                    if w.command.end >= end {
+                        end = w.command.end;
+                        release = w.neutral_blend;
+                    }
+                    count += 1;
+                }
+                let (run, next) = rest.split_at_mut(count);
+                let mut previous_start = None;
+                let mut previous_end = start;
+                for w in run {
+                    w.line = LineEnvelope {
+                        start,
+                        attack,
+                        end,
+                        release,
+                    };
+                    if previous_end > w.command.start && previous_start != Some(w.command.start) {
+                        w.handoff = Some(previous_end);
+                    }
+                    previous_start = Some(w.command.start);
+                    previous_end = previous_end.max(w.command.end);
+                }
+                rest = next;
+            }
         }
         Ok(layer)
     }
@@ -152,30 +241,26 @@ impl FaceLayer {
         self.windows.get(path).into_iter().flat_map(move |lines| {
             lines.values().flat_map(move |line| {
                 let mut samples = Vec::new();
-                let mut previous: Option<&ClipWindow> = None;
                 for w in line
                     .iter()
                     .filter(|w| w.command.start <= t && t < w.command.end)
                 {
-                    let start = w.command.start;
-                    let gain = match previous {
-                        Some(outgoing) if outgoing.start < start => {
-                            let u = ((t - start) / (outgoing.end - start)).clamp(0., 1.);
-                            (u * u * (3. - 2. * u)) as f32
-                        }
-                        _ => 1.,
-                    };
-                    samples.push((w.clip.as_ref(), w.sample_time(t), gain));
-                    previous = Some(&w.command);
+                    samples.push((
+                        w,
+                        handoff_gain(w.command.start, w.command.end, w.handoff, t),
+                    ));
                 }
                 // Each incoming control fades the entire preceding branch on this line.
                 let mut remaining = 1.;
-                for (_, _, gain) in samples.iter_mut().rev() {
+                for (_, gain) in samples.iter_mut().rev() {
                     let incoming = *gain;
                     *gain *= remaining;
                     remaining *= 1. - incoming;
                 }
-                samples.into_iter().filter(|(_, _, gain)| *gain > 0.)
+                samples.into_iter().filter_map(move |(w, gain)| {
+                    let gain = gain * w.line.gain(t);
+                    (gain > 0.).then(|| (w.clip.as_ref(), w.sample_time(t), gain))
+                })
             })
         })
     }

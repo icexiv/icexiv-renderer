@@ -177,6 +177,18 @@ fn retail_additive_windows_match_raw_pap_joint_matrices() -> Result<()> {
                 } else {
                     incoming
                 };
+                // Line 17 uses group 21 (five frames), line 19 group 35 (three).
+                let edge = if name.starts_with("cfxl_") { 3. } else { 5. };
+                let (lo, hi) = if same_line {
+                    (starts[0], starts[1] + durations[1])
+                } else {
+                    (starts[i], starts[i] + durations[i])
+                };
+                let neutral = |frames: i32| {
+                    let u = (frames as f32 / edge).clamp(0., 1.);
+                    3. * u * u - 2. * u * u * u
+                };
+                let weight = weight * neutral(frame - lo) * neutral(hi - frame);
                 let delta = raw_delta(bytes, name, source_frame, weight, local.len())?;
                 for (j, (rigid, scale)) in delta.into_iter().enumerate() {
                     local[j] = rigid * local[j] * scale;
@@ -259,9 +271,18 @@ fn retail_additive_windows_match_raw_pap_joint_matrices() -> Result<()> {
             .any(|note| note.contains("not activated"))
     );
     let mut local = rest.clone();
-    for (value, at) in [(&flash, 4. / 32.), (&lip, 10. * 10. / 16.)] {
+    for (value, at, weight) in [
+        (&flash, 4. / 32., 0.896),
+        (&lip, 10. * 10. / 16., 20. / 27.),
+    ] {
         let bytes = game.read(value["pap"].as_str().unwrap())?;
-        let delta = raw_delta(&bytes, value["name"].as_str().unwrap(), at, 1., local.len())?;
+        let delta = raw_delta(
+            &bytes,
+            value["name"].as_str().unwrap(),
+            at,
+            weight,
+            local.len(),
+        )?;
         for (m, (rigid, scale)) in local.iter_mut().zip(delta) {
             *m = rigid * *m * scale;
         }
@@ -279,4 +300,19 @@ fn retail_additive_windows_match_raw_pap_joint_matrices() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn nested_control_returns_to_parent_and_ordered_handoff_keeps_its_clock() {
+    let gain = |frame| handoff_gain(10., 20., Some(40.), frame);
+    assert_eq!(
+        [gain(10.), gain(12.5), gain(15.), gain(17.5), gain(20.)],
+        [0., 0.5, 1., 0.5, 0.]
+    );
+    // A third control starts on frame 15 and outlives both earlier controls.
+    // Dropping the short control at 20 must leave this ramp uninterrupted.
+    let newer = |frame| handoff_gain(15., 55., Some(40.), frame);
+    assert!((newer(20.) - 0.104).abs() < 1e-6);
+    assert!(newer(19.999) < newer(20.) && newer(20.) < newer(20.001));
+    assert_eq!(newer(40.), 1.);
 }

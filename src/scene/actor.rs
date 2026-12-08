@@ -174,7 +174,7 @@ impl ActorAssets {
         crate::assets::bake_assembly_race_deforms_from_async_resource(
             source, &mut data.model.meshes, request.customize.race_code(),
             &skeleton, &request.name, &deforms,
-        ).await;
+        ).await?;
         data.model.bounds = crate::assets::calculate_model_bounds(&data.model.meshes);
         let visible = crate::assets::character_enabled_attribute_names(&request.customize, &data.model);
         let mut damage_bounds = super::damage_circle::DamageCircleRig::default();

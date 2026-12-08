@@ -32,6 +32,7 @@ mod mtrl_adapter;
 mod material;
 
 mod equipment;
+mod race_deform;
 mod staining;
 mod weapon;
 pub use equipment::{

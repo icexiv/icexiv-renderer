@@ -19,8 +19,9 @@ pub struct ControllerInput {
     #[serde(default)]
     pub state_32: bool,
     /// Result of the detached manager's readiness query, not a command window.
-    #[serde(default = "yes")]
-    pub manager_ready: bool,
+    /// Without a host query, an authored termination trigger keeps its tail.
+    #[serde(default)]
+    pub manager_ready: Option<bool>,
 }
 fn yes() -> bool {
     true
@@ -33,7 +34,7 @@ impl Default for ControllerInput {
             eligible: None,
             context_code: 0,
             state_32: false,
-            manager_ready: true,
+            manager_ready: None,
         }
     }
 }
@@ -165,9 +166,12 @@ impl Controllers {
             let f = self.input[event];
             let s = &mut self.state[event];
             if let Some(at) = l.detached_at {
-                // The manager reclaims an external controller only after the
-                // triggered KILL document and its particle tails complete.
-                if f.manager_ready && seconds > at && l.playback.is_finished() {
+                // The callback already resolves manager completion (including invalid
+                // handles). A looping Document need never run an END clip.
+                if seconds > at
+                    && f.manager_ready
+                        .unwrap_or_else(|| !l.wait_for_tail || l.playback.is_finished())
+                {
                     s.phase = ControllerPhase::Released;
                     return false;
                 }
@@ -190,7 +194,11 @@ impl Controllers {
                     .any(|s| !s.triggers.is_empty())
                 {
                     match l.playback.trigger_document(0, 1) {
-                        Ok(attached) => s.trigger_attached = attached,
+                        Ok(attached) => {
+                            s.trigger_attached = attached;
+                            l.wait_for_tail =
+                                attached && has_termination_trigger(&assets[cue.asset].file);
+                        }
                         Err(e) => diagnostics
                             .push(format!("occurrence {event}: controller trigger 1: {e}")),
                     }
@@ -206,4 +214,41 @@ impl Controllers {
             }
         });
     }
+}
+
+/// SDK scenes without an explicit manager query can use Document completion
+/// when trigger 1 actually schedules END or a document-ending KILL.
+fn has_termination_trigger(file: &crate::assets::AvfxFile) -> bool {
+    use icexiv_avfx::AvfxTimelineClipParameters::{End, Kill};
+    // Playback reports attachment, but not the ordinal of a Scheduler that
+    // has been unlinked. A dormant sibling must not pin the actual instance.
+    let mut targets = file
+        .schedulers
+        .iter()
+        .filter_map(|s| s.triggers.first())
+        .filter_map(|t| usize::try_from(t.timeline_index as i16).ok())
+        .filter_map(|i| file.timelines.get(i))
+        .peekable();
+    targets.peek().is_some()
+        && targets.all(|t| {
+            t.items.iter().any(|item| {
+                item.enabled
+                    && (item.effector_index as i8) < 0
+                    && (item.emitter_index as i8) < 0
+                    && usize::try_from(item.clip_index as i8)
+                        .ok()
+                        .and_then(|i| t.clips.get(i))
+                        .is_some_and(|c| {
+                            matches!(
+                                c.parameters,
+                                Some(
+                                    End | Kill {
+                                        end_document_on_retire: true,
+                                        ..
+                                    }
+                                )
+                            )
+                        })
+            })
+        })
 }

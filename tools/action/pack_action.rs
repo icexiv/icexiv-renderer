@@ -151,6 +151,47 @@ fn sheet(
     Ok((h, read(&path)?))
 }
 
+/// Duration for the neutral-to-motion branch of a facial line. The common
+/// retail rows agree in all four duration columns. Leave other modes unset.
+fn facial_neutral_blends(
+    read: &mut impl FnMut(&str) -> Result<Vec<u8>>,
+    clips: &mut [Value],
+    layers: &BTreeMap<String, &str>,
+) -> Result<()> {
+    use icexiv_data::excel::Value::{String as Text, UInt8};
+    if layers.is_empty() { return Ok(()); }
+    let mut durations = BTreeMap::new();
+    let mut groups = BTreeMap::new();
+    for sheet in ["motiontimelineblendtable", "motiontimeline"] {
+        let header = Exh::parse(&read(&format!("exd/{sheet}.exh"))?)?;
+        for path in header.page_paths(sheet, Language::None)? {
+            let bytes = read(&path)?;
+            for row in Exd::parse(&bytes, &header)?.rows() {
+                match (row.field(0)?, row.field(1)?) {
+                    (UInt8(group), UInt8(0)) if sheet == "motiontimelineblendtable" => {
+                        let UInt8(frames) = row.field(2)? else { continue };
+                        if (3..6).all(|col| matches!(row.field(col), Ok(UInt8(f)) if f == frames)) {
+                            durations.insert(group, frames);
+                        }
+                    }
+                    (Text(name), UInt8(group)) if sheet == "motiontimeline" => {
+                        if let Ok(name) = std::str::from_utf8(name) && layers.contains_key(name) {
+                            groups.insert(name.to_owned(), group);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    for clip in clips {
+        if let Some(frames) = clip["name"].as_str().and_then(|n| groups.get(n)).and_then(|g| durations.get(g)) {
+            clip["neutralBlendFrames"] = json!(frames);
+        }
+    }
+    Ok(())
+}
+
 struct Bundle<'a> {
     cas: &'a Path,
     files: BTreeMap<String, String>,
@@ -535,6 +576,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
             store_weapon_prop(&sq, &rt, &mut bundle, mid as u16, bid as u16, vid as u16)?;
         }
     }
+    facial_neutral_blends(&mut read, &mut clips, &pap_layers)?;
     for path in timelines {
         bundle.store(&path, &rt.block_on(sq.read(&path))?)?;
     }

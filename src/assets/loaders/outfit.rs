@@ -563,7 +563,7 @@ pub(crate) async fn load_dressed_model<R: AsyncResource + ?Sized>(
             &request.name,
             &HashMap::new(),
         )
-        .await;
+        .await?;
     }
 
     // 可见性按网格过滤落地（骨变形之后、包围盒之前）。
@@ -962,8 +962,8 @@ async fn load_dressed_piece_from_async_resource<R: AsyncResource + ?Sized>(
         return None;
     }
 
-    if let Some(target) = context.skeleton {
-        bake_assembly_race_deforms_from_async_resource(
+    if let Some(target) = context.skeleton
+        && let Err(error) = bake_assembly_race_deforms_from_async_resource(
             resource,
             &mut meshes,
             context.race_code,
@@ -971,7 +971,15 @@ async fn load_dressed_piece_from_async_resource<R: AsyncResource + ?Sized>(
             &piece.item_name,
             &HashMap::new(),
         )
-        .await;
+        .await
+    {
+        load_diagnostics.push(ModelLoadDiagnostic {
+            role: ModelLoadRole::Secondary,
+            model: PackedModelId::from_raw(model_main.raw),
+            candidates: Vec::new(),
+            error: format!("{}: {error:#}", piece.item_name),
+        });
+        return None;
     }
 
     Some(DressedPieceModel {

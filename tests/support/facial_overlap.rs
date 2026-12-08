@@ -124,8 +124,8 @@ pub fn hooking(
         });
         eprintln!("hooking frame {frame}, pixels vs body/flash/salute: {diffs:?}");
         match frame {
-            9 | 60 => assert_eq!(diffs, [0; 3]),
-            10 | 34 | 35 => assert_eq!(diffs[1], 0),
+            9 | 10 | 60 => assert_eq!(diffs, [0; 3]),
+            34 | 35 => assert_eq!(diffs[1], 0),
             38 | 41 => assert!(diffs.iter().all(|d| *d > 0)),
             42 | 59 => assert_eq!(diffs[2], 0),
             _ => unreachable!(),

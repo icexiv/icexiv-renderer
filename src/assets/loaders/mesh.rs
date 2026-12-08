@@ -559,6 +559,19 @@ pub(super) async fn load_model_meshes_from_async_resource<R: AsyncResource + ?Si
     #[cfg(feature = "assembly-audit")]
     let first = paths_to_try.first().cloned().unwrap_or_default();
     for (_index, path) in paths_to_try.into_iter().enumerate() {
+        if matches!(paths, ModelPathContext::Equipment(_) | ModelPathContext::Character(_)) {
+            match super::race_deform::eqdp_model(resource, &path).await {
+                Ok(Some(false)) => {
+                    candidates.push(model_load_candidate(path, ModelLoadCandidateStatus::Missing, "EQDP slot has no model"));
+                    continue;
+                }
+                Err(error) => {
+                    candidates.push(model_load_candidate(path, ModelLoadCandidateStatus::ReadError, error.to_string()));
+                    break;
+                }
+                _ => {}
+            }
+        }
         let bytes = match resource.read(&path).await {
             Ok(bytes) => bytes,
             Err(error @ crate::assets::resource::ResourceError::FileNotFound { .. }) => {

@@ -126,13 +126,15 @@
           "id": "assembly.race_deform",
           "name": "跨种族装备骨骼变形（PBD / EQDP）",
           "status": "partial",
-          "summary": "已实现跨种族回退模型的离线骨架变形烘焙，使不同种族可穿戴共享装备",
-          "gap": "当前用回退族与目标族骨架 Rest Pose 差值离线近似，尚未直接消费 human.pbd / EPBD 变形矩阵与动态 EQDP 位表",
-          "details": "对于非原生建模型的种族装备，渲染器按静态骨变形祖先链查找回退族网格，再通过两族骨架绑定姿态差值做顶点烘焙，常规穿戴形态自然，但细节比例与客户端 PBD 矩阵存在轻微偏差。",
-          "verification": ["源码核对", "单元测试", "CPU 装配"],
+          "summary": "按装备与配饰 EQDP 槽位选择共享模型，并用 human.pbd 主表逐骨仿射矩阵烘焙到穿戴者体型",
+          "gap": "扩展 EPBD 的模型选择参数尚未接入；缺少同名矩阵的骨仍按绑定姿态回退",
+          "details": "从穿戴族向模型族遍历 PBD 连接表，保留矩阵乘法顺序、非均匀缩放、剪切及平移。位置、法线、切线空间与形态键随权重变换。已对照六条原包矩阵路径及 e0149 头饰。",
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
           "code": [
             "src/assets/loaders/chara.rs",
-            "src/assets/chara/assemble.rs",
+            "src/assets/loaders/race_deform.rs",
+            "src/assets/loaders/mesh.rs",
+            "docs/verification/anim-deform-polish/README.md",
             "src/assets/formats/havok/skeleton.rs"
           ]
         },

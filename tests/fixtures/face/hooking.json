@@ -20,7 +20,8 @@
       1.0
     ],
     "sklb": "chara/human/c0101/skeleton/face/f0002/skl_c0101f0002.sklb",
-    "pap": "chara/human/c0101/animation/f0002/nonresident/flash.pap"
+    "pap": "chara/human/c0101/animation/f0002/nonresident/flash.pap",
+    "neutralBlendFrames": 5
   },
   {
     "chain": [
@@ -43,6 +44,7 @@
       1.0
     ],
     "sklb": "chara/human/c0101/skeleton/face/f0002/skl_c0101f0002.sklb",
-    "pap": "chara/human/c0101/animation/f0002/resident/face.pap"
+    "pap": "chara/human/c0101/animation/f0002/resident/face.pap",
+    "neutralBlendFrames": 5
   }
 ]

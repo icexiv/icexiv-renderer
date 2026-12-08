@@ -35,13 +35,15 @@
           "id": "anim.facial_overlap",
           "name": "面部表情与口型多轨叠加（C010 重叠窗口）",
           "status": "partial",
-          "summary": "已实现脸部骨架驱动及 C010 同线交接、异相位与表情/口型跨线叠加混合",
-          "gap": "重叠窗口的混合结果已通过原始 PAP 骨矩阵与 GPU 渲染对照，但客户端逐帧权重曲线、跨线优先级与特殊标志位仍待实机精细对齐",
-          "details": "支持情感动作与技能中的多段面部动画同步混合，倒回与重播结果一致。",
+          "summary": "同线表情按重叠时长交接，口型独立叠加；从原包动作组读取常规中性姿态过渡帧数",
+          "gap": "特殊组间过渡、退出曲线及跨线优先级尚无客户端逐帧控制器录制",
+          "details": "以中性姿态进入和退出连续窗口时平滑调权；284、626、5743 的 PAP 骨矩阵与 5748 三轨窗口已复验，倒拖按绝对时间重算。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
           "code": [
             "src/scene/actor/face.rs",
-            "src/animation.rs"
+            "src/scene/actor/partial.rs",
+            "tools/action/pack_action.rs",
+            "docs/verification/anim-deform-polish/README.md"
           ],
           "doc": "../verification/facial-overlap/"
         },
@@ -92,16 +94,16 @@
         {
           "id": "anim.tmb_vfx",
           "name": "特效触发与控制器管理（C012）",
-          "status": "partial",
-          "summary": "主路径已支持按 C012 生成独立 AVFX 实例、绑定骨骼/挂点、方向查询与脱离控制",
-          "gap": "控制器结束与释放边界下，个别脱离后的特效尾部寿命尚未按预期完全释放（已有 2 个失败回归用例定位）",
-          "details": "实现 C012 命令所有权与 AVFX Document 生命周期解耦，支持施法者/目标双端绑定及 8 种标志位查询。",
+          "status": "supported",
+          "summary": "支持 C012 双端绑定、独立实例、命令脱离及管理器回收，跨整段跳帧和倒拖重播均覆盖",
+          "details": "外置控制器脱离时只提交一次触发并撤销命令所有权；宿主管理器可独立回收，无显式查询时保留直接终止触发的尾段。已通过 8 种标志组合及原包 3829 回归。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
           "coverage": "原包 17,702 份 TMLB 含 C012",
           "code": [
             "src/scene/timeline.rs",
             "src/scene/timeline/controller.rs",
-            "src/scene/timeline/directional_goal.rs"
+            "src/scene/timeline/directional_goal.rs",
+            "docs/verification/anim-deform-polish/README.md"
           ]
         },
         {

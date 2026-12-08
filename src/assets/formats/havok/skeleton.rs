@@ -595,8 +595,8 @@ impl RaceDeform {
 /// 把网格从源族骨架 rest 烘焙到目标族骨架 rest（就地改写顶点位置/法线）。
 ///
 /// 顶点按 blend 权重对 deform 矩阵加权（权重按和归一，与 WGSL 蒙皮一致）；
-/// 无 blend 数据或全部权重为零的顶点不动。法线用同一加权矩阵的 mat3 部分
-/// 变换并归一（非均匀缩放的近似）。无 bone_table 的网格无法逐骨映射，返回
+/// 无 blend 数据或全部权重为零的顶点不动。法线使用加权线性部分的逆转置；形态键的位移与法线差同步变换。
+/// 无 bone_table 的网格无法逐骨映射，返回
 /// 跳过的顶点数（调用方记诊断）。
 pub fn bake_race_deform(
     mesh: &mut crate::assets::model::ModelMesh,
@@ -618,7 +618,12 @@ pub(crate) fn bake_mesh_deform(
         .map(|name| name.as_deref().map_or(IDENTITY_MAT4, &matrix))
         .collect();
     let mut skipped = 0usize;
-    for vertex in &mut mesh.vertices {
+    // Morph offsets are relative to the base vertex, including its original normal.
+    let mut shapes = std::collections::HashMap::<u32, Vec<_>>::new();
+    for delta in mesh.shape_targets.iter_mut().flat_map(|t| &mut t.vertex_deltas) {
+        shapes.entry(delta.vertex_index).or_default().push(delta);
+    }
+    for (index, vertex) in mesh.vertices.iter_mut().enumerate() {
         let (Some(weights), Some(indices)) = (vertex.blend_weights, vertex.blend_indices) else {
             skipped += 1;
             continue;
@@ -639,22 +644,30 @@ pub(crate) fn bake_mesh_deform(
             }
         }
         vertex.position = mat4_transform_point(blended, vertex.position);
-        let normal = vertex.normal;
-        let transformed = [
-            blended[0] * normal[0] + blended[4] * normal[1] + blended[8] * normal[2],
-            blended[1] * normal[0] + blended[5] * normal[1] + blended[9] * normal[2],
-            blended[2] * normal[0] + blended[6] * normal[1] + blended[10] * normal[2],
-        ];
-        let length = (transformed[0] * transformed[0]
-            + transformed[1] * transformed[1]
-            + transformed[2] * transformed[2])
-            .sqrt();
-        if length > f32::EPSILON {
-            vertex.normal = [
-                transformed[0] / length,
-                transformed[1] / length,
-                transformed[2] / length,
-            ];
+        let linear = glam::Mat3::from_mat4(glam::Mat4::from_cols_array(&blended));
+        let determinant = linear.determinant();
+        let normals = if determinant.abs() > f32::EPSILON {
+            linear.inverse().transpose()
+        } else {
+            linear
+        };
+        let normal = |n: glam::Vec3| (normals * n).try_normalize().unwrap_or(n);
+        let bitangent = |v: [f32; 4]| {
+            let axis = glam::Vec3::from_slice(&v);
+            let [x, y, z] = (linear * axis).try_normalize().unwrap_or(axis).to_array();
+            [x, y, z, if determinant < 0. { -v[3] } else { v[3] }]
+        };
+        let original = glam::Vec3::from_array(vertex.normal);
+        let transformed = normal(original);
+        vertex.normal = transformed.to_array();
+        vertex.normal1 = vertex.normal1.map(|n| normal(n.into()).to_array());
+        vertex.bitangent = bitangent(vertex.bitangent);
+        vertex.bitangent1 = vertex.bitangent1.map(bitangent);
+        if let Some(deltas) = shapes.remove(&(index as u32)) {
+            for d in deltas {
+                d.position = (linear * glam::Vec3::from_array(d.position)).to_array();
+                d.normal = (normal(original + glam::Vec3::from_array(d.normal)) - transformed).to_array();
+            }
         }
     }
     skipped
@@ -1328,6 +1341,34 @@ mod tests {
             ],
             indices: Vec::new(),
         };
+        // PBD can shear and scale the mesh. Check the normal space and morph
+        // offset independently of the rest-pose matrices used below.
+        let mut shaped = mesh.clone();
+        let direction = glam::vec3(1., 1., 0.).normalize();
+        shaped.vertices[0].normal = direction.to_array();
+        shaped.vertices[0].bitangent = [0., 1., 0., -1.];
+        shaped.shape_targets.push(crate::assets::model::ModelShapeTarget {
+            shape: crate::assets::model::ModelShapeInfo {
+                index: 0, name: Some("test".into()), shape_index_mask: 1,
+                shape_index_mask_hex: "1".into(), shape_mesh_index: 0, shape_value_count: 1,
+            },
+            vertex_deltas: vec![crate::assets::model::ModelShapeVertexDelta {
+                vertex_index: 0, position: [0., 1., 0.], normal: (glam::Vec3::Y - direction).to_array(),
+            }],
+        });
+        let affine = glam::Mat4::from_cols(
+            glam::vec4(2., 0., 0., 0.), glam::vec4(1., 1., 0., 0.),
+            glam::Vec4::Z, glam::vec4(0., -0.5, 0., 1.),
+        );
+        bake_mesh_deform(&mut shaped, |_| affine.to_cols_array());
+        let v = &shaped.vertices[0];
+        assert_mat4_approx(&v.position, &[3., 0.5, 0.], 1e-6, "sheared position");
+        assert_mat4_approx(&v.normal, &direction.to_array(), 1e-6, "inverse-transposed normal");
+        assert_mat4_approx(&v.bitangent, &[direction.x, direction.y, 0., -1.], 1e-6, "bitangent");
+        let delta = shaped.shape_targets[0].vertex_deltas[0];
+        assert_mat4_approx(&delta.position, &[1., 1., 0.], 1e-6, "shape direction");
+        assert_mat4_approx(&delta.normal, &(glam::Vec3::Y - direction).to_array(), 1e-6, "shape normal");
+
         let skipped = bake_race_deform(&mut mesh, &source, &deform);
         assert_eq!(skipped, 1, "zero-weight vertex is skipped");
         // 纯 limb 顶点（源 limb 局部偏移 [0,1,0]）：目标 limb 缩放 2 → 偏移

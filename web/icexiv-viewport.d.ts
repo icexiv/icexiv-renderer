@@ -91,7 +91,7 @@ export type VisualCommand = { chain: Link[] } & (
 export interface ActionCommands {
   visualCommands?: VisualCommand[];
   effects: EffectCommand[];
-  clips: { name: string; chain: Link[]; sourceFrames?: [number, number] }[];
+  clips: { name: string; chain: Link[]; sourceFrames?: [number, number]; neutralBlendFrames?: number }[];
 }
 export interface ActionBundle extends ActionCommands {
   action: number | null;
