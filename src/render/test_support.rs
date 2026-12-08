@@ -1252,3 +1252,7 @@ mod gpu_test_policy_tests {
         assert!(super::check_gpu_test_opt_in(Some(OsStr::new("1"))).is_ok());
     }
 }
+
+#[cfg(test)]
+#[path = "test_support/vertical_fog.rs"]
+mod vertical_fog_tests;

@@ -17,11 +17,11 @@ use super::texture::{
 use crate::assets::model::{
     ColorTableRowColors, MaterialAlphaMode, MaterialCharacterScrollVariant, MaterialDecalColorMode,
     MaterialDrawDepthMode, MaterialFlowMode, MaterialLightShaftType, MaterialLightingMode,
-    MaterialRenderMode, MaterialSkinValueMode, MaterialSpecularType, MaterialSubColorMode,
-    MaterialValueMode, ModelColorDyeTable, ModelMaterial, ModelMaterialReferenceFallback,
+    MaterialRenderMode, MaterialShaderFamily, MaterialSkinValueMode, MaterialSpecularType,
+    MaterialSubColorMode, MaterialValueMode, ModelColorDyeTable, ModelMaterial, ModelMaterialReferenceFallback,
     ModelMaterialReferenceFallbackKind, ModelMaterialTextureArrays, ModelMesh, ModelTexture,
-    ModelTextureKind, ModelTextureTexelLayout, bake_color_table_maps, material_color,
-    material_shader_family,
+    ModelTextureKind, ModelTextureTexelLayout, VerticalFogMaterial, bake_color_table_maps,
+    material_color, material_shader_family,
 };
 use crate::assets::resource::AsyncResource;
 use std::collections::HashMap;
@@ -555,6 +555,8 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
         name: material_name,
         path: Some(path),
         reference_fallback,
+        vertical_fog: (material_shader_family(Some(&shader_package_name)) == MaterialShaderFamily::VerticalFog)
+            .then(|| composed_vertical_fog(&semantics)),
         shader_package_name: Some(shader_package_name),
         render_mode,
         alpha_mode,
@@ -1315,6 +1317,42 @@ pub(super) fn composed_material_transparency(
     .then_some(1.0)
     .unwrap_or(0.0);
     composed_material_finite_constant(semantics, G_TRANSPARENCY, default).clamp(0.0, 1.0)
+}
+
+fn composed_vertical_fog(semantics: &ComposedMaterialSemantics) -> VerticalFogMaterial {
+    // Main-view nodes of verticalfog.shpk, material key 0xdbd08c23.
+    let key = semantics.material_key_value(0xdbd0_8c23);
+    let fade =
+        composed_material_finite_vec4_constant(semantics, 0xc7d0_db1a, [1000., 1500., 0., 0.]);
+    let defaults = VerticalFogMaterial::default();
+    VerticalFogMaterial {
+        color: composed_material_finite_vec4_constant(semantics, 0xd27c_58b9, defaults.color),
+        density: composed_material_finite_constant(semantics, 0xbcba_70e1, defaults.density),
+        radial_fade: matches!(key, Some(0x5492_90ea | 0xb03d_6544)).then_some([fade[0], fade[1]]),
+        vertex_alpha: matches!(key, Some(0x0d39_94e3 | 0xb03d_6544)),
+    }
+}
+
+#[test]
+fn vertical_fog_material_key_selects_shader_inputs() {
+    let mut semantics = ComposedMaterialSemantics::default();
+    assert_eq!(composed_vertical_fog(&semantics), VerticalFogMaterial::default());
+    semantics.material_constants.insert(0xc7d0_db1a, ResolvedMaterialValue {
+        value: vec![3., 7.], source: "mtrl",
+    });
+    for (key, radial, vertex_alpha) in [
+        (0x3477_5c9a, false, false),
+        (0x5492_90ea, true, false),
+        (0x0d39_94e3, false, true),
+        (0xb03d_6544, true, true),
+    ] {
+        semantics.material_keys.insert(0xdbd0_8c23, ResolvedMaterialValue {
+            value: key, source: "mtrl",
+        });
+        let fog = composed_vertical_fog(&semantics);
+        assert_eq!(fog.radial_fade, radial.then_some([3., 7.]));
+        assert_eq!(fog.vertex_alpha, vertex_alpha);
+    }
 }
 
 pub(super) fn composed_material_water_deep_color(

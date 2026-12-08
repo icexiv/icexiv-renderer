@@ -14,6 +14,10 @@ use deferred_decal::{MaterialDecalPass, receives_material_decals};
 #[path = "point_shadow.rs"]
 mod point_shadow;
 
+#[path = "vertical_fog.rs"]
+mod vertical_fog;
+use vertical_fog::VerticalFogPass;
+
 #[path = "water_decal.rs"]
 mod water_decal;
 use water_decal::{WaterDecalReceiver, receives_water_decals};
@@ -608,6 +612,7 @@ pub struct ModelRenderContext {
     vfx_depth_copy_pipeline: Option<wgpu::RenderPipeline>,
     vfx_soft_pipeline_layout: wgpu::PipelineLayout,
     vfx_soft_pipelines: HashMap<VfxSoftPipelineKey, wgpu::RenderPipeline>,
+    vertical_fog: Option<VerticalFogPass>,
     water_receiver: Option<WaterDecalReceiver>,
     material_decals: Option<MaterialDecalPass>,
     vfx_decal_shader: Option<wgpu::ShaderModule>,
@@ -2120,6 +2125,7 @@ impl ModelRenderContext {
             vfx_depth_copy_pipeline: None,
             vfx_soft_pipeline_layout,
             vfx_soft_pipelines: HashMap::new(),
+            vertical_fog: None,
             water_receiver: None,
             material_decals: None,
             vfx_decal_shader: None,
@@ -2911,6 +2917,15 @@ impl ModelRenderContext {
             }),
         );
         let sorted_transparent = sorted_scene_transparent_triangles(instances, &lods, yaw, pitch);
+        let has_fog = instances.iter().zip(&lods).any(|(instance, lod)| {
+            instance.surfaces_visible && instance.batches_for_lod(lod)
+                .any(|batch| batch.pass() == PreparedRenderPass::VerticalFog)
+        });
+        if has_fog && self.vertical_fog.is_none() {
+            self.vertical_fog = Some(VerticalFogPass::new(self));
+        }
+        let fog_depth = self.vertical_fog.as_ref().filter(|_| has_fog)
+            .map(|fog| fog.bind_depth(&self.device, depth_view));
         for (instance, indices) in instances.iter().zip(&sorted_transparent.indices) {
             if !indices.is_empty() {
                 self.queue.write_buffer(
@@ -3116,7 +3131,7 @@ impl ModelRenderContext {
                 label: Some("weapon scene render pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: scene_target,
-                    resolve_target: if has_segmented_vfx && !has_screen_copy {
+                    resolve_target: if has_fog || (has_segmented_vfx && !has_screen_copy) {
                         None
                     } else {
                         scene_resolve_target
@@ -3239,6 +3254,24 @@ impl ModelRenderContext {
                         &mut self.surface_draws,
                     );
                 }
+            }
+
+            if let (Some(fog), Some(depth)) = (&self.vertical_fog, &fog_depth) {
+                drop(render_pass);
+                let mut fog_pass =
+                    vertical_fog::load_scene(&mut encoder, scene_target, None, depth_view, true);
+                fog_pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                fog.draw_meshes(&mut fog_pass, Some(depth), instances, &lods, &mut self.surface_draws);
+                drop(fog_pass);
+                let resolve = if has_segmented_vfx && !has_screen_copy {
+                    None
+                } else {
+                    scene_resolve_target
+                };
+                render_pass =
+                    vertical_fog::load_scene(&mut encoder, scene_target, resolve, depth_view, false);
+                render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                fog.draw_meshes(&mut render_pass, None, instances, &lods, &mut self.surface_draws);
             }
 
             // 跨实例透明段：按全局深度序绘制，实例切换时换绑顶点/索引/joint。

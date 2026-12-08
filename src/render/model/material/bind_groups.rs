@@ -248,10 +248,16 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         dimension: Some(wgpu::TextureViewDimension::Cube),
         ..Default::default()
     });
+    let default_fog = crate::assets::model::VerticalFogMaterial::default();
+    let fog = material.vertical_fog.as_ref().unwrap_or(&default_fog);
+    let fog_range = fog.radial_fade.unwrap_or_default();
+    let fog_flags = u32::from(fog.vertex_alpha) | (u32::from(fog.radial_fade.is_some()) << 1);
     let uniform = MaterialUniform {
         dissolve_slots: [
             noise_slot, distortion_slot, u32::from(has_multi_map), u32::from(separate_aura),
         ],
+        fog_color: fog.color,
+        fog_params: [fog.density, fog_range[0], fog_range[1], fog_flags as f32],
         crystal_params: if cube.is_some() {
             [material.crystal_env_blend, 1.0, 0.0, 0.0]
         } else { [0.0; 4] },
@@ -1225,4 +1231,6 @@ pub(crate) struct MaterialUniform {
     pub(crate) iris_ring_b: [f32; 4],
     // TC1 binding, TD binding, authored multi-map present, diffuse AB ramp in storage.
     pub(crate) dissolve_slots: [u32; 4],
+    pub(crate) fog_color: [f32; 4],
+    pub(crate) fog_params: [f32; 4],
 }

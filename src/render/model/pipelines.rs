@@ -173,6 +173,8 @@ pub(crate) fn create_outline_pipeline(
 pub(crate) enum ModelPipelineBlend {
     Opaque,
     DitherDepth,
+    VerticalFog,
+    VerticalFogDepth,
     Alpha,
     DitherAlpha,
     Additive,
@@ -181,7 +183,15 @@ pub(crate) enum ModelPipelineBlend {
 impl ModelPipelineBlend {
     pub(crate) fn blend_state(self) -> Option<wgpu::BlendState> {
         match self {
-            ModelPipelineBlend::Opaque | ModelPipelineBlend::DitherDepth => None,
+            Self::Opaque | Self::DitherDepth | Self::VerticalFogDepth => None,
+            Self::VerticalFog => Some(wgpu::BlendState {
+                color: wgpu::BlendState::ALPHA_BLENDING.color,
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Zero,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+            }),
             ModelPipelineBlend::Alpha | ModelPipelineBlend::DitherAlpha => {
                 Some(wgpu::BlendState::ALPHA_BLENDING)
             }
@@ -203,7 +213,7 @@ impl ModelPipelineBlend {
     pub(crate) fn writes_depth(self) -> bool {
         matches!(
             self,
-            ModelPipelineBlend::Opaque | ModelPipelineBlend::DitherDepth
+            Self::Opaque | Self::DitherDepth | Self::VerticalFogDepth
         )
     }
 
@@ -223,7 +233,7 @@ impl ModelPipelineBlend {
 
     pub(crate) fn color_write_mask(self) -> wgpu::ColorWrites {
         match self {
-            ModelPipelineBlend::DitherDepth => wgpu::ColorWrites::empty(),
+            Self::DitherDepth | Self::VerticalFogDepth => wgpu::ColorWrites::empty(),
             _ => wgpu::ColorWrites::ALL,
         }
     }

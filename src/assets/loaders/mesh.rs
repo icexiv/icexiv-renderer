@@ -344,6 +344,9 @@ impl ModelPathContext {
                 if let Some(path) = paths.get(material_name).or_else(|| paths.get(name)) {
                     return vec![path.clone()];
                 }
+                if name.starts_with("bg/") || name.starts_with("bgcommon/") {
+                    return vec![name.to_owned()];
+                }
                 let dir = model_path.split("/model/").next().unwrap_or("");
                 vec![
                     format!("{dir}/material/v{variant:04}/{name}"),
