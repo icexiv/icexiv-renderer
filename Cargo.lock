@@ -1362,7 +1362,7 @@ dependencies = [
 
 [[package]]
 name = "icexiv-avfx"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "half",
  "icexiv-data",
@@ -1384,7 +1384,7 @@ dependencies = [
 
 [[package]]
 name = "icexiv-renderer"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "bytemuck",
