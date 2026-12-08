@@ -21,6 +21,59 @@ from assets import asset_rows
 OUTPUT = ROOT / "docs/renderer-capabilities.json.gz"
 
 
+def integrated_assembly(rows, historical, historical_hash):
+    directory = ROOT / "docs/verification/integrated"
+    delta = json.loads((directory / "comparison.json").read_text())
+    snapshot = (directory / "item-assembly.json.gz").read_bytes()
+    if (
+        delta["baselineSnapshotSha256"] != historical_hash
+        or delta["snapshotSha256"] != hashlib.sha256(snapshot).hexdigest()
+    ):
+        raise ValueError("integrated assembly comparison does not match published snapshots")
+    current = json.loads(gzip.decompress(snapshot))
+    if current["source"] != delta["source"] or historical["source"] != delta["mainSource"]:
+        raise ValueError("integrated assembly source mismatch")
+    transitions = Counter()
+    changes = []
+    unresolved = Counter()
+    for old, new in zip(historical["rows"], current["rows"], strict=True):
+        if old[0] != new[0]:
+            raise ValueError("integrated assembly ID mismatch")
+        transitions[old[3], new[3]] += 1
+        if old != new:
+            changes.append(
+                {
+                    "id": old[0],
+                    "before": old[3],
+                    "after": new[3],
+                    "columns": [i for i, (a, b) in enumerate(zip(old, new, strict=True)) if a != b],
+                    "removed": [v for v in old[6] if v not in new[6]],
+                    "added": [v for v in new[6] if v not in old[6]],
+                }
+            )
+        unresolved.update(layer for kind, layer, *_ in new[6] if kind == "unresolved")
+    if changes != delta["changedPublishedRows"] or transitions != {
+        (a, b): n for a, b, n in delta["transitions"]
+    }:
+        raise ValueError("integrated assembly per-item changes differ from the comparison")
+    for r in rows:
+        if r["id"] in ("native/unresolved/tex", "native/unresolved/tex-decode"):
+            layer = r["id"].split("/")[-1]
+            r["proof"] += f" a219cc9 全量复跑同类提示 {unresolved[layer]} 条。"
+        if r["id"] in delta["capabilityIds"] or r["id"] in (
+            "native/unresolved/tex",
+            "native/unresolved/tex-decode",
+        ):
+            r["source"] += " · docs/verification/integrated/README.md"
+    return {
+        "revision": delta["revision"],
+        "source": current["source"],
+        "snapshotSha256": delta["snapshotSha256"],
+        "nativeJsonlSha256": delta["afterJsonlSha256"],
+        "items": dict(Counter(r[3] for r in current["rows"])),
+    }
+
+
 def build(include_study=True):
     inputs = json.loads(read(INPUTS))
     pack = json.loads(read(PACK))
@@ -66,6 +119,27 @@ def build(include_study=True):
     ]:
         rows.extend(sorted(collection, key=lambda r: r["id"]))
     cube = apply_model_cube(rows, doc["source"]) if study else None
+    if study and pack["version"] == "2026.11.25.0000.0000":
+        fog_ids = {
+            "data/src/mdl/mod.rs/MeshRole/VerticalFog",
+            "rust/src/assets/model.rs/ModelMeshDrawRole/VerticalFog",
+            "rust/src/assets/model.rs/MaterialShaderFamily/VerticalFog",
+            "rust/src/assets/model.rs/PreparedRenderPass/VerticalFog",
+            "rust/src/render/model/pipelines.rs/ModelPipelineBlend/VerticalFog",
+            "rust/src/render/model/pipelines.rs/ModelPipelineBlend/VerticalFogDepth",
+            "assets/shader/verticalfog.shpk",
+        }
+        for r in rows:
+            if r["id"] in fog_ids or r["id"].startswith("wesl/vertical_fog/"):
+                r.update(
+                    status="部分",
+                    level="CPU + GPU + 客户端程序",
+                    condition="VerticalFog 角色与有效雾材质组合时，在已选 LOD 按顺序提交基础雾色和雾面深度。",
+                    next="补环境实例门控、动态噪声、天气散射、其他水面叠加及客户端同机位对照。",
+                )
+                r["source"] += " · docs/verification/model-vertical-fog/README.md"
+                r["proof"] += " 0098 三档的两遍提交各用 96/36/27 个索引，0050 各 30，0111 各 0。HDR 接收面三组各核对 1,444 个像素。"
+    current = integrated_assembly(rows, doc, snapshot_hash) if study else None
     parameter_names = {
         r["id"].split("/")[-1]: name for r in rows if r["id"].startswith("assets/mtrl-constant/")
         and (name := r["title"].strip().partition(" ")[2])
@@ -127,6 +201,7 @@ def build(include_study=True):
         "version": 1,
         "source": inputs["source"],
         "provenance": {
+            **({"integratedAssembly": current} if current else {}),
             **({"modelCube": cube} if cube else {}),
             "formatRevision": schema["revision"],
             "nativeJsonlSha256": inputs["nativeSha256Jsonl"],
@@ -139,7 +214,7 @@ def build(include_study=True):
         "indexes": pack["indexes"],
         "items": dict(Counter(r[3] for r in items.values())),
         "stages": dict(Counter(r["stage"] for r in rows)),
-        "statuses": dict(Counter(r["status"] for r in rows)),
+        "statuses": dict.fromkeys(("完整", "部分", "缺失", "未知"), 0) | dict(Counter(r["status"] for r in rows)),
         "rows": rows,
     }
 

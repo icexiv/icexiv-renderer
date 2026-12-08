@@ -27,20 +27,20 @@
 
 ## 几何、GPU 提交与入口
 
-MDL 解析器按每一档声明的角色区间及全局 mesh 编号读取顶点声明，从该档自己的顶点流、索引缓冲和 shape mesh 区间解码。子网格索引以该网格的 `start_index` 为基准。材质使用该网格的材质序号及原名，骨骼使用该网格的 bone table、表内索引及其名称映射。探针逐索引将输出的顶点位置、蒙皮权重及原始骨骼索引与文件对照。#24624 三档的九个网格依次使用骨表 0、1、2，每表 90 骨，三个材质各自保留对应范围。用原包 104 骨 SKLB 和 mount.pap 的 cbnm_fmt_takeoff 记录驱动实际蒙皮，从 0.0 秒推进到 0.6 秒，三档分别改变 16,002、15,516、15,672 个 RGBA 像素，每帧仍恰好提交本档三个材质批次。地形专用的 TerrainShadow 独立表由单独的几何格式描述；本次提取面向普通 MDL 网格表。[提取实现](../../../src/assets/formats/mdl/geometry.rs) · [原生探针](../../../examples/model_lod_probe.rs)
+MDL 解析器按每一档声明的角色区间及全局 mesh 编号读取顶点声明，从该档自己的顶点流、索引缓冲和 shape mesh 区间解码。子网格索引以该网格的 `start_index` 为基准。材质使用该网格的材质序号及原名，骨骼使用该网格的 bone table、表内索引及其名称映射。探针逐索引将输出的顶点位置、蒙皮权重及原始骨骼索引与文件对照。#24624 三档的九个网格依次使用骨表 0、1、2，每表 90 骨，三个材质各自保留对应范围。用原包 104 骨 SKLB 和 mount.pap 的 cbnm_fmt_takeoff 记录驱动实际蒙皮，从 0.0 秒推进到 0.6 秒，三档分别改变 16,002、15,516、15,672 个 RGBA 像素，每帧仍恰好提交本档三个材质批次。地形专用的 TerrainShadow 独立表由单独的几何格式描述；本次提取面向普通 MDL 网格表。提取实现 `src/assets/formats/mdl/geometry.rs` · 原生探针 `examples/model_lod_probe.rs`
 
-GPU 缓存一次准备全部档位。每帧每个实例独立为每个源 MDL 选档，透明排序、加色、轮廓、深度预通道、贴花接收面及点光源阴影都使用这次选择。#100 的两个实例共用一个模型资产，沿 Z 轴相距 10 单位，同帧实际档位为 2 / 0，绕转 180° 后为 0 / 2。[同帧提交](native-100.jsonl) · [帧选择](../../../src/render/model/context.rs)
+GPU 缓存一次准备全部档位。每帧每个实例独立为每个源 MDL 选档，透明排序、加色、轮廓、深度预通道、贴花接收面及点光源阴影都使用这次选择。#100 的两个实例共用一个模型资产，沿 Z 轴相距 10 单位，同帧实际档位为 2 / 0，绕转 180° 后为 0 / 2。[同帧提交](native-100.jsonl) · 帧选择 `src/render/model/context.rs`
 
 - 原生每帧使用 `ModelRenderOptions.lod_override: Option<u8>`，默认 `None`。跨帧设置为 `Renderer::set_setting("modelLod", value)`，可传字符串 `"auto"` 或整数 0、1、2。
 - 浏览器宿主通过 `await viewport.setRenderSetting("modelLod", "auto")` 或数值 0、1、2 切换。inspector 提供 **Model LOD** 选择器；隔离某个源网格时会使用它所属的档位。CPU 网格公开 `ModelMesh.lod.level / ranges`，提交记录公开 `SurfaceDraw.lod`。独立 mesh 规格和普通物品复用同一选择器。
-- 原生探针以 `Renderer::step_and_render` 提交，记录 `[instance, batch, lod, indexCount]` 及实际 RGBA8 读回 SHA-256。浏览器用生产 viewport、worker 和 WASM，测试在 worker 内观察真实 `GPURenderPassEncoder.drawIndexed` 的 `[firstIndex, indexCount]`，并与同视角强制档的 PNG 哈希逐一对照。四件均成功加载，无页面异常、GPU 未捕获错误、panic 或设备丢失。原生为 RTX 4070 Ti SUPER、Vulkan、驱动 620.73.04；浏览器为 BrowserWebGpu、4× MSAA。[浏览器记录](browser.jsonl) · [浏览器探针](../../../tools/check-model-lod.cjs)
+- 原生探针以 `Renderer::step_and_render` 提交，记录 `[instance, batch, lod, indexCount]` 及实际 RGBA8 读回 SHA-256。浏览器用生产 viewport、worker 和 WASM，测试在 worker 内观察真实 `GPURenderPassEncoder.drawIndexed` 的 `[firstIndex, indexCount]`，并与同视角强制档的 PNG 哈希逐一对照。四件均成功加载，无页面异常、GPU 未捕获错误、panic 或设备丢失。原生为 RTX 4070 Ti SUPER、Vulkan、驱动 620.73.04；浏览器为 BrowserWebGpu、4× MSAA。[浏览器记录](browser.jsonl) · 浏览器探针 `tools/check-model-lod.cjs`
 - #48143 在既有 Cube 探针的两个机位，各比较启用与禁用立方图的输出。四张 PNG 均与 `83dd4fd` 的已验证输出相同。[原 Cube 回归](../model-cube/README.md)
 
 ## 地形与雾的交叉验收
 
-同版 SqPack 的独立回归确认四个实物。0186 的 TEXCOORD5 顶点声明在 LOD0 无、LOD1 位于全局 mesh 9–14、LOD2 位于 16–21。UV 组将 `4db78e2` 与其 terrain 顶点消费代码合并，宿主邻边入口在其提交 `2425a89`。据该组同一实例的 GPU 记录，强制 0、1、2 分别提交 37、33、33 批，每档两次绘制的全部批次均属于指定档。将默认全零邻边输入换成非零，RTX 各改动 0、3,451、3,678 个像素；llvmpipe 各为 0、3,451、3,681。其单网格 GPU 输出与 CPU 位移对照逐像素相同。[本分支原包测试](../../../tests/model_lod.rs)
+同版 SqPack 的独立回归确认四个实物。0186 的 TEXCOORD5 顶点声明在 LOD0 无、LOD1 位于全局 mesh 9–14、LOD2 位于 16–21。UV 组将 `4db78e2` 与其 terrain 顶点消费代码合并，宿主邻边入口在其提交 `2425a89`。据该组同一实例的 GPU 记录，强制 0、1、2 分别提交 37、33、33 批，每档两次绘制的全部批次均属于指定档。将默认全零邻边输入换成非零，RTX 各改动 0、3,451、3,678 个像素；llvmpipe 各为 0、3,451、3,681。其单网格 GPU 输出与 CPU 位移对照逐像素相同。本分支原包测试 `tests/model_lod.rs`
 
-VerticalFog 原包映射如下。合并雾组的 `PASS_WATER_Z` 后，颜色及深度两次提交都应使用同一个已选档位。雾组负责两通道的绘制及验证。
+VerticalFog 原包映射如下。合入 `7d6d12f` 后的原生 GPU 对照中，颜色及深度两遍均只提交本帧所选档。0111 所有档位均为零雾提交。[整合后的两遍雾绘制](../model-vertical-fog/README.md)
 
 | 地形 | LOD0 全局 mesh / 索引数 | LOD1 | LOD2 |
 | --- | --- | --- | --- |

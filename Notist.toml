@@ -9,3 +9,7 @@ directory_urls = true
 
 [site.extensions.builtins.book]
 select = true
+
+[[site.mounts]]
+source = "tests/fixtures/face"
+path = "verification/facial-inputs"

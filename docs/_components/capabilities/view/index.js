@@ -206,7 +206,16 @@ function renderLeaf(r, open) {
     ["待补基准", r.next],
     ["来源", r.source],
   ]) {
-    if (value) dl.append(node("dt", key), node("dd", value));
+    if (!value) continue;
+    const entry = node("dd", value);
+    if (key === "来源") {
+      for (const match of value.matchAll(/docs\/verification\/([\w-]+)\/README\.md/g)) {
+        const proof = node("a", match[1] === "integrated" ? "整合验收" : "专项实证");
+        proof.href = new URL(`../verification/${match[1]}/`, location.href);
+        entry.append(" · ", proof);
+      }
+    }
+    dl.append(node("dt", key), entry);
   }
   body.append(dl);
   if (r.ids?.length) {

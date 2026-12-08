@@ -79,8 +79,8 @@ def schemas(schema, entries, study):
                 )
             elif name == "MeshRole":
                 r.update(
-                    status="缺失" if member == "VerticalFog" else "部分",
-                    condition="VerticalFog 转 Ignored，水面与阴影另有绘制条件；不同 LOD 的验收见模型分项。",
+                    status="部分",
+                    condition="按角色准备绘制，水面、垂直雾与阴影各有通道及材质条件。",
                     source=r["source"] + " · src/assets/formats/mdl/geometry.rs · src/assets/model.rs",
                 )
             elif name == "Format":
@@ -101,6 +101,13 @@ def schemas(schema, entries, study):
                     source=r["source"] + " · src/assets/formats/tex.rs",
                 )
             yield r
+    # Keep the original deep link for the removed renderer dispatch case.
+    yield row(
+        "rust/src/assets/model.rs/ModelMeshDrawRole/Ignored", "模型与部件", "ModelMeshDrawRole", "Ignored（历史分派）",
+        "05aa8b8 · src/assets/model.rs:414",
+        "旧版将 VerticalFog 映射到 Ignored；7d6d12f 起由具名角色与专用绘制通道接管。",
+        next_step="按 MeshRole/VerticalFog 查询当前实现与 GPU 证据。",
+    )
     for mod in schema["modules"]:
         yield row(
             "module/" + mod,

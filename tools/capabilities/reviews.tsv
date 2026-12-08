@@ -1,16 +1,16 @@
 id	stage	path	title	status	condition	level	proof	source	next
 imc-bytes	材质	物品 / IMC	按 IMC.MaterialSet 选择实际绘制材质	部分	默认武器主件同根材质、怪物及亚人已映射部件；跨根槽与 material_id=0 单列。	GPU	#10132 手锯：subset 4 指向 v0003；VFS 选 v0001。256² 同机位替换后 8600 个 RGB 像素不同。	src/assets/model.rs	以 #10132、#2146、#7846、#8212 逐槽对照客户端；分别保留字节相同、零值及跨根。
 fallback-mtrl	材质	物品 / MTRL	按材质索引复用色表	部分	已加载目标使用中性色表且同索引另有可用色表。	GPU	#41495 斯塔缇丝幻影笛关闭复用后改变 4131 像素；#10084 相同实验为零。	src/assets/loaders/material.rs	保存来源部件、色表行及客户端同姿势帧。
-unresolved-tex	纹理	模型 / GPU	模型 Cube 环境贴图	部分	crystal.shpk 的 g_SamplerEnvMap 绑定有效 Cube 时，按原 mip 解码六面，以反射方向采样 LOD 0。预览使用单位环境旋转与默认实例光照。	CPU + GPU	57274f4 全量快照有 5 件 TEX 未选中。83dd4fd 定向复测均选中原始 MTRL 与 TEX，#6600 无提示，其余四件仅缺 PCB。六面方向回归覆盖 24 个观察向量。两机位环境混合开关及 B 机位锁定观察点均产生像素差；WebGPU 默认和 16 张纹理预算均完成装配。	docs/verification/model-cube/README.md	补客户端同机位颜色、场景环境旋转与实例光照对照；其他材质族和 AVFX 单列。
+unresolved-tex	纹理	模型 / GPU	模型 Cube 环境贴图	部分	crystal.shpk 的 g_SamplerEnvMap 绑定有效 Cube 时，按原 mip 解码六面，以反射方向采样 LOD 0。预览使用单位环境旋转与默认实例光照。	CPU + GPU	57274f4 全量快照有 5 件 TEX 未选中。83dd4fd 定向复测均选中原始 MTRL 与 TEX，#6600 无提示，其余四件仅缺 PCB。六面方向回归覆盖 24 个观察向量。两机位环境混合开关及 B 机位锁定观察点均产生像素差；WebGPU 默认和 16 张纹理预算均完成装配。a219cc9 全量逐 ID 对照仅此五件的发布提示改变。	docs/verification/model-cube/README.md	补客户端同机位颜色、场景环境旋转与实例光照对照；其他材质族和 AVFX 单列。
 eid-only	依赖	VFS / 端点	角色 EID 独有端点	部分	生产代码优先 EID、再补 MDL；此处限定默认 VFS。	CPU	#6002 古菩角笛的原包 EID 有 28 个挂点，模型本身没有。	src/scene/item_vfx.rs	分别验收 EID 空表与所需 ID 存在时的动作挂接。
 pcb	场景	家具 / 碰撞	SGB 引用的 PCB 三角面	部分	文件型碰撞依赖受 VFS 收录范围限制。	CPU	#6479 原包 PCB 可解出 88 面，默认场景只装配可见模型。	src/assets/furniture/collision.rs	对照同一射线、贴地粒子和实例世界矩阵。
 track	动作	TMB / 条件轨	C012 轨道激活	部分	TMTR 变量依赖演员、动作、宿主和覆盖选项。	CPU	#22378 默认取 track 4；#40359 取 track 3。两者都有未激活轨。	src/scene/timeline.rs	切换演员重跑相反条件，比较实际创建的 occurrence。
 avfx-union	AVFX	常驻 / 诊断过滤	常驻文件警告汇入物品审计	部分	场景会过滤宿主已处理的警告，CPU 摘要仅提取部分诊断。	CPU	2033 件实际装载 1427 个路径，其中 25 文件涉及 37 件；#21990 有越界纹理索引，仍有 GPU 输出。	src/scene/assembly_audit.rs	保存到达的时间、粒子和宿主过滤后的原因。
-lod	模型与部件	模型 / MDL	LOD1 与 LOD2 的模型绘制	缺失	旧审计基线只提取 LOD0；4db78e2 的多级选择已合入，此项沿用旧评级，等待 LOD 专项验收。	无逐项观测	0186 强制档位用于隔离 TEXCOORD5，自动选择、各绘制 pass 与稳定阈值另行验证。	src/assets/formats/mdl/geometry.rs	分别快照远近相机下的索引、三角数和选择阈值。
+lod	模型与部件	模型 / MDL	LOD1 与 LOD2 的模型绘制	部分	普通 MDL 的实际档位按源模型、实例和帧选择；预览使用三维包围盒距离，所有可用档位常驻。	CPU + GPU + 客户端程序	f44b377：#24624 三档各三批，索引数 54,279 / 32,985 / 17,988。#100 跨阈值与双实例分别选档。#48143 请求 2 回退 1，#6475 所有请求都画 0。a219cc9 在原生与 WebGPU 均核对实际提交。	docs/verification/model-lod/README.md	在客户端记录不同物类、图形选项、驻留变化和交接帧，比较自动距离与权重。
 weights	骨架与蒙皮	模型 / 姿势	骨名调色板与蒙皮矩阵	部分	带权骨骼需有对应 SKLB，局部骨架需匹配；GPU joint 缓冲有上限。	无逐项观测	CPU 快照记录骨数及几何；权重、矩阵和顶点误差需独立对照。	src/assets/formats/havok/skeleton.rs	固定骨帧，对比四权重及扩展权重顶点的变换。
 deform	骨架与蒙皮	角色 / 装备	客户端种族形变	部分	装备借用祖先模型时按 rest pose 及局部变形烘焙；完整 race_deformer 待接入。	CPU	#13692 与 #21305 使用祖先资源；默认装配的批次数分别为 5 和 3。	src/assets/loaders/chara.rs	对照 PBD、源目标骨架和同服装同姿势的顶点位置。
 motion-blend	动作	PAP / 动作混合	普通与 additive 层、整身与子树交叉淡化	部分	blend_current 要求骨名、父索引和 bind pose 相同；权重在 0–1 间。	无逐项观测	独立 Rig 接口按局部 T/R/S 求值，重建世界姿势；默认装配未扫混合权重。	src/animation.rs	固定骨名、两段 PAP 和混合权重序列，对照局部及世界矩阵。
-facial-overlap	动作	面部 / 局部骨架	重叠面部 C010 自动混合	缺失	FaceLayer 明确拒绝重叠窗口；单条面部轨依赖相容局部骨架。	无逐项观测	查 overlapping facial C010 windows 分支。	src/scene/actor/face.rs	提供双面部轨、重叠区间、优先级和逐骨基准。
+facial-overlap	动作	面部 / 局部骨架	重叠面部 C010 自动混合	部分	相容脸部骨架按 PAP 动作线采样重叠 C010；同线互补交接，各窗口独立计时，不同线叠加。	CPU + GPU + 客户端程序	9451309：ActionTimeline 284 同线交接、626 同记录异相位、5743 表情与口型跨线；80 个蒙皮矩阵逐项比对，a219cc9 上 284 第 38 帧与仅身体、旧轨、新轨相差 760／588／678 像素，重播与倒回一致。	docs/verification/facial-overlap/README.md	补客户端逐帧控制权重、跨线加法顺序、特殊标志及更多骨架。
 scene-variants	场景	SDK / 场景编译	按实体选择互斥变体	完整	仅指编译时缺省取首项及显式按 ID 选项；实例选择独立。	fixture	WASM 场景协议 7 个测试通过；含重复资源、互斥变体和父子顺序。	tools/scene-protocol.test.mjs	遇到协议变化时重建 WASM 并运行 node --test tools/scene-protocol.test.mjs。
 seat	场景	场景 / 挂件	骑手、持握与副手世界姿势	部分	座位、ATCH、骨骼名和继承缩放由各宿主提供；默认坐骑仅装单体。	无逐项观测	#45048 鲨滩之幻梦的副件 WebGPU 有既有对照；骑手姿势需独立验收。	docs/offhand.md	分开检查左手、右手、双持、乘骑与两级挂点。
 cut	场景	CUTB / C049	过场效果所属演员与目标	部分	当前单段过场预览需提供演员；完整导演状态和多目标另计。	GPU	cntxbm00530 #45：96² 固定姿势的开关差为 614 像素。	docs/archive/avfx-capabilities-research.md	复核非零 initial frame、第二演员及导演切换。

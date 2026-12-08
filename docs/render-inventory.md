@@ -3,7 +3,7 @@
 
 # 物品装配审计
 
-按 DB 默认预览统计，验证到 CPU 绘制批次与动作资源准备。加载链路见[从物品到画面](renderer.md)。
+此页按 DB 默认预览保留 `57274f4` 的 CPU 装配快照。查询整合源码 `a219cc9` 的 51,228 件以及逐 ID 变化，见[当前整合装配](verification/integrated/README.md)。加载链路见[从物品到画面](renderer.md)。
 
 #assembly.view("../item-assembly.json.gz")
 

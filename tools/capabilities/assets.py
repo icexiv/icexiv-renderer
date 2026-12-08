@@ -124,7 +124,7 @@ def asset_rows(inputs, items, pack, include_study):
                     )
                     if include_study and pack["version"] == "2026.11.25.0000.0000":
                         r["level"] = "CPU + GPU + 客户端程序"
-                        r["proof"] = " ".join(filter(None, (r["proof"], "7369330 定向复测：" + proof)))
+                        r["proof"] = " ".join(filter(None, (r["proof"], "7369330 与整合 a219cc9 定向复测：" + proof)))
                         r["source"] += " · " + VERTEX_REPORT
                 elif usage >= 8:
                     r.update(condition="未知顶点用途；预览语义和实现要求待确认。")
@@ -139,8 +139,12 @@ def asset_rows(inputs, items, pack, include_study):
                         else "混合权重或骨索引适配器拒绝此类型。",
                     )
             if group == "lod":
-                r["status"] = "部分" if val == "0" else "缺失"
-                r["condition"] += " 旧基线只提取 LOD0；4db78e2 已接入多级选择，各级绘制的专项评级待复核。"
+                r.update(status="部分", condition="普通 MDL 有该档几何时，以该档网格、骨表、材质和索引绘制。")
+                if include_study and pack["version"] == "2026.11.25.0000.0000" and val in ("0", "1", "2"):
+                    counts = {"0": "54,279", "1": "32,985", "2": "17,988"}
+                    r.update(status="完整", level="CPU + GPU", next="客户端自动切换、权重与驻留另见 review/lod。")
+                    r["proof"] += f" a219cc9 上 #24624 强制 LOD{val} 实绘三批共 {counts[val]} 个索引；同机位自动选中该档的像素与强制档一致。"
+                    r["source"] += " · docs/verification/model-lod/README.md"
         elif group in ("model-root", "part", "equip-slot"):
             r.update(stage="模型与部件")
             if group == "equip-slot":

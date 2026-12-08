@@ -47,7 +47,7 @@ VS0 将雾面的世界高度传给 PS0。PS0 采样屏幕深度，通过逆视�
 
 ## 生产入口与像素对照
 
-`StandaloneSpec::load` 的 Mesh 分支经 exact loader 读取原包中的绝对 bg/bgcommon 材质路径。准备阶段仅为有效的 VerticalFog 角色与包组合建立专用批次。`Scene::spawn` → `Renderer::step_and_render` → `ModelRenderContext::render_scene_with_vfx_batches` 在普通不透明、裁切和抖动深度之后绘制雾色，再写雾面深度并继续常规半透明阶段。雾提交按实例和网格表顺序使用原始索引。仅在存在可见雾批次时拆分场景 pass。[雾着色器](../../../shaders/vertical_fog.wesl) · [wgpu 管线状态](../../../src/render/model/vertical_fog.rs)
+`StandaloneSpec::load` 的 Mesh 分支经 exact loader 读取原包中的绝对 bg/bgcommon 材质路径。准备阶段仅为有效的 VerticalFog 角色与包组合建立专用批次。`Scene::spawn` → `Renderer::step_and_render` → `ModelRenderContext::render_scene_with_vfx_batches` 在普通不透明、裁切和抖动深度之后绘制雾色，再写雾面深度并继续常规半透明阶段。雾提交按实例和网格表顺序使用原始索引。仅在存在可见雾批次时拆分场景 pass。雾着色器 `shaders/vertical_fog.wesl` · wgpu 管线状态 `src/render/model/vertical_fog.rs`
 
 384×384、yaw 0.4、pitch 0.85、zoom 2.6，RTX 4070 Ti SUPER / Vulkan。基线从 `83dd4fd` 导出，用同一公开入口、相机、真实材质和取样数渲染。旧 exact loader 由 MDL 的原始引用生成显式材质表。新版本直接解析路径。为了固定相机包围盒，两侧在普通网格尾部附加未被索引的雾面顶点。前后归档帧均使用可见雾角色；新版本另用隐藏雾角色的帧复核，每个隐藏帧和对应基线 PNG 均逐字节一致。
 
@@ -67,8 +67,8 @@ VS0 将雾面的世界高度传给 PS0。PS0 采样屏幕深度，通过逆视�
 ## 运行边界与复验
 
 - 独立模型预览采用基础层实例强度 1、近远色均为白、附加层与天气散射权重为零，对应主视图 AddLayer0。客户端还会按环境/实例状态门控整个雾阶段，在辅助层强度大于零且贴图已绑定时选择带噪声的包节点。PS5–PS8 的流动 TEX、天空光照/LUT 与游戏内逐帧颜色需要场景提供相应输入。未做游戏客户端同机位截帧比色。
-- 此提交基于 `83dd4fd`，渲染入口默认提取 LOD0。表中 LOD1 和 LOD2 通过同版 MDL 元数据逐档核验。本次 GPU 像素对照与批次数断言针对默认选档。完整地图中雾与原生水色/水深、AVFX 在各自队列槽中的交叠仍待场景级验证。
-- 公开生产入口 GPU 测试将设备限制为每阶段 16 张 sampled texture、16 个 sampler，并在同一设备切换 1× 与 4×。实测原生 Vulkan；wasm32 构建检查通过。原生 `--all-features --all-targets` 检查通过，`assembly-audit gpu-tests` 库测试 623 项通过。两项依赖原包的 GPU 试验单独运行。[可复验测试](../../../src/render/test_support/vertical_fog.rs)
+- 此提交基于 `83dd4fd`，渲染入口默认提取 LOD0。表中 LOD1 和 LOD2 通过同版 MDL 元数据逐档核验。本次 GPU 像素对照与批次数断言针对默认选档。整合源码 `a219cc9` 在同一帧按实例的 LOD 筛选两遍提交。0098 的档 0/1/2 分别只画 mesh 8/17/26（每遍 96/36/27 个索引），0050 只画 9/19/27（每遍各 30 个索引），0111 三档的两遍雾提交均为零。整合构建在 1×、4× 的选档回归见 `src/render/test_support/vertical_fog.rs`。完整地图中雾与原生水色/水深、AVFX 在各自队列槽中的交叠仍待场景级验证。
+- 公开生产入口 GPU 测试将设备限制为每阶段 16 张 sampled texture、16 个 sampler，并在同一设备切换 1× 与 4×。实测原生 Vulkan；wasm32 构建检查通过。原生 `--all-features --all-targets` 检查通过，`assembly-audit gpu-tests` 库测试 623 项通过。两项依赖原包的 GPU 试验单独运行。可复验测试 `src/render/test_support/vertical_fog.rs`
 
 从仓库根目录运行，下列 `XIV_GAME_DIR` 指向含 `sqpack` 的同版本游戏目录。测试输出包含每个样本的各档真实雾网格及子网格、索引范围、材质名和 PNG 差异。
 

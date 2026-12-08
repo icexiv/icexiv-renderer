@@ -25,7 +25,7 @@ test("canonical tree contains each inventory ID once, with reconstructible count
   }
   assert.deepEqual(visit(root), statuses.map((s) => data.statuses[s]));
   assert.deepEqual(seen, new Set(data.rows.map((r) => r.id)));
-  assert.equal(seen.size, 2921);
+  assert.equal(seen.size, 2930);
   assert.throws(() => buildTree([data.rows[0], data.rows[0]]), /重复/);
 });
 
@@ -49,5 +49,5 @@ test("reserved values and uncharacterized TMB commands need evidence", () => {
   const reserve = data.rows.find((r) => r.id.startsWith("pack/type.Ptcl/") && r.title.includes("Reserve0"));
   assert.equal(reserve.status, "未知");
   assert.equal(data.rows.find((r) => r.id === "pack/opcode/C006").status, "未知");
-  assert.equal(data.rows.find((r) => r.id === "review/lod").status, "缺失");
+  assert.equal(data.rows.find((r) => r.id === "review/lod").status, "部分");
 });
