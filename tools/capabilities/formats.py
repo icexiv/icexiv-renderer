@@ -97,8 +97,8 @@ def schemas(schema, entries, study):
             elif name == "Layout" and member == "Cube":
                 r.update(
                     status="部分",
-                    condition="AVFX 有 cube 路径；模型单面长度校验会拒绝六面。",
-                    proof="见 review/unresolved-tex。",
+                    condition="模型 Environment 槽接受六面 Cube；crystal 材质采样条件与独立 AVFX 路径分别验证。",
+                    source=r["source"] + " · src/assets/formats/tex.rs",
                 )
             yield r
     for mod in schema["modules"]:

@@ -11,6 +11,7 @@ from effects import pack_rows
 from files import publish
 from formats import schemas
 from hierarchy import groups
+from model_cube import apply_model_cube
 from record import INPUTS, PACK, STUDY, read
 from schema import HERE, ROOT, locked_revision
 from surfaces import implementation_rows, native_issues
@@ -64,6 +65,7 @@ def build(include_study=True):
         native_issues(items),
     ]:
         rows.extend(sorted(collection, key=lambda r: r["id"]))
+    cube = apply_model_cube(rows, doc["source"]) if study else None
     parameter_names = {
         r["id"].split("/")[-1]: name for r in rows if r["id"].startswith("assets/mtrl-constant/")
         and (name := r["title"].strip().partition(" ")[2])
@@ -125,6 +127,7 @@ def build(include_study=True):
         "version": 1,
         "source": inputs["source"],
         "provenance": {
+            **({"modelCube": cube} if cube else {}),
             "formatRevision": schema["revision"],
             "nativeJsonlSha256": inputs["nativeSha256Jsonl"],
             "assemblySnapshotSha256": snapshot_hash,

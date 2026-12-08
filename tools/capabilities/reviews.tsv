@@ -1,7 +1,7 @@
 id	stage	path	title	status	condition	level	proof	source	next
 imc-bytes	材质	物品 / IMC	按 IMC.MaterialSet 选择实际绘制材质	部分	默认武器主件同根材质、怪物及亚人已映射部件；跨根槽与 material_id=0 单列。	GPU	#10132 手锯：subset 4 指向 v0003；VFS 选 v0001。256² 同机位替换后 8600 个 RGB 像素不同。	src/assets/model.rs	以 #10132、#2146、#7846、#8212 逐槽对照客户端；分别保留字节相同、零值及跨根。
 fallback-mtrl	材质	物品 / MTRL	按材质索引复用色表	部分	已加载目标使用中性色表且同索引另有可用色表。	GPU	#41495 斯塔缇丝幻影笛关闭复用后改变 4131 像素；#10084 相同实验为零。	src/assets/loaders/material.rs	保存来源部件、色表行及客户端同姿势帧。
-unresolved-tex	纹理	模型 / GPU	模型 Cube 环境贴图	缺失	模型适配器校验单面 RGBA 长度；独立 AVFX cube 路径另计。	CPU	#6600 等五件有六面 BC1/BC7 输入，原包 MTRL 的 g_SamplerEnvMap 指向 TEX；模型保持绘制。	src/assets/formats/tex.rs	逐面检查解码、cube view、crystal 采样和反射方向。
+unresolved-tex	纹理	模型 / GPU	模型 Cube 环境贴图	部分	crystal.shpk 的 g_SamplerEnvMap 绑定有效 Cube 时，按原 mip 解码六面，以反射方向采样 LOD 0。预览使用单位环境旋转与默认实例光照。	CPU + GPU	57274f4 全量快照有 5 件 TEX 未选中。83dd4fd 定向复测均选中原始 MTRL 与 TEX，#6600 无提示，其余四件仅缺 PCB。六面方向回归覆盖 24 个观察向量。两机位环境混合开关及 B 机位锁定观察点均产生像素差；WebGPU 默认和 16 张纹理预算均完成装配。	docs/verification/model-cube/README.md	补客户端同机位颜色、场景环境旋转与实例光照对照；其他材质族和 AVFX 单列。
 eid-only	依赖	VFS / 端点	角色 EID 独有端点	部分	生产代码优先 EID、再补 MDL；此处限定默认 VFS。	CPU	#6002 古菩角笛的原包 EID 有 28 个挂点，模型本身没有。	src/scene/item_vfx.rs	分别验收 EID 空表与所需 ID 存在时的动作挂接。
 pcb	场景	家具 / 碰撞	SGB 引用的 PCB 三角面	部分	文件型碰撞依赖受 VFS 收录范围限制。	CPU	#6479 原包 PCB 可解出 88 面，默认场景只装配可见模型。	src/assets/furniture/collision.rs	对照同一射线、贴地粒子和实例世界矩阵。
 track	动作	TMB / 条件轨	C012 轨道激活	部分	TMTR 变量依赖演员、动作、宿主和覆盖选项。	CPU	#22378 默认取 track 4；#40359 取 track 3。两者都有未激活轨。	src/scene/timeline.rs	切换演员重跑相反条件，比较实际创建的 occurrence。
