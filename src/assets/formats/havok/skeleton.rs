@@ -1293,6 +1293,8 @@ mod tests {
             uv1: [0.0; 2],
             uv2: [0.0; 2],
             uv3: [0.0; 2],
+            texcoord2: None,
+            texcoord5: None,
             bitangent: [0.0; 4],
             normal1: None,
             bitangent1: None,

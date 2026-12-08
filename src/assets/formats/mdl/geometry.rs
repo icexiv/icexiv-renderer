@@ -386,6 +386,8 @@ fn default_model_vertex() -> ModelVertex {
         uv1: [0.0; 2],
         uv2: [0.0; 2],
         uv3: [0.0; 2],
+        texcoord2: None,
+        texcoord5: None,
         bitangent: [0.0; 4],
         normal1: None,
         bitangent1: None,
@@ -406,6 +408,8 @@ fn apply_texcoord(vertex: &mut ModelVertex, usage_index: u8, uv: [f32; 4]) {
             vertex.uv2 = [uv[0], uv[1]];
             vertex.uv3 = [uv[2], uv[3]];
         }
+        2 => vertex.texcoord2 = Some([uv[0], uv[1]]),
+        5 => vertex.texcoord5 = Some(uv),
         _ => {}
     }
 }

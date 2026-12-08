@@ -5,12 +5,12 @@ import package::color_table::{sample_color_table_base};
 import package::dissolve::dissolve_at;
 import package::debug::{debug_fragment_output};
 import package::shading::{resolve_lightshaft_color, resolve_surface_output};
-import package::skinning::{joint_data, skin_vertex, scene_normal};
+import package::skinning::{joint_data, plate_position, skin_vertex, scene_normal};
 import package::surface::{resolve_color_table_blend, resolve_extra_properties, resolve_surface_pass_flags, resolve_surface_samples, resolve_surface_state, resolve_texture_mip_bias, resolve_uv};
 
 @vertex
 fn vs_main(input: VertexInput) -> VertexOutput {
-    var position = vec4<f32>(input.position, 1.0);
+    var position = vec4<f32>(plate_position(input.position, input.normal, input.texcoord5), 1.0);
     var normal = input.normal;
     if joint_data.count > 0u {
         let skinned = skin_vertex(
@@ -28,12 +28,13 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     var out: VertexOutput;
     out.clip_position = camera.view_proj * position;
     out.normal = normalize(normal);
-    out.uv0 = input.uv0;
+    out.uv0 = input.texcoord0.xy;
     out.bitangent = vec4<f32>((joint_data.world * vec4<f32>(input.bitangent.xyz, 0.0)).xyz,input.bitangent.w);
     out.color = input.color;
-    out.uv1 = input.uv1;
-    out.uv2 = input.uv2;
-    out.uv3 = input.uv3;
+    out.texcoord2 = input.texcoord2;
+    out.uv1 = input.texcoord0.zw;
+    out.uv2 = input.texcoord1.xy;
+    out.uv3 = input.texcoord1.zw;
     out.flow0 = input.flow0;
     out.flow1 = input.flow1;
     out.normal1 = normalize(scene_normal(input.normal1));
@@ -52,7 +53,7 @@ fn fs_point_shadow(input: VertexOutput) -> @location(0) f32 {
 @vertex
 fn vs_outline(input: VertexInput) -> VertexOutput {
     let width = clamp(material.outline_params.a, 0.0, 0.1);
-    var position = vec4<f32>(input.position, 1.0);
+    var position = vec4<f32>(plate_position(input.position, input.normal, input.texcoord5), 1.0);
     var normal = input.normal;
     if joint_data.count > 0u {
         let skinned = skin_vertex(
@@ -70,12 +71,13 @@ fn vs_outline(input: VertexInput) -> VertexOutput {
     var out: VertexOutput;
     out.clip_position = camera.view_proj * vec4<f32>(position.xyz + normalize(normal) * width, 1.0);
     out.normal = normalize(normal);
-    out.uv0 = input.uv0;
+    out.uv0 = input.texcoord0.xy;
     out.bitangent = input.bitangent;
     out.color = input.color;
-    out.uv1 = input.uv1;
-    out.uv2 = input.uv2;
-    out.uv3 = input.uv3;
+    out.texcoord2 = input.texcoord2;
+    out.uv1 = input.texcoord0.zw;
+    out.uv2 = input.texcoord1.xy;
+    out.uv3 = input.texcoord1.zw;
     out.flow0 = input.flow0;
     out.flow1 = input.flow1;
     out.normal1 = normalize(input.normal1);

@@ -26,7 +26,7 @@ pub use inspection::{BatchInspection, FrameAttachments, SurfaceDraw};
 /// 远小于此（角色骨架约 200、怪物几十），超出截断并记日志。
 pub(crate) const MAX_JOINTS: usize = 256;
 /// joint storage buffer 头（u32 joint 数 + 12 字节对齐填充）大小。
-pub(crate) const JOINT_STORAGE_HEADER_SIZE: wgpu::BufferAddress = 80;
+pub(crate) const JOINT_STORAGE_HEADER_SIZE: wgpu::BufferAddress = std::mem::size_of::<JointStorageHeader>() as u64;
 /// joint storage buffer 总大小：头 + 256 个 mat4。
 pub(crate) const JOINT_STORAGE_BUFFER_SIZE: wgpu::BufferAddress = JOINT_STORAGE_HEADER_SIZE + (MAX_JOINTS as u64) * 64;
 
@@ -2256,6 +2256,7 @@ impl ModelRenderContext {
                 count: joint_count as u32,
                 _pad: [0; 3],
                 world: crate::assets::IDENTITY_MAT4,
+                plate_edge: [[0.; 4]; 3],
             }),
         );
         if let Some(skeleton) = skeleton.filter(|_| joint_count > 0) {
@@ -3793,6 +3794,16 @@ impl ModelInstance {
             joint_bind_group,
             joint_count,
         }
+    }
+
+    /// Supply terrain.shpk's g_PlateEadg rows and g_EadgBias for this plate's
+    /// active neighboring LODs. Ordinary model instances default to zero.
+    pub fn set_terrain_plate_edges(&mut self, ctx: &ModelRenderContext, edges: crate::assets::model::TerrainPlateEdges) {
+        ctx.queue.write_buffer(
+            &self.joint_buffer,
+            std::mem::offset_of!(JointStorageHeader, plate_edge) as u64,
+            bytemuck::bytes_of(&[edges.x, edges.z, [edges.normal_bias, 0., 0., 0.]]),
+        );
     }
 
     /// Object-to-scene transform, independent of the local skin palette.

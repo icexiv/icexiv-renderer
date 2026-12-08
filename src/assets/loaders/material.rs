@@ -456,6 +456,8 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
     let transparency = composed_material_transparency(&semantics, &shader_package_name);
     let water_deep_color = composed_material_water_deep_color(&semantics);
     let water_refraction_color = composed_material_water_refraction_color(&semantics);
+    let river_whitecap = shader_package_name.eq_ignore_ascii_case("river.shpk")
+        .then(|| river_whitecap_parameters(&semantics));
     let water_whitecap_color = composed_material_water_whitecap_color(&semantics);
     let alpha_aperture = composed_material_alpha_aperture(&semantics);
     let alpha_offset = composed_material_alpha_offset(&semantics);
@@ -576,6 +578,7 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
         water_deep_color,
         water_refraction_color,
         water_whitecap_color,
+        river_whitecap,
         alpha_aperture,
         alpha_offset,
         vertex_alpha_to_one,
@@ -1332,6 +1335,22 @@ pub(super) fn composed_material_water_refraction_color(
         G_WATER_REFRACTION_COLOR,
         [0.4117, 0.4313, 0.4509, 1.0],
     )
+}
+
+fn river_whitecap_parameters(semantics: &ComposedMaterialSemantics) -> crate::assets::model::RiverWhitecap {
+    // river VS1: material registers 7.xy/zw and 8.xy scale the three layers.
+    let scale = |id, default| {
+        let [x, y, _, _] = composed_material_finite_vec4_constant(semantics, id, [default; 4]);
+        [x, y]
+    };
+    let [a, b, c, _] = composed_material_finite_vec4_constant(
+        semantics, 0x408a_9cde, [6., 3., 3., 0.],
+    );
+    crate::assets::model::RiverWhitecap {
+        uv_scales: [scale(0xb33d_b142, 4.), scale(0x312b_69c1, 4.), scale(0x113b_afdf, 8.)],
+        scroll_speeds: [a, b, c],
+        time_scale: composed_material_finite_constant(semantics, 0x8eb9_d2a6, 15.),
+    }
 }
 
 pub(super) fn composed_material_water_whitecap_color(

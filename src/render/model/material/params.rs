@@ -179,6 +179,7 @@ pub(crate) fn fallback_material() -> ModelMaterial {
         water_deep_color: [0.3529, 0.372_549, 0.3921, 1.0],
         water_refraction_color: [0.4117, 0.4313, 0.4509, 1.0],
         water_whitecap_color: [0.4509, 0.4705, 0.4901, 0.3],
+        river_whitecap: None,
         alpha_aperture: 2.0,
         alpha_offset: 0.0,
         vertex_alpha_to_one: 0.0,

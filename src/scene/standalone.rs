@@ -797,6 +797,8 @@ mod tests {
                 uv1: [0.0; 2],
                 uv2: [0.0; 2],
                 uv3: [0.0; 2],
+                texcoord2: None,
+                texcoord5: None,
                 flow0: None,
                 flow1: None,
                 normal1: None,

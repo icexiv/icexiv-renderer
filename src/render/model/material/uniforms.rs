@@ -203,6 +203,7 @@ pub(crate) struct JointStorageHeader {
     pub(crate) count: u32,
     pub(crate) _pad: [u32; 3],
     pub(crate) world: [f32;16],
+    pub(crate) plate_edge: [[f32; 4]; 3],
 }
 
 /// Compose uniform: bloom strength, exposure, and whether the shader must

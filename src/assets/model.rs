@@ -427,6 +427,22 @@ pub struct ModelBoneTable {
     pub bone_names: Vec<Option<String>>,
 }
 
+/// Per-instance terrain.shpk plate edge constants in model space.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TerrainPlateEdges {
+    pub x: [f32; 4],
+    pub z: [f32; 4],
+    pub normal_bias: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RiverWhitecap {
+    pub uv_scales: [[f32; 2]; 3],
+    pub scroll_speeds: [f32; 3],
+    pub time_scale: f32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelVertex {
@@ -444,6 +460,12 @@ pub struct ModelVertex {
     pub uv2: [f32; 2],
     #[serde(default)]
     pub uv3: [f32; 2],
+    /// MDL TEXCOORD2.xy, used by river whitecaps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texcoord2: Option<[f32; 2]>,
+    /// MDL TEXCOORD5, the terrain plate edge weights.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texcoord5: Option<[f32; 4]>,
     #[serde(default)]
     pub bitangent: [f32; 4],
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -615,6 +637,8 @@ pub struct ModelMaterial {
     pub water_refraction_color: [f32; 4],
     #[serde(default = "default_material_water_whitecap_color")]
     pub water_whitecap_color: [f32; 4],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub river_whitecap: Option<RiverWhitecap>,
     #[serde(default = "default_material_alpha_aperture")]
     pub alpha_aperture: f32,
     #[serde(default)]
@@ -6790,6 +6814,7 @@ mod color_table_bake_tests {
             water_deep_color: [0.3529, 0.372_549, 0.3921, 1.0],
             water_refraction_color: [0.4117, 0.4313, 0.4509, 1.0],
             water_whitecap_color: [0.4509, 0.4705, 0.4901, 0.3],
+            river_whitecap: None,
             alpha_aperture: 2.0,
             alpha_offset: 0.0,
             vertex_alpha_to_one: 0.0,
@@ -6936,6 +6961,8 @@ mod color_table_bake_tests {
             uv1: [0.0, 0.0],
             uv2: [0.0, 0.0],
             uv3: [0.0, 0.0],
+            texcoord2: None,
+            texcoord5: None,
             bitangent: [1.0, 0.0, 0.0, 1.0],
             normal1: None,
             bitangent1: None,

@@ -179,6 +179,10 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
 ) -> (MaterialBindings, wgpu::BindGroup) {
     let effective_mask_texture = effective_mask_texture(material);
     let effective_normal_texture = effective_normal_texture(material, prepared_material);
+    // River's whitecap map uses the linear mask slot. Keep unrelated material
+    // masks and their presence flags independent of this binding choice.
+    let whitecap = material.river_whitecap.zip(material.water_whitecap_texture)
+        .filter(|(_, i)| model.textures().get(*i).is_some() && effective_mask_texture.is_none());
     let uv_sources = material_uv_source_params(prepared_material);
     let uv_scroll_masks = material_uv_scroll_mask_params(prepared_material);
     let sheen_sphere_params = material_sheen_sphere_params(material, prepared_material);
@@ -319,6 +323,11 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         water_deep_color: material_water_deep_color(material),
         water_refraction_color: material_water_refraction_color(material),
         water_whitecap_color: material_water_whitecap_color(material),
+        river_whitecap: whitecap.map_or([[0.; 4]; 3], |(params, _)| {
+            let [a, b, c] = params.uv_scales;
+            let [sa, sb, sc] = params.scroll_speeds;
+            [[a[0], a[1], b[0], b[1]], [c[0], c[1], params.time_scale, 1.], [sa, sb, sc, 0.]]
+        }),
         extra_properties: material_extra_texture_flags(material, model, prepared_material),
         shader_params: material_shader_params(material),
         tile_params: material_tile_params(material),
@@ -427,7 +436,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         &base_color_label,
     )
     .create_view(&wgpu::TextureViewDescriptor::default());
-    let (mask_key, mask_label) = effective_mask_texture
+    let (mask_key, mask_label) = whitecap.map(|(_, index)| index).or(effective_mask_texture)
         .and_then(|index| model.textures().get(index).map(|texture| (index, texture)))
         .map(|(index, texture)| {
             (
@@ -909,7 +918,11 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     let mask_sampler = create_sampler_for_sampling(
         device,
         "weapon mask sampler",
-        prepared_material.texture_sampling.mask,
+        if whitecap.is_some() {
+            prepared_material.texture_sampling.water_whitecap
+        } else {
+            prepared_material.texture_sampling.mask
+        },
     );
     let emissive_sampler = create_sampler_for_sampling(
         device,
@@ -1144,6 +1157,7 @@ pub(crate) struct MaterialUniform {
     pub(crate) water_deep_color: [f32; 4],
     pub(crate) water_refraction_color: [f32; 4],
     pub(crate) water_whitecap_color: [f32; 4],
+    pub(crate) river_whitecap: [[f32; 4]; 3],
     pub(crate) extra_properties: [f32; 4],
     pub(crate) shader_params: [f32; 4],
     pub(crate) tile_params: [f32; 4],

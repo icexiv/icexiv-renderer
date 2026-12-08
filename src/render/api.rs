@@ -143,6 +143,7 @@ struct InstanceState {
     instance: ModelInstance,
     inverse: SkeletonInverseBindCache,
     world: Option<Mat4>,
+    terrain_plate_edges: crate::assets::model::TerrainPlateEdges,
     pose_revision: u64,
     resident: Option<ResidentGpuBatch>,
 }
@@ -523,12 +524,17 @@ impl Renderer {
                     instance: ModelInstance::from_asset(&self.context, asset, skeleton),
                     inverse: Default::default(),
                     world: None,
+                    terrain_plate_edges: Default::default(),
                     resident: None,
                     pose_revision: u64::MAX,
                 });
             }
             let state = self.instances.get_mut(&state_key).unwrap();
             state.instance.set_surfaces_visible(entity.visible);
+            if state.terrain_plate_edges != entity.terrain_plate_edges {
+                state.instance.set_terrain_plate_edges(&self.context, entity.terrain_plate_edges);
+                state.terrain_plate_edges = entity.terrain_plate_edges;
+            }
             if state.world != Some(entity.world_transform) {
                 state.world = Some(entity.world_transform);
                 state

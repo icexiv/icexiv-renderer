@@ -17,6 +17,7 @@ struct Material {
     water_deep_color: vec4<f32>,
     water_refraction_color: vec4<f32>,
     water_whitecap_color: vec4<f32>,
+    river_whitecap: array<vec4<f32>, 3>,
     extra_properties: vec4<f32>, // x: tile, y: sheen, z: sphere, w: tile matrix
     shader_params: vec4<f32>, // x: normal, y: multi normal, z: detail normal, w: multi detail normal
     tile_params: vec4<f32>, // x: tile index, y: tile alpha, zw: tile repeat uv
@@ -86,12 +87,12 @@ struct Material {
 struct VertexInput {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
-    @location(2) uv0: vec2<f32>,
+    @location(2) texcoord0: vec4<f32>,
     @location(3) bitangent: vec4<f32>,
     @location(4) color: vec4<f32>,
-    @location(5) uv1: vec2<f32>,
-    @location(6) uv2: vec2<f32>,
-    @location(7) uv3: vec2<f32>,
+    @location(5) texcoord1: vec4<f32>,
+    @location(6) texcoord2: vec2<f32>,
+    @location(7) texcoord5: vec4<f32>,
     @location(8) color1: vec4<f32>,
     @location(9) normal1: vec3<f32>,
     @location(10) bitangent1: vec4<f32>,
@@ -118,6 +119,7 @@ struct VertexOutput {
     @location(11) color1: vec4<f32>,
     @location(12) world_position: vec3<f32>,
     @location(13) model_position: vec3<f32>,
+    @location(14) texcoord2: vec2<f32>,
 };
 
 @group(0) @binding(0)

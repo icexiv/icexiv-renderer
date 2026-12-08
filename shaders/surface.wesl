@@ -179,6 +179,26 @@ struct SurfaceState {
     ring_emission: vec3<f32>,
 };
 
+// river.shpk VS1 + PS6: COLOR0 weights G/R/B from three independently
+// scaled whitecap lookups. TEXCOORD2.xy supplies only the blue layer.
+fn river_whitecap_weight(input: VertexOutput, world_normal: vec3<f32>) -> f32 {
+    let scales = material.river_whitecap[0];
+    let extra = material.river_whitecap[1];
+    let phase = fract(extra.z * camera.options.z);
+    let scroll = material.river_whitecap[2].xyz * phase;
+    let view_xz = vec2<f32>(dot(camera.view_right.xyz, world_normal), dot(camera.view_dir.xyz, world_normal));
+    let distortion = length(view_xz);
+    let a = input.uv2 * scales.xy - vec2<f32>(0.0, scroll.x) + distortion * vec2<f32>(0.01, 0.02);
+    let b = input.uv3 * scales.zw - vec2<f32>(0.0, scroll.y) + distortion * vec2<f32>(0.02, 0.04);
+    let c = input.texcoord2 * extra.xy - vec2<f32>(0.0, scroll.z) + vec2<f32>(0.1 * distortion);
+    let layers = vec3<f32>(
+        textureSample(mask_texture, mask_sampler, a).g,
+        textureSample(mask_texture, mask_sampler, b).r,
+        textureSample(mask_texture, mask_sampler, c).b,
+    );
+    return clamp(dot(layers, input.color.rgb), 0.0, 1.0);
+}
+
 fn resolve_surface_state(
     input: VertexOutput,
     pass_flags: SurfacePassFlags,
@@ -256,6 +276,9 @@ fn resolve_surface_state(
         material.water_deep_color.rgb,
         material.feature_params.y > 0.5,
     );
+    if material.river_whitecap[1].w > 0.5 {
+        out.base = mix(out.base, material.water_whitecap_color.rgb, river_whitecap_weight(input, out.normal));
+    }
     var ring_emission = vec3<f32>(0.0);
     out.base = resolve_character_family_base(input, out.base, samples, &ring_emission);
     out.ring_emission = ring_emission;
