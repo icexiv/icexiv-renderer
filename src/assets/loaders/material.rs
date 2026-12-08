@@ -249,6 +249,7 @@ const APPLY_VERTEX_COLOR_ON: u32 = 0xBD94_649A;
 pub(super) async fn assign_model_materials_from_async_resource<R: AsyncResource + ?Sized>(
     resource: &R,
     paths: ModelPathContext,
+    material_version: Option<u16>,
     model_path: &str,
     staining: &WeaponStainingTemplates,
     meshes: &mut [ModelMesh],
@@ -270,7 +271,7 @@ pub(super) async fn assign_model_materials_from_async_resource<R: AsyncResource 
 
     let paths_to_fetch = material_specs.iter().filter_map(|(_, name)| {
         paths
-            .material_candidate_paths(model_path, name)
+            .material_candidate_paths(model_path, name, material_version)
             .into_iter()
             .next()
     });
@@ -278,7 +279,7 @@ pub(super) async fn assign_model_materials_from_async_resource<R: AsyncResource 
     let mut selected = Vec::with_capacity(material_specs.len());
     let mut dependency_paths = Vec::new();
     for (index, name) in material_specs {
-        let candidates = paths.material_candidate_paths(model_path, &name);
+        let candidates = paths.material_candidate_paths(model_path, &name, material_version);
         let input = select_material(&materials_layer, candidates, &name).await;
         if let Some(file) = &input {
             dependency_paths.push(file.shader_path.clone());

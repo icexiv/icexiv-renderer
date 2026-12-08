@@ -42,12 +42,12 @@
     "实机对照"
   ],
   "counts": {
-    "supported": 74,
-    "partial": 42,
+    "supported": 75,
+    "partial": 41,
     "missing": 10,
     "investigate": 4,
     "total": 130,
-    "supportedRate": 56.9
+    "supportedRate": 57.7
   },
   "modules": [
     {
@@ -379,12 +379,12 @@
       "name": "模型与角色装配",
       "summary": "从游戏资产 ID 拼装玩家角色、装备武器、坐骑家具、部件显隐规则、染色与多级几何",
       "counts": {
-        "supported": 13,
-        "partial": 5,
+        "supported": 14,
+        "partial": 4,
         "missing": 0,
         "investigate": 0,
         "total": 18,
-        "supportedRate": 72.2
+        "supportedRate": 77.8
       },
       "groups": [
         {
@@ -518,12 +518,12 @@
           "id": "assembly.rules",
           "name": "部件可见性、变形与染色",
           "counts": {
-            "supported": 4,
-            "partial": 2,
+            "supported": 5,
+            "partial": 1,
             "missing": 0,
             "investigate": 0,
             "total": 6,
-            "supportedRate": 66.7
+            "supportedRate": 83.3
           },
           "items": [
             {
@@ -600,8 +600,8 @@
             {
               "id": "assembly.imc_variant",
               "name": "IMC 材质变体与部件掩码选择",
-              "status": "partial",
-              "summary": "主路径已消费 IMC 材质变体号、部件开关与特效 ID，支持大多数装备与武器",
+              "status": "supported",
+              "summary": "武器、坐骑与装备按实际加载的模型、子集和槽位读取 IMC，使用该条目的材质目录、部件开关与特效 ID",
               "details": "常规变体加载与部位掩码已接通，但少量多子集（subset）物品在路径推断时未严格按 IMC 目标变体字节选材。",
               "verification": [
                 "源码核对",
@@ -611,11 +611,12 @@
               ],
               "code": [
                 "src/assets/formats/imc.rs",
-                "src/assets/loaders/weapon.rs",
+                "src/assets/loaders/mesh.rs",
+                "src/assets/model.rs",
+                "src/assets/chara/models.rs",
                 "src/assets/loaders/outfit.rs"
               ],
-              "gap": "部分武器与坐骑的 subset 材质映射与原包 IMC 目标字节存在偏差（审计发现 498 件差异，如 #10132 手锯）",
-              "coverage": "核对发现 498 件武器/坐骑存在 IMC 材质映射差异"
+              "coverage": "494 件武器、4 件坐骑的 531 条差异材质记录均已与 Win32 原包 IMC 对齐，原审计配方复跑全部命中。手锯、梣木巫书、土妖笛与雷妖笛的 GPU 同机位画面均与指定目标材质的参考图逐像素一致。"
             },
             {
               "id": "assembly.staining",

@@ -38,7 +38,7 @@ async fn load_weapon_vfx_model_from_async_resource<R: AsyncResource + ?Sized>(
     let Some(body_id) = weapon_vfx_body(model, model_path)? else {
         return Ok(None);
     };
-    let imc_path = weapon_vfx_imc_path(model.model_id, body_id);
+    let imc_path = crate::assets::weapon_imc_path(model.model_id, body_id);
     let imc_bytes = match resource.read(&imc_path).await {
         Ok(bytes) => bytes,
         Err(crate::assets::resource::ResourceError::FileNotFound { .. }) => return Ok(None),
@@ -47,8 +47,7 @@ async fn load_weapon_vfx_model_from_async_resource<R: AsyncResource + ?Sized>(
     let imc = crate::assets::imc::ImcFile::parse(&imc_bytes)
         .with_context(|| format!("failed to parse IMC {imc_path}"))?;
     let vfx_id = imc
-        .subset_for_variant(model.variant_id)
-        .first()
+        .entry(model.variant_id, 0)
         .map_or(0, |entry| entry.vfx);
     if vfx_id == 0 {
         return Ok(None);
@@ -172,20 +171,6 @@ fn weapon_vfx_body(model: PackedModelId, path: &str) -> anyhow::Result<Option<u1
         .and_then(|body| body.parse::<u16>().ok())
         .ok_or_else(|| anyhow::anyhow!("invalid weapon body in loaded MDL path: {path}"))?;
     Ok(Some(body_id))
-}
-
-/// IMC supplying a weapon body's VfxId, including the paired-offhand sharing rule.
-pub fn weapon_vfx_imc_path(model_id: u16, body_id: u16) -> String {
-    // xivModdingFramework ImcSharingWeaponTypes / GetWeaponType and
-    // VFXEditor ItemRowWeapon: these offhands share the mainhand IMC, while
-    // their AVFX and MDL bind points remain in the offhand resource directory.
-    let imc_model_id = match model_id {
-        351..=400 | 1651..=1700 | 1851..=1900 | 2651..=2700 | 3051..=3100 | 3151..=3200 => {
-            model_id - 50
-        }
-        _ => model_id,
-    };
-    crate::assets::weapon_body_imc_path(imc_model_id, body_id)
 }
 
 /// Load mounts on distinct, successfully loaded primary and secondary MDLs.

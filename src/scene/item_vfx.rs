@@ -193,32 +193,6 @@ async fn read_vfx_id<R: AsyncResource>(source: &R, owner: &OwnerModel) -> Result
     Ok((id != 0).then_some(id))
 }
 
-pub(super) async fn equipment_attribute_mask<R: AsyncResource>(
-    source: &R,
-    model_path: &str,
-    variant: u16,
-) -> Result<Option<u32>> {
-    let Some(owner) = equipment_owner(model_path, variant) else {
-        return Ok(None);
-    };
-    Ok(read_imc_entry(source, &owner)
-        .await?
-        .map(|entry| u32::from(entry.attribute_mask())))
-}
-
-pub(super) async fn chara_attribute_mask<R: AsyncResource>(
-    source: &R,
-    model_path: &str,
-    variant: u16,
-) -> Result<u32> {
-    let Some(owner) = chara_owner(model_path, variant) else {
-        return Ok(0);
-    };
-    Ok(read_imc_entry(source, &owner)
-        .await?
-        .map_or(0, |entry| u32::from(entry.attribute_mask())))
-}
-
 async fn read_imc_entry<R: AsyncResource>(
     source: &R,
     owner: &OwnerModel,
@@ -232,7 +206,7 @@ async fn read_imc_entry<R: AsyncResource>(
     };
     let imc = ImcFile::parse(&bytes)
         .with_context(|| format!("failed to parse IMC {}", owner.imc_path))?;
-    Ok(Some(*imc.entry(owner.variant, usize::from(owner.part))))
+    Ok(imc.entry(owner.variant, usize::from(owner.part)).copied())
 }
 
 async fn load_owners<R: AsyncResource>(
@@ -290,7 +264,7 @@ async fn load_owner<R: AsyncResource>(
     };
     let imc = ImcFile::parse(&imc_bytes)
         .with_context(|| format!("failed to parse IMC {}", owner.imc_path))?;
-    let vfx_id = imc.entry(owner.variant, usize::from(owner.part)).vfx;
+    let vfx_id = imc.entry(owner.variant, usize::from(owner.part)).map_or(0, |entry| entry.vfx);
     if vfx_id == 0 {
         return Ok(None);
     }
@@ -630,34 +604,6 @@ mod tests {
             "chara/monster/m0023/obj/body/b0002/vfx/eff/vm"
         );
         assert_eq!(owner.skeleton, SkeletonId::Monster(23));
-    }
-
-    #[test]
-    fn chara_attribute_mask_uses_selected_imc_variant_without_sound_bits() {
-        let imc = [1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 252, 1, 0];
-        let path = "chara/monster/m0997/obj/body/b0001/b0001.imc";
-        let mdl = "chara/monster/m0997/obj/body/b0001/model/m0997b0001.mdl";
-        let mut source =
-            crate::assets::resource::MemoryResource::new([(path.to_owned(), imc.to_vec())].into());
-        assert_eq!(
-            crate::assets::resource::block_on_ready(chara_attribute_mask(
-                &crate::assets::SyncResource::new(&mut source),
-                mdl,
-                0
-            ))
-            .unwrap(),
-            0
-        );
-        assert_eq!(
-            crate::assets::resource::block_on_ready(chara_attribute_mask(
-                &crate::assets::SyncResource::new(&mut source),
-                mdl,
-                1
-            ))
-            .unwrap(),
-            1
-        );
-        assert_eq!(chara_vfx_id(&mut source, mdl, 1).unwrap(), Some(1));
     }
 
     #[test]

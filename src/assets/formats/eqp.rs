@@ -232,12 +232,12 @@ mod tests {
         assert_eq!(imc.kind, Some(ImcKind::Set));
         assert_eq!(imc.subset_count, 2);
         for slot in 0..5 {
-            assert_eq!(imc.entry(2, slot).material_set, 2, "slot {slot}");
+            assert_eq!(imc.entry(2, slot).unwrap().material_set, 2, "slot {slot}");
         }
-        let masks: Vec<u16> = (0..5).map(|slot| imc.entry(2, slot).mask).collect();
+        let masks: Vec<u16> = (0..5).map(|slot| imc.entry(2, slot).unwrap().mask).collect();
         assert_eq!(masks, [0x03FF, 0x07FF, 0x03FF, 0x03FF, 0x0BFF]);
         for slot in 0..5 {
-            assert_eq!(imc.entry(2, slot).attribute_mask(), 0x03FF, "slot {slot}");
+            assert_eq!(imc.entry(2, slot).unwrap().attribute_mask(), 0x03FF, "slot {slot}");
         }
 
         // EQP：set 1（小衣 e0001）= 已知字节 `01 3f 61 73 03 e0 3f 00`。

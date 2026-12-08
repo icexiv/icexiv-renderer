@@ -283,6 +283,7 @@ fn geometry_submeshes(
             info: ModelSubmeshInfo {
                 index: local_index,
                 table_index,
+                imc_attribute_mask: None,
                 attribute_index_mask,
                 attribute_index_mask_hex: format!("0x{attribute_index_mask:08X}"),
                 attribute_names: names,

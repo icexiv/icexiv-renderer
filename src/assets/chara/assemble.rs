@@ -1171,6 +1171,7 @@ mod tests {
                 submesh: Some(ModelSubmeshInfo {
                     index: 0,
                     table_index: 0,
+                    imc_attribute_mask: None,
                     attribute_index_mask: mask,
                     attribute_index_mask_hex: format!("0x{mask:08X}"),
                     attribute_names: names.iter().map(|name| name.to_string()).collect(),

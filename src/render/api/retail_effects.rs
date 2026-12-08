@@ -898,7 +898,7 @@ fn retail_cutscene_c049_on_authored_monsters_and_demihumans() -> Result<()> {
             let mdl = icexiv_data::mdl::Mdl::parse(&bytes)?;
             for i in 0..mdl.material_count() {
                 let name = std::str::from_utf8(mdl.material(i)?)?;
-                for candidate in crate::assets::chara_material_candidate_paths(model, path, name) {
+                for candidate in crate::assets::chara_material_candidate_paths(model, path, name, None) {
                     if game.read(&candidate).is_ok() {
                         materials.insert(candidate);
                         break;

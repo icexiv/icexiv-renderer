@@ -3696,6 +3696,7 @@ fn test_submesh_info(index: usize) -> ModelSubmeshInfo {
     ModelSubmeshInfo {
         index,
         table_index: index + 10,
+        imc_attribute_mask: None,
         attribute_index_mask: mask,
         attribute_index_mask_hex: format!("0x{mask:08x}"),
         attribute_names: vec![format!("attr_{index}")],
@@ -4126,4 +4127,141 @@ fn exact_model_batches_material_slots_and_their_texture_and_shader_dependencies(
         }),
         "per-MDL texture and shader batch missing: {batches:?}"
     );
+}
+
+/// Provide both v0001 and the selected material so a guessed directory
+/// produces a valid but observably wrong load.
+fn add_imc_model(files: &mut HashMap<String, Vec<u8>>, path: &str, material: u8) {
+    let root = path.split_once("/model/").unwrap().0;
+    files.insert(
+        path.to_owned(),
+        crate::assets::mdl_geometry::tests::fixture_mdl_with_normal_and_glass_mesh(),
+    );
+    for version in [1, material] {
+        for name in ["mt_normal.mtrl", "mt_glass.mtrl"] {
+            files.insert(
+                format!("{root}/material/v{version:04}/{name}"),
+                test_mtrl_with_low_level_fields(),
+            );
+        }
+    }
+}
+
+#[test]
+fn weapon_components_use_their_own_subset_of_the_shared_imc() {
+    let mut files = HashMap::new();
+    add_imc_model(
+        &mut files,
+        "chara/weapon/w0337/obj/body/b0001/model/w0337b0001.mdl",
+        3,
+    );
+    add_imc_model(
+        &mut files,
+        "chara/weapon/w0387/obj/body/b0001/model/w0387b0001.mdl",
+        7,
+    );
+    files.insert(
+        crate::assets::weapon_body_imc_path(337, 1),
+        vec![
+            2, 0, 1, 0, 1, 0, 0, 0, 0, 0, 3, 0, 1, 252, 0, 0, 7, 0, 0, 252, 0, 0,
+        ],
+    );
+    let loaded = load_weapon_model_from_resource_request(
+        &mut crate::assets::MemoryResource::new(files),
+        &WeaponModelLoadRequest {
+            item_id: 1,
+            item_name: String::new(),
+            model_main: 337 | (1 << 16) | (1 << 32),
+            model_sub: 387 | (1 << 16) | (2 << 32),
+            stain_ids: [0; 2],
+        },
+    )
+    .unwrap();
+    let prepared = crate::assets::model::prepare_model_for_render(&loaded);
+    assert_eq!(loaded.meshes.len(), 4);
+    for (mesh, draw) in loaded.meshes.iter().zip(prepared.meshes) {
+        let main = mesh.path.contains("/w0337/");
+        let dir = if main { "/v0003/" } else { "/v0007/" };
+        assert!(
+            loaded.materials[mesh.material_slot]
+                .path
+                .as_ref()
+                .unwrap()
+                .contains(dir)
+        );
+        assert_eq!(draw.visibility.submesh_attributes_visible, main);
+    }
+}
+
+#[test]
+fn mount_uses_default_subset_and_equipment_uses_the_requested_slot() {
+    use super::chara::{CharaModelLoadRequest, load_chara_model_from_resource};
+    use crate::assets::chara::models::{CharaModelKind, CharaModelType, PackedCharaModelId};
+    let mut files = HashMap::new();
+    add_imc_model(
+        &mut files,
+        "chara/monster/m0168/obj/body/b0001/model/m0168b0001.mdl",
+        7,
+    );
+    files.insert(
+        "chara/monster/m0168/obj/body/b0001/b0001.imc".into(),
+        vec![1, 0, 1, 0, 7, 0, 1, 252, 0, 0, 5, 0, 0, 252, 0, 0],
+    );
+    add_imc_model(
+        &mut files,
+        "chara/equipment/e0160/model/c0101e0160_top.mdl",
+        3,
+    );
+    let mut equipment = vec![1, 0, 31, 0];
+    equipment.extend([0; 30]);
+    for slot in 0..5 {
+        equipment.extend(if slot == 1 {
+            [3, 0, 1, 252, 0, 0]
+        } else {
+            [1, 0, 0, 0, 0, 0]
+        });
+    }
+    files.insert("chara/equipment/e0160/e0160.imc".into(), equipment);
+    let mut resource = crate::assets::MemoryResource::new(files);
+    let mount = load_chara_model_from_resource(
+        &mut resource,
+        &CharaModelLoadRequest {
+            item_id: 2,
+            item_name: String::new(),
+            kind: CharaModelKind::Mount,
+            model: PackedCharaModelId {
+                model_id: 168,
+                base_id: 1,
+                variant_id: 0,
+                chara_type: CharaModelType::Monster,
+            },
+        },
+    )
+    .unwrap();
+    let gear = super::equipment::load_equipment_model_from_resource(
+        &mut resource,
+        &EquipmentModelLoadRequest {
+            item_id: 3,
+            item_name: String::new(),
+            model_main: 160 | (1 << 16),
+            model_sub: 0,
+            equip_slot_category: 4,
+            race_id: 101,
+            stain_ids: [0; 2],
+        },
+    )
+    .unwrap();
+    for (model, version) in [(mount, "/v0007/"), (gear, "/v0003/")] {
+        assert_eq!(model.meshes.len(), 2);
+        for mesh in model.meshes {
+            assert!(
+                model.materials[mesh.material_slot]
+                    .path
+                    .as_ref()
+                    .unwrap()
+                    .contains(version)
+            );
+            assert_eq!(mesh.submesh.unwrap().imc_attribute_mask, Some(1));
+        }
+    }
 }

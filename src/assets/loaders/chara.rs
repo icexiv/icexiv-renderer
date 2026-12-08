@@ -57,16 +57,14 @@ impl From<&CharaCatalogItem> for CharaModelLoadRequest {
 /// ReadError），与 MDL 存在但解析失败（ParseError，记诊断）区分。
 pub(super) fn chara_probe_failure_is_absent(failure: &WeaponModelMeshLoadFailure) -> bool {
     failure.candidates.iter().all(|candidate| {
-        matches!(
-            candidate.status,
-            ModelLoadCandidateStatus::Missing | ModelLoadCandidateStatus::ReadError
-        )
+        candidate.path.ends_with(".mdl")
+            && matches!(candidate.status, ModelLoadCandidateStatus::Missing | ModelLoadCandidateStatus::ReadError)
     })
 }
 
 /// 宠物/坐骑模型加载：monster 单 MDL 必须成功；demihuman 按槽位候选逐个
 /// 探测，读不到的槽位静默跳过，解析失败记 Secondary 诊断，全部槽位 MDL
-/// 合并网格；材质按 ModelChara 三元组多版本回退，纹理走通用候选推导。
+/// 合并网格；材质版本和部件掩码取自各槽位所选 IMC 条目。
 
 /// [`load_chara_model_from_async_resource`] 的同步 Resource 版本，对齐
 /// [`load_furniture_model_from_resource`](super::load_furniture_model_from_resource)。

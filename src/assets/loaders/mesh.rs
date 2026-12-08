@@ -274,9 +274,7 @@ pub(super) struct EquipmentModelPathContext {
     pub(super) model: PackedEquipmentModelId,
     pub(super) slot: EquipmentSlotInfo,
     pub(super) race_id: u16,
-    /// 材质版本目录覆盖（着装装配从 IMC 条目解析的 MaterialSet）；None 时按
-    /// variant 猜测（`equipment_material_candidate_paths` 原行为）。
-    pub(super) material_version: Option<u16>,
+    pub(super) imc_entry: Option<crate::assets::ImcEntry>,
     /// 单件预览剔除内嵌角色肤质占位网格，避免下载整套人体皮肤材质与数组贴图。
     pub(super) strip_embedded_human_skin: bool,
 }
@@ -333,10 +331,73 @@ impl ModelPathContext {
         }
     }
 
+    /// The loaded MDL identifies the body (including fallback bodies) or the
+    /// equipment slot. Main and secondary weapons each carry their own subset.
+    fn imc_selection(&self, path: &str) -> Option<(String, u16, usize)> {
+        let (root, file) = path.rsplit_once("/model/")?;
+        let object = root.rsplit('/').next()?;
+        let slot =
+            || crate::assets::imc_slot_offset(file.strip_suffix(".mdl")?.rsplit('_').next()?);
+        match self {
+            Self::Weapon(model) if root.starts_with("chara/weapon/") => {
+                let body = object.strip_prefix('b')?.parse().ok()?;
+                Some((
+                    crate::assets::weapon_imc_path(model.model_id, body),
+                    model.variant_id,
+                    0,
+                ))
+            }
+            Self::Weapon(model) => Some((format!("{root}/{object}.imc"), model.body_id, slot()?)),
+            Self::Chara(ctx) => {
+                let part = match ctx.model.chara_type {
+                    crate::assets::CharaModelType::Monster => 0,
+                    crate::assets::CharaModelType::Demihuman => slot()?,
+                };
+                Some((format!("{root}/{object}.imc"), ctx.model.variant_id, part))
+            }
+            _ => None,
+        }
+    }
+
+    async fn load_imc_entry<R: AsyncResource + ?Sized>(
+        &self,
+        resource: &R,
+        model_path: &str,
+        loaded_paths: &mut Vec<String>,
+    ) -> Result<Option<crate::assets::ImcEntry>, crate::assets::ModelLoadCandidateDiagnostic> {
+        if let Self::Equipment(context) = self {
+            return Ok(context.imc_entry);
+        }
+        let Some((path, subset, part)) = self.imc_selection(model_path) else {
+            return Ok(None);
+        };
+        let bytes = match resource.read(&path).await {
+            Ok(bytes) => bytes,
+            Err(crate::assets::ResourceError::FileNotFound { .. }) => return Ok(None),
+            Err(error) => {
+                return Err(model_load_candidate(
+                    path,
+                    resource_error_status(&error),
+                    error.to_string(),
+                ));
+            }
+        };
+        let imc = crate::assets::ImcFile::parse(&bytes).map_err(|error| {
+            model_load_candidate(
+                path.clone(),
+                ModelLoadCandidateStatus::ParseError,
+                error.to_string(),
+            )
+        })?;
+        push_loaded_path(loaded_paths, path);
+        Ok(imc.entry(subset, part).copied())
+    }
+
     pub(super) fn material_candidate_paths(
         &self,
         model_path: &str,
         material_name: &str,
+        material_version: Option<u16>,
     ) -> Vec<String> {
         match self {
             Self::Exact(_, paths, variant) => {
@@ -354,20 +415,37 @@ impl ModelPathContext {
                 ]
             }
             Self::Weapon(model) => {
-                weapon_material_candidate_paths(*model, model_path, material_name)
+                if model_path.starts_with("chara/equipment/") {
+                    equipment_material_candidate_paths_with_version(
+                        PackedEquipmentModelId::from_raw(model.raw),
+                        model_path,
+                        material_name,
+                        material_version,
+                    )
+                } else {
+                    weapon_material_candidate_paths(
+                        *model,
+                        model_path,
+                        material_name,
+                        material_version,
+                    )
+                }
             }
             Self::Equipment(context) => equipment_material_candidate_paths_with_version(
                 context.model,
                 model_path,
                 material_name,
-                context.material_version,
+                material_version,
             ),
             Self::Furniture(context) => {
                 furniture_material_candidate_paths(model_path, material_name, &context.sgb_files)
             }
-            Self::Chara(context) => {
-                chara_material_candidate_paths(context.model, model_path, material_name)
-            }
+            Self::Chara(context) => chara_material_candidate_paths(
+                context.model,
+                model_path,
+                material_name,
+                material_version,
+            ),
             Self::Character(context) => character_material_candidate_paths(
                 &context.customize,
                 context.part,
@@ -517,10 +595,20 @@ pub(super) async fn load_model_meshes_from_async_resource<R: AsyncResource + ?Si
         }
         #[cfg(feature = "assembly-audit")]
         resource.assembly_choice("mdl", &first, Some(&path), Some(_index));
+        let imc_entry = paths.load_imc_entry(resource, &path, loaded_paths).await.map_err(|error| {
+            candidates.push(error);
+            WeaponModelMeshLoadFailure::new(paths.diagnostic_model(), candidates)
+        })?;
         push_loaded_path(loaded_paths, path.clone());
+        if let Some(entry) = imc_entry {
+            for submesh in path_meshes.iter_mut().filter_map(|mesh| mesh.submesh.as_mut()) {
+                submesh.imc_attribute_mask = Some(entry.attribute_mask());
+            }
+        }
         assign_model_materials_from_async_resource(
             resource,
             paths,
+            imc_entry.map(|entry| u16::from(entry.material_set)),
             &path,
             staining,
             &mut path_meshes,

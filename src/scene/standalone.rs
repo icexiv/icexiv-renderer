@@ -122,135 +122,22 @@ impl StandaloneMotion {
 /// Filter standalone equipment submeshes by IMC variant bits while keeping
 /// the glove cuff visible in the absence of a covering body piece,
 /// and strip embedded bare-body skin filler (`b0001`) when garment meshes exist.
-async fn apply_equipment_standalone_visibility<R: AsyncResource>(
-    source: &R,
-    data: &mut crate::assets::LoadedModel,
-    primary: PackedEquipmentModelId,
-    secondary: Option<PackedEquipmentModelId>,
-    mounts: &mut WeaponVfxAttachments,
-) {
-    let mut masks = HashMap::new();
-    for mesh in &data.meshes {
-        let required = mesh
-            .submesh
-            .as_ref()
-            .map_or(0, |submesh| submesh.attribute_index_mask);
-        if required == 0 { continue; }
-        let mdl = mesh
-            .path
-            .split_once('#')
-            .map_or(mesh.path.as_str(), |(path, _)| path);
-        let variant = secondary
-            .filter(|sec| {
-                sec.set_id != primary.set_id
-                    && (mdl.contains(&format!("/e{:04}/", sec.set_id))
-                        || mdl.contains(&format!("/a{:04}/", sec.set_id)))
-            })
-            .map_or(primary.variant_id, |sec| sec.variant_id);
-        use std::collections::hash_map::Entry;
-        let mask = match masks.entry(mdl.to_owned()) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                let enabled = match super::item_vfx::equipment_attribute_mask(source, mdl, variant).await {
-                    Ok(Some(mask)) => mask,
-                    Ok(None) => u32::MAX,
-                    Err(error) => {
-                        mounts.diagnostics.push(format!("{mdl}: {error:#}"));
-                        u32::MAX
-                    }
-                };
-                entry.insert(enabled)
-            }
-        };
-        if mdl.ends_with("_glv.mdl") && let Some(submesh) = &mesh.submesh {
-            *mask |= submesh.attribute_bit("atr_arm");
+fn apply_equipment_standalone_visibility(data: &mut crate::assets::LoadedModel) {
+    data.meshes.retain(|mesh| {
+        let Some(submesh) = &mesh.submesh else { return true };
+        let mut mask = submesh.imc_attribute_mask.map_or(u32::MAX, u32::from);
+        let mdl = mesh.path.split('#').next().unwrap_or(&mesh.path);
+        if mdl.ends_with("_glv.mdl") {
+            mask |= submesh.attribute_bit("atr_arm");
         }
-    }
-    retain_visible_meshes(&mut data.meshes, &masks);
-
+        submesh.attribute_index_mask & !mask == 0
+    });
     let is_embedded_body_skin =
         |mesh: &crate::assets::ModelMesh| mesh.material_name.contains("b0001");
     if data.meshes.iter().any(|mesh| !is_embedded_body_skin(mesh)) {
         data.meshes.retain(|mesh| !is_embedded_body_skin(mesh));
     }
     data.bounds = crate::assets::calculate_model_bounds(&data.meshes);
-}
-
-pub(super) async fn weapon_attribute_options<R: AsyncResource>(
-    source: &R,
-    data: &crate::assets::LoadedModel,
-    opts: PreparedModelOptions,
-) -> Result<PreparedModelOptions> {
-    if !data.meshes.iter().any(|m| {
-        m.submesh
-            .as_ref()
-            .is_some_and(|s| s.attribute_index_mask != 0)
-    }) {
-        return Ok(opts);
-    }
-    let body = data
-        .loaded_paths
-        .iter()
-        .filter(|p| p.ends_with(".mdl"))
-        .find_map(|p| {
-            p.split_once("/obj/body/b")?
-                .1
-                .split('/')
-                .next()?
-                .parse::<u16>()
-                .ok()
-        });
-    if let Some(body) = body {
-        let path = crate::assets::weapon_vfx_imc_path(data.model_main.model_id, body);
-        match source.read(&path).await {
-            Ok(bytes) => {
-                let imc = crate::assets::ImcFile::parse(&bytes)?;
-                if let Some(entry) = imc.subset_for_variant(data.model_main.variant_id).first() {
-                    return Ok(opts.with_enabled_attribute_mask(u32::from(entry.attribute_mask())));
-                }
-            }
-            Err(crate::assets::resource::ResourceError::FileNotFound { .. }) => {}
-            Err(e) => return Err(e.into()),
-        }
-    }
-    Ok(opts)
-}
-
-/// Attribute bits are local to each MDL's IMC slot, not the combined instance.
-async fn apply_chara_attributes<R: AsyncResource>(
-    source: &R,
-    data: &mut crate::assets::LoadedModel,
-    variant: u16,
-    mounts: &mut WeaponVfxAttachments,
-) {
-    let mut masks = HashMap::new();
-    for mesh in &data.meshes {
-        let required = mesh
-            .submesh
-            .as_ref()
-            .map_or(0, |submesh| submesh.attribute_index_mask);
-        if required == 0 { continue; }
-        let mdl = mesh
-            .path
-            .split_once('#')
-            .map_or(mesh.path.as_str(), |(path, _)| path);
-        if let std::collections::hash_map::Entry::Vacant(entry) = masks.entry(mdl.to_owned()) {
-            let enabled = super::item_vfx::chara_attribute_mask(source, mdl, variant).await.unwrap_or_else(|error| {
-                mounts.diagnostics.push(format!("{mdl}: {error:#}"));
-                0
-            });
-            entry.insert(enabled);
-        }
-    }
-    retain_visible_meshes(&mut data.meshes, &masks);
-}
-
-fn retain_visible_meshes(meshes: &mut Vec<crate::assets::ModelMesh>, masks: &HashMap<String, u32>) {
-    meshes.retain(|mesh| {
-        let mdl = mesh.path.split('#').next().unwrap_or(&mesh.path);
-        let required = mesh.submesh.as_ref().map_or(0, |s| s.attribute_index_mask);
-        required & !masks.get(mdl).copied().unwrap_or(u32::MAX) == 0
-    });
 }
 
 /// Merge one owner load result into the standalone scene's resident mounts.
@@ -535,13 +422,7 @@ pub(super) async fn prepare_object<R: AsyncResource, T>(
                     None,
                 ).await,
             );
-            apply_equipment_standalone_visibility(
-                source,
-                &mut data,
-                req.primary_model(),
-                req.secondary_model(),
-                &mut mounts,
-            ).await;
+            apply_equipment_standalone_visibility(&mut data);
             instances.push(prepare(
                 data,
                 opts.with_enabled_attribute_mask(u32::MAX),
@@ -603,8 +484,7 @@ pub(super) async fn prepare_object<R: AsyncResource, T>(
                     .await?,
                 );
             }
-            let weapon_opts = weapon_attribute_options(source, &data, opts).await?;
-            instances.push(prepare(data, weapon_opts, sk.as_ref()));
+            instances.push(prepare(data, opts, sk.as_ref()));
         }
         StandaloneSpec::Chara {
             chara_kind,
@@ -630,11 +510,11 @@ pub(super) async fn prepare_object<R: AsyncResource, T>(
                 model: PackedCharaModelId {
                     model_id: *model_id,
                     base_id: *base_id,
-                    variant_id: (*variant_id).max(1),
+                    variant_id: *variant_id,
                     chara_type,
                 },
             };
-            let (mut data, skeleton) =
+            let (data, skeleton) =
                 crate::assets::load_chara_model_with_skeleton_from_async_resource(source, &req).await?;
             if let Some(animation) = animation {
                 let skeleton = skeleton
@@ -665,10 +545,9 @@ pub(super) async fn prepare_object<R: AsyncResource, T>(
                     source, &data.loaded_paths, skeleton, points,
                 ).await?);
             }
-            apply_chara_attributes(source, &mut data, req.model.variant_id, &mut mounts).await;
             instances.push(prepare(
                 data,
-                opts.with_enabled_attribute_mask(u32::MAX),
+                opts,
                 skeleton.as_ref(),
             ));
         }
@@ -704,9 +583,9 @@ pub(super) async fn prepare_object<R: AsyncResource, T>(
             feet_variant,
         } => {
             let slots = [
-                ("_met.mdl", (*head_id).max(1), (*head_variant).max(1)),
-                ("_top.mdl", (*body_id).max(1), (*body_variant).max(1)),
-                ("_sho.mdl", (*feet_id).max(1), (*feet_variant).max(1)),
+                ("_met.mdl", (*head_id).max(1), *head_variant),
+                ("_top.mdl", (*body_id).max(1), *body_variant),
+                ("_sho.mdl", (*feet_id).max(1), *feet_variant),
                 ("_dwn.mdl", 1, 1),
             ];
             let mut errors = Vec::new();
@@ -728,7 +607,7 @@ pub(super) async fn prepare_object<R: AsyncResource, T>(
                 };
                 match crate::assets::load_chara_model_with_skeleton_from_async_resource(&filtered, &req).await
                 {
-                    Ok((mut data, skeleton)) => {
+                    Ok((data, skeleton)) => {
                         mounts.model_skin_targets.body.extend(data.loaded_paths.iter().filter(|path| path.ends_with(".mdl")).cloned());
                         merge_mounts(
                             &mut mounts,
@@ -739,10 +618,9 @@ pub(super) async fn prepare_object<R: AsyncResource, T>(
                                 skeleton.as_ref(),
                             ).await,
                         );
-                        apply_chara_attributes(source, &mut data, variant_id, &mut mounts).await;
                         instances.push(prepare(
                             data,
-                            opts.clone().with_enabled_attribute_mask(u32::MAX),
+                            opts.clone(),
                             skeleton.as_ref(),
                         ));
                     }
@@ -776,6 +654,7 @@ mod tests {
             submesh: Some(crate::assets::ModelSubmeshInfo {
                 index: 0,
                 table_index: 0,
+                imc_attribute_mask: Some(if path.contains("_glv.mdl") { 0 } else { 3 }),
                 attribute_index_mask: mask,
                 attribute_index_mask_hex: format!("0x{mask:08X}"),
                 attribute_names: Vec::new(),
@@ -811,22 +690,6 @@ mod tests {
             indices: vec![0, 0, 0],
         };
 
-        // Build Set-kind IMC with 1 subset: top (slot 1) attribute_mask = 0b0011 (bits 0,1 on; bit 2 off).
-        let mut imc_bytes = vec![1, 0, 0x1F, 0x00];
-        for _subset in 0..=1 {
-            for slot in 0..5 {
-                let mask: u16 = match slot { 1 => 0x0003, 2 => 0, _ => 0x03ff };
-                imc_bytes.push(1); // material_set
-                imc_bytes.push(0); // decal
-                imc_bytes.extend_from_slice(&mask.to_le_bytes());
-                imc_bytes.push(0); // vfx
-                imc_bytes.push(0); // animation
-            }
-        }
-        let mut files = HashMap::new();
-        files.insert("chara/equipment/e0160/e0160.imc".to_string(), imc_bytes);
-        let mut source = crate::assets::resource::MemoryResource::new(files);
-
         let mut data = crate::scene::empty_model_data();
         data.meshes = vec![
             mesh("chara/equipment/e0160/model/c0101e0160_top.mdl#part-0-submesh-0", "/mt_c0101e0160_top_a.mtrl", 0, 0.2),
@@ -835,14 +698,7 @@ mod tests {
             mesh("chara/equipment/e0160/model/c0101e0160_top.mdl#part-1-submesh-0", "/mt_c0101b0001_a.mtrl", 0, 0.02),
         ];
 
-        let mut mounts = WeaponVfxAttachments::default();
-        crate::assets::resource::block_on_ready(apply_equipment_standalone_visibility(
-            &crate::assets::SyncResource::new(&mut source),
-            &mut data,
-            PackedEquipmentModelId::from_raw((1 << 16) | 160),
-            None,
-            &mut mounts,
-        ));
+        apply_equipment_standalone_visibility(&mut data);
         let remaining: Vec<&str> = data.meshes.iter().map(|m| m.path.as_str()).collect();
         assert_eq!(
             remaining,
@@ -863,13 +719,7 @@ mod tests {
         attrs.attribute_index_mask |= 8;
         attrs.attribute_names.push("atr_gv_a".into());
         data.meshes = vec![gated, cuff];
-        crate::assets::resource::block_on_ready(apply_equipment_standalone_visibility(
-            &crate::assets::SyncResource::new(&mut source),
-            &mut data,
-            PackedEquipmentModelId::from_raw((1 << 16) | 160),
-            None,
-            &mut mounts,
-        ));
+        apply_equipment_standalone_visibility(&mut data);
         assert_eq!(data.meshes.len(), 1);
         assert_eq!(data.meshes[0].submesh.as_ref().unwrap().attribute_index_mask, 4);
 
@@ -881,13 +731,7 @@ mod tests {
             0,
             0.3,
         )];
-        crate::assets::resource::block_on_ready(apply_equipment_standalone_visibility(
-            &crate::assets::SyncResource::new(&mut source),
-            &mut bare_only,
-            PackedEquipmentModelId::from_raw(0),
-            None,
-            &mut mounts,
-        ));
+        apply_equipment_standalone_visibility(&mut bare_only);
         assert_eq!(bare_only.meshes.len(), 1);
     }
 }
