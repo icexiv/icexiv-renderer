@@ -47,8 +47,7 @@ fn surface_vertex(input: VertexInput) -> VertexOutput {
     out.bitangent = vec4<f32>((joint_data.world * vec4<f32>(input.bitangent.xyz, 0.0)).xyz,input.bitangent.w);
     out.color = select(input.color, vec4<f32>(input.color.rgb * input.color.rgb, input.color.a),
         material.multi_specular_vertex_mode.w != 0.0 && camera.options.w != 12.0);
-    out.texcoord2 = input.texcoord2;
-    out.uv1 = input.texcoord0.zw;
+    out.uv1_texcoord2 = vec4<f32>(input.texcoord0.zw, input.texcoord2);
     out.uv23 = input.texcoord1;
     out.flow0 = input.flow0;
     out.flow1 = input.flow1;
@@ -66,7 +65,7 @@ fn surface_vertex(input: VertexInput) -> VertexOutput {
         let axis_u = rotation * material.lightshaft_tex_u.xyz;
         let axis_v = rotation * material.lightshaft_tex_v.xyz;
         let coordinate = vec2<f32>(dot(axis_u, position.xyz), dot(axis_v, position.xyz));
-        out.uv1 = coordinate + round(material.lightshaft_tex_anim.xy) * camera.options.z / 2048.0;
+        out.uv1_texcoord2 = vec4<f32>(coordinate + round(material.lightshaft_tex_anim.xy) * camera.options.z / 2048.0, out.uv1_texcoord2.zw);
         let facing = dot(normalize(normal), camera.view_dir.xyz);
         let angle = mix(facing * facing, 1.0, material.movement_shaft.z);
         let distance_to_instance = distance(camera.camera_position.xyz, joint_data.world[3].xyz);
@@ -283,7 +282,7 @@ fn shade_material(input: VertexOutput, seed_decal: bool, projected: vec4<f32>) -
 fn fs_lightshaft(input: VertexOutput) -> FragmentOutput {
     apply_actor_coverage(input);
     let base_uv = resolve_uv(input, material.uv_sources0.x, material.uv_scroll_masks0.x);
-    let secondary_base_uv = select(resolve_uv(input, material.uv_sources2.x, material.uv_scroll_masks2.x), input.uv1, material.movement_shaft.w >= 0.0);
+    let secondary_base_uv = select(resolve_uv(input, material.uv_sources2.x, material.uv_scroll_masks2.x), input.uv1_texcoord2.xy, material.movement_shaft.w >= 0.0);
     let primary = textureSample(base_color_texture, base_color_sampler, base_uv).rgb;
     let secondary = textureSample(tile_properties_texture, tile_sampler, secondary_base_uv).rgb;
     let lightshaft = resolve_lightshaft_color(primary, secondary, input.color);

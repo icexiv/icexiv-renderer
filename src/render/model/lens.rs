@@ -424,4 +424,157 @@ mod tests {
         }
         Ok(())
     }
+
+    #[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
+    #[test]
+    #[ignore = "requires native GPU and XIV_ALLOW_GPU_TESTS=1"]
+    fn outline_writes_depth_for_dof_and_taa() -> anyhow::Result<()> {
+        use crate::assets::ModelBounds;
+        use crate::render::test_support as gpu;
+        gpu::require_gpu_test_opt_in().map_err(anyhow::Error::msg)?;
+        let adapter =
+            pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_limits: ModelRenderContext::required_limits(adapter.limits()),
+                ..Default::default()
+            }))?;
+
+        // Unit cube with smooth outward vertex normals so the back-face outline
+        // forms a continuous red border around the in-focus silhouette.
+        let corners = [
+            [-0.5f32, -0.5, -0.5], [0.5, -0.5, -0.5], [0.5, 0.5, -0.5], [-0.5, 0.5, -0.5],
+            [-0.5, -0.5, 0.5], [0.5, -0.5, 0.5], [0.5, 0.5, 0.5], [-0.5, 0.5, 0.5],
+        ];
+        let mut mesh = super::super::tests::test_mesh("normal", 0.);
+        let template = mesh.vertices[0].clone();
+        mesh.vertices = corners
+            .iter()
+            .map(|&p| {
+                let mut v = template.clone();
+                v.position = p;
+                v.normal = Vec3::from(p).normalize().to_array();
+                v.uv0 = [0.5, 0.5];
+                v
+            })
+            .collect();
+        mesh.indices = vec![
+            4, 5, 6, 4, 6, 7, // +Z
+            1, 0, 3, 1, 3, 2, // -Z
+            5, 1, 2, 5, 2, 6, // +X
+            0, 4, 7, 0, 7, 3, // -X
+            7, 6, 2, 7, 2, 3, // +Y
+            0, 1, 5, 0, 5, 4, // -Y
+        ];
+        let mut material = fallback_material();
+        material.toon_bands = 3;
+        material.toon_reflection_scale = 0.0;
+        material.outline_width = 0.08;
+        material.outline_color = [1.0, 0.0, 0.0, 1.0];
+        material.diffuse_color = [0.0, 0.0, 1.0];
+        material.shader_package_name = Some("character.shpk".into());
+        let model = crate::render::ModelData {
+            bounds: ModelBounds {
+                min: [-0.5; 3],
+                max: [0.5; 3],
+                center: [0.; 3],
+                radius: 0.866,
+            },
+            materials: vec![material],
+            textures: vec![],
+            meshes: vec![mesh],
+        };
+
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let size = [128u32, 128];
+        for samples in [1, 4] {
+            let mut ctx =
+                ModelRenderContext::new_with_msaa(device.clone(), queue.clone(), format, samples);
+            let instance = ctx.create_model_with_skeleton(&model, Default::default(), None);
+            let target = gpu::create_target_texture(&device, size[0], size[1], format);
+            let view = target.create_view(&Default::default());
+            let depth = gpu::create_depth_texture(&device, size[0], size[1], samples)
+                .create_view(&Default::default());
+
+            let base_opts = ModelRenderOptions {
+                bloom: false,
+                background_color: Some([0., 0., 0., 1.]),
+                ..Default::default()
+            };
+            ctx.render_scene(
+                &[&instance], &view, &depth, size, 0.4, 0.3, 2.5, [0.; 2], base_opts, None, &[], &[],
+            );
+            let baseline = gpu::read_texture_rgba(&ctx, &target, size[0], size[1])?;
+            let is_red_outline = |px: &[u8]| px[0] > 180 && px[1] < 60 && px[2] < 60;
+            let outline_pixels: Vec<usize> = baseline
+                .chunks_exact(4)
+                .enumerate()
+                .filter(|(_, px)| is_red_outline(px))
+                .map(|(idx, _)| idx)
+                .collect();
+            assert!(
+                outline_pixels.len() > 80,
+                "expected visible red outline pixels at {samples}x MSAA, got {}",
+                outline_pixels.len()
+            );
+
+            // Focus tightly on the cube with strong far-plane blur. Because the
+            // outline writes depth, its rim pixels stay in focus rather than
+            // sampling the far plane (z = 1) and smearing into the background.
+            let dof = DepthOfField {
+                focus_distance: 0.0,
+                focus_range: 1.5,
+                near_radius: 0.0,
+                far_radius: 16.0,
+            };
+            let dof_opts = ModelRenderOptions {
+                depth_of_field: Some(dof),
+                ..base_opts
+            };
+            ctx.render_scene(
+                &[&instance], &view, &depth, size, 0.4, 0.3, 2.5, [0.; 2], dof_opts, None, &[], &[],
+            );
+            let with_dof = gpu::read_texture_rgba(&ctx, &target, size[0], size[1])?;
+            let preserved = outline_pixels
+                .iter()
+                .filter(|&&idx| is_red_outline(&with_dof[idx * 4..idx * 4 + 4]))
+                .count();
+            assert!(
+                preserved * 100 >= outline_pixels.len() * 90,
+                "outline pixels lost under in-focus DOF at {samples}x MSAA: {preserved}/{}",
+                outline_pixels.len()
+            );
+
+            // Combine Outline + TAA + DOF + LUT across two frames.
+            let identity = (0u8..8)
+                .map(|i| [i & 1, (i >> 1) & 1, (i >> 2) & 1].map(|bit| 255 * bit))
+                .collect();
+            ctx.set_color_lut(Some(Arc::new(ColorLut::new(2, identity)?)));
+            let combined_opts = ModelRenderOptions {
+                taa_enabled: true,
+                depth_of_field: Some(dof),
+                color_grade_strength: 1.0,
+                ..base_opts
+            };
+            for _ in 0..2 {
+                ctx.render_scene(
+                    &[&instance], &view, &depth, size, 0.4, 0.3, 2.5, [0.; 2], combined_opts, None, &[], &[],
+                );
+            }
+            let with_all = gpu::read_texture_rgba(&ctx, &target, size[0], size[1])?;
+            let preserved_all = outline_pixels
+                .iter()
+                .filter(|&&idx| {
+                    let px = &with_all[idx * 4..idx * 4 + 4];
+                    px[0] > 140 && px[1] < 80 && px[2] < 80
+                })
+                .count();
+            assert!(
+                preserved_all * 100 >= outline_pixels.len() * 75,
+                "outline pixels degraded under TAA+DOF+LUT at {samples}x MSAA: {preserved_all}/{}",
+                outline_pixels.len()
+            );
+        }
+        Ok(())
+    }
 }

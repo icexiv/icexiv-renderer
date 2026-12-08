@@ -37,7 +37,7 @@ fn debug_fragment_output(
     } else if mode < 8.5 {
         color = uv_debug_color(input.uv0);
     } else if mode < 9.5 {
-        color = uv_debug_color(input.uv1);
+        color = uv_debug_color(input.uv1_texcoord2.xy);
     } else if mode < 10.5 {
         color = uv_debug_color(input.uv23.xy);
     } else if mode < 11.5 {

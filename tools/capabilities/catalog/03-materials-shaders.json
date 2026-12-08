@@ -366,7 +366,8 @@
             "shaders/main.wesl",
             "shaders/shading.wesl",
             "docs/verification/toon-crest-materials/README.md"
-          ]
+          ],
+          "doc": "../verification/toon-crest-materials/"
         },
         {
           "id": "material.feat.vertex_move_ao",
@@ -400,7 +401,8 @@
             "shaders/crest.wesl",
             "shaders/surface.wesl",
             "docs/verification/toon-crest-materials/README.md"
-          ]
+          ],
+          "doc": "../verification/toon-crest-materials/"
         },
         {
           "id": "material.feat.vertex_color_emissive",

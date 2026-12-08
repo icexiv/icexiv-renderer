@@ -144,7 +144,7 @@ fn resolve_surface_samples(input: VertexOutput, color_table_weight: f32) -> Surf
     var secondary_base_uv = resolve_uv(input, material.uv_sources2.x, material.uv_scroll_masks2.x)
         * material.uv_scale_a.zw;
     if material.draw_role_params.w > 1.5 {
-        secondary_base_uv = input.uv1 * material.uv_scale_a.zw;
+        secondary_base_uv = input.uv1_texcoord2.xy * material.uv_scale_a.zw;
     }
     let secondary_normal_uv = resolve_uv(input, material.uv_sources2.y, material.uv_scroll_masks2.y)
         * material.uv_scale_b.zw;
@@ -230,7 +230,7 @@ fn river_whitecap_weight(input: VertexOutput, world_normal: vec3<f32>) -> f32 {
     let distortion = length(view_xz);
     let a = input.uv23.xy * scales.xy - vec2<f32>(0.0, scroll.x) + distortion * vec2<f32>(0.01, 0.02);
     let b = input.uv23.zw * scales.zw - vec2<f32>(0.0, scroll.y) + distortion * vec2<f32>(0.02, 0.04);
-    let c = input.texcoord2 * extra.xy - vec2<f32>(0.0, scroll.z) + vec2<f32>(0.1 * distortion);
+    let c = input.uv1_texcoord2.zw * extra.xy - vec2<f32>(0.0, scroll.z) + vec2<f32>(0.1 * distortion);
     let layers = vec3<f32>(
         textureSample(mask_texture, mask_sampler, a).g,
         textureSample(mask_texture, mask_sampler, b).r,
@@ -378,7 +378,7 @@ fn resolve_surface_state(
     }
 
     if material.draw_role_params.w > 0.5 {
-        var uv = input.uv1;
+        var uv = input.uv1_texcoord2.xy;
         var crest = samples.secondary_base;
         if material.draw_role_params.w > 1.5 {
             uv *= material.uv_scale_a.zw;
@@ -661,7 +661,7 @@ fn resolve_uv(input: VertexOutput, source: f32, scroll_enabled: f32) -> vec2<f32
         return input.uv23.xy;
     }
     if source > 0.5 {
-        return input.uv1 + material.uv_scroll.zw * camera.options.z * scroll_enabled;
+        return input.uv1_texcoord2.xy + material.uv_scroll.zw * camera.options.z * scroll_enabled;
     }
     return input.uv0 + material.uv_scroll.xy * camera.options.z * scroll_enabled;
 }

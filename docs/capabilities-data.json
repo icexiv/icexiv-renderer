@@ -583,7 +583,8 @@
                 "docs/verification/anim-deform-polish/README.md",
                 "src/assets/formats/havok/skeleton.rs"
               ],
-              "gap": "扩展 EPBD 的模型选择参数尚未接入；缺少同名矩阵的骨仍按绑定姿态回退"
+              "gap": "扩展 EPBD 的模型选择参数尚未接入；缺少同名矩阵的骨仍按绑定姿态回退",
+              "doc": "../verification/anim-deform-polish/"
             },
             {
               "id": "assembly.partial_skeleton",
@@ -1271,7 +1272,8 @@
                 "shaders/main.wesl",
                 "shaders/shading.wesl",
                 "docs/verification/toon-crest-materials/README.md"
-              ]
+              ],
+              "doc": "../verification/toon-crest-materials/"
             },
             {
               "id": "material.feat.vertex_move_ao",
@@ -1315,7 +1317,8 @@
                 "shaders/surface.wesl",
                 "docs/verification/toon-crest-materials/README.md"
               ],
-              "coverage": "原包 39 份 bgcrestchange 材质及装备纹章槽"
+              "coverage": "原包 39 份 bgcrestchange 材质及装备纹章槽",
+              "doc": "../verification/toon-crest-materials/"
             },
             {
               "id": "material.feat.vertex_color_emissive",
@@ -1545,7 +1548,8 @@
                 "src/scene/timeline/directional_goal.rs",
                 "docs/verification/anim-deform-polish/README.md"
               ],
-              "coverage": "原包 17,702 份 TMLB 含 C012"
+              "coverage": "原包 17,702 份 TMLB 含 C012",
+              "doc": "../verification/anim-deform-polish/"
             },
             {
               "id": "anim.tmb_prop_weapon",
@@ -2056,9 +2060,11 @@
                 "src/scene/pose.rs",
                 "src/scene/runtime/action.rs",
                 "src/render/model/vfx.rs",
-                "src/render/api/retail_effects/weapon_trail.rs"
+                "src/render/api/retail_effects/weapon_trail.rs",
+                "docs/verification/avfx-core-gaps/README.md"
               ],
-              "coverage": "原包出现 6,201 次"
+              "coverage": "原包出现 6,201 次",
+              "doc": "../verification/avfx-core-gaps/"
             },
             {
               "id": "avfx.ptcl.line",
@@ -2368,9 +2374,11 @@
                 "crates/avfx/src/sim/playback.rs",
                 "src/render/model/scene_effects.rs",
                 "shaders/postprocess.wesl",
-                "src/render/api/retail_effects/screen_slots.rs"
+                "src/render/api/retail_effects/screen_slots.rs",
+                "docs/verification/avfx-core-gaps/README.md"
               ],
-              "coverage": "原包出现 9,349 次"
+              "coverage": "原包出现 9,349 次",
+              "doc": "../verification/avfx-core-gaps/"
             },
             {
               "id": "avfx.efct.gaussian_blur",
@@ -2388,9 +2396,11 @@
                 "crates/avfx/src/sim/playback.rs",
                 "src/render/model/scene_effects.rs",
                 "shaders/postprocess.wesl",
-                "src/render/api/retail_effects/screen_slots.rs"
+                "src/render/api/retail_effects/screen_slots.rs",
+                "docs/verification/avfx-core-gaps/README.md"
               ],
-              "coverage": "原包出现 30 次"
+              "coverage": "原包出现 30 次",
+              "doc": "../verification/avfx-core-gaps/"
             },
             {
               "id": "avfx.efct.directional_blur",
@@ -2408,9 +2418,11 @@
                 "crates/avfx/src/sim/playback.rs",
                 "src/render/model/scene_effects.rs",
                 "shaders/postprocess.wesl",
-                "src/render/api/retail_effects/screen_slots.rs"
+                "src/render/api/retail_effects/screen_slots.rs",
+                "docs/verification/avfx-core-gaps/README.md"
               ],
-              "coverage": "原包出现 20 次"
+              "coverage": "原包出现 20 次",
+              "doc": "../verification/avfx-core-gaps/"
             },
             {
               "id": "avfx.efct.chromatic",
@@ -2428,9 +2440,11 @@
                 "crates/avfx/src/sim/playback.rs",
                 "src/render/model/scene_effects.rs",
                 "shaders/postprocess.wesl",
-                "src/render/api/retail_effects/screen_slots.rs"
+                "src/render/api/retail_effects/screen_slots.rs",
+                "docs/verification/avfx-core-gaps/README.md"
               ],
-              "coverage": "原包出现 90 次"
+              "coverage": "原包出现 90 次",
+              "doc": "../verification/avfx-core-gaps/"
             },
             {
               "id": "avfx.efct.quake",
@@ -2699,9 +2713,11 @@
                 "src/scene/world_environment.rs",
                 "shaders/lens.wesl",
                 "shaders/postprocess.wesl",
-                "examples/game_post_fx.rs"
+                "examples/game_post_fx.rs",
+                "docs/verification/game-post-fx/README.md"
               ],
-              "gap": "快速运动的蒙皮与粒子缺少逐物体运动向量；透明表面的景深取决于主深度写入。"
+              "gap": "快速运动的蒙皮与粒子缺少逐物体运动向量；透明表面的景深取决于主深度写入。",
+              "doc": "../verification/game-post-fx/"
             }
           ]
         }

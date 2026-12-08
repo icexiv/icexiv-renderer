@@ -259,8 +259,10 @@
             "src/scene/pose.rs",
             "src/scene/runtime/action.rs",
             "src/render/model/vfx.rs",
-            "src/render/api/retail_effects/weapon_trail.rs"
-          ]
+            "src/render/api/retail_effects/weapon_trail.rs",
+            "docs/verification/avfx-core-gaps/README.md"
+          ],
+          "doc": "../verification/avfx-core-gaps/"
         },
         {
           "id": "avfx.ptcl.line",
@@ -495,8 +497,10 @@
             "crates/avfx/src/sim/playback.rs",
             "src/render/model/scene_effects.rs",
             "shaders/postprocess.wesl",
-            "src/render/api/retail_effects/screen_slots.rs"
-          ]
+            "src/render/api/retail_effects/screen_slots.rs",
+            "docs/verification/avfx-core-gaps/README.md"
+          ],
+          "doc": "../verification/avfx-core-gaps/"
         },
         {
           "id": "avfx.efct.gaussian_blur",
@@ -511,8 +515,10 @@
             "crates/avfx/src/sim/playback.rs",
             "src/render/model/scene_effects.rs",
             "shaders/postprocess.wesl",
-            "src/render/api/retail_effects/screen_slots.rs"
-          ]
+            "src/render/api/retail_effects/screen_slots.rs",
+            "docs/verification/avfx-core-gaps/README.md"
+          ],
+          "doc": "../verification/avfx-core-gaps/"
         },
         {
           "id": "avfx.efct.directional_blur",
@@ -527,8 +533,10 @@
             "crates/avfx/src/sim/playback.rs",
             "src/render/model/scene_effects.rs",
             "shaders/postprocess.wesl",
-            "src/render/api/retail_effects/screen_slots.rs"
-          ]
+            "src/render/api/retail_effects/screen_slots.rs",
+            "docs/verification/avfx-core-gaps/README.md"
+          ],
+          "doc": "../verification/avfx-core-gaps/"
         },
         {
           "id": "avfx.efct.chromatic",
@@ -543,8 +551,10 @@
             "crates/avfx/src/sim/playback.rs",
             "src/render/model/scene_effects.rs",
             "shaders/postprocess.wesl",
-            "src/render/api/retail_effects/screen_slots.rs"
-          ]
+            "src/render/api/retail_effects/screen_slots.rs",
+            "docs/verification/avfx-core-gaps/README.md"
+          ],
+          "doc": "../verification/avfx-core-gaps/"
         },
         {
           "id": "avfx.efct.quake",

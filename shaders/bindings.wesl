@@ -122,7 +122,7 @@ struct VertexOutput {
     @location(1) uv0: vec2<f32>,
     @location(2) bitangent: vec4<f32>,
     @location(3) color: vec4<f32>,
-    @location(4) uv1: vec2<f32>,
+    @location(4) uv1_texcoord2: vec4<f32>,
     @location(5) uv23: vec4<f32>,
     @location(7) flow0: vec4<f32>,
     @location(8) flow1: vec4<f32>,
@@ -131,7 +131,6 @@ struct VertexOutput {
     @location(11) color1: vec4<f32>,
     @location(12) world_position: vec3<f32>,
     @location(13) model_position: vec3<f32>,
-    @location(14) texcoord2: vec2<f32>,
     @location(6) @interpolate(flat) modulation: vec4<f32>,
 };
 

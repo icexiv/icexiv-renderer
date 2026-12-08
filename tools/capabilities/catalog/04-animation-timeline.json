@@ -104,7 +104,8 @@
             "src/scene/timeline/controller.rs",
             "src/scene/timeline/directional_goal.rs",
             "docs/verification/anim-deform-polish/README.md"
-          ]
+          ],
+          "doc": "../verification/anim-deform-polish/"
         },
         {
           "id": "anim.tmb_prop_weapon",

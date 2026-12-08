@@ -168,8 +168,10 @@
             "src/scene/world_environment.rs",
             "shaders/lens.wesl",
             "shaders/postprocess.wesl",
-            "examples/game_post_fx.rs"
-          ]
+            "examples/game_post_fx.rs",
+            "docs/verification/game-post-fx/README.md"
+          ],
+          "doc": "../verification/game-post-fx/"
         }
       ]
     }

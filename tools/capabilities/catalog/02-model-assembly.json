@@ -136,7 +136,8 @@
             "src/assets/loaders/mesh.rs",
             "docs/verification/anim-deform-polish/README.md",
             "src/assets/formats/havok/skeleton.rs"
-          ]
+          ],
+          "doc": "../verification/anim-deform-polish/"
         },
         {
           "id": "assembly.partial_skeleton",
