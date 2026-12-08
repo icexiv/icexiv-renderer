@@ -23,8 +23,7 @@ fn character_wind(input: VertexInput) -> vec3<f32> {
     return offset * min(1.0, material.movement_shaft.y / max(length(offset), 0.00001));
 }
 
-@vertex
-fn vs_main(input: VertexInput) -> VertexOutput {
+fn surface_vertex(input: VertexInput) -> VertexOutput {
     var position = vec4<f32>(plate_position(input.position, input.normal, input.texcoord5), 1.0);
     var normal = input.normal;
     if joint_data.count > 0u {
@@ -90,47 +89,25 @@ fn fs_point_shadow(input: VertexOutput) -> @location(0) f32 {
 }
 
 @vertex
+fn vs_main(input: VertexInput) -> VertexOutput {
+    return surface_vertex(input);
+}
+
+@vertex
 fn vs_outline(input: VertexInput) -> VertexOutput {
-    let width = clamp(material.outline_params.a, 0.0, 0.1);
-    var position = vec4<f32>(plate_position(input.position, input.normal, input.texcoord5), 1.0);
-    var normal = input.normal;
-    if joint_data.count > 0u {
-        let skinned = skin_vertex(
-            position,
-            normal,
-            input.joints,
-            input.weights0,
-            input.weights1,
-        );
-        position = skinned.position;
-        normal = skinned.normal;
-    }
-    position = joint_data.world * position;
-    position = vec4<f32>(position.xyz + character_wind(input), position.w);
-    normal = scene_normal(normal);
-    var out: VertexOutput;
-    out.clip_position = camera.view_proj * vec4<f32>(position.xyz + normalize(normal) * width, 1.0);
-    out.normal = normalize(normal);
-    out.uv0 = input.texcoord0.xy;
-    out.bitangent = input.bitangent;
-    out.color = input.color;
-    out.texcoord2 = input.texcoord2;
-    out.uv1 = input.texcoord0.zw;
-    out.uv23 = input.texcoord1;
-    out.flow0 = input.flow0;
-    out.flow1 = input.flow1;
-    out.normal1 = normalize(input.normal1);
-    out.bitangent1 = input.bitangent1;
-    out.color1 = vec4<f32>(input.color1.rgb, abs(input.color1.a));
-    out.world_position = position.xyz + normalize(normal) * width;
-    out.model_position = input.position;
-    out.modulation = joint_data.modulation;
+    var out = surface_vertex(input);
+    let width = clamp(material.outline_params.a, 0., 0.1);
+    // Keep the expanded hull behind the source face on thin, two-sided sheets.
+    let toward_eye = normalize(camera.camera_position.xyz - out.world_position);
+    out.world_position += (out.normal - toward_eye) * width;
+    out.clip_position = camera.view_proj * vec4<f32>(out.world_position, 1.);
     return out;
 }
 
 @fragment
 fn fs_outline(input: VertexOutput) -> FragmentOutput {
     apply_actor_coverage(input);
+    if resolve_surface_pass_flags().is_mask && depth_alpha(input) < material.render.w { discard; }
     _ = dissolve_at(input);
     var out: FragmentOutput;
     out.color = vec4<f32>(clamp(material.outline_params.rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * input.modulation.rgb, 1.0);

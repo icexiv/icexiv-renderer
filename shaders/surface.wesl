@@ -1,3 +1,4 @@
+import package::crest::sample_equipment_crest;
 // Model shader module, part of the `package` WESL package
 // (compiled to OUT_DIR/model.wgsl by the build script).
 import package::alpha::{resolve_material_alpha};
@@ -140,8 +141,11 @@ fn resolve_surface_samples(input: VertexOutput, color_table_weight: f32) -> Surf
         * material.uv_scale_a.xy;
     let normal_uv = resolve_uv(input, material.uv_sources0.y, material.uv_scroll_masks0.y)
         * material.uv_scale_b.xy;
-    let secondary_base_uv = resolve_uv(input, material.uv_sources2.x, material.uv_scroll_masks2.x)
+    var secondary_base_uv = resolve_uv(input, material.uv_sources2.x, material.uv_scroll_masks2.x)
         * material.uv_scale_a.zw;
+    if material.draw_role_params.w > 1.5 {
+        secondary_base_uv = input.uv1 * material.uv_scale_a.zw;
+    }
     let secondary_normal_uv = resolve_uv(input, material.uv_sources2.y, material.uv_scroll_masks2.y)
         * material.uv_scale_b.zw;
     let secondary_specular_uv = resolve_uv(input, material.uv_sources2.z, material.uv_scroll_masks2.z)
@@ -373,6 +377,18 @@ fn resolve_surface_state(
         out.base *= input.color.rgb;
     }
 
+    if material.draw_role_params.w > 0.5 {
+        var uv = input.uv1;
+        var crest = samples.secondary_base;
+        if material.draw_role_params.w > 1.5 {
+            uv *= material.uv_scale_a.zw;
+        } else {
+            crest = sample_equipment_crest(uv);
+        }
+        let inside = all(uv >= vec2<f32>(0.)) && all(uv <= vec2<f32>(1.)) && any(fwidth(uv) > vec2<f32>(0.));
+        let weight = select(1., saturate(input.color.a), material.draw_role_params.w > 1.5);
+        out.base = mix(out.base, crest.rgb, select(0., crest.a * weight, inside));
+    }
     let opacity_vertex_alpha = select(
         input.color.a,
         1.0,

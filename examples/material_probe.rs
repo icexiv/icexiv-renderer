@@ -1,5 +1,5 @@
 //! Render one retail MDL at a fixed camera and clock for material regression comparisons.
-//! Arguments: game directory, output PNG, MDL path, material variant, optional material control (see the match below).
+//! Arguments: game directory, output PNG, MDL path, material variant, optional material control (see the match below), optional camera yaw in radians.
 use anyhow::{Context, Result};
 use icexiv_renderer::assets::model::ModelTextureKind;
 use icexiv_renderer::prelude::*;
@@ -86,6 +86,17 @@ fn main() -> Result<()> {
             m.ssao_mask,
             m.texture_arrays.sphere_map
         );
+        if control == "toon" || control == "toon-outline" {
+            m.toon_bands = 3;
+            m.outline_width = if control == "toon-outline" { 0.006 } else { 0. };
+            m.outline_color = [0.016, 0.012, 0.024, 1.];
+        }
+        if control == "pbr" {
+            m.toon_ramp_texture = None;
+        }
+        if control == "retail-outline" && m.toon_ramp_texture.is_some() {
+            m.outline_width = 0.006;
+        }
         if control == "vertex-mode-off" {
             m.vertex_color_emissive = false;
         }
@@ -120,12 +131,52 @@ fn main() -> Result<()> {
             m.ssao_mask = 0.;
         }
     }
-    scene.spawn(&mut assets, EntitySpec::default(), bundle)?;
+    let equipment_slots: Vec<usize> = bundle
+        .model
+        .meshes
+        .iter()
+        .filter(|m| m.path.starts_with("chara/"))
+        .map(|m| m.material_slot)
+        .collect();
+    let entity = scene.spawn(&mut assets, EntitySpec::default(), bundle)?;
+    if matches!(control, "crest-a" | "crest-b") {
+        use icexiv_renderer::assets::crest::CompanyCrest;
+        let tinctures = CompanyCrest::tinctures(&mut source)?;
+        let crest = if control == "crest-a" {
+            CompanyCrest {
+                frame_icon: 90433,
+                charge_icon: 92037,
+                ordinary: 9,
+                field_color: tinctures[13],
+                ordinary_color: tinctures[12],
+                border_color: tinctures[4],
+            }
+        } else {
+            CompanyCrest {
+                frame_icon: 90401,
+                charge_icon: 93554,
+                ordinary: 21,
+                field_color: tinctures[1],
+                ordinary_color: tinctures[9],
+                border_color: tinctures[3],
+            }
+        };
+        scene.set_company_crest(
+            &mut assets,
+            entity,
+            Some(crest.compose(&mut source)?),
+            &equipment_slots,
+        )?;
+    }
     let mut renderer = Renderer::new(device.clone(), queue.clone(), format, Default::default())?;
     let mut frame = RenderFrame {
         viewport: [S; 2],
         camera: Camera {
-            yaw: 0.55,
+            yaw: args
+                .next()
+                .map(|v| v.to_string_lossy().parse::<f32>())
+                .transpose()?
+                .unwrap_or(0.55),
             pitch: 0.18,
             zoom: 2.7,
             ..Default::default()
@@ -133,6 +184,7 @@ fn main() -> Result<()> {
         ..Default::default()
     };
     match control {
+        "pbr" | "retail-outline" | "toon" | "toon-outline" | "crest-a" | "crest-b" => {}
         "skin-light-front" | "skin-dark-front" => {}
         "skin-light-back" | "skin-dark-back" => frame.options.light_yaw = 2.8,
         "stream" | "stream-later" => frame.camera.pitch = 0.78,

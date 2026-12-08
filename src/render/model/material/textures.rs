@@ -705,6 +705,39 @@ pub(crate) fn float_ramp_bytes(source: Option<&ModelTexture>, neutral: [f32; 4])
     (width, height, bytes)
 }
 
+// After the ColorTable ramp: mip count, one absolute word offset per mip,
+// followed by each mip's width, height, and linear RGBA16F texels.
+pub(crate) fn crest_storage_size(texture: &ModelTexture) -> u64 {
+    let (mut w, mut h) = (u64::from(texture.width), u64::from(texture.height));
+    let mut bytes = 4;
+    loop {
+        bytes += 12 + w * h * 8;
+        if w <= 1 && h <= 1 { return bytes; }
+        w = (w / 2).max(1);
+        h = (h / 2).max(1);
+    }
+}
+
+pub(crate) fn append_crest_storage(bytes: &mut Vec<u8>, texture: &ModelTexture) {
+    let levels = rgba_mip_chain(texture.width.into(), texture.height.into(), &texture.rgba, RgbaMipSemantic::SrgbColor);
+    bytes.reserve(crest_storage_size(texture) as usize);
+    bytes.extend_from_slice(&(levels.len() as u32).to_le_bytes());
+    let table = bytes.len();
+    bytes.resize(table + 4 * levels.len(), 0);
+    for (level, mip) in levels.into_iter().enumerate() {
+        let offset = (bytes.len() / 4) as u32;
+        bytes[table + 4 * level..table + 4 * level + 4].copy_from_slice(&offset.to_le_bytes());
+        bytes.extend_from_slice(&mip.width.to_le_bytes());
+        bytes.extend_from_slice(&mip.height.to_le_bytes());
+        for pixel in mip.rgba.chunks_exact(4) {
+            for channel in [srgb_to_linear(pixel[0]), srgb_to_linear(pixel[1]),
+                            srgb_to_linear(pixel[2]), f32::from(pixel[3]) / 255.] {
+                bytes.extend_from_slice(&f16::from_f32(channel).to_bits().to_le_bytes());
+            }
+        }
+    }
+}
+
 pub(crate) fn create_float_ramp_texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,

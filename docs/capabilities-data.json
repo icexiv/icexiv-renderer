@@ -42,12 +42,12 @@
     "实机对照"
   ],
   "counts": {
-    "supported": 86,
+    "supported": 88,
     "partial": 38,
-    "missing": 6,
+    "missing": 4,
     "investigate": 2,
     "total": 132,
-    "supportedRate": 65.2
+    "supportedRate": 66.7
   },
   "modules": [
     {
@@ -775,12 +775,12 @@
       "name": "材质与着色器",
       "summary": "覆盖原包全部 23 种具名 SHPK 材质族的分派实现，以及 PBR、染色查表与高级着色特性",
       "counts": {
-        "supported": 12,
+        "supported": 14,
         "partial": 14,
-        "missing": 2,
+        "missing": 0,
         "investigate": 1,
         "total": 29,
-        "supportedRate": 41.4
+        "supportedRate": 48.3
       },
       "groups": [
         {
@@ -1138,12 +1138,12 @@
           "id": "material.features",
           "name": "材质通用渲染特性",
           "counts": {
-            "supported": 7,
+            "supported": 9,
             "partial": 2,
-            "missing": 2,
+            "missing": 0,
             "investigate": 1,
             "total": 12,
-            "supportedRate": 58.3
+            "supportedRate": 75.0
           },
           "items": [
             {
@@ -1256,17 +1256,22 @@
             {
               "id": "material.feat.toon_outline",
               "name": "卡通光照与轮廓描边（Toon / Outline）",
-              "status": "missing",
-              "summary": "已读取轮廓线宽/颜色及卡通参数，尚未实现卡通色阶与描边通道",
-              "details": "少量特殊联动物品或风格化材质会带有非零描边参数，当前忽略描边并走标准 PBR 光照。",
+              "status": "supported",
+              "summary": "按原包材质的漫反射与高光色阶着色，支持宿主指定卡通级数、边缘光和随骨骼变形的外轮廓",
+              "details": "characterinc.shpk 自动读取 -toon.tex 和 MTRL 的色阶行、光照强度与高光光圈。普通材质可显式指定 2–8 级色阶。非零线宽在不透明与裁切表面沿蒙皮法线外扩，描边颜色取自材质；已在原包武器与上衣上完成 Vulkan 三态对照。",
               "verification": [
-                "源码核对"
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
               ],
               "code": [
-                "src/assets/model.rs",
-                "src/render/model/material/params.rs"
-              ],
-              "gap": "未实现卡通风格光照曲线及角色/装备描边绘制通道"
+                "src/assets/loaders/material.rs",
+                "src/render/model/instance.rs",
+                "src/render/model/context.rs",
+                "shaders/main.wesl",
+                "shaders/shading.wesl",
+                "docs/verification/toon-crest-materials/README.md"
+              ]
             },
             {
               "id": "material.feat.vertex_move_ao",
@@ -1293,17 +1298,23 @@
             {
               "id": "material.feat.crest_decal",
               "name": "部队纹章动态贴图合成（CrestChange）",
-              "status": "missing",
-              "summary": "已识别 CrestChange 网格角色与 bgcrestchange 材质，尚未实现纹章图层合成",
-              "details": "带纹章槽的装备、盾牌和旗帜家具目前渲染基础底材，不显示自定义部队纹章。",
+              "status": "supported",
+              "summary": "从原包盾形、图案、底纹和调色板合成 RGBA 纹章，支持按实体替换房屋招牌、盾牌和装备纹章",
+              "details": "bgcrestchange 自动替换第二张底色图，装备按宿主选定的材质槽使用原网格第二套 UV。装备纹章的多级纹理与颜色表共用存储缓冲，保留 WebGPU 的 16 个采样纹理槽预算。已在原包招牌、方枫木盾与上衣上完成无纹章和两套纹章的 Vulkan 对照。",
               "verification": [
-                "源码核对"
+                "源码核对",
+                "单元测试",
+                "CPU 装配",
+                "GPU 渲染"
               ],
               "code": [
-                "src/assets/model.rs",
-                "src/render/model/material/params.rs"
+                "src/assets/crest.rs",
+                "src/scene/runtime.rs",
+                "src/render/model/material/bind_groups.rs",
+                "shaders/crest.wesl",
+                "shaders/surface.wesl",
+                "docs/verification/toon-crest-materials/README.md"
               ],
-              "gap": "未接入玩家部队纹章的盾形/图案/色彩多层贴图生成与投影替换",
               "coverage": "原包 39 份 bgcrestchange 材质及装备纹章槽"
             },
             {

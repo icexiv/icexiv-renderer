@@ -5,10 +5,20 @@ import package::point_shadow::model_point_visibility;
 // (compiled to OUT_DIR/model.wgsl by the build script).
 import package::dissolve::dissolve_color;
 import package::aura::resolve_aura_surface_color;
-import package::bindings::{FragmentOutput, VertexOutput, camera, sphere_pixels, colorset_diffuse_texture, face_decal_sampler, mask_sampler, mask_texture, material, surface_overlay_sampler, surface_overlay_texture};
+import package::bindings::{FragmentOutput, VertexOutput, camera, multi_map_texture, sphere_pixels, colorset_diffuse_texture, face_decal_sampler, mask_sampler, mask_texture, material, surface_overlay_sampler, surface_overlay_texture};
 import package::world_environment::{weather_fog, weather_sh, weather_sky};
 import package::lighting::{PREVIEW_AMBIENT_SCALE, PREVIEW_DIRECT_DIFFUSE_SCALE, PREVIEW_DIRECT_SPECULAR_SCALE, PREVIEW_KEY_COLOR, PREVIEW_RIM_SCALE, fresnel_schlick, ggx_anisotropic_distribution, ggx_distribution, ggx_geometry_schlick, hemisphere_irradiance, legacy_camera_reflection_lobe, resolve_anisotropy_frame, studio_environment};
 import package::surface::{ExtraProperties, SurfaceSamples, SurfaceState, resolve_specular_mask_factor, resolve_texture_mip_bias, resolve_uv};
+
+// characterinc PS3 samples the centre of the authored ramp row at LOD 0.
+fn sample_toon_ramp(x: f32, row: f32) -> vec3<f32> {
+    let size = vec2<i32>(textureDimensions(multi_map_texture));
+    let y = clamp(i32(row), 0, size.y - 1);
+    let u = clamp(x * f32(size.x) - 0.5, 0., f32(size.x - 1));
+    let a = textureLoad(multi_map_texture, vec2<i32>(i32(u), y), 0).rgb;
+    let b = textureLoad(multi_map_texture, vec2<i32>(min(i32(u)+1, size.x-1), y), 0).rgb;
+    return mix(a, b, fract(u));
+}
 
 fn resolve_character_family_base(
     input: VertexOutput,
@@ -321,9 +331,28 @@ fn resolve_surface_output(
         cloth.added += eye * eye * light_scale * (0.4 + 0.6 * surface.mask.b);
     }
     let key_visibility = directional_visibility(input.world_position, input.normal);
-    let opaque_lit = (direct_diffuse + direct_specular) * camera.viewport.z * key_visibility
+    var opaque_lit = (direct_diffuse + direct_specular) * camera.viewport.z * key_visibility
         + ((ambient_diffuse + environment_specular) * cloth.tint * ambient_visibility + rim_tint * rim + cloth.added) * camera.viewport.w
         + effector_lights;
+    if material.toon_params.w < 0. {
+        let ramp = sample_toon_ramp(dot(normal, light) * 0.5 + 0.5, material.toon_sheen_params.x);
+        let lobe = pow(saturate(dot(normal, half_dir)), clamp(material.toon_params.x, 1., 256.));
+        let spec = sample_toon_ramp(lobe, material.toon_params.z);
+        opaque_lit = (surface.base * ramp * max(material.toon_sheen_params.y, 0.)
+            + spec * f0 * specular_mask) * key_color * camera.viewport.z * key_visibility
+            + ambient_diffuse * ambient_visibility * camera.viewport.w + effector_lights;
+    } else if material.toon_params.w >= 2. {
+        let intervals = material.toon_params.w - 1.;
+        let scaled = saturate(normal_light * clamp(material.toon_sheen_params.y * 0.5, 0.25, 4.)) * intervals;
+        let band = (floor(scaled) + smoothstep(0.47, 0.53, fract(scaled))) / intervals;
+        let lobe = pow(saturate(dot(normal, half_dir)), clamp(material.toon_params.x, 1., 256.));
+        let spec_band = smoothstep(0.45, 0.52, lobe) * clamp(material.toon_params.y, 0., 8.);
+        let edge = smoothstep(0.74, 0.94, 1. - normal_view);
+        opaque_lit = (surface.base * (0.15 + 0.95 * band) + f0 * spec_band * specular_mask)
+            * key_color * camera.viewport.z * key_visibility
+            + (surface.base * 0.22 * ambient_visibility + rim_tint * edge * 0.18) * camera.viewport.w
+            + effector_lights;
+    }
     let lighting_enabled = material.alpha_policy_params.y > 0.5;
     let lit = select(surface.base, opaque_lit, lighting_enabled);
     // Installed Character/Legacy ColorTable Final shaders scale only the

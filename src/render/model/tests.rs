@@ -1279,21 +1279,99 @@ fn character_cloth_uses_view_normal_and_selected_sphere_layer() {
 }
 
 #[test]
-fn model_shader_does_not_invent_toon_lighting() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
-    let surface_output = shader_fn_body(shader, "resolve_surface_output");
-    assert!(
-        !shader.contains("fn resolve_toon_lighting")
-            && !surface_output.contains("toon_sheen_params")
-            && !surface_output.contains("toon_params"),
-        "MeddleTools has no Toon node semantics, so Final must not invent banding or reflection formulas"
-    );
-    for invented_formula in ["0.6180339", "toon_diffuse", "toon_specular", "spec_band"] {
-        assert!(
-            !shader.contains(invented_formula),
-            "shader reintroduced unsupported Toon formula {invented_formula}"
-        );
+fn equipment_crest_storage_preserves_the_ramp_and_indexes_linear_mips() {
+    let mut crest = test_texture(ModelTextureKind::BaseColor);
+    crest.width = 2;
+    crest.rgba = vec![255, 0, 0, 255, 0, 0, 255, 0];
+    let ramp = [1u32, 1, 0x3c003c00, 0x3c003c00];
+    let mut bytes = bytemuck::cast_slice(&ramp).to_vec();
+    append_crest_storage(&mut bytes, &crest);
+    assert_eq!(bytes.len() as u64, 16 + crest_storage_size(&crest));
+    let words: &[u32] = bytemuck::cast_slice(&bytes);
+    assert_eq!(&words[..4], &ramp);
+    assert_eq!(&words[4..9], &[2, 7, 13, 2, 1]);
+    assert_eq!(&words[9..13], &[0x00003c00, 0x3c000000, 0, 0x00003c00]);
+    assert_eq!(&words[13..15], &[1, 1]);
+    let red = f16::from_bits(words[15] as u16).to_f32();
+    assert!((red - 0.5).abs() < 0.005);
+}
+
+#[test]
+fn crest_replacement_targets_selected_equipment_and_restores_default_asset() {
+    let mut housing = fallback_material();
+    housing.shader_package_name = Some("bgcrestchange.shpk".into());
+    let mut model = crate::assets::ModelAsset {
+        materials: vec![housing, fallback_material(), fallback_material()],
+        ..Default::default()
+    };
+    let original = model.clone();
+    let mut texture = test_texture(crate::assets::ModelTextureKind::BaseColor);
+    model.set_company_crest(Some(texture.clone()), &[1]);
+    assert_eq!(model.materials[0].crest_texture, Some(0));
+    assert_eq!(model.materials[1].crest_texture, Some(0));
+    assert_eq!(model.materials[2].crest_texture, None);
+    texture.rgba = vec![255, 0, 0, 255];
+    model.set_company_crest(Some(texture), &[2]);
+    assert_eq!(model.textures.len(), 1);
+    assert_eq!(model.textures[0].rgba, [255, 0, 0, 255]);
+    assert_eq!(model.materials[1].crest_texture, None);
+    assert_eq!(model.materials[2].crest_texture, Some(0));
+    model.set_company_crest(None, &[]);
+    assert_eq!(model, original);
+}
+
+#[test]
+fn toon_bands_require_opt_in_and_clamp_the_number_of_levels() {
+    let mut material = fallback_material();
+    material.shader_package_name = Some("character.shpk".into());
+    material.outline_width = 0.01;
+    for (request, expected) in [(0, 0.), (1, 2.), (4, 4.), (255, 8.)] {
+        material.toon_bands = request;
+        let prepared = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
+        assert_eq!(material_toon_params(&material, prepared)[3], expected);
+        assert_eq!(prepared.unsupported_inputs.outline_composition, request == 0);
     }
+}
+
+#[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "requires a native GPU adapter"]
+fn toon_diffuse_curve_has_three_plateaus_across_interpolated_normals() -> anyhow::Result<()> {
+    use crate::render::test_support::{render_model_snapshot_with_options, ModelSnapshotOptions};
+    let mut material = fallback_material();
+    material.toon_bands = 3;
+    material.toon_reflection_scale = 0.;
+    material.diffuse_color = [1.; 3];
+    let mut mesh = test_mesh("normal", 0.);
+    for (v, (position, normal)) in mesh.vertices.iter_mut().zip([
+        ([-1., -1., 0.], [0.75, -0.55, 0.36]),
+        ([1., -1., 0.], [-0.45, 0.65, 0.65]),
+        ([0., 1., 0.], [0., 0., 1.]),
+    ]) {
+        v.position = position;
+        v.normal = normal;
+    }
+    let dir = tempfile::tempdir()?;
+    let options = ModelSnapshotOptions::new("toon-curve")
+        .with_output_dir(dir.path()).with_viewport(128, 128)
+        .with_camera(0., 0., 3., [0.; 2]).with_hdr_scene_capture()
+        .with_render_options(ModelRenderOptions {
+            ambient_intensity: 0., bloom: false, ..Default::default()
+        });
+    let model = crate::render::ModelData {
+        bounds: Default::default(), materials: vec![material], textures: vec![], meshes: vec![mesh],
+    };
+    let snapshot = render_model_snapshot_with_options(options, &model)?;
+    let pixels = snapshot.hdr_scene_rgba.unwrap();
+    let background = pixels[0][0];
+    let mut counts = std::collections::BTreeMap::new();
+    for p in pixels.iter().filter(|p| p[0] != background) {
+        *counts.entry((p[0] * 1000.).round() as i32).or_insert(0) += 1;
+    }
+    let plateaus: Vec<_> = counts.iter().filter(|(_, n)| **n > 60).map(|(v, _)| *v).collect();
+    assert_eq!(plateaus.len(), 3, "red-channel plateaus: {plateaus:?}");
+    assert!((plateaus[1] * 2 - plateaus[0] - plateaus[2]).abs() < 5);
+    Ok(())
 }
 
 #[test]
@@ -2194,20 +2272,12 @@ fn glass_blend_mode_only_switches_glass_batches_to_additive() {
 #[test]
 fn outline_pass_only_selects_eligible_surface_batches() {
     let mut normal = test_batch(0, PreparedRenderPass::Opaque, [0.0; 3]);
+    assert!(!normal.uses_outline_pass());
     normal.prepared_material.feature_flags.uses_outline = true;
-    normal
-        .prepared_material
-        .unsupported_inputs
-        .outline_composition = true;
-    assert!(
-        !normal.uses_outline_pass(),
-        "unverified static outline inputs must not automatically alter Final"
-    );
-    normal
-        .prepared_material
-        .unsupported_inputs
-        .outline_composition = false;
     assert!(normal.uses_outline_pass());
+
+    normal.prepared_material.render_pass = PreparedRenderPass::Transparent;
+    assert!(!normal.uses_outline_pass());
 
     let mut lightshaft = test_batch(1, PreparedRenderPass::AdditiveLightShaft, [0.0; 3]);
     lightshaft.prepared_material.feature_flags.uses_outline = true;
@@ -3209,7 +3279,7 @@ fn material_toon_sheen_sphere_params_preserve_shader_inputs() {
     let prepared = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
     assert_eq!(
         material_toon_params(&material, prepared),
-        [64.0, 3.5, 2.0, 1.0]
+        [64.0, 3.5, 2.0, 0.0]
     );
     assert_eq!(
         material_sheen_sphere_params(&material, prepared),
@@ -3229,7 +3299,7 @@ fn material_toon_sheen_sphere_params_preserve_shader_inputs() {
     let prepared = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
     assert_eq!(
         material_toon_params(&material, prepared),
-        [50.0, 2.5, 4.0e-45, 1.0]
+        [50.0, 2.5, 4.0e-45, 0.0]
     );
     assert_eq!(
         material_sheen_sphere_params(&material, prepared),

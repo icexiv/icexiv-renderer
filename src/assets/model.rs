@@ -706,6 +706,15 @@ impl Default for VerticalFogMaterial {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelMaterial {
+    /// Preview toon diffuse levels. Zero (default) keeps the retail material path.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub toon_bands: u8,
+    /// Retail characterinc diffuse/specular ramp, selected by the two ToonIndex constants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toon_ramp_texture: Option<usize>,
+    /// Composed company crest on this material's second UV set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crest_texture: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vertical_fog: Option<VerticalFogMaterial>,
     pub slot: usize,
@@ -1643,8 +1652,7 @@ pub struct PreparedMaterialUnsupportedInputs {
     /// Active sphere inputs without a supported family or shared array.
     #[serde(default)]
     pub sphere_lighting: bool,
-    /// Toon constants have no MeddleTools node equivalent. Only non-default
-    /// overrides are marked; installed materials currently use SHPK defaults.
+    /// Non-default toon constants without a ramp or a host-selected style.
     #[serde(default)]
     pub toon_lighting: bool,
     #[serde(default)]
@@ -1665,8 +1673,7 @@ pub struct PreparedMaterialUnsupportedInputs {
     /// establish either RGB multiplication or a fourth scalar channel.
     #[serde(default)]
     pub specular_color_mask_composition: bool,
-    /// Outline constants are retained, but the checked references do not
-    /// establish a world-space normal extrusion or final color pass.
+    /// Authored outline inputs with neither a retail toon ramp nor a host-selected style.
     #[serde(default)]
     pub outline_composition: bool,
     #[serde(default)]
@@ -2370,7 +2377,7 @@ pub fn prepare_material_for_draw_role(
         feature_flags: prepared_material_feature_flags(material, shader_family, texture_bindings),
         unsupported_inputs,
         resource_availability: prepared_material_resource_availability(material),
-        runtime_fallbacks: prepared_material_runtime_fallbacks(draw_role),
+        runtime_fallbacks: prepared_material_runtime_fallbacks(draw_role, material),
         runtime_input_requirements: prepared_material_runtime_input_requirements(
             shader_family,
             unsupported_inputs,
@@ -2718,30 +2725,8 @@ pub fn prepared_material_feature_flags(
         || material_vec4_differs(material.detail_color_uv_scale, [4.0; 4])
         || material_vec4_differs(material.detail_normal_uv_scale, [4.0; 4]);
     flags.uses_scroll = prepared_material_uses_scroll(material, uv_sources);
-    flags.uses_outline = material.outline_width.is_finite()
-        && material.outline_width > 0.0
-        && matches!(
-            shader_family,
-            MaterialShaderFamily::Character
-                | MaterialShaderFamily::CharacterStockings
-                | MaterialShaderFamily::CharacterGlass
-                | MaterialShaderFamily::CharacterReflection
-                | MaterialShaderFamily::CharacterTransparency
-                | MaterialShaderFamily::CharacterScroll
-                | MaterialShaderFamily::CharacterTattoo
-                | MaterialShaderFamily::CharacterOcclusion
-        );
-    flags.uses_toon = matches!(
-        shader_family,
-        MaterialShaderFamily::Character
-            | MaterialShaderFamily::CharacterStockings
-            | MaterialShaderFamily::CharacterGlass
-            | MaterialShaderFamily::CharacterReflection
-            | MaterialShaderFamily::CharacterTransparency
-            | MaterialShaderFamily::CharacterScroll
-            | MaterialShaderFamily::CharacterTattoo
-            | MaterialShaderFamily::CharacterOcclusion
-    );
+    flags.uses_toon = material.toon_bands > 0 || material.toon_ramp_texture.is_some();
+    flags.uses_outline = flags.uses_toon && material.outline_width.is_finite() && material.outline_width > 0.;
 
     flags
 }
@@ -2761,7 +2746,7 @@ pub fn prepared_material_unsupported_inputs(
     PreparedMaterialUnsupportedInputs {
         dye_application,
         runtime_color_table: feature_flags.uses_color_table,
-        decal_or_crest: matches!(draw_role, ModelMeshDrawRole::CrestChange),
+        decal_or_crest: matches!(draw_role, ModelMeshDrawRole::CrestChange) && material.is_none_or(|m| m.crest_texture.is_none()),
         runtime_material_change: false,
         runtime_option_color: matches!(shader_family, MaterialShaderFamily::CharacterTattoo),
         runtime_decal_color: matches!(shader_family, MaterialShaderFamily::CharacterTattoo)
@@ -2816,7 +2801,7 @@ pub fn prepared_material_unsupported_inputs(
         sheen_lighting: !shader_family.has_cloth_lighting() && material
             .is_some_and(|material| material_scalar_differs(material.sheen_rate, 0.0)),
         sphere_lighting: false, // Resolved from the signed mask and array in model preparation.
-        toon_lighting: feature_flags.uses_toon
+        toon_lighting: !feature_flags.uses_toon && shader_family.has_character_wind()
             && material.is_some_and(material_has_nondefault_toon_inputs),
         lightshaft_clip: shader_family == MaterialShaderFamily::LightShaft
             && material.is_some_and(|m| {
@@ -2848,8 +2833,8 @@ pub fn prepared_material_unsupported_inputs(
             )
         }),
         outline_composition: material.is_some_and(|material| {
-            material_scalar_differs(material.outline_width, 0.0)
-                || material_vec4_differs(material.outline_color, default_material_outline_color())
+            !feature_flags.uses_toon && (material_scalar_differs(material.outline_width, 0.0)
+                || material_vec4_differs(material.outline_color, default_material_outline_color()))
         }),
         legacy_specular_type: material.is_some_and(material_has_unsupported_legacy_specular_type),
         legacy_gloss_composition: material.is_some_and(|material| {
@@ -2996,9 +2981,10 @@ pub(crate) fn texture_array_layout_is_valid(texture: &ModelTexture) -> bool {
 
 pub fn prepared_material_runtime_fallbacks(
     draw_role: ModelMeshDrawRole,
+    material: Option<&ModelMaterial>,
 ) -> PreparedMaterialRuntimeFallbacks {
     PreparedMaterialRuntimeFallbacks {
-        decal_or_crest: if matches!(draw_role, ModelMeshDrawRole::CrestChange) {
+        decal_or_crest: if matches!(draw_role, ModelMeshDrawRole::CrestChange) && material.is_none_or(|m| m.crest_texture.is_none()) {
             PreparedRuntimeFallback::TransparentTexture
         } else {
             PreparedRuntimeFallback::NotRequired
@@ -3296,6 +3282,8 @@ fn default_material_tile_alpha() -> f32 {
 fn default_material_tile_scale() -> [f32; 2] {
     [16.0, 16.0]
 }
+
+fn is_zero_u8(value: &u8) -> bool { *value == 0 }
 
 fn default_material_toon_light_scale() -> f32 {
     2.0
@@ -4901,7 +4889,6 @@ mod color_table_bake_tests {
                 uv_sources: PreparedMaterialUvSources::default(),
                 feature_flags: PreparedMaterialFeatureFlags {
                     uses_vertex_color: true,
-                    uses_toon: true,
                     ..PreparedMaterialFeatureFlags::default()
                 },
                 unsupported_inputs: PreparedMaterialUnsupportedInputs::default(),
@@ -5056,6 +5043,7 @@ mod color_table_bake_tests {
         material.detail_id = 3.0;
         material.detail_color_uv_scale = [8.0, 4.0, 4.0, 4.0];
         material.uv_scroll = [-1.0, 2.0, 0.0, 0.0];
+        material.toon_bands = 3;
         material.outline_width = 0.01;
         material.shader_package_name = Some("character.shpk".to_string());
 
@@ -5077,6 +5065,7 @@ mod color_table_bake_tests {
             }
         );
 
+        material.toon_bands = 0;
         material.shader_package_name = Some("bg.shpk".to_string());
         assert!(
             !prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
@@ -5109,7 +5098,6 @@ mod color_table_bake_tests {
                 .feature_flags,
             PreparedMaterialFeatureFlags {
                 uses_vertex_color: true,
-                uses_toon: true,
                 ..PreparedMaterialFeatureFlags::default()
             }
         );
@@ -6199,7 +6187,7 @@ mod color_table_bake_tests {
         material.outline_width = 0.02;
         material.outline_color = [0.1, 0.2, 0.3, 1.0];
         let prepared = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-        assert!(prepared.feature_flags.uses_outline);
+        assert!(!prepared.feature_flags.uses_outline);
         assert!(prepared.unsupported_inputs.outline_composition);
 
         material.outline_width = f32::NAN;
@@ -7113,6 +7101,9 @@ mod color_table_bake_tests {
             shadow_alpha_threshold: 0.5,
             glass_ior: 1.0,
             glass_thickness_max: 0.01,
+            toon_bands: 0,
+            toon_ramp_texture: None,
+            crest_texture: None,
             vertical_fog: None,
             vertex_color_emissive: false,
             bg_surface: None,

@@ -289,6 +289,9 @@ pub(super) async fn assign_model_materials_from_async_resource<R: AsyncResource 
         let input = select_material(&materials_layer, candidates, &name).await;
         if let Some(file) = &input {
             dependency_paths.push(file.shader_path.clone());
+            if file.material.shader_package_name == "characterinc.shpk" {
+                dependency_paths.push(TOON_RAMP_PATH.to_owned());
+            }
             dependency_paths.extend(
                 file.texture_paths
                     .iter()
@@ -334,6 +337,8 @@ pub(super) async fn assign_model_materials_from_async_resource<R: AsyncResource 
         }
     }
 }
+
+const TOON_RAMP_PATH: &str = "chara/common/texture/-toon.tex";
 
 struct MaterialFile {
     path: String,
@@ -442,6 +447,12 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
     );
     let sampler_roles = parse_material_sampler_roles(&bytes, &semantics);
     let family = material_shader_family(Some(&shader_package_name));
+    let toon_ramp_texture = if shader_package_name == "characterinc.shpk" {
+        load_weapon_texture_from_async_resource(resource, &path, TOON_RAMP_PATH, ModelTextureKind::Other,
+            None, textures, loaded_paths).await
+    } else {
+        None
+    };
     let vertex_color_emissive = composed_vertex_color_emissive(&semantics, family);
     let bg_surface = shader_package_name
         .eq_ignore_ascii_case("bg.shpk")
@@ -567,6 +578,9 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
         name: material_name,
         path: Some(path),
         reference_fallback,
+        toon_bands: 0,
+        toon_ramp_texture,
+        crest_texture: None,
         vertical_fog: (material_shader_family(Some(&shader_package_name)) == MaterialShaderFamily::VerticalFog)
             .then(|| composed_vertical_fog(&semantics)),
         water_optics: water_optics(&shader_package_name, &semantics),

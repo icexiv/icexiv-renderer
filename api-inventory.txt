@@ -34,6 +34,7 @@ pub fn from_avfx_warning(message: impl Into<String>, entity: Option<&str>) -> Se
 
 [src/assets/mod.rs]
 pub mod chara;
+pub mod crest;
 pub mod formats;
 pub mod furniture;
 pub mod load;

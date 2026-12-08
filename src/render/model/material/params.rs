@@ -180,6 +180,9 @@ pub(crate) fn fallback_material() -> ModelMaterial {
         shadow_alpha_threshold: 0.5,
         glass_ior: 1.0,
         glass_thickness_max: 0.01,
+        toon_bands: 0,
+        toon_ramp_texture: None,
+        crest_texture: None,
         vertical_fog: None,
         vertex_color_emissive: false,
         bg_surface: None,
@@ -432,8 +435,8 @@ pub(crate) fn material_toon_params(
         finite_or(material.toon_light_spec_aperture, 50.0),
         finite_or(material.toon_reflection_scale, 2.5),
         finite_or(material.toon_spec_index, 4.0e-45),
-        if prepared_material.feature_flags.uses_toon {
-            1.0
+        if material.toon_bands > 0 && prepared_material.feature_flags.uses_toon {
+            f32::from(material.toon_bands.clamp(2, 8))
         } else {
             0.0
         },
