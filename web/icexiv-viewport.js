@@ -936,6 +936,12 @@ export class IcexivViewport extends HTMLElement {
     return pending;
   }
 
+  async setTerrainPlateEdges(entity, edges) {
+    await this.#loadTail;
+    await this.#send("setTerrainPlateEdges", {entity, edges});
+    this.frame();
+  }
+
   async setEntityResidentEnabled(entity, enabled) {
     const entry = this.#residents.find(r => r.entity === entity);
     if (!entry) throw Error(`No resident effect on ${entity}`);

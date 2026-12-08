@@ -74,7 +74,7 @@ const ACTION_COMMANDS = new Set([
   "setActionOccurrenceEnabled", "actionElements", "directionalGoal", "actionTarget",
 ]);
 const DIRECT_COMMANDS = new Set([
-  "setResidentEnabled", "replayResident", "reparent", "setEntityVisible", "entityWorld",
+  "setResidentEnabled", "replayResident", "reparent", "setEntityVisible", "setTerrainPlateEdges", "entityWorld",
   "randomState", "actorPartialRigs", "actorPartialSkeleton", "setActorPartialPose",
   "clearActorPartial", "selectAnimation", "seekMotion", "setRenderSetting", "sceneEnvironment",
 ]);

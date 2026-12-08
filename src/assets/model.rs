@@ -463,7 +463,8 @@ pub struct ModelBoneTable {
 }
 
 /// Per-instance terrain.shpk plate edge constants in model space.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TerrainPlateEdges {
     pub x: [f32; 4],
     pub z: [f32; 4],
