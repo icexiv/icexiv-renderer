@@ -50,13 +50,16 @@
         {
           "id": "pipe.dir_shadow",
           "name": "场景主方向光阴影（CSM）与屏幕空间环境遮蔽（SSAO）",
-          "status": "missing",
-          "summary": "尚未实现平行光级联阴影贴图（CSM）与屏幕空间环境光遮蔽",
-          "gap": "缺少主方向光级联阴影（角色自阴影/地面投影）与 SSAO/HBAO 接触阴影",
-          "details": "当前阴影仅覆盖 AVFX 动态点光源路径，静态展示场景无平行光投影。",
-          "verification": ["源码核对"],
+          "status": "supported",
+          "summary": "预览主光和天气日月光支持两级方向阴影，SSAO 为接触面和凹陷处补充环境遮蔽。两项均可独立开启。",
+          "details": "静态与蒙皮模型使用当前姿态、LOD 和 Alpha 裁剪投影。两级阴影在交界处混合，接收面使用 3×3 PCF。SSAO 从深度重建法线，经双边滤波后按材质权重衰减环境漫反射与 IBL。已对装备角色、家具及同一天气的两种光向进行原生 GPU 验证。",
+          "verification": ["源码核对", "单元测试", "GPU 渲染"],
           "code": [
-            "src/render/model/context.rs"
+            "src/render/model/visibility.rs",
+            "shaders/visibility.wesl",
+            "shaders/ssao.wesl",
+            "shaders/shading.wesl",
+            "examples/shadows_ssao.rs"
           ]
         }
       ]

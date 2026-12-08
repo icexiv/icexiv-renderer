@@ -1,7 +1,7 @@
 // Projected depths for the two scene point-light slots. Apricot's document
 // lighting constants do not carry an omni shadow map.
 import package::camera::Camera;
-@group(0) @binding(2) var<storage, read> point_shadow_depth: array<f32>;
+import package::visibility::visibility_words;
 
 // The 128-square faces of -omni_shadow_index_table.tex each contain two flat
 // triangles. Four words reproduce its quantization on the diagonal. The index
@@ -36,7 +36,7 @@ fn point_shadow_face(direction: vec3<f32>) -> u32 {
 
 fn point_shadow_compare(slot: u32, pixel: vec2<u32>, depth: f32, width: u32) -> f32 {
     let index = (slot * width + pixel.y) * width + pixel.x;
-    return select(0., 1., depth <= point_shadow_depth[index]);
+    return select(0., 1., depth <= visibility_words[index]);
 }
 
 fn model_point_visibility(camera: Camera, world: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {

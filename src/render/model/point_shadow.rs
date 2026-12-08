@@ -9,27 +9,7 @@ const DIRECTIONS: [[f32; 3]; 4] = [
     [-1., 1., 1.], [1., 1., -1.], [1., -1., 1.], [-1., -1., -1.],
 ];
 
-pub(super) fn depth_buffer(device: &wgpu::Device) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("point-light character and map depths"),
-        size: 4 * BYTES_PER_ATLAS,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE,
-        mapped_at_creation: false,
-    })
-}
-
-pub(super) fn depth_layout_entry() -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding: 2,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only: true },
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        },
-        count: None,
-    }
-}
+pub(super) const BUFFER_BYTES: u64 = 4 * BYTES_PER_ATLAS;
 
 pub(super) struct PointShadowPass {
     pipeline: wgpu::RenderPipeline,
@@ -84,7 +64,7 @@ impl PointShadowPass {
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("point-light shadow camera"), layout: &context.camera_layout,
                 entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
-                           wgpu::BindGroupEntry { binding: 2, resource: context.point_shadow_depth.as_entire_binding() }],
+                           wgpu::BindGroupEntry { binding: 2, resource: context.visibility_buffer.as_entire_binding() }],
             });
             (buffer, group)
         }).collect();

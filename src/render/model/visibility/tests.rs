@@ -1,0 +1,177 @@
+use super::*;
+
+#[test]
+fn cascades_cover_both_sides_of_the_split_even_for_vertical_sun() {
+    let center = Vec3::new(2., -1., 3.);
+    let radius = 2.;
+    let mut c = camera_uniform(
+        center.into(),
+        radius,
+        [600, 400],
+        0.6,
+        0.25,
+        2.,
+        [0.; 2],
+        Default::default(),
+    );
+    for light in [Vec3::Y, Vec3::NEG_Y, Vec3::new(-1., 0.5, 0.25).normalize()] {
+        c.light_dir = light.extend(0.).to_array();
+        fit_cascades(&mut c, center, radius);
+        let eye = Vec3::from_slice(&c.camera_position);
+        let direction = -Vec3::from_slice(&c.view_dir);
+        let [split, overlap, near_texel, far_texel] = c.cascade_params;
+        assert!(overlap > 0. && split - overlap > 0. && near_texel > 0. && far_texel > 0.);
+        for matrix in c.cascade_projection {
+            let vp = Mat4::from_cols_array_2d(&matrix);
+            for depth in [split - overlap, split, split + overlap] {
+                let p = vp.transform_point3(eye + direction * depth);
+                assert!(p.x.abs() < 1. && p.y.abs() < 1. && (0.0..1.0).contains(&p.z));
+            }
+        }
+        assert_ne!(c.cascade_projection[0], c.cascade_projection[1]);
+    }
+}
+
+#[test]
+fn default_and_resized_visibility_layouts_respect_copy_alignment() {
+    let off = ModelRenderOptions::default().normalized();
+    assert!(!off.shadows_enabled && !off.ssao_enabled);
+    assert_eq!(
+        Targets::new([64; 2], off).bytes(),
+        point_shadow::BUFFER_BYTES
+    );
+    let on = ModelRenderOptions {
+        shadows_enabled: true,
+        ssao_enabled: true,
+        ..off
+    }
+    .normalized();
+    for (size, expected) in [
+        ([0, 0], [1, 1]),
+        ([131, 99], [131, 99]),
+        ([3840, 2160], [1280, 720]),
+    ] {
+        let targets = Targets::new(size, on);
+        assert_eq!(targets.ao, Some(expected));
+        let [first, side, ao, stride] = targets.layout();
+        assert_eq!(ao, first + 2 * side * side);
+        assert_eq!(stride * 4 % wgpu::COPY_BYTES_PER_ROW_ALIGNMENT, 0);
+        assert!(
+            stride >= expected[0] * 2
+                && targets.bytes() >= u64::from(ao + stride * expected[1]) * 4
+        );
+    }
+}
+
+#[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "requires native GPU and XIV_ALLOW_GPU_TESTS=1"]
+fn resize_visibility_targets_at_webgpu_binding_limits() -> anyhow::Result<()> {
+    crate::render::test_support::require_gpu_test_opt_in().map_err(anyhow::Error::msg)?;
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
+    let mut limits = ModelRenderContext::required_limits(adapter.limits());
+    limits.max_sampled_textures_per_shader_stage = 16;
+    limits.max_samplers_per_shader_stage = 16;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: limits,
+        ..Default::default()
+    }))?;
+    let mut ctx = ModelRenderContext::new_with_msaa(device, queue, Format::Rgba8UnormSrgb, 4);
+    let mut c = camera_uniform(
+        [0.; 3],
+        1.,
+        [99, 75],
+        0.,
+        0.,
+        2.,
+        [0.; 2],
+        Default::default(),
+    );
+    assert!(ctx.visibility.is_none());
+    for (view, shadows, ao) in [
+        ([91, 73], true, false),
+        ([91, 73], true, true),
+        ([213, 99], false, true),
+        ([1, 1], true, true),
+    ] {
+        let options = ModelRenderOptions {
+            shadows_enabled: shadows,
+            ssao_enabled: ao,
+            ..Default::default()
+        };
+        prepare(&mut ctx, &mut c, view, [0.; 3], 1., options);
+        let pass = ctx.visibility.as_ref().unwrap();
+        assert_eq!(
+            pass.ambient
+                .as_ref()
+                .map(|a| [a.filtered.width(), a.filtered.height()]),
+            ao.then_some(view)
+        );
+        assert!(ctx.visibility_buffer.size() >= pass.targets.bytes());
+    }
+    // Render a hair card with both endpoint alpha values through both depth passes.
+    // Read the actual R32 map bytes after the forward frame, including row padding.
+    use crate::render::{
+        model::tests::{test_mesh, test_texture},
+        test_support,
+    };
+    let format = Format::Rgba8UnormSrgb;
+    let target = test_support::create_target_texture(ctx.device(), 91, 73, format)
+        .create_view(&Default::default());
+    let depth = test_support::create_depth_texture(ctx.device(), 91, 73, 4)
+        .create_view(&Default::default());
+    for alpha in [0, 255] {
+        let mut material = fallback_material();
+        material.shader_package_name = Some("hair.shpk".into());
+        material.alpha_mode = MaterialAlphaMode::Mask;
+        material.alpha_threshold = 0.5;
+        material.normal_texture = Some(0);
+        let mut normal = test_texture(crate::render::ModelTextureKind::Normal);
+        normal.rgba = vec![128, 128, 255, alpha];
+        let data = crate::render::ModelData {
+            bounds: Default::default(),
+            meshes: vec![test_mesh("normal", 0.)],
+            materials: vec![material],
+            textures: vec![normal],
+        };
+        let model = ctx.create_model(&data, Default::default());
+        let options = ModelRenderOptions {
+            shadows_enabled: true,
+            ssao_enabled: true,
+            ..Default::default()
+        };
+        ctx.render_scene(
+            &[&model],
+            &target,
+            &depth,
+            [91, 73],
+            0.,
+            0.,
+            2.,
+            [0.; 2],
+            options,
+            None,
+            &[],
+            &[],
+        );
+        let visibility = ctx.visibility.as_ref().unwrap();
+        for map in [
+            &visibility.shadow.as_ref().unwrap().texture,
+            &visibility.ambient.as_ref().unwrap().depth.texture,
+        ] {
+            let bytes = test_support::read_texture_rgba(&ctx, map, map.width(), map.height())?;
+            let coverage = bytes
+                .chunks_exact(4)
+                .filter(|p| f32::from_le_bytes((*p).try_into().unwrap()) < 1.)
+                .count();
+            assert_eq!(
+                coverage > 0,
+                alpha != 0,
+                "alpha={alpha} width={}",
+                map.width()
+            );
+        }
+    }
+    Ok(())
+}

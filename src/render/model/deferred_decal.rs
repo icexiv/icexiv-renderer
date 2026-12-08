@@ -148,7 +148,7 @@ impl MaterialDecalPass {
                     },
                     count: None,
                 },
-                point_shadow::depth_layout_entry(),
+                visibility::layout_entry(),
             ],
         });
         let camera = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -163,7 +163,7 @@ impl MaterialDecalPass {
                     binding: 1,
                     resource: wgpu::BindingResource::TextureView(&read_view),
                 },
-                wgpu::BindGroupEntry { binding: 2, resource: context.point_shadow_depth.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: context.visibility_buffer.as_entire_binding() },
             ],
         });
         let surface = |camera, entry| {

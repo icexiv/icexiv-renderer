@@ -1,3 +1,4 @@
+import package::visibility::{directional_visibility, screen_visibility};
 import package::camera::effector_irradiance;
 import package::point_shadow::model_point_visibility;
 // Model shader module, part of the `package` WESL package
@@ -292,7 +293,7 @@ fn resolve_surface_output(
         * effector_irradiance(camera, normal, input.world_position, model_point_visibility(camera, input.world_position, normal)) / 3.14159265;
     // Character Final scales ambient visibility by 0.85 * g_SSAOMask.
     let ao_weight = clamp(material.surface_params.x, 0.0, 1.0);
-    let ambient_visibility = mix(1.0, camera.particle_tone.w * camera.particle_tone.w, 0.85 * ao_weight);
+    let ambient_visibility = mix(1.0, camera.particle_tone.w * camera.particle_tone.w * screen_visibility(input.clip_position), 0.85 * ao_weight);
     var cloth = character_cloth_lighting(surface.base, normal, normal_view, extra);
     if material.cloth_params.z > 0.5 && material.cloth_params.x > 0.0 && material.sheen_sphere_params.y >= 0.0 {
         let projected = vec2<f32>(dot(normal, camera.view_right.xyz), -dot(normal, camera.view_up.xyz));
@@ -300,7 +301,7 @@ fn resolve_surface_output(
         let light_scale = 0.7 + 1.1 * clamp(dot(direct_diffuse, vec3<f32>(0.29891, 0.58661, 0.11448)), 0.0, 1.0);
         cloth.added += eye * eye * light_scale * (0.4 + 0.6 * surface.mask.b);
     }
-    let opaque_lit = (direct_diffuse + direct_specular) * camera.viewport.z
+    let opaque_lit = (direct_diffuse + direct_specular) * camera.viewport.z * directional_visibility(input.world_position, input.normal)
         + ((ambient_diffuse + environment_specular) * cloth.tint * ambient_visibility + rim_tint * rim + cloth.added) * camera.viewport.w
         + effector_lights;
     let lighting_enabled = material.alpha_policy_params.y > 0.5;

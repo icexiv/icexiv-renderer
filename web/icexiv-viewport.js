@@ -237,6 +237,7 @@ export class IcexivViewport extends HTMLElement {
   #lighting = { ...DEFAULT_LIGHTING };
   #msaaSamples = null;
   #modelLod = "auto";
+  #lightingEffects = {shadowsEnabled: false, ssaoEnabled: false};
   #msaaTail = Promise.resolve();
   #renderCapabilities = null;
   #paused = true; #lastTime; #currentTime = 0; #duration = 0; #loopRange = null;
@@ -311,6 +312,19 @@ export class IcexivViewport extends HTMLElement {
   get timeline() { return this.#timeline; }
   get zoom() { return this.#zoom; }
   get residentEnabled() { return this.#residentPlaying; }
+  get shadowsEnabled() { return this.#lightingEffects.shadowsEnabled; }
+  get ssaoEnabled() { return this.#lightingEffects.ssaoEnabled; }
+  setShadowsEnabled(value) { return this.#setVisibility("shadowsEnabled", value); }
+  setSsaoEnabled(value) { return this.#setVisibility("ssaoEnabled", value); }
+  async #setVisibility(setting, value) {
+    if (typeof value !== "boolean") throw Error(`Expected a boolean for ${setting}`);
+    if (this.#worker) {
+      await this.#loadTail;
+      await this.#send("setRenderSetting", {setting, value});
+    }
+    this.#lightingEffects[setting] = value;
+    this.frame();
+  }
   /** Automatic camera-distance selection or the requested model detail level. */
   get modelLod() { return this.#modelLod; }
   async setModelLod(value) {
@@ -688,6 +702,9 @@ export class IcexivViewport extends HTMLElement {
       this.#msaaSamples = msaa.default;
     }
     await this.#send("openScene", {canvas, msaaSamples: this.#msaaSamples}, [canvas]);
+    for (const [setting, value] of Object.entries(this.#lightingEffects)) {
+      if (value) await this.#send("setRenderSetting", {setting, value});
+    }
     if (this.#modelLod !== "auto") await this.#send("setRenderSetting", {setting: "modelLod", value: this.#modelLod});
     if (epoch !== this.#epoch) return;
     this.#observeCanvas();

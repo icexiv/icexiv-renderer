@@ -25,6 +25,11 @@ struct Camera {
     weather_sh: array<vec4<f32>, 9>,
     weather_fog: vec4<f32>,
     weather_fog_color: vec4<f32>,
+    cascade_projection: array<mat4x4<f32>, 2>,
+    cascade_params: vec4<f32>, // split distance, blend half-width, world units per texel
+    visibility_layout: vec4<u32>, // first shadow word, cascade side, first SSAO word, AO row pitch
+    occlusion_params: vec4<f32>, // AO width, height, world sampling radius
+
 };
 
 

@@ -13,6 +13,8 @@ use deferred_decal::{MaterialDecalPass, receives_material_decals};
 
 #[path = "point_shadow.rs"]
 mod point_shadow;
+#[path = "visibility.rs"]
+mod visibility;
 
 #[path = "vertical_fog.rs"]
 mod vertical_fog;
@@ -595,7 +597,8 @@ pub struct ModelRenderContext {
     scene_effect_pipeline: SurfacePipeline,
     camera_buffer: wgpu::Buffer,
     camera_bind_group: wgpu::BindGroup,
-    point_shadow_depth: wgpu::Buffer,
+    visibility_buffer: wgpu::Buffer,
+    visibility: Option<visibility::VisibilityPass>,
     point_shadow_pass: Option<point_shadow::PointShadowPass>,
     camera_layout: wgpu::BindGroupLayout,
     light_cameras: SceneLightCameras,
@@ -1107,7 +1110,7 @@ impl ModelRenderContext {
             mapped_at_creation: false,
         });
 
-        let point_shadow_depth = point_shadow::depth_buffer(&device);
+        let visibility_buffer = visibility::buffer(&device, point_shadow::BUFFER_BYTES);
         let camera_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("weapon camera bind group layout"),
@@ -1120,17 +1123,12 @@ impl ModelRenderContext {
                         min_binding_size: None,
                     },
                     count: None,
-                }, point_shadow::depth_layout_entry()],
+                }, visibility::layout_entry()],
             });
 
-        let camera_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("weapon camera bind group"),
-            layout: &camera_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: camera_buffer.as_entire_binding(),
-            }, wgpu::BindGroupEntry { binding: 2, resource: point_shadow_depth.as_entire_binding() }],
-        });
+        let camera_bind_group = visibility::camera_group(
+            &device, &camera_bind_group_layout, &camera_buffer, &visibility_buffer,
+        );
 
         let material_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -2120,7 +2118,8 @@ impl ModelRenderContext {
             scene_effect_pipeline,
             camera_buffer,
             camera_bind_group,
-            point_shadow_depth,
+            visibility_buffer,
+            visibility: None,
             point_shadow_pass: None,
             camera_layout: camera_bind_group_layout,
             light_cameras: SceneLightCameras::default(),
@@ -2875,7 +2874,8 @@ impl ModelRenderContext {
         let effects = || batches.iter().flat_map(|batch| batch.scene_effects.iter().map(|(_, _, effect)| effect));
         apply_quake(&mut uniform, effects());
         let (filters, selected_parallel_document) = screen_filters(batches, &uniform);
-        let shadows = self.light_cameras.prepare(&self.device, &self.queue, &self.camera_layout, &self.point_shadow_depth, &mut uniform, batches);
+        visibility::prepare(self, &mut uniform, viewport, bounds_center, bounds_radius, options);
+        let shadows = self.light_cameras.prepare(&self.device, &self.queue, &self.camera_layout, &self.visibility_buffer, &mut uniform, batches);
         if shadows.iter().any(Option::is_some) {
             if self.point_shadow_pass.is_none() {
                 self.point_shadow_pass = Some(point_shadow::PointShadowPass::new(self));
@@ -3130,7 +3130,15 @@ impl ModelRenderContext {
                 label: Some("weapon render encoder"),
             });
         if let Some(pass) = &self.point_shadow_pass {
-            pass.draw(&mut encoder, &self.point_shadow_depth, instances, &lods, &shadows);
+            pass.draw(&mut encoder, &self.visibility_buffer, instances, &lods, &shadows);
+        }
+        if options.shadows_enabled || options.ssao_enabled {
+            self.visibility.as_ref().unwrap().draw(
+                &mut encoder,
+                &self.camera_bind_group,
+                &self.visibility_buffer,
+                visibility::Casters { models: instances, lods: &lods, auras, dissolves },
+            );
         }
         if let Some(pass) = material_pass {
             pass.draw(&mut encoder, self, instances, &lods, auras, dissolves, batches, &material_draws, &material_groups);

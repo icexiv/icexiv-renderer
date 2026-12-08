@@ -82,6 +82,15 @@ pub struct RenderCapabilities {
     pub settings: Vec<RenderSetting>,
 }
 
+fn visibility_setting(id: &str, label: &str, setter: &str) -> RenderSetting {
+    RenderSetting {
+        id: id.into(), label: label.into(), description: None,
+        kind: RenderSettingType::Boolean, default: RenderSettingValue::Bool(false),
+        values: None, min: None, max: None, step: None, runtime_switchable: true,
+        getter: id.into(), setter: setter.into(),
+    }
+}
+
 /// Canonical renderer capabilities document shared across Native and Web.
 pub fn default_render_capabilities() -> RenderCapabilities {
     RenderCapabilities {
@@ -126,7 +135,8 @@ pub fn default_render_capabilities() -> RenderCapabilities {
             runtime_switchable: true,
             getter: "modelLod".into(),
             setter: "setModelLod".into(),
-        }],
+        }, visibility_setting("shadowsEnabled", "主光阴影", "setShadowsEnabled"),
+           visibility_setting("ssaoEnabled", "环境遮蔽", "setSsaoEnabled")],
     }
 }
 
@@ -138,7 +148,8 @@ mod tests {
     fn default_capabilities_advertise_msaa_setting() {
         let caps = default_render_capabilities();
         assert_eq!(caps.version, 1);
-        assert_eq!(caps.settings.len(), 2);
+        assert_eq!(caps.settings.len(), 4);
+        assert!(caps.settings[2..].iter().all(|s| s.default.as_bool() == Some(false)));
         assert_eq!(caps.settings[0].id, "msaa");
         assert_eq!(caps.settings[0].default.as_u32(), Some(4));
         let json = serde_json::to_value(&caps).unwrap();
