@@ -75,6 +75,12 @@ impl Default for RenderFrame {
 }
 
 impl RenderFrame {
+    fn options_for_scene(&self, scene: &Scene) -> Result<ModelRenderOptions, RenderError> {
+        let mut options = self.scene_options(scene.environment())?;
+        options.weather = options.weather.or(scene.weather());
+        Ok(options)
+    }
+
     /// Frame-level background and non-default lighting values override the scene.
     pub(crate) fn scene_options(&self, environment: &crate::scene::SceneEnvironment) -> Result<ModelRenderOptions, RenderError> {
         use crate::scene::BackgroundMode;
@@ -97,7 +103,7 @@ impl RenderFrame {
                         3 => [8, 4, 0].map(|shift| (((value >> shift) & 15u32) * 17) as u8),
                         6 => [16, 8, 0].map(|shift| ((value >> shift) & 255u32) as u8),
                         _ => return Err(invalid()),
-                    }.map(super::model::srgb_to_linear);
+                    }.map(crate::color::srgb_to_linear);
                     Some([rgb[0], rgb[1], rgb[2], 1.])
                 }
             };
@@ -348,7 +354,7 @@ impl Renderer {
             .filter(|entity| entity.visible)
             .map(|entity| &self.instances[&(scene.id(), entity.id)].instance)
             .collect();
-        let options = frame.scene_options(scene.environment())?;
+        let options = frame.options_for_scene(scene)?;
         Ok(self.context.scene_camera_snapshot(
             &instances, frame.viewport, frame.camera.yaw, frame.camera.pitch,
             frame.camera.zoom, frame.camera.pan, options,
@@ -387,7 +393,7 @@ impl Renderer {
         frame: RenderFrame, delta: f64,
     ) -> Result<(), RenderError> {
         self.prepare_scene(scene, assets, frame)?;
-        let options = frame.scene_options(scene.environment())?;
+        let options = frame.options_for_scene(scene)?;
         let mut spheres = Vec::with_capacity(scene.entities().len());
         scene.advance_with_view(assets, delta, options.vfx_enabled, |world| {
             spheres.clear();
@@ -483,7 +489,7 @@ impl Renderer {
             }
         }
 
-        let mut options = frame.scene_options(scene.environment())?;
+        let mut options = frame.options_for_scene(scene)?;
         options.lod_override = options.lod_override.or(self.lod_override);
         options.uv_scroll_time = scene.clock().material_seconds as f32;
         options.vfx_time = scene.clock().tick as f32 / 60.;

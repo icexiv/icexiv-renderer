@@ -1,4 +1,5 @@
 //! Static world collision selected by the scene's TerritoryType row.
+use crate::paths::validate_game_path;
 use super::timeline::ground::hit_triangles;
 use crate::assets::{VfxGroundHit, VfxGroundRaycast, formats::pcb, resource::AsyncResource};
 use anyhow::{Context, Result, anyhow, ensure};
@@ -62,22 +63,6 @@ impl<'a> Bytes<'a> {
     }
 }
 
-fn game_path(path: &str) -> Result<()> {
-    ensure!(
-        path.len() <= 1023
-            && path.split('/').all(|component| {
-                !component.is_empty()
-                    && component != "."
-                    && component != ".."
-                    && component
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-            }),
-        "invalid territory resource path"
-    );
-    Ok(())
-}
-
 async fn lvb_path(source: &impl AsyncResource, id: u32) -> Result<String> {
     let header = Exh::parse(&source.read("exd/territorytype.exh").await?)?;
     ensure!(
@@ -98,7 +83,7 @@ async fn lvb_path(source: &impl AsyncResource, id: u32) -> Result<String> {
         return Err(anyhow!("invalid TerritoryType BG"));
     };
     let bg = std::str::from_utf8(bg)?;
-    game_path(bg)?;
+    validate_game_path(bg)?;
     Ok(format!("bg/{bg}.lvb"))
 }
 
@@ -208,7 +193,7 @@ impl Plan {
     }
 
     fn add(&mut self, path: &str, matrix: Mat4) -> Result<()> {
-        game_path(path)?;
+        validate_game_path(path)?;
         ensure!(
             self.count < 500_000 && (self.models.len() < 16_384 || self.models.contains_key(path)),
             "territory collision placement budget exceeded"
@@ -233,7 +218,7 @@ impl Plan {
         let list = format!("{root}/collision/list.pcb");
         let mut plan = Self::default();
         if !root.is_empty() {
-            game_path(root)?;
+            validate_game_path(root)?;
             let list = source.read(&list).await?;
             let count = Bytes(&list).u32(0)? as usize;
             ensure!(
@@ -267,7 +252,7 @@ impl Plan {
         for i in 0..count {
             let path = s.path(table, table + i * 4)?;
             if path.ends_with(".lgb") {
-                game_path(path)?;
+                validate_game_path(path)?;
                 let bytes = source.read(path).await?;
                 plan.background(&bytes, key)?;
             }

@@ -22,15 +22,18 @@
         {
           "id": "pipe.world_env",
           "name": "游戏世界光照与天气环境表（ENVB / AMB / IBL）",
-          "status": "missing",
-          "summary": "尚未接入大地图 ENVB 天气光照、昼夜插值、AMB 球谐环境光与天空盒预滤波 IBL",
-          "gap": "未消费 ENVB/AMB 驱动真实世界天气光照、云层/星空背景与基于天空盒的物理 IBL 环境反射",
-          "details": "icexiv-data 已具备 ENVB/AMB 解析能力，待场景级地图渲染需求时接入管线。",
-          "verification": ["源码核对"],
+          "status": "partial",
+          "summary": "原包天气和昼夜相位可驱动日月主光、球谐环境光、天空背景与基础镜面反射。",
+          "gap": "尚缺自动选区与天气过渡、实时天体方位、动态云星和高频天空反射。",
+          "details": "ENVB 设置主光颜色与强度，世界空间昼夜轨道近似光向；天空与 PBR 材质共享 AMB 九项球谐，晶体仍可叠加自带 Cube。已用三种地图天气做原生 GPU 对照。",
+          "verification": ["源码核对", "单元测试", "GPU 渲染"],
           "code": [
-            "icexiv-data/src/envb.rs",
-            "icexiv-data/src/amb.rs"
-          ]
+            "src/scene/world_environment.rs",
+            "src/render/model/material/uniforms.rs",
+            "shaders/world_environment.wesl",
+            "shaders/shading.wesl"
+          ],
+          "doc": "../verification/world-environment/"
         },
         {
           "id": "pipe.point_shadow",
@@ -66,14 +69,15 @@
           "id": "pipe.fog",
           "name": "雾效（VerticalFog 深度雾与粒子全局雾）",
           "status": "partial",
-          "summary": "已实现 VerticalFog 双遍深度雾通道与 AVFX 粒子全局雾开关",
-          "gap": "未接入游戏大地图 ENVB HeightFog 高度雾、距离雾曲线与天气动态雾效",
-          "details": "VerticalFog 已在 1×/4× MSAA 下验证颜色与深度双遍绘制，大地图全局距离/高度雾待世界环境管线补齐。",
+          "summary": "支持 VerticalFog 双遍深度雾、AVFX 全局雾和 ENVB 主层高度雾。",
+          "gap": "尚缺 ENVB 第二层雾与沿主光方向的散射。",
+          "details": "天气主层按游戏时间更新雾色、起始距离、密度、高度和衰减，作用于模型表面与开启全局雾的粒子及投影贴花。另有白银乡远景雾开关 GPU 对照。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
           "code": [
             "src/render/model/vertical_fog.rs",
             "shaders/vertical_fog.wesl",
-            "shaders/vfx.wesl"
+            "shaders/vfx.wesl",
+            "shaders/world_environment.wesl"
           ],
           "doc": "../verification/model-vertical-fog/"
         },

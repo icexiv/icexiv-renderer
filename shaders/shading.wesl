@@ -5,6 +5,7 @@ import package::point_shadow::model_point_visibility;
 import package::dissolve::dissolve_color;
 import package::aura::resolve_aura_surface_color;
 import package::bindings::{FragmentOutput, VertexOutput, camera, sphere_pixels, colorset_diffuse_texture, face_decal_sampler, mask_sampler, mask_texture, material, surface_overlay_sampler, surface_overlay_texture};
+import package::world_environment::{weather_fog, weather_sh, weather_sky};
 import package::lighting::{PREVIEW_AMBIENT_SCALE, PREVIEW_DIRECT_DIFFUSE_SCALE, PREVIEW_DIRECT_SPECULAR_SCALE, PREVIEW_KEY_COLOR, PREVIEW_RIM_SCALE, fresnel_schlick, ggx_anisotropic_distribution, ggx_geometry_schlick, hemisphere_irradiance, legacy_camera_reflection_lobe, resolve_anisotropy_frame, studio_environment};
 import package::surface::{ExtraProperties, SurfaceSamples, SurfaceState, resolve_specular_mask_factor, resolve_texture_mip_bias, resolve_uv};
 
@@ -239,14 +240,16 @@ fn resolve_surface_output(
         vec3<f32>(wrapped_ndl) + scatter * 0.45,
         is_skin,
     );
+    let world_active = camera.weather_key.w > 0.;
+    let key_color = select(PREVIEW_KEY_COLOR, camera.weather_key.rgb, world_active);
     let direct_diffuse = diffuse_weight
         * surface.base
         * (diffuse_term * PREVIEW_DIRECT_DIFFUSE_SCALE / 3.14159265)
-        * PREVIEW_KEY_COLOR;
+        * key_color;
     let ggx_direct_specular = specular_brdf
         * normal_light
         * PREVIEW_DIRECT_SPECULAR_SCALE
-        * PREVIEW_KEY_COLOR
+        * key_color
         * specular_mask;
     let legacy_direct_lobe = legacy_camera_reflection_lobe(
         normal,
@@ -256,7 +259,7 @@ fn resolve_surface_output(
     let legacy_direct_specular = fresnel
         * legacy_direct_lobe
         * PREVIEW_DIRECT_SPECULAR_SCALE
-        * PREVIEW_KEY_COLOR
+        * key_color
         * specular_mask;
     let direct_specular = select(
         ggx_direct_specular,
@@ -264,18 +267,26 @@ fn resolve_surface_output(
         uses_legacy_colortable,
     );
 
+    let reflection = reflect(-view, normal);
+    var ambient = hemisphere_irradiance(normal, view);
+    var ambient_scale = PREVIEW_AMBIENT_SCALE;
+    var reflected = studio_environment(reflection, roughness);
+    if world_active {
+        ambient_scale = 1.;
+        ambient = weather_sh(camera, normal, 0.666667, 0.25) * camera.weather_fill.w + camera.weather_fill.rgb;
+        reflected = weather_sky(camera, reflection, roughness);
+    }
     let ambient_diffuse = diffuse_weight
         * surface.base
-        * hemisphere_irradiance(normal, view)
-        * (PREVIEW_AMBIENT_SCALE * (1.0 + 0.40 * sss_strength));
-    let reflection = reflect(-view, normal);
+        * ambient
+        * (ambient_scale * (1.0 + 0.40 * sss_strength));
     let environment_fresnel = fresnel_schlick(normal_view, f0);
     let environment_visibility = mix(0.82, 0.24, roughness);
-    let environment_specular = studio_environment(reflection, roughness)
+    let environment_specular = reflected
         * environment_fresnel
         * environment_visibility
         * specular_mask;
-    let rim = pow(1.0 - normal_view, 2.0) * PREVIEW_RIM_SCALE;
+    let rim = select(1., 0., world_active) * pow(1.0 - normal_view, 2.0) * PREVIEW_RIM_SCALE;
     let rim_tint = mix(vec3<f32>(0.48, 0.58, 0.72), surface.base, metalness * 0.70);
     let effector_lights = diffuse_weight * surface.base
         * effector_irradiance(camera, normal, input.world_position, model_point_visibility(camera, input.world_position, normal)) / 3.14159265;
@@ -331,8 +342,10 @@ fn resolve_surface_output(
         let path_length = material.glass_optics.y / max(abs(dot(ray, normal)), 0.05);
         let absorption = coverage * (vec3<f32>(1.0) - exp(-max(vec3<f32>(1.0) - surface.base, vec3<f32>(0.0)) * path_length));
         let alpha = clamp(surface.alpha + (1.0 - surface.alpha) * (edge + (1.0-edge) * max(absorption.r, max(absorption.g, absorption.b))), 0.0, 1.0);
-        let reflection_color = studio_environment(reflect(-view, normal), roughness);
-        out.color = vec4<f32>(mix(out.color.rgb, reflection_color, edge / max(alpha, 0.001)), alpha);
+        out.color = vec4<f32>(mix(out.color.rgb, reflected, edge / max(alpha, 0.001)), alpha);
+    }
+    if world_active {
+        out.color = vec4<f32>(weather_fog(camera, out.color.rgb, input.world_position), out.color.a);
     }
     if material.alpha_policy_params.w < 0.5 { out.color.a = 1.0; }
     return out;

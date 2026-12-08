@@ -105,8 +105,12 @@ pub(crate) fn camera_uniform_and_vfx_view(
     } else {
         (PREVIEW_KEY_RIGHT, PREVIEW_KEY_VIEW)
     };
-    let light = (right * key_right + up * PREVIEW_KEY_UP + view_dir * key_view).normalize();
-
+    let weather = options.weather;
+    let fog = weather.and_then(|w| w.height_fog);
+    let light = weather.map_or_else(
+        || (right * key_right + up * PREVIEW_KEY_UP + view_dir * key_view).normalize(),
+        |w| w.direction,
+    );
     let view_proj = projection * view;
     let binder = crate::assets::VfxCameraViewSnapshot::from_view_matrices(
         view.to_cols_array(),
@@ -149,6 +153,11 @@ pub(crate) fn camera_uniform_and_vfx_view(
         point_position: options.vfx_point_position,
         point_shadow_projection: [[[0.; 4]; 4]; 8],
         point_shadow_size: [0; 4],
+        weather_key: weather.map(|w| w.key.extend(1.).to_array()).unwrap_or_default(),
+        weather_fill: weather.map(|w| w.ambient_fill.extend(w.ambient_scale).to_array()).unwrap_or_default(),
+        weather_sh: weather.map(|w| w.sh.map(|rgb| rgb.extend(0.).to_array())).unwrap_or_default(),
+        weather_fog: fog.map(|f| [f.density, f.height, f.height_falloff, f.start_distance]).unwrap_or_default(),
+        weather_fog_color: fog.map(|f| f.color.extend(0.).to_array()).unwrap_or_default(),
         point_color: options.vfx_point_color,
         directional_vector: [[0.;4];2],
         directional_color: [[0.;4];2],
@@ -185,6 +194,11 @@ pub(crate) struct CameraUniform {
     pub(crate) directional_ambient: [[f32;4];2],
     pub(crate) point_shadow_projection: [[[f32; 4]; 4]; 8],
     pub(crate) point_shadow_size: [u32; 4],
+    pub(crate) weather_key: [f32; 4],
+    pub(crate) weather_fill: [f32; 4],
+    pub(crate) weather_sh: [[f32; 4]; 9],
+    pub(crate) weather_fog: [f32; 4],
+    pub(crate) weather_fog_color: [f32; 4],
 }
 
 impl CameraUniform {

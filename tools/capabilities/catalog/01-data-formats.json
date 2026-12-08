@@ -214,17 +214,19 @@
           "id": "data.scene_env",
           "name": "场景与环境表（SGB / LVB / ENVB / AMB）",
           "status": "partial",
-          "summary": "SGB 家具场景已接入渲染；LVB/ENVB/AMB 在格式库已解析但渲染器尚未消费",
-          "gap": "格式库已实现 ENVB 天气环境表、AMB 球谐环境光和 LVB 环境引用读取，但尚未接到渲染器场景管线",
-          "details": "SGB1/SCN1 家具层级与碰撞实例已被家具加载器完整消费；世界环境相关的 LVB、ENVB v6、AMB v1 仍仅停留在 icexiv-data 解析层。",
-          "verification": ["源码核对", "单元测试"],
+          "summary": "SGB 家具已接入；场景可沿 LVB 引用读取 ENVB 天气轨与 AMB 天空组。",
+          "gap": "目前需要显式选择环境区和天气，支持的天空系数文件限于 AMB v1 variant 1。",
+          "details": "按 LVB 引用索引、ENVB 环境序号与天气 owner ID 选择区段，按周期采样主光、环境光和主层高度雾。",
+          "verification": ["源码核对", "单元测试", "GPU 渲染"],
           "code": [
             "icexiv-data/src/sgb.rs",
             "icexiv-data/src/lvb.rs",
             "icexiv-data/src/envb.rs",
             "icexiv-data/src/amb.rs",
-            "src/assets/furniture.rs"
-          ]
+            "src/assets/furniture.rs",
+            "src/scene/world_environment.rs"
+          ],
+          "doc": "../verification/world-environment/"
         }
       ]
     }
