@@ -28,6 +28,7 @@ fn mesh_with_attributes(path: &str, material_name: &str, names: &[&str]) -> Mode
     mesh.submesh = Some(ModelSubmeshInfo {
         index: 0,
         table_index: 0,
+        imc_attribute_mask: None,
         attribute_index_mask: if names.is_empty() {
             0
         } else {

@@ -1,7 +1,8 @@
 use crate::assets::model::{LoadedModel, PackedModelId};
 use crate::assets::resource::{AsyncResource, block_on_ready};
 use std::collections::HashMap;
-use super::vfx::{load_weapon_vfx_attachments_from_async_resource, load_weapon_vfx_attachments_from_resource, load_weapon_vfx_from_async_resource, load_weapon_vfx_from_resource, weapon_vfx_imc_path};
+use super::vfx::{load_weapon_vfx_attachments_from_async_resource, load_weapon_vfx_attachments_from_resource, load_weapon_vfx_from_async_resource, load_weapon_vfx_from_resource};
+use crate::assets::model::weapon_imc_path;
 
 
 #[derive(Clone, Default)]
@@ -328,20 +329,20 @@ fn imc_sharing_ranges_exclude_other_offhand_types() {
     ] {
         for id in [start, end] {
             assert_eq!(
-                weapon_vfx_imc_path(id, 9),
+                weapon_imc_path(id, 9),
                 crate::assets::weapon_body_imc_path(id - 50, 9)
             );
         }
         for id in [start - 1, end + 1] {
             assert_eq!(
-                weapon_vfx_imc_path(id, 9),
+                weapon_imc_path(id, 9),
                 crate::assets::weapon_body_imc_path(id, 9)
             );
         }
     }
     for id in [675, 2075, 2175, 2275, 2375, 2975] {
         assert_eq!(
-            weapon_vfx_imc_path(id, 9),
+            weapon_imc_path(id, 9),
             crate::assets::weapon_body_imc_path(id, 9)
         );
     }

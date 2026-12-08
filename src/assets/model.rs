@@ -366,6 +366,9 @@ pub struct ModelSubmeshInfo {
     pub index: usize,
     pub table_index: usize,
     pub attribute_index_mask: u32,
+    /// Enabled local attribute bits from this model component's IMC entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imc_attribute_mask: Option<u16>,
     pub attribute_index_mask_hex: String,
     pub attribute_names: Vec<String>,
     pub bone_start_index: u16,
@@ -1144,8 +1147,8 @@ pub struct PreparedModelRuntimeGeometryRequirements {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreparedModelOptions {
-    /// 显式启用的 submesh attribute 位；`None` 按游戏默认（全部未启用，= 0）处理，
-    /// 带 attribute 的 submesh 默认隐藏，无 attribute 的 submesh 不受影响。
+    /// 显式启用的 submesh attribute 位。缺省时按各 MDL 的 IMC 掩码选择；
+    /// 无 IMC 的 submesh 缺省启用位为 0。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled_attribute_mask: Option<u32>,
     /// 按 attribute **名**启用：submesh 的必需位逐一映射回其 MDL 本地 attribute
@@ -1989,14 +1992,13 @@ pub fn prepare_model_for_render_with_options<M: ModelRenderData + ?Sized>(
             .enumerate()
             .map(|(mesh_index, mesh)| {
                 let draw_role = mesh_draw_role_for_category(mesh.mesh_category.as_deref());
-                // 仅当模型含 attribute submesh 时套用可见性规则：游戏内属性部件
-                // 默认全部未启用（Meddle 默认 EnabledAttributeMask=0），未显式给出
-                // mask 时按 0 处理，带 attribute 的 submesh 默认隐藏。
                 let visibility = if has_attribute_submeshes {
+                    let imc_mask = mesh.submesh.as_ref().and_then(|submesh| submesh.imc_attribute_mask);
+                    let enabled = options.enabled_attribute_mask.or(imc_mask.map(u32::from)).unwrap_or(0);
                     let mut visibility = prepared_mesh_visibility(
                         mesh.submesh.as_ref(),
                         options.enabled_attribute_names.as_deref(),
-                        Some(options.enabled_attribute_mask.unwrap_or(0)),
+                        Some(enabled),
                     );
                     // 隔离预览：只渲染带 attribute 的部件，无属性本体隐藏。
                     if options.attribute_parts_only
@@ -2094,10 +2096,10 @@ pub fn prepared_model_runtime_geometry_requirements<M: ModelRenderData + ?Sized>
         .meshes()
         .iter()
         .any(|mesh| !mesh.shape_influences.is_empty() || !mesh.shape_targets.is_empty());
-    let has_attributes = model.meshes().iter().any(|mesh| {
+    let needs_attribute_mask = model.meshes().iter().any(|mesh| {
         mesh.submesh
             .as_ref()
-            .is_some_and(|submesh| submesh.attribute_index_mask != 0)
+            .is_some_and(|submesh| submesh.attribute_index_mask != 0 && submesh.imc_attribute_mask.is_none())
     });
     let has_skinning = model.meshes().iter().any(model_mesh_has_skinning_payload);
     let has_equipment_skinning = model.meshes().iter().any(|mesh| {
@@ -2107,7 +2109,7 @@ pub fn prepared_model_runtime_geometry_requirements<M: ModelRenderData + ?Sized>
     PreparedModelRuntimeGeometryRequirements {
         shape_name_id_mapping: has_shapes,
         enabled_shape_mask: has_shapes && options.enabled_shape_mask.is_none(),
-        enabled_attribute_mask: has_attributes
+        enabled_attribute_mask: needs_attribute_mask
             && options.enabled_attribute_mask.is_none()
             && options.enabled_attribute_names.is_none(),
         skeleton_pose: has_skinning,
@@ -3948,6 +3950,20 @@ pub fn weapon_body_imc_path(model_id: u16, body_id: u16) -> String {
     format!("chara/weapon/w{model_id:04}/obj/body/b{body_id:04}/b{body_id:04}.imc")
 }
 
+/// IMC supplying material, mask and VFX for a weapon body, including paired offhands.
+pub fn weapon_imc_path(model_id: u16, body_id: u16) -> String {
+    // xivModdingFramework ImcSharingWeaponTypes / GetWeaponType and
+    // VFXEditor ItemRowWeapon: these offhands share the mainhand IMC, while
+    // their AVFX and MDL bind points remain in the offhand resource directory.
+    let imc_model_id = match model_id {
+        351..=400 | 1651..=1700 | 1851..=1900 | 2651..=2700 | 3051..=3100 | 3151..=3200 => {
+            model_id - 50
+        }
+        _ => model_id,
+    };
+    weapon_body_imc_path(imc_model_id, body_id)
+}
+
 /// 武器 body avfx 路径候选（`vw####`，含短数字填充探测），按优先级排序。
 pub fn weapon_vfx_avfx_candidate_paths(
     model_id: u16,
@@ -4027,10 +4043,29 @@ pub fn is_equipment_style_glove_model(model: PackedModelId) -> bool {
     model.model_id >= 8_000 && model.body_id != 0 && model.variant_id == 0
 }
 
+/// When an IMC entry exists, try its version across the material roots before
+/// the unversioned and v0001 defaults. A raw material ID of zero is meaningful.
+pub(crate) fn imc_material_candidates(
+    roots: &[String],
+    file: &str,
+    version: u16,
+) -> Vec<String> {
+    let mut candidates = Vec::new();
+    for root in roots {
+        push_unique_path(&mut candidates, format!("{root}/v{version:04}/{file}"));
+    }
+    for root in roots {
+        push_unique_path(&mut candidates, format!("{root}/{file}"));
+        push_unique_path(&mut candidates, format!("{root}/v0001/{file}"));
+    }
+    candidates
+}
+
 pub fn weapon_material_candidate_paths(
     model: PackedModelId,
     model_path: &str,
     material_name: &str,
+    material_version: Option<u16>,
 ) -> Vec<String> {
     let mut candidates = Vec::new();
     let normalized_name = normalize_resource_path(material_name);
@@ -4081,6 +4116,13 @@ pub fn weapon_material_candidate_paths(
                 "chara/weapon/w{material_model_id:04}/obj/body/b{material_body_id:04}/material"
             ),
         );
+    }
+
+    if let Some(version) = material_version {
+        // The filename identifies the material owner for shared models.
+        material_roots.reverse();
+        candidates.extend(crate::assets::model::imc_material_candidates(&material_roots, material_file, version));
+        return candidates;
     }
 
     let mut versions = Vec::new();
@@ -4312,10 +4354,15 @@ pub fn equipment_material_candidate_paths_with_version(
         push_unique_path(&mut material_roots, format!("{root}{set_id:04}/material"));
     }
 
+    if let Some(version) = version_override {
+        candidates.extend(imc_material_candidates(&material_roots, material_file, version));
+        return candidates;
+    }
+
     // 材质版本目录由 IMC 条目的 MaterialSet 决定；调用方未解析 IMC 时用物品的
     // IMC 子集 id（variant）作为首选，v0001 兜底，并保留无版本目录的形式。
     let mut versions = Vec::new();
-    for version in [version_override.unwrap_or(model.variant_id), 1] {
+    for version in [model.variant_id, 1] {
         if version != 0 && !versions.contains(&version) {
             versions.push(version);
         }
@@ -7050,6 +7097,7 @@ mod color_table_bake_tests {
         ModelSubmeshInfo {
             index: 2,
             table_index: 4,
+            imc_attribute_mask: None,
             attribute_index_mask: 0x0000_0005,
             attribute_index_mask_hex: "0x00000005".to_string(),
             attribute_names: vec!["attr_a".to_string(), "attr_c".to_string()],
@@ -7476,6 +7524,7 @@ mod color_table_bake_tests {
             model,
             "chara/weapon/w0387/obj/body/b0001/model/w0387b0001.mdl",
             "/mt_w0337b0001_a.mtrl",
+            None,
         );
 
         assert!(candidates.contains(
@@ -7493,6 +7542,7 @@ mod color_table_bake_tests {
             model,
             "chara/equipment/e8822/model/c0101e8822_glv.mdl",
             "/mt_c0101b0001_a.mtrl",
+            None,
         );
 
         assert!(candidates.iter().any(|path| {

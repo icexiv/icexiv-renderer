@@ -19,12 +19,7 @@ async fn load_weapon_geometry(
         },
     )
     .await?;
-    let options = super::standalone::weapon_attribute_options(
-        source,
-        &model,
-        PreparedModelOptions::default().with_component_preview_layout(false),
-    )
-    .await?;
+    let options = PreparedModelOptions::default().with_component_preview_layout(false);
     Ok((model, options))
 }
 

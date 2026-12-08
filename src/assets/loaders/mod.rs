@@ -117,7 +117,7 @@ mod vfx;
 pub(crate) use vfx::loaded_weapon_aura_targets;
 pub use vfx::{
     load_weapon_vfx_attachments_from_async_resource, load_weapon_vfx_attachments_from_resource,
-    load_weapon_vfx_from_async_resource, load_weapon_vfx_from_resource, weapon_vfx_imc_path,
+    load_weapon_vfx_from_async_resource, load_weapon_vfx_from_resource,
 };
 
 #[cfg(test)]

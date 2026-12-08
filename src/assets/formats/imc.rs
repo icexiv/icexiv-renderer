@@ -1,7 +1,7 @@
 //! 武器、装备与饰品共用的 `.imc`（variant / material-set 表）读取器。
 //!
 //! 布局依据 xivModdingFramework `Variants/FileTypes/Imc.cs`：文件头为
-//! `subset_count: i16 + kind: i16`（1 = NonSet（武器、怪物），31 = Set（装备）），
+//! `subset_count: u16 + part_mask: u16`（1 = NonSet（武器、怪物），31 = Set（装备）），
 //! 之后是 1 个默认子集 + `subset_count` 个子集；每个子集 NonSet 含 1 条、
 //! Set 含 5 条（met/top/glv/dwn/sho，饰品为 ear/nek/wrs/rir/ril）条目，
 //! 每条 6 字节：MaterialSet(u8)、Decal(u8)、Mask(u16)、Vfx(u8)、Animation(u8)。
@@ -57,8 +57,7 @@ pub fn imc_slot_offset(abbreviation: &str) -> Option<usize> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ImcParseError {
     TooShort { len: usize },
-    UnknownKind { raw_kind: i16 },
-    InvalidSubsetCount { count: i16 },
+    EmptyPartMask,
     Truncated { len: usize, expected: usize },
 }
 
@@ -71,11 +70,7 @@ impl fmt::Display for ImcParseError {
                     "imc too short: {len} bytes (need at least the 4-byte header)"
                 )
             }
-            Self::InvalidSubsetCount { count } => write!(f, "negative imc subset count {count}"),
-            Self::UnknownKind { raw_kind } => write!(
-                f,
-                "unknown imc kind {raw_kind} (expected 1 = NonSet or 31 = Set)"
-            ),
+            Self::EmptyPartMask => write!(f, "IMC has no parts"),
             Self::Truncated { len, expected } => {
                 write!(f, "imc truncated: {len} bytes, expected {expected}")
             }
@@ -85,7 +80,7 @@ impl fmt::Display for ImcParseError {
 
 impl std::error::Error for ImcParseError {}
 
-/// IMC 文件种类（头部第二段 `i16`）。
+/// 两种常见的 IMC 部位掩码。其他非零掩码按实际置位顺序读取。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ImcKind {
@@ -99,7 +94,7 @@ pub enum ImcKind {
 #[serde(rename_all = "camelCase")]
 pub struct ImcFile {
     pub kind: Option<ImcKind>,
-    pub raw_kind: i16,
+    pub part_mask: u16,
     pub subset_count: u16,
     /// 默认子集（variant 0 / 未命中任何子集时使用）。
     pub default_subset: Vec<ImcEntry>,
@@ -114,21 +109,15 @@ impl ImcFile {
         if bytes.len() < 4 {
             return Err(ImcParseError::TooShort { len: bytes.len() });
         }
-        let count = i16::from_le_bytes([bytes[0], bytes[1]]);
-        if count < 0 {
-            return Err(ImcParseError::InvalidSubsetCount { count });
-        }
-        let raw_kind = i16::from_le_bytes([bytes[2], bytes[3]]);
-        let kind = match raw_kind {
-            1 => ImcKind::NonSet,
-            31 => ImcKind::Set,
-            _ => return Err(ImcParseError::UnknownKind { raw_kind }),
+        let count = u16::from_le_bytes([bytes[0], bytes[1]]);
+        let part_mask = u16::from_le_bytes([bytes[2], bytes[3]]);
+        let kind = match part_mask {
+            0 => return Err(ImcParseError::EmptyPartMask),
+            1 => Some(ImcKind::NonSet),
+            31 => Some(ImcKind::Set),
+            _ => None,
         };
-        let parts: &[u8] = match kind {
-            ImcKind::NonSet => &[0],
-            ImcKind::Set => &[0, 1, 2, 3, 4],
-        };
-        let expected = 4 + parts.len() * (count as usize + 1) * 6;
+        let expected = 4 + part_mask.count_ones() as usize * (usize::from(count) + 1) * 6;
         if bytes.len() < expected {
             return Err(ImcParseError::Truncated {
                 len: bytes.len(),
@@ -149,9 +138,9 @@ impl ImcFile {
             animation: e.raw_animation,
         };
         let read_subset = |subset: u16| -> Vec<ImcEntry> {
-            parts
-                .iter()
-                .map(|&part| to_entry(parsed.entry(subset, part).expect("checked IMC part")))
+            parsed
+                .parts()
+                .map(|part| to_entry(parsed.entry(subset, part).expect("checked IMC part")))
                 .collect()
         };
         let subset_count = parsed.variant_count();
@@ -159,8 +148,8 @@ impl ImcFile {
         let subsets = (1..=subset_count).map(read_subset).collect();
 
         Ok(Self {
-            kind: Some(kind),
-            raw_kind,
+            kind,
+            part_mask,
             subset_count,
             default_subset,
             subsets,
@@ -168,10 +157,13 @@ impl ImcFile {
         })
     }
 
-    /// 子集按 variant 查询；非法槽位回退第一个条目，NonSet 恒为单条。
-    pub fn entry(&self, variant: u16, slot_offset: usize) -> &ImcEntry {
-        let subset = self.subset_for_variant(variant);
-        subset.get(slot_offset).unwrap_or(&subset[0])
+    /// Look up a part bit in the compact subset (absent slots have no entry).
+    pub fn entry(&self, variant: u16, part: usize) -> Option<&ImcEntry> {
+        if part >= 16 || self.part_mask & (1 << part) == 0 {
+            return None;
+        }
+        let rank = (self.part_mask & ((1 << part) - 1)).count_ones() as usize;
+        self.subset_for_variant(variant).get(rank)
     }
 
     /// 取 variant 对应的子集（1 起）；0 或越界回落到默认子集。
@@ -258,12 +250,12 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unknown_kind_and_truncated_tables() {
+    fn rejects_empty_part_mask_and_truncated_tables() {
         let mut unknown = Vec::new();
         unknown.extend_from_slice(&0_i16.to_le_bytes());
-        unknown.extend_from_slice(&99_i16.to_le_bytes());
+        unknown.extend_from_slice(&0_i16.to_le_bytes());
         let error = ImcFile::parse(&unknown).expect_err("unknown kind should fail");
-        assert_eq!(error, ImcParseError::UnknownKind { raw_kind: 99 });
+        assert_eq!(error, ImcParseError::EmptyPartMask);
 
         let truncated = [1_u8, 0, 1, 0, 1, 0];
         assert_eq!(
@@ -306,15 +298,15 @@ mod tests {
         assert_eq!(imc.kind, Some(ImcKind::Set));
         assert_eq!(imc.subset_count, 2);
         // 1 基：subset 1 → 第一子集（mask 清除对应槽位）。
-        assert_eq!(imc.entry(1, 1).material_set, 1);
-        assert_eq!(imc.entry(1, 1).mask, 0x3FF & !0b10);
-        assert_eq!(imc.entry(2, 4).material_set, 2);
-        assert_eq!(imc.entry(2, 4).mask, 0x0010);
+        assert_eq!(imc.entry(1, 1).unwrap().material_set, 1);
+        assert_eq!(imc.entry(1, 1).unwrap().mask, 0x3FF & !0b10);
+        assert_eq!(imc.entry(2, 4).unwrap().material_set, 2);
+        assert_eq!(imc.entry(2, 4).unwrap().mask, 0x0010);
         // 0 与越界子集 → 默认子集。
-        assert_eq!(imc.entry(0, 0).mask, 0x3FF);
-        assert_eq!(imc.entry(3, 2).mask, 0x3FF);
-        // 槽位偏移越界钳到 0。
-        assert_eq!(imc.entry(2, 9).mask, imc.entry(2, 0).mask);
+        assert_eq!(imc.entry(0, 0).unwrap().mask, 0x3FF);
+        assert_eq!(imc.entry(3, 2).unwrap().mask, 0x3FF);
+        // 未收录的部位没有条目。
+        assert!(imc.entry(2, 9).is_none());
         // attribute 位与 sound id 拆分。
         let entry = ImcEntry {
             mask: 0x47FE,
@@ -335,13 +327,13 @@ mod tests {
         let imc = ImcFile::parse(&bytes).expect("parse NonSet IMC");
         assert_eq!(imc.kind, Some(ImcKind::NonSet));
         assert_eq!(imc.subset_count, 2);
-        assert_eq!(imc.entry(1, 0).material_set, 3);
-        assert_eq!(imc.entry(2, 0).material_set, 4);
-        assert_eq!(imc.entry(2, 0).attribute_mask(), 0x03FF);
+        assert_eq!(imc.entry(1, 0).unwrap().material_set, 3);
+        assert_eq!(imc.entry(2, 0).unwrap().material_set, 4);
+        assert_eq!(imc.entry(2, 0).unwrap().attribute_mask(), 0x03FF);
         // 默认子集回退。
-        assert_eq!(imc.entry(9, 0).material_set, 1);
-        // 槽位偏移在 NonSet 下钳到唯一条目。
-        assert_eq!(imc.entry(1, 3).material_set, 3);
+        assert_eq!(imc.entry(9, 0).unwrap().material_set, 1);
+        // NonSet 仅包含部位 0。
+        assert!(imc.entry(1, 3).is_none());
     }
 
     #[test]
@@ -355,10 +347,15 @@ mod tests {
     }
 
     #[test]
-    fn rejects_negative_subset_count() {
-        assert_eq!(
-            ImcFile::parse(&[255, 255, 1, 0]),
-            Err(ImcParseError::InvalidSubsetCount { count: -1 })
-        );
+    fn sparse_parts_are_addressed_by_bit_within_each_subset() {
+        let bytes = [
+            1, 0, 0b1010, 0, 1, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 7, 0, 1, 252, 0,
+            0,
+        ];
+        let imc = ImcFile::parse(&bytes).unwrap();
+        assert_eq!(imc.entry(1, 3).unwrap().material_set, 7);
+        assert_eq!(imc.entry(1, 3).unwrap().attribute_mask(), 1);
+        assert_eq!(imc.entry(2, 3).unwrap().material_set, 2);
+        assert!(imc.entry(1, 2).is_none());
     }
 }

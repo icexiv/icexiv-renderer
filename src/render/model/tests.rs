@@ -643,6 +643,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
         mesh.submesh = Some(crate::assets::ModelSubmeshInfo {
             index: part,
             table_index: part,
+            imc_attribute_mask: None,
             attribute_index_mask: 1 << part,
             attribute_index_mask_hex: format!("0x{:08X}", 1u32 << part),
             attribute_names: vec![["atr_parts_b", "atr_parts_rod"][part].into()],
@@ -3965,6 +3966,7 @@ fn skinned_test_mesh() -> crate::render::ModelMesh {
     mesh.submesh = Some(crate::assets::ModelSubmeshInfo {
         index: 0,
         table_index: 0,
+        imc_attribute_mask: None,
         attribute_index_mask: 0,
         attribute_index_mask_hex: "0x0".to_string(),
         attribute_names: Vec::new(),

@@ -246,14 +246,18 @@ async fn load_equipment_parameter_table_from_async_resource<R: AsyncResource + ?
 /// 读取并解析装备/饰品 set 的 IMC（按 set 缓存），返回该模型（variant 子集
 /// × 槽位）的条目。文件缺失/解析失败 → None + Secondary 诊断（该件按全显示
 /// 降级、材质版本回退 variant 猜测）。
-async fn load_imc_entry_from_async_resource<R: AsyncResource + ?Sized>(
+pub(super) async fn load_imc_entry_from_async_resource<R: AsyncResource + ?Sized>(
     resource: &R,
     cache: &mut HashMap<(bool, u16), Option<Rc<ImcFile>>>,
     model: PackedEquipmentModelId,
     slot: EquipmentSlotInfo,
     loaded_paths: &mut Vec<String>,
     load_diagnostics: &mut Vec<ModelLoadDiagnostic>,
+    report_missing: bool,
 ) -> Option<ImcEntry> {
+    if model.set_id == 0 {
+        return None;
+    }
     let key = (slot.is_accessory, model.set_id);
     if !cache.contains_key(&key) {
         let path = equipment_imc_path(model.set_id, slot.is_accessory);
@@ -273,6 +277,7 @@ async fn load_imc_entry_from_async_resource<R: AsyncResource + ?Sized>(
                     None
                 }
             },
+            Err(crate::assets::ResourceError::FileNotFound { .. }) if !report_missing => None,
             Err(error) => {
                 load_diagnostics.push(equipment_params_diagnostic(
                     PackedModelId::from_raw(model.raw),
@@ -285,49 +290,11 @@ async fn load_imc_entry_from_async_resource<R: AsyncResource + ?Sized>(
         };
         cache.insert(key, parsed);
     }
-    imc_entry_from_cache(&cache, key, model, slot)
-}
-
-pub(super) async fn optional_imc_material_version_from_async_resource<R: AsyncResource + ?Sized>(
-    resource: &R,
-    cache: &mut HashMap<(bool, u16), Option<Rc<ImcFile>>>,
-    model: PackedEquipmentModelId,
-    slot: EquipmentSlotInfo,
-    loaded_paths: &mut Vec<String>,
-) -> Option<u16> {
-    if model.set_id == 0 {
-        return None;
-    }
-    let key = (slot.is_accessory, model.set_id);
-    if !cache.contains_key(&key) {
-        let path = equipment_imc_path(model.set_id, slot.is_accessory);
-        let parsed = resource
-            .read(&path)
-            .await
-            .ok()
-            .and_then(|bytes| ImcFile::parse(&bytes).ok())
-            .map(|file| {
-                push_loaded_path(loaded_paths, path);
-                Rc::new(file)
-            });
-        cache.insert(key, parsed);
-    }
-    imc_entry_from_cache(cache, key, model, slot)
-        .map(|entry| u16::from(entry.material_set))
-        .filter(|version| *version > 0)
-}
-
-fn imc_entry_from_cache(
-    cache: &HashMap<(bool, u16), Option<Rc<ImcFile>>>,
-    key: (bool, u16),
-    model: PackedEquipmentModelId,
-    slot: EquipmentSlotInfo,
-) -> Option<ImcEntry> {
-    let slot_offset = imc_slot_offset(slot.abbreviation).unwrap_or(0);
+    let slot_offset = imc_slot_offset(slot.abbreviation)?;
     cache
         .get(&key)
         .and_then(|cached| cached.as_ref())
-        .map(|file| *file.entry(model.variant_id, slot_offset))
+        .and_then(|file| file.entry(model.variant_id, slot_offset).copied())
 }
 
 /// 共享染色模板按件克隆并覆写 stain_ids（模板本体 stain-agnostic，全装配
@@ -480,11 +447,9 @@ pub(crate) async fn load_dressed_model<R: AsyncResource + ?Sized>(
             slot,
             &mut loaded_paths,
             &mut load_diagnostics,
+            true,
         )
         .await;
-        let material_version = imc_entry
-            .map(|entry| u16::from(entry.material_set))
-            .filter(|version| *version > 0);
         let piece_staining = staining_templates_for_piece(&equipment_staining, piece.stain_ids);
         let materials_before = materials.len();
         let meshes_before = meshes.len();
@@ -494,7 +459,7 @@ pub(crate) async fn load_dressed_model<R: AsyncResource + ?Sized>(
                 model: model_main,
                 slot,
                 race_id: request.customize.race_code(),
-                material_version,
+                imc_entry,
                 strip_embedded_human_skin: false,
             }),
             &piece_staining,
@@ -514,24 +479,23 @@ pub(crate) async fn load_dressed_model<R: AsyncResource + ?Sized>(
         {
             if model_sub.raw != model_main.raw {
                 // 次模型按自身 set 解析 IMC（材质版本），失败记 Secondary 诊断。
-                let sub_version = load_imc_entry_from_async_resource(
+                let sub_entry = load_imc_entry_from_async_resource(
                     resource,
                     &mut imc_cache,
                     model_sub,
                     slot,
                     &mut loaded_paths,
                     &mut load_diagnostics,
+                    true,
                 )
-                .await
-                .map(|entry| u16::from(entry.material_set))
-                .filter(|version| *version > 0);
+                .await;
                 if let Err(failure) = load_model_meshes_from_async_resource(
                     resource,
                     ModelPathContext::Equipment(EquipmentModelPathContext {
                         model: model_sub,
                         slot,
                         race_id: request.customize.race_code(),
-                        material_version: sub_version,
+                        imc_entry: sub_entry,
                         strip_embedded_human_skin: false,
                     }),
                     &piece_staining,
@@ -816,6 +780,12 @@ async fn load_dressed_weapon_piece_from_async_resource<R: AsyncResource + ?Sized
     )
     .await;
 
+    // Dressed characters apply their own shared visibility options after merging.
+    // Resolve weapon-local IMC bits before those options can override them.
+    meshes.retain(|mesh| mesh.submesh.as_ref().is_none_or(|s| {
+        s.imc_attribute_mask.is_none_or(|mask| s.attribute_index_mask & !u32::from(mask) == 0)
+    }));
+
     if meshes.is_empty() {
         load_diagnostics.push(ModelLoadDiagnostic {
             role: ModelLoadRole::Secondary,
@@ -908,11 +878,9 @@ async fn load_dressed_piece_from_async_resource<R: AsyncResource + ?Sized>(
         slot,
         loaded_paths,
         load_diagnostics,
+        true,
     )
     .await;
-    let material_version = imc_entry
-        .map(|entry| u16::from(entry.material_set))
-        .filter(|version| *version > 0);
     let piece_staining = staining_templates_for_piece(context.equipment_staining, piece.stain_ids);
     let mut materials = Vec::new();
     let mut textures = Vec::new();
@@ -924,7 +892,7 @@ async fn load_dressed_piece_from_async_resource<R: AsyncResource + ?Sized>(
             model: model_main,
             slot,
             race_id: context.race_code,
-            material_version,
+            imc_entry,
             strip_embedded_human_skin: false,
         }),
         &piece_staining,
@@ -944,24 +912,23 @@ async fn load_dressed_piece_from_async_resource<R: AsyncResource + ?Sized>(
         && model_sub.raw != model_main.raw
     {
         // 次模型按自身 set 解析 IMC（材质版本），失败记 Secondary 诊断。
-        let sub_version = load_imc_entry_from_async_resource(
+        let sub_entry = load_imc_entry_from_async_resource(
             resource,
             imc_cache,
             model_sub,
             slot,
             loaded_paths,
             load_diagnostics,
+            true,
         )
-        .await
-        .map(|entry| u16::from(entry.material_set))
-        .filter(|version| *version > 0);
+        .await;
         if let Err(failure) = load_model_meshes_from_async_resource(
             resource,
             ModelPathContext::Equipment(EquipmentModelPathContext {
                 model: model_sub,
                 slot,
                 race_id: context.race_code,
-                material_version: sub_version,
+                imc_entry: sub_entry,
                 strip_embedded_human_skin: false,
             }),
             &piece_staining,
@@ -1467,7 +1434,7 @@ pub fn plan_dressed_concealment(
                 let visible = if piece.equip_slot_category == 5 && name == "atr_arm" {
                     show_cuff
                 } else {
-                    piece.imc_mask.is_none_or(|mask| u32::from(mask) & (1 << bit) != 0)
+                    submesh.imc_attribute_mask.or(piece.imc_mask).is_none_or(|mask| u32::from(mask) & (1 << bit) != 0)
                 };
                 if visible && !enabled.iter().any(|existing| existing == name) {
                     enabled.push(name.clone());
@@ -1867,7 +1834,7 @@ pub(super) fn apply_dressed_visibility(
             let Some(submesh) = &meshes[index].submesh else {
                 continue;
             };
-            let mut mask = piece.imc_mask.map_or(u32::MAX, u32::from);
+            let mut mask = submesh.imc_attribute_mask.or(piece.imc_mask).map_or(u32::MAX, u32::from);
             if piece.equip_slot_category == 5 {
                 let cuff = submesh.attribute_bit("atr_arm");
                 mask = if show_cuff { mask | cuff } else { mask & !cuff };

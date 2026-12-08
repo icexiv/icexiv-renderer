@@ -133,12 +133,12 @@ pub fn chara_model_candidate_paths(model: PackedCharaModelId) -> Vec<String> {
 /// 材质候选路径。MDL 内嵌材质名优先原样尝试；随后按模型路径推导
 /// `{obj_root}/material` 根，再从材质文件名反推 monster/demihuman 跨 id
 /// 根目录（mt_m{id}b{base} / mt_d{id}e{base}），版本目录按
-/// [variant, base, 1, 101, 201] 回退（对齐武器的多版本风格；真实版本由
-/// 各模型 imc 的 MaterialSet 决定，这里不解析 imc）。
+/// IMC 的 MaterialSet 选择；无 IMC 时按 [variant, base, 1, 101, 201] 回退。
 pub fn chara_material_candidate_paths(
     model: PackedCharaModelId,
     model_path: &str,
     material_name: &str,
+    material_version: Option<u16>,
 ) -> Vec<String> {
     let mut candidates = Vec::new();
     let normalized_name = normalize_chara_resource_path(material_name);
@@ -175,6 +175,13 @@ pub fn chara_material_candidate_paths(
     let mut material_roots = vec![material_root];
     if let Some(chara_root) = chara_root_from_material_file(material_file) {
         push_unique_path(&mut material_roots, format!("{chara_root}/material"));
+    }
+
+    if let Some(version) = material_version {
+        // The filename identifies the material owner for shared models.
+        material_roots.reverse();
+        candidates.extend(crate::assets::model::imc_material_candidates(&material_roots, material_file, version));
+        return candidates;
     }
 
     let mut versions = Vec::new();
@@ -499,6 +506,7 @@ mod tests {
             model,
             "chara/monster/m8003/obj/body/b0001/model/m8003b0001.mdl",
             "/mt_m8003b0001_a.mtrl",
+            None,
         );
         assert_eq!(
             candidates,
@@ -525,6 +533,7 @@ mod tests {
             model,
             "chara/monster/m8003/obj/body/b0001/model/m8003b0001.mdl",
             "/mt_m8004b0001_a.mtrl",
+            None,
         );
         assert!(candidates.contains(
             &"chara/monster/m8004/obj/body/b0001/material/v0001/mt_m8004b0001_a.mtrl".to_string()
@@ -543,9 +552,10 @@ mod tests {
             model,
             "chara/demihuman/d0001/obj/equipment/e0001/model/d0001e0001_top.mdl",
             "chara/common/texture/whatever.tex",
+            None,
         );
         assert_eq!(candidates, ["chara/common/texture/whatever.tex"]);
-        assert!(chara_material_candidate_paths(model, "chara/x/model/y.mdl", "").is_empty());
+        assert!(chara_material_candidate_paths(model, "chara/x/model/y.mdl", "", None).is_empty());
     }
 
     fn test_item_info(

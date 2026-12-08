@@ -1,7 +1,7 @@
 use super::mesh::{
     EquipmentModelPathContext, ModelPathContext, load_model_meshes_from_async_resource,
 };
-use super::outfit::optional_imc_material_version_from_async_resource;
+use super::outfit::load_imc_entry_from_async_resource;
 use super::staining::{load_weapon_staining_templates_from_async_resource, normalize_stain_ids};
 use super::texture::attach_shared_material_arrays_from_async_resource;
 use super::weapon::WeaponModelMeshLoadFailure;
@@ -97,19 +97,21 @@ pub async fn load_equipment_model_from_async_resource<R: AsyncResource + ?Sized>
             .await;
 
     let mut imc_cache = HashMap::new();
-    let main_version = optional_imc_material_version_from_async_resource(
+    let main_entry = load_imc_entry_from_async_resource(
         resource,
         &mut imc_cache,
         model_main,
         slot,
         &mut loaded_paths,
+        &mut load_diagnostics,
+        false,
     )
     .await;
     let main_context = ModelPathContext::Equipment(EquipmentModelPathContext {
         model: model_main,
         slot,
         race_id: request.race_id,
-        material_version: main_version,
+        imc_entry: main_entry,
         strip_embedded_human_skin: true,
     });
     load_model_meshes_from_async_resource(
@@ -127,19 +129,21 @@ pub async fn load_equipment_model_from_async_resource<R: AsyncResource + ?Sized>
 
     if let Some(model_sub) = model_sub {
         if model_sub.raw != model_main.raw {
-            let sub_version = optional_imc_material_version_from_async_resource(
+            let sub_entry = load_imc_entry_from_async_resource(
                 resource,
                 &mut imc_cache,
                 model_sub,
                 slot,
                 &mut loaded_paths,
+                &mut load_diagnostics,
+                false,
             )
             .await;
             let sub_context = ModelPathContext::Equipment(EquipmentModelPathContext {
                 model: model_sub,
                 slot,
                 race_id: request.race_id,
-                material_version: sub_version,
+                imc_entry: sub_entry,
                 strip_embedded_human_skin: true,
             });
             if let Err(failure) = load_model_meshes_from_async_resource(

@@ -122,10 +122,10 @@ fn sample_weapon(
     owner_only: bool,
 ) -> Result<Option<Value>> {
     use icexiv_renderer::assets::formats::imc::ImcFile;
-    use icexiv_renderer::assets::loaders::weapon_vfx_imc_path;
+    use icexiv_renderer::assets::model::weapon_imc_path;
     use icexiv_renderer::assets::PackedModelId;
     let key = PackedModelId::from_raw(raw);
-    let imc_path = weapon_vfx_imc_path(key.model_id, key.body_id);
+    let imc_path = weapon_imc_path(key.model_id, key.body_id);
     if !owner_only {
         let bytes = match r.game.read(&imc_path) {
             Ok(b) => b,
@@ -134,8 +134,7 @@ fn sample_weapon(
         };
         let imc = ImcFile::parse(&bytes)?;
         if imc
-            .subset_for_variant(key.variant_id)
-            .first()
+            .entry(key.variant_id, 0)
             .is_none_or(|e| e.vfx == 0)
         {
             return Ok(None);
@@ -308,7 +307,7 @@ fn sample_chara(
         model: PackedCharaModelId {
             model_id: model,
             base_id: base,
-            variant_id: variant.max(1),
+            variant_id: variant,
             chara_type: if demihuman {
                 CharaModelType::Demihuman
             } else {
@@ -318,7 +317,7 @@ fn sample_chara(
     };
     if animation_variant.is_none()
         && let Some(path) = model_path
-        && icexiv_renderer::scene::item_vfx::chara_vfx_id(r, path, variant.max(1))?.is_none()
+        && icexiv_renderer::scene::item_vfx::chara_vfx_id(r, path, variant)?.is_none()
     {
         return Ok(None);
     }
@@ -338,7 +337,7 @@ fn sample_chara(
     let mounts = match icexiv_renderer::scene::item_vfx::load_chara_attachments_from_resource(
         r,
         &paths,
-        variant.max(1),
+        variant,
         skeleton.as_ref(),
     ) {
         Ok(mounts) => mounts,
@@ -362,7 +361,7 @@ fn sample_chara(
             "charaKind": chara_kind,
             "modelId": model,
             "baseId": base,
-            "variantId": variant.max(1),
+            "variantId": variant,
             "isDemihuman": demihuman,
         },
         "mounts": mounts.attachments.iter().map(|m| &m.data.avfx_path).collect::<Vec<_>>(),
