@@ -4009,15 +4009,15 @@ fn skinned_test_skeleton() -> crate::assets::ModelSkeleton {
 fn mdl_lod_selects_one_authored_level_at_each_boundary() {
     use crate::assets::model::ModelMeshLod;
     let full = ModelMeshLod { level: 0, ranges: [Some(4.0), Some(16.0), Some(0.0)] };
-    for (distance, expected) in [(3.99, 0), (4.0, 1), (15.99, 1), (16.0, 2), (100.0, 2)] {
+    for (distance, expected) in [(28.99, 0), (29.0, 1), (40.99, 1), (41.0, 2), (100.0, 2)] {
         assert_eq!(full.selected_level(distance, None), Some(expected));
     }
     let sparse = ModelMeshLod { ranges: [Some(4.0), None, Some(0.0)], ..full };
     assert_eq!(sparse.selected_level(1.0, Some(1)), Some(0));
-    assert_eq!(sparse.selected_level(4.0, None), Some(2));
+    assert_eq!(sparse.selected_level(29.0, None), Some(2));
     let missing_near = ModelMeshLod { ranges: [None, Some(0.0), Some(0.0)], ..full };
     assert_eq!(missing_near.selected_level(0.0, Some(0)), Some(1));
-    assert_eq!(missing_near.selected_level(100.0, None), Some(1));
+    assert_eq!(missing_near.selected_level(25.0, None), Some(2));
     assert_eq!(ModelMeshLod::default().selected_level(100.0, Some(2)), Some(0));
 }
 

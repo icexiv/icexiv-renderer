@@ -1,0 +1,52 @@
+{
+  "exeSha256": "15a24e8e26491b0cd0cb210897b8cc3540b786cf9d982e4102f6681fefdb3fb4",
+  "mdl": "chara/weapon/w0201/obj/body/b0001/model/w0201b0001.mdl",
+  "rawRanges": [
+    5.135571002960205,
+    16.75874137878418,
+    0.0
+  ],
+  "cached": [
+    30.135570526123047,
+    41.75874328613281
+  ],
+  "samples": [
+    {
+      "squared": 30.135568618774414,
+      "distance": 5.48958729038663,
+      "selected": 0
+    },
+    {
+      "squared": 30.135570526123047,
+      "distance": 5.489587464110855,
+      "selected": 1
+    },
+    {
+      "squared": 30.13557243347168,
+      "distance": 5.489587637835075,
+      "selected": 1
+    },
+    {
+      "squared": 41.75873947143555,
+      "distance": 6.462100236876208,
+      "selected": 1
+    },
+    {
+      "squared": 41.75874328613281,
+      "distance": 6.462100532035447,
+      "selected": 2
+    },
+    {
+      "squared": 41.75874710083008,
+      "distance": 6.462100827194673,
+      "selected": 2
+    }
+  ],
+  "forced": [
+    0,
+    1,
+    2,
+    2
+  ],
+  "residentFloor1": 1
+}

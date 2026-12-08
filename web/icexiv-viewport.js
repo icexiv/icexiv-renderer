@@ -311,7 +311,7 @@ export class IcexivViewport extends HTMLElement {
   get timeline() { return this.#timeline; }
   get zoom() { return this.#zoom; }
   get residentEnabled() { return this.#residentPlaying; }
-  /** Scene MSAA sample count; null until the renderer has supplied its default. */
+  /** Automatic camera-distance selection or the requested model detail level. */
   get modelLod() { return this.#modelLod; }
   async setModelLod(value) {
     if (!["auto", 0, 1, 2].includes(value)) throw Error("Invalid model LOD");
@@ -323,6 +323,7 @@ export class IcexivViewport extends HTMLElement {
     this.frame();
   }
 
+  /** Scene MSAA sample count; null until the renderer has supplied its default. */
   get msaaSamples() { return this.#msaaSamples; }
   set msaaSamples(value) {
     if (value !== 1 && value !== 4) throw Error("MSAA 采样数必须为 1 或 4");

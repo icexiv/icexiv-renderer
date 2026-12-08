@@ -254,9 +254,10 @@ export class IcexivViewport extends HTMLElement {
   getRenderCapabilities(): Promise<RenderCapabilities>;
   /** Read a setting advertised by `getRenderCapabilities()`. */
   getRenderSetting(id: string): Promise<RenderSettingValue | null>;
-  /** Validate and apply a setting advertised by `getRenderCapabilities()`. */
+  /** Automatic camera-distance selection or the requested model detail level. */
   readonly modelLod: "auto" | 0 | 1 | 2;
   setModelLod(value: "auto" | 0 | 1 | 2): Promise<void>;
+  /** Validate and apply a setting advertised by `getRenderCapabilities()`. */
   setRenderSetting(id: string, value: RenderSettingValue): Promise<void>;
 
   /** Primary entry point: load a declarative `SceneDocument`. */
