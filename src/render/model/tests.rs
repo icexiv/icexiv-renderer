@@ -71,12 +71,8 @@ fn model_shader_keeps_surface_pipeline_stages_separate() {
         shade_material.lines().count() < 70,
         "shade_material grew back into a monolith"
     );
-    for unsupported_glass_formula in ["glass_params", "glass_tint", "resolve_glass_factors"] {
-        assert!(
-            !shader.contains(unsupported_glass_formula),
-            "shader reintroduced unsupported glass formula {unsupported_glass_formula}"
-        );
-    }
+    assert!(shader.contains("refract(-view, normal"));
+    assert!(shader.contains("material.glass_optics.y / max(abs(dot(ray, normal))"));
 }
 
 #[test]
@@ -230,8 +226,8 @@ fn model_shader_stays_within_material_binding_budget() {
         .count();
     assert_eq!(
         material_bindings + overlay_bindings,
-        texture_bindings + sampler_bindings + 5,
-        "three uniforms, a ColorTable buffer and a read-only tile matrix"
+        texture_bindings + sampler_bindings + 6,
+        "three uniforms, two material storage buffers and a read-only tile matrix"
     );
     assert_eq!(overlay_bindings, 4);
     assert!(shader.contains("var<storage, read> colorset_diffuse_words"));
@@ -1249,31 +1245,31 @@ fn model_shader_consumes_only_baked_specular_alpha_as_anisotropy() {
 }
 
 #[test]
-fn model_shader_does_not_invent_ssao_without_runtime_occlusion() {
+fn model_material_visibility_and_wind_require_runtime_inputs() {
+    let options = ModelRenderOptions::default();
+    assert_eq!(options.ambient_visibility, 1.0);
+    assert_eq!(options.material_wind, [0.0; 3]);
+    let bad = ModelRenderOptions {
+        ambient_visibility: f32::NAN,
+        material_wind: [1., f32::INFINITY, 2.],
+        ..options
+    }
+    .normalized();
+    assert_eq!(bad.ambient_visibility, 1.);
+    assert_eq!(bad.material_wind, [1., 0., 2.]);
     let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
-    let surface_output = shader_fn_body(shader, "resolve_surface_output");
-    assert!(
-        !surface_output.contains("material.surface_params.x")
-            && !surface_output.contains("ambient_visibility"),
-        "g_SSAOMask has no verified MeddleTools/runtime SSAO composition and must not silently darken Final shading"
-    );
+    assert!(shader.contains("input.color1.r * input.color1.r"));
+    assert!(shader.contains("material.surface_params.x"));
 }
 
 #[test]
-fn model_shader_does_not_invent_sheen_or_sphere_lighting() {
+fn character_cloth_uses_view_normal_and_selected_sphere_layer() {
     let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
-    let surface_output = shader_fn_body(shader, "resolve_surface_output");
-    assert!(
-        !shader.contains("fn resolve_extra_lighting")
-            && !surface_output.contains("extra.sheen")
-            && !surface_output.contains("extra.sphere"),
-        "MeddleTools leaves Sheen/Sphere at a dead-end interface, so Final must not invent a lighting formula"
-    );
-    assert!(
-        shader.contains("extra.sheen = textureSample")
-            && shader.contains("extra.sphere = textureSample"),
-        "Sheen/Sphere bindings must remain available to their dedicated debug views"
-    );
+    let cloth = shader_fn_body(shader, "character_cloth_lighting");
+    assert!(cloth.contains("extra.sheen.rgb"));
+    assert!(cloth.contains("dot(normal, camera.view_right.xyz)"));
+    assert!(cloth.contains("sample_sphere("));
+    assert!(shader.contains("select(a.x, b.x, color_table_weight > 0.5)"));
 }
 
 #[test]
@@ -3543,6 +3539,35 @@ fn material_uv_scroll_preserves_scroll_multipliers() {
 }
 
 #[test]
+fn material_optics_movement_and_shaft_are_family_gated() {
+    let mut m = fallback_material();
+    m.glass_ior = 1.5;
+    m.glass_thickness_max = 0.08;
+    m.vertex_movement_max_length = 5.;
+    m.lightshaft_angle_clip = 0.025;
+    m.lightshaft_near_clip = 0.5;
+    assert_eq!(
+        material_glass_optics(&m, MaterialShaderFamily::CharacterGlass),
+        [1.5, 0.08, 1., 0.]
+    );
+    assert_eq!(
+        material_glass_optics(&m, MaterialShaderFamily::Character),
+        [0.; 4]
+    );
+    let wind = material_movement_and_shaft(&m, MaterialShaderFamily::Hair);
+    assert!((wind[1] - 0.05).abs() < 1e-6);
+    assert_eq!((wind[0], wind[3]), (1., -1.));
+    let shaft = material_movement_and_shaft(&m, MaterialShaderFamily::LightShaft);
+    assert_eq!((shaft[0], shaft[2], shaft[3]), (0., 0.025, 0.5));
+    m.shader_package_name = Some("lightshaft.shpk".into());
+    assert_eq!(
+        crate::assets::model::prepare_material_for_draw_role(Some(&m), ModelMeshDrawRole::Normal)
+            .render_pass,
+        PreparedRenderPass::AdditiveLightShaft
+    );
+}
+
+#[test]
 fn material_lightshaft_params_preserve_shader_inputs() {
     let mut material = fallback_material();
     assert_eq!(material_lightshaft_color(&material), [1.0; 4]);
@@ -3948,7 +3973,7 @@ fn flatten_model_preserves_extended_vertex_channels() {
     assert_eq!(vertices[0].bitangent1, [0.0, 1.0, 0.0, -1.0]);
     assert_eq!(vertices[0].flow0, [0.11, 0.22, 0.33, 0.44]);
     assert_eq!(vertices[0].flow1, [0.55, 0.66, 0.77, 0.88]);
-    assert_eq!(vertices[1].color1, [1.0, 1.0, 1.0, 1.0]);
+    assert_eq!(vertices[1].color1, [1.0, 1.0, 1.0, -1.0]);
     assert_eq!(vertices[1].normal1, [0.0, 1.0, 0.0]);
     assert_eq!(vertices[1].bitangent1, [1.0, 0.0, 0.0, 1.0]);
     assert_eq!(vertices[1].flow0, [0.0; 4]);

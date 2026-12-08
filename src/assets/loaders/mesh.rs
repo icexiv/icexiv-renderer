@@ -454,6 +454,13 @@ pub async fn load_exact_model_from_async_resource<R: AsyncResource + ?Sized>(
     )
     .await
     .map_err(WeaponModelMeshLoadFailure::into_error)?;
+    super::texture::attach_sphere_array_from_async_resource(
+        resource,
+        &mut model.materials,
+        &mut model.textures,
+        &mut model.loaded_paths,
+    )
+    .await;
     Ok(model)
 }
 

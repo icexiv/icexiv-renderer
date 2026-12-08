@@ -4,9 +4,9 @@ import package::point_shadow::model_point_visibility;
 // (compiled to OUT_DIR/model.wgsl by the build script).
 import package::dissolve::dissolve_color;
 import package::aura::resolve_aura_surface_color;
-import package::bindings::{FragmentOutput, VertexOutput, camera, colorset_diffuse_texture, face_decal_sampler, mask_sampler, mask_texture, material, surface_overlay_sampler, surface_overlay_texture};
+import package::bindings::{FragmentOutput, VertexOutput, camera, sphere_pixels, colorset_diffuse_texture, face_decal_sampler, mask_sampler, mask_texture, material, surface_overlay_sampler, surface_overlay_texture};
 import package::lighting::{PREVIEW_AMBIENT_SCALE, PREVIEW_DIRECT_DIFFUSE_SCALE, PREVIEW_DIRECT_SPECULAR_SCALE, PREVIEW_KEY_COLOR, PREVIEW_RIM_SCALE, fresnel_schlick, ggx_anisotropic_distribution, ggx_geometry_schlick, hemisphere_irradiance, legacy_camera_reflection_lobe, resolve_anisotropy_frame, studio_environment};
-import package::surface::{SurfaceSamples, SurfaceState, resolve_specular_mask_factor, resolve_texture_mip_bias, resolve_uv};
+import package::surface::{ExtraProperties, SurfaceSamples, SurfaceState, resolve_specular_mask_factor, resolve_texture_mip_bias, resolve_uv};
 
 fn resolve_character_family_base(
     input: VertexOutput,
@@ -114,17 +114,62 @@ fn resolve_character_family_base(
     return color;
 }
 
+// The original texture2darray is sampled at LOD 0 with linear filtering.
+fn sample_sphere(uv: vec2<f32>, layer: f32) -> vec3<f32> {
+    let layers = u32(material.cloth_params.x);
+    let width = u32(material.cloth_params.w);
+    let height = arrayLength(&sphere_pixels) / (width * layers);
+    let last = vec2<u32>(width - 1u, height - 1u);
+    let pixel = clamp(uv * vec2<f32>(f32(width), f32(height)) - 0.5, vec2<f32>(0.0), vec2<f32>(last));
+    let lo = vec2<u32>(pixel);
+    let hi = min(lo + vec2<u32>(1u), last);
+    let start = u32(clamp(round(layer), 0.0, f32(layers - 1u))) * width * height;
+    let a = unpack4x8unorm(sphere_pixels[start + lo.y * width + lo.x]);
+    let b = unpack4x8unorm(sphere_pixels[start + lo.y * width + hi.x]);
+    let c = unpack4x8unorm(sphere_pixels[start + hi.y * width + lo.x]);
+    let d = unpack4x8unorm(sphere_pixels[start + hi.y * width + hi.x]);
+    let f = fract(pixel);
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y).rgb;
+}
+
+struct ClothLighting {
+    added: vec3<f32>,
+    tint: vec3<f32>,
+};
+
+fn character_cloth_lighting(base: vec3<f32>, normal: vec3<f32>, normal_view: f32, extra: ExtraProperties) -> ClothLighting {
+    var cloth = vec3<f32>(0.0);
+    var sphere_tint = vec3<f32>(1.0);
+    if material.cloth_params.y > 0.5 {
+        let sheen = select(vec3<f32>(material.toon_sheen_params.zw, material.sheen_sphere_params.x),
+            extra.sheen.rgb, extra.flags.y > 0.5);
+        let tint = base / (dot(base, vec3<f32>(0.29891, 0.58661, 0.11448)) + 0.001);
+        cloth = sheen.x * mix(vec3<f32>(1.0), tint, sheen.y)
+            * pow(1.0 - normal_view, max(sheen.z, 0.01));
+        let sphere = extra.sphere.rg * vec2<f32>(255.0, 1.0);
+        if sphere.y != 0.0 && material.cloth_params.x > 0.0 {
+            let view_normal = vec2<f32>(dot(normal, camera.view_right.xyz), -dot(normal, camera.view_up.xyz));
+            let sample_rgb = sample_sphere(view_normal * 0.5 + 0.5, sphere.x);
+            let map = select(sample_rgb * sample_rgb, vec3<f32>(1.0), sphere.x < 0.0);
+            cloth += 0.8 * max(sphere.y, 0.0) * map;
+            sphere_tint = mix(vec3<f32>(1.0), map, max(-sphere.y, 0.0));
+        }
+    }
+    return ClothLighting(cloth, sphere_tint);
+}
+
 fn resolve_surface_output(
     surface: SurfaceState,
     input: VertexOutput,
     dissolve_state: vec2<f32>,
+    extra: ExtraProperties,
 ) -> FragmentOutput {
     let normal = normalize(surface.normal);
     let light = normalize(camera.light_dir.xyz);
     let view = resolve_view_direction(input.world_position);
     let half_dir = normalize(light + view);
     let normal_light = max(dot(normal, light), 0.0);
-    let normal_view = max(dot(normal, view), 0.001);
+    let normal_view = clamp(dot(normal, view), 0.001, 1.0);
     let view_half = max(dot(view, half_dir), 0.0);
     let metalness = clamp(surface.properties.x, 0.0, 1.0);
     let specular_strength = max(surface.properties.w, 0.0);
@@ -234,8 +279,18 @@ fn resolve_surface_output(
     let rim_tint = mix(vec3<f32>(0.48, 0.58, 0.72), surface.base, metalness * 0.70);
     let effector_lights = diffuse_weight * surface.base
         * effector_irradiance(camera, normal, input.world_position, model_point_visibility(camera, input.world_position, normal)) / 3.14159265;
+    // Character Final scales ambient visibility by 0.85 * g_SSAOMask.
+    let ao_weight = clamp(material.surface_params.x, 0.0, 1.0);
+    let ambient_visibility = mix(1.0, camera.particle_tone.w * camera.particle_tone.w, 0.85 * ao_weight);
+    var cloth = character_cloth_lighting(surface.base, normal, normal_view, extra);
+    if material.cloth_params.z > 0.5 && material.cloth_params.x > 0.0 && material.sheen_sphere_params.y >= 0.0 {
+        let projected = vec2<f32>(dot(normal, camera.view_right.xyz), -dot(normal, camera.view_up.xyz));
+        let eye = sample_sphere(projected * 0.5 + 0.5, material.sheen_sphere_params.y);
+        let light_scale = 0.7 + 1.1 * clamp(dot(direct_diffuse, vec3<f32>(0.29891, 0.58661, 0.11448)), 0.0, 1.0);
+        cloth.added += eye * eye * light_scale * (0.4 + 0.6 * surface.mask.b);
+    }
     let opaque_lit = (direct_diffuse + direct_specular) * camera.viewport.z
-        + (ambient_diffuse + environment_specular + rim_tint * rim) * camera.viewport.w
+        + ((ambient_diffuse + environment_specular) * cloth.tint * ambient_visibility + rim_tint * rim + cloth.added) * camera.viewport.w
         + effector_lights;
     let lighting_enabled = material.alpha_policy_params.y > 0.5;
     let lit = select(surface.base, opaque_lit, lighting_enabled);
@@ -267,6 +322,18 @@ fn resolve_surface_output(
     );
     let color_layers = dissolve_color(dissolve_state, aura.main, aura.emissive);
     out.color = vec4<f32>(color_layers.main + color_layers.emissive, surface.alpha);
+    if material.glass_optics.z > 0.5 {
+        // The retail shader evaluates the fifth-power edge term with a 0.04 floor,
+        // refracts by 1/IOR, and offsets the transmitted ray by authored thickness.
+        let ray = refract(-view, normal, 1.0 / material.glass_optics.x);
+        let coverage = clamp(mix(input.color.a, 1.0, material.alpha_composition_params.x), 0.0, 1.0);
+        let edge = coverage * (0.04 + 0.96 * pow(1.0 - normal_view, 5.0));
+        let path_length = material.glass_optics.y / max(abs(dot(ray, normal)), 0.05);
+        let absorption = coverage * (vec3<f32>(1.0) - exp(-max(vec3<f32>(1.0) - surface.base, vec3<f32>(0.0)) * path_length));
+        let alpha = clamp(surface.alpha + (1.0 - surface.alpha) * (edge + (1.0-edge) * max(absorption.r, max(absorption.g, absorption.b))), 0.0, 1.0);
+        let reflection_color = studio_environment(reflect(-view, normal), roughness);
+        out.color = vec4<f32>(mix(out.color.rgb, reflection_color, edge / max(alpha, 0.001)), alpha);
+    }
     if material.alpha_policy_params.w < 0.5 { out.color.a = 1.0; }
     return out;
 }
@@ -312,6 +379,9 @@ fn resolve_lightshaft_color(
     secondary: vec3<f32>,
     vertex_color: vec4<f32>,
 ) -> vec4<f32> {
+    if material.movement_shaft.w >= 0.0 {
+        return vec4<f32>(primary * secondary * material.lightshaft_color.rgb * vertex_color.a, 0.0);
+    }
     let multiply_factor = clamp(vertex_color.b, 0.0, 1.0)
         * material.secondary_map_params.x;
     let multiplied = mix(

@@ -1,4 +1,5 @@
 use super::*;
+use crate::assets::model::texture_array_layout_is_valid;
 
 // Own the resources for a batch whose sampled bindings can be reused by a material effect.
 enum MaterialBinding {
@@ -19,7 +20,7 @@ impl MaterialBinding {
 
 pub(crate) struct MaterialBindings {
     pub(crate) group: wgpu::BindGroup,
-    sources: Option<Box<[MaterialBinding; 33]>>,
+    sources: Option<Box<[MaterialBinding; 34]>>,
     dissolve_slots: [u32; 2],
     pub(crate) separate_aura: bool,
 }
@@ -30,9 +31,9 @@ impl MaterialBindings {
         layout: &wgpu::BindGroupLayout,
         dissolve_slots: [u32; 2],
         separate_aura: bool,
-        bindings: [MaterialBinding; 33],
+        bindings: [MaterialBinding; 34],
     ) -> Self {
-        let entries: [_; 33] = std::array::from_fn(|i| wgpu::BindGroupEntry {
+        let entries: [_; 34] = std::array::from_fn(|i| wgpu::BindGroupEntry {
             binding: i as u32,
             resource: bindings[i].resource(),
         });
@@ -71,7 +72,7 @@ impl MaterialBindings {
             .sources
             .as_ref()
             .expect("vacant material array bindings");
-        let mut entries: [_; 33] = std::array::from_fn(|i| wgpu::BindGroupEntry {
+        let mut entries: [_; 34] = std::array::from_fn(|i| wgpu::BindGroupEntry {
             binding: i as u32,
             resource: bindings[i].resource(),
         });
@@ -120,7 +121,7 @@ pub(crate) fn create_material_bind_groups<M: ModelRenderData + ?Sized>(
         AtlasKind::Tile, "weapon tile array pair");
     let detail_array_pair_view = atlas(ModelTextureKind::DetailDiffuseArray, ModelTextureKind::DetailNormalArray,
         AtlasKind::Detail, "weapon detail array pair");
-    let mut colorset_buffers = HashMap::new();
+    let mut material_storage_buffers = HashMap::new();
     let neutral_colorset = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("neutral ColorTable diffuse storage"),
         contents: bytemuck::cast_slice(&[1u32, 1, 0x3c003c00, 0x3c003c00]),
@@ -154,7 +155,9 @@ pub(crate) fn create_material_bind_groups<M: ModelRenderData + ?Sized>(
                 batch.draw_role,
                 &tile_array_pair_view,
                 &detail_array_pair_view,
-                &mut texture_cache, &mut colorset_buffers, &neutral_colorset,
+                &mut texture_cache,
+                &mut material_storage_buffers,
+                &neutral_colorset,
             )
         })
         .unzip();
@@ -174,7 +177,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     tile_array_pair_view: &wgpu::TextureView,
     detail_array_pair_view: &wgpu::TextureView,
     texture_cache: &mut MaterialTextureCache,
-    colorset_buffers: &mut HashMap<usize,wgpu::Buffer>,
+    material_storage_buffers: &mut HashMap<usize, wgpu::Buffer>,
     neutral_colorset: &wgpu::Buffer,
 ) -> (MaterialBindings, wgpu::BindGroup) {
     let effective_mask_texture = effective_mask_texture(material);
@@ -208,7 +211,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     let colorset_buffer = if let Some((index, source)) =
         colorset.filter(|_| separate_aura && colorset_params[0] != 0.0)
     {
-        colorset_buffers.entry(index).or_insert_with(|| {
+        material_storage_buffers.entry(index).or_insert_with(|| {
             let (width, height, pixels) = float_ramp_bytes(Some(source), [1.; 4]);
             let mut bytes = Vec::with_capacity(8 + pixels.len());
             bytes.extend_from_slice(&width.to_le_bytes());
@@ -228,6 +231,31 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     let has_multi_map = material.multi_map_texture.and_then(|index| model.textures().get(index)).is_some();
     let noise_slot = if arrays[2] < 0.5 { 1 } else if !has_multi_map { 3 } else { 0 };
     let distortion_slot = if arrays[3] < 0.5 { 2 } else if !has_multi_map && noise_slot != 3 { 3 } else { 0 };
+    // One shared RGBA8 buffer per original sphere array. Manual bilinear sampling
+    // leaves both the 16 sampled-texture budget and the dissolve slots intact.
+    let sphere = material
+        .texture_arrays
+        .sphere_map
+        .and_then(|i| model.textures().get(i).map(|t| (i, t)))
+        .filter(|(_, t)| {
+            t.kind == ModelTextureKind::SphereMapArray
+                && texture_array_layout_is_valid(t)
+                && t.rgba.len() as u64 <= device.limits().max_storage_buffer_binding_size
+        });
+    let sphere_buffer = if let Some((index, texture)) = sphere {
+        material_storage_buffers
+            .entry(index)
+            .or_insert_with(|| {
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("character sphere map RGBA8 layers"),
+                    contents: &texture.rgba,
+                    usage: wgpu::BufferUsages::STORAGE,
+                })
+            })
+            .clone()
+    } else {
+        neutral_colorset.clone()
+    };
     let cube = material.environment_texture.filter(|&i| {
         prepared_material.shader_family == MaterialShaderFamily::Crystal
             && model.textures().get(i).is_some_and(ModelTexture::has_valid_cube)
@@ -256,6 +284,14 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         dissolve_slots: [
             noise_slot, distortion_slot, u32::from(has_multi_map), u32::from(separate_aura),
         ],
+        cloth_params: [
+            sphere.map_or(0., |(_, t)| f32::from(t.array_size)),
+            f32::from(prepared_material.shader_family.has_cloth_lighting()),
+            f32::from(prepared_material.shader_family == MaterialShaderFamily::Iris),
+            sphere.map_or(0., |(_, t)| f32::from(t.width)),
+        ],
+        glass_optics: material_glass_optics(material, prepared_material.shader_family),
+        movement_shaft: material_movement_and_shaft(material, prepared_material.shader_family),
         fog_color: fog.color,
         fog_params: [fog.density, fog_range[0], fog_range[1], fog_flags as f32],
         crystal_params: if cube.is_some() {
@@ -1078,6 +1114,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
             Sampler(detail_array_sampler),
             Buffer(colorset_buffer),
             Texture(cube_view),
+            Buffer(sphere_buffer),
         ],
     );
     let overlay_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1233,4 +1270,7 @@ pub(crate) struct MaterialUniform {
     pub(crate) dissolve_slots: [u32; 4],
     pub(crate) fog_color: [f32; 4],
     pub(crate) fog_params: [f32; 4],
+    pub(crate) cloth_params: [f32; 4],
+    pub(crate) glass_optics: [f32; 4],
+    pub(crate) movement_shaft: [f32; 4],
 }

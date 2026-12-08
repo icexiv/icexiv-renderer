@@ -17,7 +17,7 @@ struct SurfacePassFlags {
 
 fn resolve_surface_pass_flags() -> SurfacePassFlags {
     var out: SurfacePassFlags;
-    out.is_lightshaft = material.draw_role_params.x > 0.5;
+    out.is_lightshaft = material.draw_role_params.x > 0.5 || material.movement_shaft.w >= 0.0;
     out.is_crest_fallback = material.draw_role_params.y > 0.5;
     out.is_mask = material.render.z > 0.5 && material.render.z < 1.5;
     let is_blend = material.alpha_policy_params.w > 0.5 && material.alpha_policy_params.w < 1.5;
@@ -419,11 +419,11 @@ fn resolve_extra_properties(input: VertexOutput, color_table_weight: f32) -> Ext
     if has_sphere {
         extra.sphere = textureSample(sphere_properties_texture, sphere_sampler, resolve_uv(input, material.uv_sources2.z, material.uv_scroll_masks2.z));
         if material.tile_lod_params.y > 0.5 {
-            extra.sphere = mix(
-                load_packed_sphere(resolve_uv(input, material.uv_sources2.z, material.uv_scroll_masks2.z), 0u),
-                load_packed_sphere(resolve_uv(input, material.uv_sources2.z, material.uv_scroll_masks2.z), 1u),
-                color_table_weight,
-            );
+            let uv = resolve_uv(input, material.uv_sources2.z, material.uv_scroll_masks2.z);
+            let a = load_packed_sphere(uv, 0u);
+            let b = load_packed_sphere(uv, 1u);
+            extra.sphere = mix(a, b, color_table_weight);
+            extra.sphere.x = select(a.x, b.x, color_table_weight > 0.5);
         }
     }
     if has_tile_matrix {
