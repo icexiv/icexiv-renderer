@@ -60,7 +60,8 @@
             "shaders/ssao.wesl",
             "shaders/shading.wesl",
             "examples/shadows_ssao.rs"
-          ]
+          ],
+          "doc": "../verification/shadows-ssao/"
         }
       ]
     },

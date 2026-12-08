@@ -35,7 +35,8 @@
             "src/render/model/material/params.rs",
             "shaders/surface.wesl",
             "shaders/shading.wesl"
-          ]
+          ],
+          "doc": "../verification/skin-water-shaders/"
         },
         {
           "id": "material.shpk.hair",
@@ -213,7 +214,7 @@
             "shaders/shading.wesl",
             "src/render/model/water_decal.rs"
           ],
-          "doc": "../verification/mdl-extra-uv/"
+          "doc": "../verification/skin-water-shaders/"
         },
         {
           "id": "material.shpk.crystal",
@@ -368,13 +369,14 @@
           "id": "material.feat.vertex_move_ao",
           "name": "顶点风动位移（VertexMovement）与 AO / SSAO 遮罩",
           "status": "partial",
-          "summary": "角色顶点按第二组顶点色、风向和材质长度上限摆动，材质 SSAO 权重控制间接光衰减",
-          "gap": "风向和遮蔽值由调用方提供，还缺场景风场和逐像素 SSAO。",
-          "details": "角色主通道与轮廓通道共用第二组顶点色驱动的风动位移，材质 SSAO 权重直接调节间接漫反射与环境高光，已在发型与家具上完成原包 GPU 对照。",
+          "summary": "角色顶点按第二组顶点色、风向和材质长度上限摆动，材质 SSAO 权重同时调制全局环境遮蔽与逐像素双边滤波 SSAO",
+          "gap": "暂缺全局动态风场驱动的植被/旗帜实时风速风向参数",
+          "details": "角色主通道与轮廓通道共用第二组顶点色驱动的风动位移，材质 SSAO 权重直接调节双边滤波 SSAO 与间接漫反射/环境高光衰减，已在发型、角色与家具上完成原包 GPU 对照。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
           "code": [
             "src/render/model/options.rs",
             "src/render/model/material/params.rs",
+            "src/render/model/visibility.rs",
             "shaders/main.wesl",
             "shaders/shading.wesl"
           ],
@@ -409,7 +411,8 @@
             "shaders/surface.wesl",
             "shaders/shading.wesl",
             "docs/verification/material-emissive-bg/README.md"
-          ]
+          ],
+          "doc": "../verification/material-emissive-bg/"
         },
         {
           "id": "material.feat.bg_specular_glare",
@@ -427,7 +430,8 @@
             "shaders/postprocess.wesl",
             "src/render/model/postprocess.rs",
             "docs/verification/material-emissive-bg/README.md"
-          ]
+          ],
+          "doc": "../verification/material-emissive-bg/"
         },
         {
           "id": "material.feat.unknown_shpk_keys",

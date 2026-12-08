@@ -158,7 +158,8 @@
             "src/scene/runtime/action.rs",
             "docs/verification/tmb-visual-commands/README.md",
             "shaders/main.wesl"
-          ]
+          ],
+          "doc": "../verification/tmb-visual-commands/"
         },
         {
           "id": "anim.tmb_move_weapon_parts",
@@ -176,7 +177,8 @@
             "docs/verification/tmb-visual-commands/README.md",
             "src/scene/runtime.rs",
             "src/render/model/context.rs"
-          ]
+          ],
+          "doc": "../verification/tmb-visual-commands/"
         },
         {
           "id": "anim.tmb_unknown_cmds",
