@@ -1,3 +1,4 @@
+import package::visibility::{directional_visibility, screen_visibility};
 import package::camera::effector_irradiance;
 import package::point_shadow::model_point_visibility;
 // Model shader module, part of the `package` WESL package
@@ -311,7 +312,7 @@ fn resolve_surface_output(
         * effector_irradiance(camera, normal, input.world_position, model_point_visibility(camera, input.world_position, normal)) / 3.14159265;
     // Character Final scales ambient visibility by 0.85 * g_SSAOMask.
     let ao_weight = clamp(material.surface_params.x, 0.0, 1.0);
-    let ambient_visibility = mix(1.0, camera.particle_tone.w * camera.particle_tone.w, 0.85 * ao_weight);
+    let ambient_visibility = mix(1.0, camera.particle_tone.w * camera.particle_tone.w * screen_visibility(input.clip_position), 0.85 * ao_weight);
     var cloth = character_cloth_lighting(surface.base, normal, normal_view, extra, input.color.b);
     if material.cloth_params.z > 0.5 && material.cloth_params.x > 0.0 && material.sheen_sphere_params.y >= 0.0 {
         let projected = vec2<f32>(dot(normal, camera.view_right.xyz), -dot(normal, camera.view_up.xyz));
@@ -319,7 +320,8 @@ fn resolve_surface_output(
         let light_scale = 0.7 + 1.1 * clamp(dot(direct_diffuse, vec3<f32>(0.29891, 0.58661, 0.11448)), 0.0, 1.0);
         cloth.added += eye * eye * light_scale * (0.4 + 0.6 * surface.mask.b);
     }
-    let opaque_lit = (direct_diffuse + direct_specular) * camera.viewport.z
+    let key_visibility = directional_visibility(input.world_position, input.normal);
+    let opaque_lit = (direct_diffuse + direct_specular) * camera.viewport.z * key_visibility
         + ((ambient_diffuse + environment_specular) * cloth.tint * ambient_visibility + rim_tint * rim + cloth.added) * camera.viewport.w
         + effector_lights;
     let lighting_enabled = material.alpha_policy_params.y > 0.5;
@@ -378,7 +380,7 @@ fn resolve_surface_output(
     if material.bg_specular_glare.w >= 0.0 {
         // bg_composite stores peak(glare) / peak(scene) beside its color.
         // BrightPassFilter multiplies the original RGB by that scalar.
-        let reflection_glare = direct_specular * camera.viewport.z
+        let reflection_glare = direct_specular * camera.viewport.z * key_visibility
             + environment_specular * ambient_visibility * camera.viewport.w;
         let glare = reflection_glare + surface.emissive * material.bg_specular_glare.w;
         let peak_scene = max(0.001, max(out.color.r, max(out.color.g, out.color.b)));

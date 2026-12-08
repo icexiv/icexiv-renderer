@@ -42,12 +42,12 @@
     "实机对照"
   ],
   "counts": {
-    "supported": 79,
+    "supported": 80,
     "partial": 44,
-    "missing": 7,
+    "missing": 6,
     "investigate": 2,
     "total": 132,
-    "supportedRate": 59.8
+    "supportedRate": 60.6
   },
   "modules": [
     {
@@ -2427,24 +2427,24 @@
       "name": "场景、光照与后处理",
       "summary": "光照模型、实时阴影、雾效、透明渲染排序、多实例场景图及后处理管线",
       "counts": {
-        "supported": 6,
+        "supported": 7,
         "partial": 3,
-        "missing": 2,
+        "missing": 1,
         "investigate": 0,
         "total": 11,
-        "supportedRate": 54.5
+        "supportedRate": 63.6
       },
       "groups": [
         {
           "id": "pipeline.lighting",
           "name": "光照与阴影",
           "counts": {
-            "supported": 2,
+            "supported": 3,
             "partial": 1,
-            "missing": 1,
+            "missing": 0,
             "investigate": 0,
             "total": 4,
-            "supportedRate": 50.0
+            "supportedRate": 75.0
           },
           "items": [
             {
@@ -2502,16 +2502,21 @@
             {
               "id": "pipe.dir_shadow",
               "name": "场景主方向光阴影（CSM）与屏幕空间环境遮蔽（SSAO）",
-              "status": "missing",
-              "summary": "尚未实现平行光级联阴影贴图（CSM）与屏幕空间环境光遮蔽",
-              "details": "当前阴影仅覆盖 AVFX 动态点光源路径，静态展示场景无平行光投影。",
+              "status": "supported",
+              "summary": "预览主光和天气日月光支持两级方向阴影，SSAO 为接触面和凹陷处补充环境遮蔽。两项均可独立开启。",
+              "details": "静态与蒙皮模型使用当前姿态、LOD 和 Alpha 裁剪投影。两级阴影在交界处混合，接收面使用 3×3 PCF。SSAO 从深度重建法线，经双边滤波后按材质权重衰减环境漫反射与 IBL。已对装备角色、家具及同一天气的两种光向进行原生 GPU 验证。",
               "verification": [
-                "源码核对"
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
               ],
               "code": [
-                "src/render/model/context.rs"
-              ],
-              "gap": "缺少主方向光级联阴影（角色自阴影/地面投影）与 SSAO/HBAO 接触阴影"
+                "src/render/model/visibility.rs",
+                "shaders/visibility.wesl",
+                "shaders/ssao.wesl",
+                "shaders/shading.wesl",
+                "examples/shadows_ssao.rs"
+              ]
             }
           ]
         },

@@ -95,6 +95,10 @@ pub struct ModelRenderOptions {
     /// Optional frame override for the scene’s sampled world lighting.
     pub weather: Option<crate::scene::world_environment::WeatherLighting>,
     pub normal_mapping: bool,
+    /// Cast two cascades from the active preview or weather key light.
+    pub shadows_enabled: bool,
+    /// Apply screen-space occlusion to ambient diffuse and environment reflections.
+    pub ssao_enabled: bool,
     pub normal_y_sign: f32,
     pub bloom: bool,
     pub bloom_strength: f32,
@@ -147,6 +151,8 @@ impl Default for ModelRenderOptions {
             lod_override: None,
             weather: None,
             normal_mapping: true,
+            shadows_enabled: false,
+            ssao_enabled: false,
             normal_y_sign: -1.0,
             bloom: true,
             bloom_strength: DEFAULT_BLOOM_STRENGTH,
@@ -178,6 +184,8 @@ impl ModelRenderOptions {
         Self {
             lod_override: self.lod_override.map(|level| level.min(2)),
             normal_mapping: self.normal_mapping,
+            shadows_enabled: self.shadows_enabled,
+            ssao_enabled: self.ssao_enabled,
             weather: self.weather,
             normal_y_sign: if self.normal_y_sign < 0.0 { -1.0 } else { 1.0 },
             bloom: self.bloom,

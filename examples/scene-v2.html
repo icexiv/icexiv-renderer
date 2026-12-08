@@ -25,6 +25,16 @@
     // 1. Discover renderer-owned settings dynamically (no hardcoded MSAA values).
     const capabilities = await viewport.getRenderCapabilities();
     for (const setting of capabilities.settings) {
+      if (setting.type === "boolean") {
+        const label = document.createElement("label");
+        const check = document.createElement("input");
+        check.type = "checkbox";
+        check.checked = setting.default;
+        check.onchange = () => viewport.setRenderSetting(setting.id, check.checked);
+        label.append(check, setting.label);
+        settingsRoot.append(label);
+        continue;
+      }
       if (setting.type !== "enum") continue;
       const label = document.createElement("label");
       label.textContent = `${setting.label}: `;

@@ -153,6 +153,10 @@ pub(crate) fn camera_uniform_and_vfx_view(
         point_position: options.vfx_point_position,
         point_shadow_projection: [[[0.; 4]; 4]; 8],
         point_shadow_size: [0; 4],
+        cascade_projection: [[[0.; 4]; 4]; 2],
+        cascade_params: [0.; 4],
+        visibility_layout: [0; 4],
+        occlusion_params: [0.; 4],
         weather_key: weather.map(|w| w.key.extend(1.).to_array()).unwrap_or_default(),
         weather_fill: weather.map(|w| w.ambient_fill.extend(w.ambient_scale).to_array()).unwrap_or_default(),
         weather_sh: weather.map(|w| w.sh.map(|rgb| rgb.extend(0.).to_array())).unwrap_or_default(),
@@ -199,6 +203,10 @@ pub(crate) struct CameraUniform {
     pub(crate) weather_sh: [[f32; 4]; 9],
     pub(crate) weather_fog: [f32; 4],
     pub(crate) weather_fog_color: [f32; 4],
+    pub(crate) cascade_projection: [[[f32; 4]; 4]; 2],
+    pub(crate) cascade_params: [f32; 4],
+    pub(crate) visibility_layout: [u32; 4],
+    pub(crate) occlusion_params: [f32; 4],
 }
 
 impl CameraUniform {

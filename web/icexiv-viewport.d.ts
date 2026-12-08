@@ -264,6 +264,10 @@ export class IcexivViewport extends HTMLElement {
   /** Read a setting advertised by `getRenderCapabilities()`. */
   getRenderSetting(id: string): Promise<RenderSettingValue | null>;
   /** Automatic camera-distance selection or the requested model detail level. */
+  readonly shadowsEnabled: boolean;
+  readonly ssaoEnabled: boolean;
+  setShadowsEnabled(value: boolean): Promise<void>;
+  setSsaoEnabled(value: boolean): Promise<void>;
   readonly modelLod: "auto" | 0 | 1 | 2;
   setModelLod(value: "auto" | 0 | 1 | 2): Promise<void>;
   /** Validate and apply a setting advertised by `getRenderCapabilities()`. */

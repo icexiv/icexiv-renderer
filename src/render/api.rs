@@ -162,6 +162,8 @@ pub struct Renderer {
     format: wgpu::TextureFormat,
     context: ModelRenderContext,
     lod_override: Option<u8>,
+    shadows_enabled: bool,
+    ssao_enabled: bool,
     options: RendererOptions,
     asset_cache: HashMap<ModelCacheKey, std::sync::Arc<GpuModelAsset>>,
     // An address is indexed only while at least one cached model owns its Arc.
@@ -217,6 +219,8 @@ impl Renderer {
             format,
             context,
             lod_override: None,
+            shadows_enabled: false,
+            ssao_enabled: false,
             options,
             asset_cache: HashMap::new(),
             cached_texture_references: HashMap::new(),
@@ -265,6 +269,8 @@ impl Renderer {
     /// Read a renderer-owned runtime setting advertised by [`Renderer::capabilities`].
     pub fn get_setting(&self, id: &str) -> Result<RenderSettingValue, RenderError> {
         match id {
+            "shadowsEnabled" => Ok(RenderSettingValue::Bool(self.shadows_enabled)),
+            "ssaoEnabled" => Ok(RenderSettingValue::Bool(self.ssao_enabled)),
             "modelLod" => Ok(self.lod_override.map_or_else(
                 || RenderSettingValue::String("auto".into()), |level| RenderSettingValue::Int(level.into())
             )),
@@ -276,6 +282,17 @@ impl Renderer {
     /// Validate and apply a renderer-owned runtime setting advertised by [`Renderer::capabilities`].
     pub fn set_setting(&mut self, id: &str, value: RenderSettingValue) -> Result<(), RenderError> {
         match id {
+            "shadowsEnabled" | "ssaoEnabled" => {
+                let enabled = value.as_bool().ok_or_else(|| RenderError::InvalidSettingValue {
+                    id: id.into(), reason: "expected a boolean".into(),
+                })?;
+                if id == "shadowsEnabled" {
+                    self.shadows_enabled = enabled;
+                } else {
+                    self.ssao_enabled = enabled;
+                }
+                Ok(())
+            }
             "modelLod" => {
                 self.lod_override = match value {
                     RenderSettingValue::String(s) if s == "auto" => None,
@@ -491,6 +508,8 @@ impl Renderer {
 
         let mut options = frame.options_for_scene(scene)?;
         options.lod_override = options.lod_override.or(self.lod_override);
+        options.shadows_enabled |= self.shadows_enabled;
+        options.ssao_enabled |= self.ssao_enabled;
         options.uv_scroll_time = scene.clock().material_seconds as f32;
         options.vfx_time = scene.clock().tick as f32 / 60.;
         options.msaa_samples = self.options.msaa_samples;

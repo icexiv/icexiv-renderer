@@ -148,10 +148,7 @@ fn fs_water_receiver(input: VertexOutput) {
     }
 }
 
-@fragment
-fn fs_dither_depth(input: VertexOutput) -> FragmentOutput {
-    apply_actor_coverage(input);
-    _ = dissolve_at(input);
+fn depth_alpha(input: VertexOutput) -> f32 {
     let base_uv = resolve_uv(input, material.uv_sources0.x, material.uv_scroll_masks0.x);
     let secondary_base_uv = resolve_uv(input, material.uv_sources2.x, material.uv_scroll_masks2.x);
     let normal_uv = resolve_uv(input, material.uv_sources0.y, material.uv_scroll_masks0.y);
@@ -174,7 +171,7 @@ fn fs_dither_depth(input: VertexOutput) -> FragmentOutput {
         1.0,
         material.secondary_map_params.w > 0.5,
     );
-    let alpha = resolve_material_alpha(
+    return resolve_material_alpha(
         opacity_vertex_alpha,
         base_texture_alpha,
         sampled_normal.b,
@@ -182,6 +179,26 @@ fn fs_dither_depth(input: VertexOutput) -> FragmentOutput {
         false,
         false,
     );
+}
+
+@fragment
+fn fs_visibility_depth(input: VertexOutput) -> @location(0) f32 {
+    apply_actor_coverage(input);
+    _ = dissolve_at(input);
+    if resolve_surface_pass_flags().is_crest_fallback { discard; }
+    if material.render.z > 0.5 && material.render.z < 1.5 {
+        let alpha = depth_alpha(input);
+        if alpha < material.render.w &&
+            (material.family_params.w <= 0.5 || alpha <= ordered_dither_threshold(input.clip_position.xy)) { discard; }
+    }
+    return input.clip_position.z;
+}
+
+@fragment
+fn fs_dither_depth(input: VertexOutput) -> FragmentOutput {
+    apply_actor_coverage(input);
+    _ = dissolve_at(input);
+    let alpha = depth_alpha(input);
     if material.alpha_policy_params.z < 0.5 || alpha < game_dither_threshold(input.clip_position.xy) {
         discard;
     }

@@ -4594,7 +4594,7 @@ fn test_vertex(position: [f32; 3]) -> crate::render::ModelVertex {
     }
 }
 
-fn test_texture(kind: crate::render::ModelTextureKind) -> crate::render::ModelTexture {
+pub(super) fn test_texture(kind: crate::render::ModelTextureKind) -> crate::render::ModelTexture {
     crate::render::ModelTexture {
         path: "test.tex".to_string(),
         kind,
