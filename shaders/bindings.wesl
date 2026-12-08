@@ -80,6 +80,8 @@ struct Material {
     iris_ring_a: vec4<f32>,     // x: g_IrisRingEmissiveIntensity, yz: g_IrisRingUvRadius.xy, w: 左眼 limbal 强度
     iris_ring_b: vec4<f32>,     // xy: g_IrisRingUvFadeWidth.xy, z: 右眼 limbal 强度
     dissolve_slots: vec4<u32>, // TC1/TD material binding choices, authored multi-map present
+    fog_color: vec4<f32>,
+    fog_params: vec4<f32>, // signed density, radial fade start/end, flags (1: vertex alpha, 2: radial fade)
 
 };
 

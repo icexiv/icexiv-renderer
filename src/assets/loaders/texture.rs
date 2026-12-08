@@ -603,6 +603,7 @@ pub(super) fn fallback_weapon_material(
         shadow_alpha_threshold: 0.5,
         glass_ior: 1.0,
         glass_thickness_max: 0.01,
+        vertical_fog: None,
         crystal_env_blend: 0.0,
         normal_scale: 1.0,
         multi_normal_scale: 1.0,

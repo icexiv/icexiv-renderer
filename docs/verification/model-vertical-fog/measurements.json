@@ -1,0 +1,45 @@
+{
+  "0098-1x": {
+    "beforePngSha256": "4b644192fa9d0bf8df9ba56d5676cb97694aea0e912b422c66a15d716b5dced1",
+    "afterPngSha256": "2f0bd9ee6d6ec1611e7ffc4a436aeed60b75f70e2efe8e69e83657a10db7d5d7",
+    "changedRgbaPixels": 36805,
+    "boundingBoxExclusive": [
+      17,
+      104,
+      338,
+      353
+    ],
+    "baselineEqualsHidden": true
+  },
+  "0050-1x": {
+    "beforePngSha256": "d39fdd4ee3abfb2a715d0d16e9114f12eef11c68d4d933b26e11723576989742",
+    "afterPngSha256": "380ee42c972fc621655b5e90b084234de7cb7db84f18f71d6a5d9f8a06770be6",
+    "changedRgbaPixels": 7224,
+    "boundingBoxExclusive": [
+      173,
+      206,
+      306,
+      368
+    ],
+    "baselineEqualsHidden": true
+  },
+  "0111-1x": {
+    "beforePngSha256": "082a272b51b37eaa1de9d216377111f7f2719e6d660a1783fc1f8a4e0e57b7b3",
+    "afterPngSha256": "082a272b51b37eaa1de9d216377111f7f2719e6d660a1783fc1f8a4e0e57b7b3",
+    "changedRgbaPixels": 0,
+    "boundingBoxExclusive": null,
+    "baselineEqualsHidden": true
+  },
+  "0098-4x": {
+    "beforePngSha256": "0f84233377eb65931c6cdd0c6e3fd07afc56ff4e07531235db263aa618f43e48",
+    "afterPngSha256": "52d7fe3182678d5bbefbb5f6974a0ed413e8fbeeb18840c635193c7647b529da",
+    "changedRgbaPixels": 37248,
+    "boundingBoxExclusive": [
+      16,
+      104,
+      338,
+      354
+    ],
+    "baselineEqualsHidden": true
+  }
+}

@@ -185,6 +185,7 @@ pub(crate) fn fallback_material() -> ModelMaterial {
         shadow_alpha_threshold: 0.5,
         glass_ior: 1.0,
         glass_thickness_max: 0.01,
+        vertical_fog: None,
         crystal_env_blend: 0.0,
         normal_scale: 1.0,
         multi_normal_scale: 1.0,
@@ -931,7 +932,7 @@ pub(crate) fn draw_role_debug_color(draw_role: ModelMeshDrawRole) -> [f32; 4] {
         ModelMeshDrawRole::Glass => [0.66, 0.92, 1.0, 1.0],
         ModelMeshDrawRole::LightShaft => [1.0, 0.82, 0.22, 1.0],
         ModelMeshDrawRole::ShadowOnly => [0.18, 0.18, 0.22, 1.0],
-        ModelMeshDrawRole::Ignored => [0.55, 0.55, 0.55, 1.0],
+        ModelMeshDrawRole::VerticalFog => [0.55, 0.55, 0.55, 1.0],
         ModelMeshDrawRole::MaterialChange => [1.0, 0.34, 0.76, 1.0],
         ModelMeshDrawRole::CrestChange => [1.0, 0.62, 0.2, 1.0],
     }

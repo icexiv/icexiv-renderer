@@ -381,7 +381,7 @@ pub enum ModelMeshDrawRole {
     Glass,
     LightShaft,
     ShadowOnly,
-    Ignored,
+    VerticalFog,
     MaterialChange,
     CrestChange,
 }
@@ -392,6 +392,7 @@ impl ModelMeshDrawRole {
             self,
             ModelMeshDrawRole::Normal
                 | ModelMeshDrawRole::Glass
+                | ModelMeshDrawRole::VerticalFog
                 | ModelMeshDrawRole::MaterialChange
                 | ModelMeshDrawRole::CrestChange
         )
@@ -411,7 +412,7 @@ pub fn mesh_draw_role_for_category(category: Option<&str>) -> ModelMeshDrawRole 
         "glass" => ModelMeshDrawRole::Glass,
         "lightshaft" | "light_shaft" => ModelMeshDrawRole::LightShaft,
         "shadow" | "terrainshadow" | "terrain_shadow" => ModelMeshDrawRole::ShadowOnly,
-        "verticalfog" | "vertical_fog" => ModelMeshDrawRole::Ignored,
+        "verticalfog" | "vertical_fog" => ModelMeshDrawRole::VerticalFog,
         "materialchange" | "material_change" => ModelMeshDrawRole::MaterialChange,
         "crestchange" | "crest_change" => ModelMeshDrawRole::CrestChange,
         _ => ModelMeshDrawRole::Normal,
@@ -567,7 +568,29 @@ pub struct ModelMaterialCharacterColors {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct VerticalFogMaterial {
+    pub color: [f32; 4],
+    pub density: f32,
+    pub radial_fade: Option<[f32; 2]>,
+    pub vertex_alpha: bool,
+}
+
+impl Default for VerticalFogMaterial {
+    fn default() -> Self {
+        Self {
+            color: [0.8, 0.8, 0.8, 1.0],
+            density: 0.01,
+            radial_fade: None,
+            vertex_alpha: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ModelMaterial {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertical_fog: Option<VerticalFogMaterial>,
     pub slot: usize,
     pub material_index: u16,
     pub name: String,
@@ -984,6 +1007,7 @@ pub enum MaterialShaderFamily {
     BgUvScroll,
     Crystal,
     LightShaft,
+    VerticalFog,
     Water,
     #[default]
     Unknown,
@@ -1006,6 +1030,7 @@ pub fn material_shader_family(shader_package_name: Option<&str>) -> MaterialShad
         "character.shpk" | "characterlegacy.shpk" | "characterinc.shpk" => {
             MaterialShaderFamily::Character
         }
+        "verticalfog.shpk" => MaterialShaderFamily::VerticalFog,
         "skin.shpk" => MaterialShaderFamily::Skin,
         "hair.shpk" => MaterialShaderFamily::Hair,
         "iris.shpk" => MaterialShaderFamily::Iris,
@@ -1767,6 +1792,7 @@ pub enum PreparedRenderPass {
     Transparent,
     Glass,
     AdditiveLightShaft,
+    VerticalFog,
 }
 
 impl PreparedRenderPass {
@@ -1975,6 +2001,8 @@ pub fn prepare_model_for_render_with_options<M: ModelRenderData + ?Sized>(
                     material_slot: mesh.material_slot,
                     draw_role,
                     renders_in_main_pass: draw_role.renders_in_main_pass()
+                        && (draw_role != ModelMeshDrawRole::VerticalFog
+                            || prepared_material.render_pass == PreparedRenderPass::VerticalFog)
                         && visibility.submesh_attributes_visible,
                     mesh_hidden: options
                         .hidden_mesh_indices
@@ -2943,6 +2971,11 @@ fn prepared_render_pass(
     draw_role: ModelMeshDrawRole,
     shader_family: MaterialShaderFamily,
 ) -> PreparedRenderPass {
+    if draw_role == ModelMeshDrawRole::VerticalFog
+        && shader_family == MaterialShaderFamily::VerticalFog
+    {
+        return PreparedRenderPass::VerticalFog;
+    }
     if matches!(draw_role, ModelMeshDrawRole::LightShaft) {
         return PreparedRenderPass::AdditiveLightShaft;
     }
@@ -4422,7 +4455,7 @@ mod color_table_bake_tests {
         );
         assert_eq!(
             mesh_draw_role_for_category(Some("verticalFog")),
-            ModelMeshDrawRole::Ignored
+            ModelMeshDrawRole::VerticalFog
         );
         assert_eq!(
             mesh_draw_role_for_category(Some("materialChange")),
@@ -6796,6 +6829,7 @@ mod color_table_bake_tests {
             shadow_alpha_threshold: 0.5,
             glass_ior: 1.0,
             glass_thickness_max: 0.01,
+            vertical_fog: None,
             crystal_env_blend: 0.0,
             normal_scale: 1.0,
             multi_normal_scale: 1.0,
