@@ -1,0 +1,655 @@
+{
+  "revision": "eab4984c0d515029ae8ac349f92dde2b878a3980",
+  "modules": [
+    "amb",
+    "avfx",
+    "cmp",
+    "envb",
+    "eqdp",
+    "eqp",
+    "excel",
+    "havok",
+    "imc",
+    "lvb",
+    "mdl",
+    "mtrl",
+    "pap",
+    "pbd",
+    "sgb",
+    "shpk",
+    "sklb",
+    "sqpack",
+    "stm",
+    "tex",
+    "tmb"
+  ],
+  "groups": [
+    [
+      "模型与部件",
+      "src/mdl/mod.rs",
+      "MeshRole",
+      {
+        "Normal": [
+          184,
+          "Normal,"
+        ],
+        "Water": [
+          185,
+          "Water,"
+        ],
+        "Shadow": [
+          186,
+          "Shadow,"
+        ],
+        "TerrainShadow": [
+          187,
+          "TerrainShadow,"
+        ],
+        "VerticalFog": [
+          188,
+          "VerticalFog,"
+        ],
+        "LightShaft": [
+          189,
+          "LightShaft,"
+        ],
+        "Glass": [
+          190,
+          "Glass,"
+        ],
+        "MaterialChange": [
+          191,
+          "MaterialChange,"
+        ],
+        "CrestChange": [
+          192,
+          "CrestChange,"
+        ]
+      }
+    ],
+    [
+      "材质",
+      "src/shpk.rs",
+      "Stage",
+      {
+        "Vertex": [
+          67,
+          "Vertex,"
+        ],
+        "Pixel": [
+          68,
+          "Pixel,"
+        ],
+        "Hull": [
+          69,
+          "Hull,"
+        ],
+        "Domain": [
+          70,
+          "Domain,"
+        ],
+        "Geometry": [
+          71,
+          "Geometry,"
+        ]
+      }
+    ],
+    [
+      "材质",
+      "src/shpk.rs",
+      "ResourceKind",
+      {
+        "Constant": [
+          86,
+          "Constant,"
+        ],
+        "Sampler": [
+          87,
+          "Sampler,"
+        ],
+        "Texture": [
+          88,
+          "Texture,"
+        ],
+        "UnorderedAccess": [
+          89,
+          "UnorderedAccess,"
+        ]
+      }
+    ],
+    [
+      "材质",
+      "src/shpk.rs",
+      "KeyGroup",
+      {
+        "System": [
+          103,
+          "System,"
+        ],
+        "Scene": [
+          104,
+          "Scene,"
+        ],
+        "Material": [
+          105,
+          "Material,"
+        ],
+        "SubView": [
+          106,
+          "SubView,"
+        ]
+      }
+    ],
+    [
+      "材质",
+      "src/mtrl.rs",
+      "ColorLayout",
+      {
+        "Legacy": [
+          80,
+          "Legacy,"
+        ],
+        "Dawntrail": [
+          81,
+          "Dawntrail,"
+        ]
+      }
+    ],
+    [
+      "材质",
+      "src/mtrl.rs",
+      "DyeOverrideProfile",
+      {
+        "Legacy": [
+          223,
+          "Legacy,"
+        ],
+        "Dawntrail": [
+          224,
+          "Dawntrail,"
+        ]
+      }
+    ],
+    [
+      "纹理",
+      "src/tex/mod.rs",
+      "Format",
+      {
+        "L8": [
+          137,
+          "L8 = 0x1130,"
+        ],
+        "A8": [
+          138,
+          "A8 = 0x1131,"
+        ],
+        "B4G4R4A4": [
+          139,
+          "B4G4R4A4 = 0x1440,"
+        ],
+        "B5G5R5A1": [
+          140,
+          "B5G5R5A1 = 0x1441,"
+        ],
+        "B8G8R8A8": [
+          141,
+          "B8G8R8A8 = 0x1450,"
+        ],
+        "B8G8R8X8": [
+          142,
+          "B8G8R8X8 = 0x1451,"
+        ],
+        "Bc1": [
+          143,
+          "Bc1 = 0x3420,"
+        ],
+        "Bc2": [
+          144,
+          "Bc2 = 0x3430,"
+        ],
+        "Bc3": [
+          145,
+          "Bc3 = 0x3431,"
+        ],
+        "Bc4": [
+          146,
+          "Bc4 = 0x6120,"
+        ],
+        "Bc5": [
+          147,
+          "Bc5 = 0x6230,"
+        ],
+        "Bc6hSf16": [
+          149,
+          "Bc6hSf16 = 0x6330,"
+        ],
+        "Bc7": [
+          150,
+          "Bc7 = 0x6432,"
+        ],
+        "R16F": [
+          152,
+          "R16F = 0x2140,"
+        ],
+        "R32F": [
+          153,
+          "R32F = 0x2150,"
+        ],
+        "R16G16F": [
+          154,
+          "R16G16F = 0x2250,"
+        ],
+        "R32G32F": [
+          155,
+          "R32G32F = 0x2260,"
+        ],
+        "R11G11B10F": [
+          157,
+          "R11G11B10F = 0x2350,"
+        ],
+        "R16G16B16A16F": [
+          158,
+          "R16G16B16A16F = 0x2460,"
+        ],
+        "R32G32B32A32F": [
+          159,
+          "R32G32B32A32F = 0x2470,"
+        ]
+      }
+    ],
+    [
+      "纹理",
+      "src/tex/mod.rs",
+      "Layout",
+      {
+        "D2": [
+          280,
+          "D2,"
+        ],
+        "D2Array": [
+          281,
+          "D2Array,"
+        ],
+        "Cube": [
+          282,
+          "Cube,"
+        ],
+        "Volume": [
+          283,
+          "Volume,"
+        ]
+      }
+    ],
+    [
+      "骨架与蒙皮",
+      "src/sklb.rs",
+      "Version",
+      {
+        "V1110": [
+          47,
+          "V1110,"
+        ],
+        "V1200": [
+          48,
+          "V1200,"
+        ],
+        "V1300": [
+          49,
+          "V1300,"
+        ],
+        "V1301": [
+          50,
+          "V1301,"
+        ]
+      }
+    ],
+    [
+      "动作",
+      "src/tmb.rs",
+      "ResourceKind",
+      {
+        "Timeline": [
+          10,
+          "Timeline,"
+        ],
+        "Animation": [
+          11,
+          "Animation,"
+        ],
+        "Effect": [
+          12,
+          "Effect,"
+        ],
+        "Sound": [
+          13,
+          "Sound,"
+        ]
+      }
+    ],
+    [
+      "场景",
+      "src/sgb.rs",
+      "Asset",
+      {
+        "Background": [
+          63,
+          "Background {"
+        ],
+        "SharedGroup": [
+          67,
+          "SharedGroup {"
+        ],
+        "Other": [
+          70,
+          "Other(u32),"
+        ]
+      }
+    ],
+    [
+      "场景",
+      "src/sgb.rs",
+      "DependencyKind",
+      {
+        "Model": [
+          105,
+          "Model,"
+        ],
+        "Collision": [
+          106,
+          "Collision,"
+        ],
+        "SharedGroup": [
+          107,
+          "SharedGroup,"
+        ]
+      }
+    ],
+    [
+      "AVFX",
+      "src/avfx.rs",
+      "Kind",
+      {
+        "Scheduler": [
+          222,
+          "Scheduler,"
+        ],
+        "Timeline": [
+          223,
+          "Timeline,"
+        ],
+        "Emitter": [
+          224,
+          "Emitter,"
+        ],
+        "Particle": [
+          225,
+          "Particle,"
+        ],
+        "Effector": [
+          226,
+          "Effector,"
+        ],
+        "Binder": [
+          227,
+          "Binder,"
+        ]
+      }
+    ],
+    [
+      "AVFX",
+      "src/avfx/assets.rs",
+      "DataKind",
+      {
+        "EmitterCone": [
+          78,
+          "EmitterCone,"
+        ],
+        "EmitterConeModel": [
+          79,
+          "EmitterConeModel,"
+        ],
+        "EmitterSphere": [
+          80,
+          "EmitterSphere,"
+        ],
+        "EmitterCylinder": [
+          81,
+          "EmitterCylinder,"
+        ],
+        "EmitterModel": [
+          82,
+          "EmitterModel,"
+        ],
+        "ParticlePowder": [
+          83,
+          "ParticlePowder,"
+        ],
+        "ParticleWindmill": [
+          84,
+          "ParticleWindmill,"
+        ],
+        "ParticleModel": [
+          85,
+          "ParticleModel,"
+        ],
+        "ParticleDisc": [
+          86,
+          "ParticleDisc,"
+        ],
+        "ParticleLightModel": [
+          87,
+          "ParticleLightModel,"
+        ],
+        "ParticleLine": [
+          88,
+          "ParticleLine,"
+        ],
+        "ParticleLaser": [
+          89,
+          "ParticleLaser,"
+        ],
+        "ParticlePolyline": [
+          90,
+          "ParticlePolyline,"
+        ],
+        "ParticleQuad": [
+          91,
+          "ParticleQuad,"
+        ],
+        "ParticleDecal": [
+          92,
+          "ParticleDecal,"
+        ],
+        "ParticleDecalRing": [
+          93,
+          "ParticleDecalRing,"
+        ],
+        "ParticleModelSkin": [
+          94,
+          "ParticleModelSkin,"
+        ],
+        "ParticleDissolve": [
+          95,
+          "ParticleDissolve,"
+        ],
+        "EffectorPointLight": [
+          96,
+          "EffectorPointLight,"
+        ],
+        "EffectorDirectionalLight": [
+          97,
+          "EffectorDirectionalLight,"
+        ],
+        "EffectorChromaticAberration": [
+          98,
+          "EffectorChromaticAberration,"
+        ],
+        "EffectorGaussianBlur": [
+          99,
+          "EffectorGaussianBlur,"
+        ],
+        "EffectorDirectionalBlur": [
+          100,
+          "EffectorDirectionalBlur,"
+        ],
+        "EffectorCameraQuakeVariable": [
+          101,
+          "EffectorCameraQuakeVariable,"
+        ],
+        "EffectorRadialBlur": [
+          102,
+          "EffectorRadialBlur,"
+        ],
+        "EffectorCameraQuake": [
+          103,
+          "EffectorCameraQuake,"
+        ],
+        "BinderPoint": [
+          104,
+          "BinderPoint,"
+        ],
+        "BinderLinear": [
+          105,
+          "BinderLinear,"
+        ],
+        "BinderSpline": [
+          106,
+          "BinderSpline,"
+        ],
+        "BinderCamera": [
+          107,
+          "BinderCamera,"
+        ],
+        "BinderLinearAdjust": [
+          108,
+          "BinderLinearAdjust,"
+        ]
+      }
+    ],
+    [
+      "AVFX",
+      "src/avfx/assets.rs",
+      "ReferenceKind",
+      {
+        "Timeline": [
+          670,
+          "Timeline,"
+        ],
+        "Emitter": [
+          671,
+          "Emitter,"
+        ],
+        "Particle": [
+          672,
+          "Particle,"
+        ],
+        "Effector": [
+          673,
+          "Effector,"
+        ],
+        "Binder": [
+          674,
+          "Binder,"
+        ],
+        "Model": [
+          675,
+          "Model,"
+        ],
+        "Texture": [
+          676,
+          "Texture,"
+        ]
+      }
+    ],
+    [
+      "AVFX",
+      "src/avfx/assets.rs",
+      "ReferenceStatus",
+      {
+        "InRange": [
+          680,
+          "InRange,"
+        ],
+        "Negative": [
+          681,
+          "Negative,"
+        ],
+        "OutOfRange": [
+          682,
+          "OutOfRange,"
+        ]
+      }
+    ],
+    [
+      "绑定与模拟",
+      "src/avfx/binder.rs",
+      "BinderSlot",
+      {
+        "Start": [
+          5,
+          "Start,"
+        ],
+        "First": [
+          6,
+          "First,"
+        ],
+        "Second": [
+          7,
+          "Second,"
+        ],
+        "Goal": [
+          8,
+          "Goal,"
+        ]
+      }
+    ]
+  ],
+  "avfx": {
+    "Emitter": {
+      "1": "EmitterCone",
+      "2": "EmitterConeModel",
+      "3": "EmitterSphere",
+      "4": "EmitterCylinder",
+      "5": "EmitterModel"
+    },
+    "Particle": {
+      "1": "ParticlePowder",
+      "2": "ParticleWindmill",
+      "3": "ParticleLine",
+      "4": "ParticleLaser",
+      "5": "ParticleModel",
+      "6": "ParticlePolyline",
+      "8": "ParticleQuad",
+      "10": "ParticleDecal",
+      "11": "ParticleDecalRing",
+      "12": "ParticleDisc",
+      "13": "ParticleLightModel",
+      "14": "ParticleModelSkin",
+      "15": "ParticleDissolve"
+    },
+    "Effector": {
+      "0": "EffectorPointLight",
+      "1": "EffectorDirectionalLight",
+      "3": "EffectorChromaticAberration",
+      "4": "EffectorGaussianBlur",
+      "5": "EffectorDirectionalBlur",
+      "6": "EffectorCameraQuakeVariable",
+      "7": "EffectorRadialBlur",
+      "9": "EffectorCameraQuake"
+    },
+    "Binder": {
+      "0": "BinderPoint",
+      "1": "BinderLinear",
+      "2": "BinderSpline",
+      "3": "BinderCamera",
+      "4": "BinderLinearAdjust"
+    }
+  },
+  "tmb": {
+    "C002": "Timeline",
+    "C009": "Animation",
+    "C010": "Animation",
+    "C012": "Effect",
+    "C063": "Sound"
+  }
+}

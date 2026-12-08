@@ -10,6 +10,7 @@
 - [理解渲染流程](renderer.md)
   - [各阶段装配详图](assembly/details.md)
   - [物品装配审计](render-inventory.md)
+  - [Renderer 能力覆盖审计](capabilities.md)
 - [特效](effects.md)
   - [AVFX 能力与诊断](avfx-capabilities.md)
   - [AVFX 资源扫描](avfx-audit.md)

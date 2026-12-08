@@ -1,0 +1,159 @@
+"""Join package declarations and bytes requested by the native item audit."""
+
+import re
+from collections import Counter
+
+from record import INPUTS, MODEL, PACK, UNSEEN, described, read, row
+from schema import members
+
+
+def asset_rows(inputs, items, pack):
+    entries = inputs["entries"]
+    known_entities = {v.lower() for v in members(read("src/scene/protocol.rs"), "EntityAssetSpec")}
+    material = read("src/assets/loaders/material.rs")
+    names = {
+        int(v.replace("_", ""), 16): n
+        for n, v in re.findall(r"const (\w+): u32 = 0x([\dA-Fa-f_]+);", material)
+    }
+    keys = set(entries) | {"route/" + r for r in inputs["declaredRoutes"]}
+    family_fn = read(MODEL).split("pub fn material_shader_family(", 1)[1].split("\n}", 1)[0]
+    packages = {}
+    for arm, family in re.findall(
+        r'((?:"[^"]+\.shpk"\s*(?:\|\s*)?)+)=>\s*\{?\s*MaterialShaderFamily::(\w+)', family_fn
+    ):
+        for name in re.findall(r'"([^"]+)"', arm):
+            if name in packages:
+                raise ValueError("duplicate shader package: " + name)
+            packages[name] = family
+    if set(re.findall(r'"([^"]+\.shpk)"', family_fn)) != packages.keys() or not packages:
+        raise ValueError("incomplete shader dispatch extraction")
+    keys |= {k for k in pack["declarations"] if k.startswith(("mtrl-", "lod/", "vertex/"))}
+    keys |= {"shader/" + p for p in packages}
+    keys |= {"shader/" + k.split("/", 1)[1] for k in keys if k.startswith("mtrl-package/")}
+    slot_fn = read(MODEL).split("pub fn equipment_slot_info(", 1)[1].split("\n}", 1)[0]
+    slots = dict(re.findall(r'(\d+) => \("(\w+)", (?:true|false)\)', slot_fn))
+    keys |= {"equip-slot/" + k for k in slots}
+    for k in sorted(keys):
+        group, val = k.split("/", 1)
+        if (
+            group.startswith("shpk-")
+            or group == "mtrl-package"
+            or (group == "entity" and val in known_entities)
+        ):
+            continue
+        obs = entries.get(k, {})
+        r = row(
+            "assets/" + k,
+            "依赖",
+            group,
+            val,
+            INPUTS,
+            "默认配方和 VFS 的观测范围；读取字节不保证成功消费。",
+            proof=described(obs),
+            level="CPU（输入）" if obs.get("native") else UNSEEN,
+        )
+        r["routes"] = obs.get("routes", {})
+        if group == "route":
+            counts = Counter(v[3] for v in items.values() if v[2] == val)
+            r.update(
+                stage="入口",
+                path="DB / 默认配方",
+                status="部分" if val in inputs["declaredRoutes"] else "未知",
+                level="CPU" if counts["prepared"] + counts["prepared-with-notes"] else UNSEEN,
+                routes={val: sum(counts.values())},
+                source=INPUTS + " · DB preview-scene-builder.js · src/bin/item-audit/recipe.js",
+                condition="；".join(f"{key} {count}" for key, count in sorted(counts.items()))
+                or "此快照没有该路由",
+                next="分别检查默认目标外的演员、模式、部件、形态或染剂。",
+            )
+            if val == "none":
+                r["condition"] += "；无默认配方，排除在 CPU 装配分母外。"
+        elif group in ("header", "layout"):
+            r.update(stage="格式与版本", condition="VFS 头字段原值；native 计数关联读取过对应文件的物品。")
+        elif group in ("vertex", "lod"):
+            r.update(
+                stage="模型与部件",
+                source=INPUTS + " · src/assets/formats/mdl/geometry.rs",
+                condition="按 MDL 顶点声明或可用 LOD 计数；读取文件不代表绘制了该级别或通道。",
+            )
+            if group == "vertex":
+                names_by_usage = [
+                    "位置",
+                    "混合权重",
+                    "骨索引",
+                    "法线",
+                    "UV",
+                    "切线 / flow",
+                    "副切线",
+                    "顶点色",
+                ]
+                fields, encoding = val.split("/")
+                usage, index = map(int, fields.split("."))
+                kind = int(encoding.removeprefix("type-"))
+                label = names_by_usage[usage] if usage < len(names_by_usage) else "未知用途"
+                r["title"] = f"{label} · usage {fields} / type {kind}"
+                if usage >= 8 or (usage >= 3 and index > 1):
+                    r.update(status="缺失", condition="当前适配器忽略此用途或用途索引。")
+                elif kind in (0, 1, 2, 3, 5, 8, 13, 14, 17):
+                    supported = (usage != 1 or kind in (5, 8, 17)) and (usage != 2 or kind in (5, 17))
+                    r.update(
+                        status="部分" if supported else "缺失",
+                        condition="原包声明已与 LOD0 顶点转换分派对齐；逐顶点误差待测。"
+                        if supported
+                        else "混合权重或骨索引适配器拒绝此类型。",
+                    )
+            if group == "lod":
+                r["status"] = "部分" if val == "0" else "缺失"
+                r["condition"] += " 当前提取器固定使用 LOD0。"
+        elif group in ("model-root", "part", "equip-slot"):
+            r.update(stage="模型与部件")
+            if group == "equip-slot":
+                r.update(
+                    source=INPUTS + " · " + MODEL,
+                    title=val + " " + slots.get(val, ""),
+                    status="部分" if val in slots else "未知",
+                    condition="装备槽位查表命中。"
+                    if val in slots
+                    else "独立装备查表无该编号；武器、组合装备等须另查 DB 配方。",
+                )
+        elif group.startswith("mtrl-"):
+            raw_id = int(val.split("=")[0], 16)
+            r.update(
+                stage="材质",
+                title=val + " " + names.get(raw_id, ""),
+                source=INPUTS + " · src/assets/loaders/material.rs",
+                condition="各 MTRL 的显式记录去重；native 为读过含该声明的材质的物品，未测 shader 分支是否激活。",
+            )
+        elif group == "shader":
+            authored = entries.get("mtrl-package/" + val, {})
+            family = packages.get(val)
+            r.update(
+                stage="材质",
+                path="SHPK / 材质分派",
+                status="部分" if family else "未知",
+                title=val + " → " + (family or "Unknown"),
+                source=INPUTS + " · " + MODEL,
+                condition="包名归一化后按族准备预览材质，逐 shader key 与像素语义需对照。",
+                proof=(r["proof"] or "VFS 包路径及有效批次未观测")
+                + (
+                    f"；{authored['paths'][0]} 条 MTRL 引用"
+                    if authored.get("paths")
+                    else "；无 VFS MTRL 声明"
+                ),
+            )
+        elif group == "step":
+            r.update(
+                stage="入口",
+                path="原生 / 装配步骤",
+                status="部分",
+                level="CPU",
+                source=INPUTS + " · src/scene/assembly_audit.rs",
+            )
+        game_key = ("mtrl-package/" + val) if group == "shader" else k
+        if game_key.startswith(("mtrl-", "lod/", "vertex/")):
+            count, sample = pack["declarations"].get(game_key, [0, "无"])
+            r["source"] += " · " + PACK
+            r["proof"] = (
+                r["proof"] + "；" if r["proof"] else ""
+            ) + f"原包声明 {count} 个物理文件，例 {sample}。"
+        yield r
