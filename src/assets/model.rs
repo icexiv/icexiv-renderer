@@ -322,7 +322,9 @@ impl ModelMeshLod {
         for (level, next_end) in available {
             let advance = match forced {
                 Some(request) => level <= request,
-                None => end > 0.0 && distance_squared >= end,
+                // The resource loader adds 25 to each authored squared range
+                // before the selector compares it with the squared distance.
+                None => distance_squared >= end + 25.0,
             };
             if !advance { break; }
             selected = level;
