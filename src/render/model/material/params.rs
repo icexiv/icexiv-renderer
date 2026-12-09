@@ -207,6 +207,7 @@ pub(crate) fn fallback_material() -> ModelMaterial {
         multi_detail_id: 0.0,
         detail_color: [0.5, 0.5, 0.5, 1.0],
         multi_detail_color: [0.5, 0.5, 0.5, 1.0],
+        detail_color_strength: [0.3; 4],
         shader_diffuse_color: [1.0, 1.0, 1.0, 1.0],
         shader_multi_diffuse_color: [1.0, 1.0, 1.0, 1.0],
         shader_emissive_color: [0.0, 0.0, 0.0, 1.0],
@@ -466,11 +467,16 @@ pub(crate) fn material_detail_params(
     material: &ModelMaterial,
     prepared_material: PreparedMaterial,
 ) -> [f32; 4] {
-    let uses_multi_blend = matches!(prepared_material.value_mode, MaterialValueMode::Multi)
-        && matches!(
-            prepared_material.shader_family,
-            MaterialShaderFamily::Bg | MaterialShaderFamily::BgUvScroll
-        );
+    let uses_multi_blend = matches!(
+        prepared_material.value_mode,
+        MaterialValueMode::Multi
+            | MaterialValueMode::AlphaMulti
+            | MaterialValueMode::AlphaMulti2
+            | MaterialValueMode::AlphaMulti3
+    ) && matches!(
+        prepared_material.shader_family,
+        MaterialShaderFamily::Bg | MaterialShaderFamily::BgUvScroll
+    );
     [
         finite_or(material.detail_id, 0.0),
         finite_or(material.multi_detail_id, 0.0),
@@ -485,6 +491,10 @@ pub(crate) fn material_detail_color(material: &ModelMaterial) -> [f32; 4] {
 
 pub(crate) fn material_multi_detail_color(material: &ModelMaterial) -> [f32; 4] {
     finite_vec4_or(material.multi_detail_color, [0.5, 0.5, 0.5, 1.0])
+}
+
+pub(crate) fn material_detail_color_strength(material: &ModelMaterial) -> [f32; 4] {
+    finite_vec4_or(material.detail_color_strength, [0.3; 4])
 }
 
 pub(crate) fn material_shader_diffuse_color(material: &ModelMaterial) -> [f32; 4] {
@@ -642,7 +652,10 @@ pub(crate) fn material_uv_scales(
     material: &ModelMaterial,
     prepared_material: PreparedMaterial,
 ) -> ([f32; 4], [f32; 4], [f32; 4]) {
-    if prepared_material.shader_family != MaterialShaderFamily::Bg {
+    if !matches!(
+        prepared_material.shader_family,
+        MaterialShaderFamily::Bg | MaterialShaderFamily::BgUvScroll
+    ) {
         return ([1.0; 4], [1.0; 4], [1.0; 4]);
     }
     (

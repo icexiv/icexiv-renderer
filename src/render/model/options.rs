@@ -187,7 +187,7 @@ impl Default for ModelRenderOptions {
             normal_mapping: true,
             shadows_enabled: false,
             ssao_enabled: false,
-            normal_y_sign: -1.0,
+            normal_y_sign: 1.0,
             bloom: true,
             bloom_strength: DEFAULT_BLOOM_STRENGTH,
             uv_scroll_time: 0.0,

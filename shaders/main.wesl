@@ -26,25 +26,32 @@ fn character_wind(input: VertexInput) -> vec3<f32> {
 fn surface_vertex(input: VertexInput) -> VertexOutput {
     var position = vec4<f32>(plate_position(input.position, input.normal, input.texcoord5), 1.0);
     var normal = input.normal;
+    var bitangent = input.bitangent.xyz;
     if joint_data.count > 0u {
         let skinned = skin_vertex(
             position,
             normal,
+            bitangent,
             input.joints,
             input.weights0,
             input.weights1,
         );
         position = skinned.position;
         normal = skinned.normal;
+        bitangent = skinned.bitangent;
     }
     position = joint_data.world * position;
     position = vec4<f32>(position.xyz + character_wind(input), position.w);
     normal = scene_normal(normal);
+    let world_bitangent = (joint_data.world * vec4<f32>(bitangent, 0.0)).xyz;
+    let bitangent_len_sq = dot(world_bitangent, world_bitangent);
+    let safe_world_bitangent = world_bitangent
+        * select(1.0, inverseSqrt(max(bitangent_len_sq, 1.0e-8)), bitangent_len_sq > 1.0e-8);
     var out: VertexOutput;
     out.clip_position = camera.view_proj * position;
     out.normal = normalize(normal);
     out.uv0 = input.texcoord0.xy;
-    out.bitangent = vec4<f32>((joint_data.world * vec4<f32>(input.bitangent.xyz, 0.0)).xyz,input.bitangent.w);
+    out.bitangent = vec4<f32>(safe_world_bitangent, input.bitangent.w);
     out.color = select(input.color, vec4<f32>(input.color.rgb * input.color.rgb, input.color.a),
         material.multi_specular_vertex_mode.w != 0.0 && camera.options.w != 12.0);
     out.uv1_texcoord2 = vec4<f32>(input.texcoord0.zw, input.texcoord2);
@@ -223,6 +230,7 @@ fn shade_material(input: VertexOutput, seed_decal: bool, projected: vec4<f32>) -
         pass_flags,
         samples,
         tile_array,
+        detail_array,
     );
     if projected.a >= 0.0 {
         surface.base = projected.rgb * projected.rgb;

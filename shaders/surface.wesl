@@ -2,7 +2,7 @@ import package::crest::sample_equipment_crest;
 // Model shader module, part of the `package` WESL package
 // (compiled to OUT_DIR/model.wgsl by the build script).
 import package::alpha::{resolve_material_alpha};
-import package::arrays::{TileArraySample};
+import package::arrays::{DetailArraySample, TileArraySample};
 import package::bindings::{VertexOutput, camera, color_table_index_texture, index_sampler, mask_sampler, mask_texture, material, material_properties_sampler, material_properties_texture, normal_sampler, normal_texture, sheen_properties_texture, sheen_sampler, sphere_properties_texture, sphere_sampler, tile_matrix_texture, tile_properties_texture, tile_sampler};
 import package::color_table::{load_packed_material_properties, load_packed_sheen, load_packed_specular, load_packed_sphere, load_packed_tile_matrix, load_packed_tile_properties, sample_color_table_base, sample_color_table_emissive, sample_color_table_specular};
 import package::crystal::{crystal_base_color, crystal_normal};
@@ -106,7 +106,11 @@ fn resolve_blend_primary_world_normal(
     let tangent = normalize(cross(bitangent, geometric)) * tangent_sign;
     let sampled = decode_normal(normal_sample);
     let scale = clamp(material.shader_params.x, 0.0, 4.0);
-    let mapped = normalize(vec3<f32>(sampled.xy * scale, sampled.z));
+    let mapped = normalize(vec3<f32>(
+        sampled.x * scale,
+        sampled.y * scale * camera.options.y,
+        sampled.z,
+    ));
     return normalize(tangent * mapped.x + bitangent * mapped.y + geometric * mapped.z);
 }
 
@@ -168,12 +172,25 @@ fn resolve_surface_samples(input: VertexOutput, color_table_weight: f32) -> Surf
         secondary_normal_uv,
     );
     out.secondary_blend = clamp(input.color.a, 0.0, 1.0) * material.secondary_map_params.w;
-    if material.bg_alpha_multi.z > 0.5 && material.secondary_map_params.w > 0.5 {
-        // BG PS7 uses both normal-map alphas and a signed COLOR0.a offset.
-        let edge = input.color.a * 2.0 - 1.0;
-        let normal_alpha = mix(out.normal.a, out.secondary_normal.a, material.bg_alpha_multi.y);
-        out.secondary_blend = saturate(normal_alpha
-            + sign(edge) * saturate(abs(edge) - material.bg_alpha_multi.x) * material.bg_alpha_multi.w);
+    if material.secondary_map_params.w > 0.5 {
+        if material.bg_alpha_multi.z > 2.5 {
+            // bguvscroll PS5 + VS7 (AlphaMulti3): secondary_blend comes from un-scrolled UV1 normal alpha.
+            let un_scrolled_normal_uv = input.uv1_texcoord2.xy * material.uv_scale_b.zw;
+            out.secondary_blend = saturate(textureSample(
+                sheen_properties_texture,
+                sheen_sampler,
+                un_scrolled_normal_uv,
+            ).a);
+        } else if material.bg_alpha_multi.z > 1.5 {
+            // bguvscroll PS4 (AlphaMulti2): secondary_blend comes from scrolled secondary normal alpha.
+            out.secondary_blend = saturate(out.secondary_normal.a);
+        } else if material.bg_alpha_multi.z > 0.5 {
+            // BG PS7 (AlphaMulti) uses both normal-map alphas and a signed COLOR0.a offset.
+            let edge = input.color.a * 2.0 - 1.0;
+            let normal_alpha = mix(out.normal.a, out.secondary_normal.a, material.bg_alpha_multi.y);
+            out.secondary_blend = saturate(normal_alpha
+                + sign(edge) * saturate(abs(edge) - material.bg_alpha_multi.x) * material.bg_alpha_multi.w);
+        }
     }
     out.specular = sample_color_table_specular(specular_uv, color_table_weight);
     out.secondary_specular = textureSample(
@@ -210,6 +227,7 @@ struct SurfaceState {
     properties: vec4<f32>,
     material_specular: vec3<f32>,
     bg_specular_weight: vec3<f32>,
+    tile_specular_scale: f32,
     anisotropy: f32,
     emissive: vec3<f32>,
     emissive_texture_term: vec3<f32>,
@@ -218,6 +236,30 @@ struct SurfaceState {
     alpha: f32,
     ring_emission: vec3<f32>,
 };
+
+// Reoriented Normal Mapping (RNM), verified against character.shpk PS1 and bg.shpk PS972/974/976.
+fn blend_rnm_normal(base: vec3<f32>, detail: vec3<f32>) -> vec3<f32> {
+    let t = base + vec3<f32>(0.0, 0.0, 1.0);
+    let u = vec3<f32>(-detail.x, -detail.y, detail.z);
+    return normalize(t * (dot(t, u) / max(t.z, 1.0e-5)) - u);
+}
+
+// Legacy tile normal overlay (DXBC swapc), verified against characterlegacy.shpk PS1/PS135.
+fn blend_legacy_tile_normal(base: vec3<f32>, tile: vec3<f32>) -> vec3<f32> {
+    let s = select(vec3<f32>(1.0), vec3<f32>(-1.0), base > vec3<f32>(0.0));
+    let blended = (vec3<f32>(1.0) - abs(base)) * (tile + s) - s;
+    let len_sq = dot(blended, blended);
+    return select(base, blended * inverseSqrt(max(len_sq, 1.0e-8)), len_sq > 1.0e-8);
+}
+
+// W3C Soft Light roughness modulation, verified against character.shpk PS1 (tile ORB.g).
+fn soft_light_roughness(base_r: f32, tile_g: f32) -> f32 {
+    let r = clamp(base_r, 0.0, 1.0);
+    let g = clamp(tile_g, 0.0, 1.0);
+    let low = 2.0 * r * g + r * r * (1.0 - 2.0 * g);
+    let high = 2.0 * r * (1.0 - g) + sqrt(r) * (2.0 * g - 1.0);
+    return clamp(select(high, low, g <= 0.5), 0.0, 1.0);
+}
 
 // river.shpk VS1 + PS6: COLOR0 weights G/R/B from three independently
 // scaled whitecap lookups. TEXCOORD2.xy supplies only the blue layer.
@@ -256,6 +298,7 @@ fn resolve_surface_state(
     pass_flags: SurfacePassFlags,
     samples: SurfaceSamples,
     tile_array: TileArraySample,
+    detail_array: DetailArraySample,
 ) -> SurfaceState {
     var out: SurfaceState;
     out.normal = resolve_normal(
@@ -264,22 +307,30 @@ fn resolve_surface_state(
         samples.secondary_normal,
         samples.secondary_blend,
         tile_array,
+        detail_array,
     );
     out.mask = samples.mask;
     out.properties = samples.properties;
+    // Modern character.shpk PS1 modulates roughness via W3C Soft Light with tile ORB.g.
+    if material.array_params.z > 0.5 && material.family_params.x <= 0.5 && tile_array.normal_weight > 0.001 {
+        out.properties.y = soft_light_roughness(out.properties.y, tile_array.orb.g);
+    }
+    out.tile_specular_scale = select(1.0, clamp(tile_array.orb.a, 0.0, 2.0), material.array_params.z > 0.5);
     var primary_texture = select(vec3<f32>(1.0), samples.base.rgb, material.params.x > 0.5);
     if material.crystal_params.x != 0.0 {
         primary_texture = crystal_base_color(primary_texture, resolve_view_direction(input.world_position),
             crystal_normal(input, samples.normal.rg), material.crystal_params.x);
     }
+    let primary_diffuse = primary_texture * detail_array.primary_tint;
+    let secondary_diffuse = samples.secondary_base.rgb * detail_array.secondary_tint;
     let secondary_color_weight = samples.secondary_blend * material.secondary_map_params.x;
     let scroll_texture_mix = mix(
-        primary_texture * material.shader_diffuse_color.rgb,
-        samples.secondary_base.rgb * material.shader_multi_diffuse_color.rgb,
+        primary_diffuse * material.shader_diffuse_color.rgb,
+        secondary_diffuse * material.shader_multi_diffuse_color.rgb,
         secondary_color_weight,
     );
     let texture_mix = select(
-        primary_texture,
+        primary_diffuse,
         scroll_texture_mix,
         material.secondary_map_params.w > 0.5,
     );
@@ -571,11 +622,14 @@ fn resolve_normal(
     secondary_normal_sample: vec4<f32>,
     secondary_blend: f32,
     tile_array: TileArraySample,
+    detail_array: DetailArraySample,
 ) -> vec3<f32> {
     let view = resolve_view_direction(input.world_position);
     let geometric_normal = orient_geometric_normal_toward_viewer(input.normal, view);
     let has_primary = material.params.z > 0.5 || material.secondary_map_params.y > 0.5;
-    let has_array_normal = tile_array.normal_weight > 0.001;
+    let has_array_normal = tile_array.normal_weight > 0.001
+        || detail_array.has_primary > 0.5
+        || detail_array.has_secondary > 0.5;
     let has_bitangent = dot(input.bitangent.xyz, input.bitangent.xyz) > 0.0001;
     let flow_tangent_plane = input.flow0.xyz - geometric_normal * dot(input.flow0.xyz, geometric_normal);
     let uses_flow = material.feature_params.x > 0.5 && dot(flow_tangent_plane, flow_tangent_plane) > 0.0001;
@@ -604,15 +658,21 @@ fn resolve_normal(
     );
     let primary_scale = select(clamp(material.shader_params.x, 0.0, 4.0), 1., material.feature_params.y > 0.5);
     let secondary_scale = clamp(material.shader_params.y, 0.0, 4.0);
-    let scaled_primary = normalize(vec3<f32>(
+    var scaled_primary = normalize(vec3<f32>(
         primary_sampled.xy * primary_scale,
         primary_sampled.z,
     ));
     let decoded_secondary = decode_normal(secondary_normal_sample);
-    let scaled_secondary = normalize(vec3<f32>(
+    var scaled_secondary = normalize(vec3<f32>(
         decoded_secondary.xy * secondary_scale,
         decoded_secondary.z,
     ));
+    if detail_array.has_primary > 0.5 {
+        scaled_primary = blend_rnm_normal(scaled_primary, detail_array.primary_normal);
+    }
+    if detail_array.has_secondary > 0.5 {
+        scaled_secondary = blend_rnm_normal(scaled_secondary, detail_array.secondary_normal);
+    }
     let uses_secondary_maps = material.secondary_map_params.w > 0.5;
     if uses_secondary_maps {
         let secondary_geometric_normal = orient_geometric_normal_toward_viewer(input.normal1, view);
@@ -628,12 +688,12 @@ fn resolve_normal(
             * secondary_tangent_sign;
         let primary_world = normalize(
             tangent * scaled_primary.x
-                + bitangent * scaled_primary.y
+                + bitangent * (scaled_primary.y * camera.options.y)
                 + geometric_normal * scaled_primary.z,
         );
         let secondary_world = normalize(
             secondary_tangent * scaled_secondary.x
-                + secondary_bitangent * scaled_secondary.y
+                + secondary_bitangent * (scaled_secondary.y * camera.options.y)
                 + secondary_geometric_normal * scaled_secondary.z,
         );
         return normalize(mix(
@@ -642,14 +702,18 @@ fn resolve_normal(
             secondary_blend * material.secondary_map_params.y,
         ));
     }
+    var tangent_normal = scaled_primary;
+    if tile_array.normal_weight > 0.001 {
+        if material.family_params.x > 0.5 {
+            tangent_normal = blend_legacy_tile_normal(tangent_normal, tile_array.normal);
+        } else {
+            tangent_normal = blend_rnm_normal(tangent_normal, tile_array.normal);
+        }
+    }
     let mapped = normalize(vec3<f32>(
-        scaled_primary.x + tile_array.normal.x * tile_array.normal_weight,
-        scaled_primary.y * camera.options.y
-            + tile_array.normal.y * camera.options.y * tile_array.normal_weight,
-        max(
-            scaled_primary.z * mix(1.0, tile_array.normal.z, tile_array.normal_weight),
-            0.05,
-        ),
+        tangent_normal.x,
+        tangent_normal.y * camera.options.y,
+        tangent_normal.z,
     ));
     return normalize(tangent * mapped.x + bitangent * mapped.y + geometric_normal * mapped.z);
 }

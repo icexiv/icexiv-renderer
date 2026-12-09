@@ -832,6 +832,8 @@ pub struct ModelMaterial {
     pub detail_color: [f32; 4],
     #[serde(default = "default_material_detail_color")]
     pub multi_detail_color: [f32; 4],
+    #[serde(default = "default_material_detail_color_strength")]
+    pub detail_color_strength: [f32; 4],
     #[serde(default = "default_material_shader_diffuse_color")]
     pub shader_diffuse_color: [f32; 4],
     #[serde(default = "default_material_shader_diffuse_color")]
@@ -2636,7 +2638,12 @@ fn prepared_material_uses_scroll(
 ) -> bool {
     let textures = uv_sources.textures;
     let scroll = uv_sources.scroll;
-    let secondary_scroll = matches!(material.value_mode, MaterialValueMode::Multi);
+    let secondary_scroll = matches!(
+        material.value_mode,
+        MaterialValueMode::Multi
+            | MaterialValueMode::AlphaMulti2
+            | MaterialValueMode::AlphaMulti3
+    );
     [
         (scroll.base_color, textures.base_color),
         (
@@ -2695,8 +2702,21 @@ pub fn prepared_material_feature_flags(
         uses_detail: texture_bindings.multi_map.is_some(),
         uses_environment_map: texture_bindings.environment.is_some(),
         uses_secondary_maps: (material.is_some_and(|m| {
-            (shader_family == MaterialShaderFamily::BgUvScroll && m.value_mode == MaterialValueMode::Multi)
-                || (m.bg_surface.is_some() && matches!(m.value_mode, MaterialValueMode::Multi | MaterialValueMode::AlphaMulti))
+            (shader_family == MaterialShaderFamily::BgUvScroll
+                && matches!(
+                    m.value_mode,
+                    MaterialValueMode::Multi
+                        | MaterialValueMode::AlphaMulti2
+                        | MaterialValueMode::AlphaMulti3
+                ))
+                || (m.bg_surface.is_some()
+                    && matches!(
+                        m.value_mode,
+                        MaterialValueMode::Multi
+                            | MaterialValueMode::AlphaMulti
+                            | MaterialValueMode::AlphaMulti2
+                            | MaterialValueMode::AlphaMulti3
+                    ))
         })
             && (texture_bindings.secondary_base_color.is_some()
                 || texture_bindings.secondary_normal.is_some()
@@ -2772,11 +2792,7 @@ pub fn prepared_material_unsupported_inputs(
             }),
         tile_array: feature_flags.uses_tile && !resource_availability.tile_array_complete,
         detail_array: feature_flags.uses_detail && !resource_availability.detail_array_complete,
-        detail_composition: matches!(
-            shader_family,
-            MaterialShaderFamily::Bg | MaterialShaderFamily::BgUvScroll
-        ) && (feature_flags.uses_detail
-            || resource_availability.detail_array_complete),
+        detail_composition: false,
         incomplete_shader_family_logic: prepared_shader_family_needs_more_logic(shader_family),
         secondary_map_blend: material.is_some_and(|material| {
             matches!(shader_family, MaterialShaderFamily::BgUvScroll)
@@ -2785,7 +2801,10 @@ pub fn prepared_material_unsupported_inputs(
                     || texture_bindings.secondary_specular.is_some())
                 && !matches!(
                     material.value_mode,
-                    MaterialValueMode::Single | MaterialValueMode::Multi
+                    MaterialValueMode::Single
+                        | MaterialValueMode::Multi
+                        | MaterialValueMode::AlphaMulti2
+                        | MaterialValueMode::AlphaMulti3
                 )
         }),
         environment_mapping: texture_bindings.environment.is_some(),
@@ -2814,12 +2833,20 @@ pub fn prepared_material_unsupported_inputs(
             !matches!(material.decal_color_mode, MaterialDecalColorMode::Off)
         }),
         alpha_multi_values: material.is_some_and(|material| {
-            !(material.bg_surface.is_some() && material.value_mode == MaterialValueMode::AlphaMulti && feature_flags.uses_secondary_maps) && matches!(
-                material.value_mode,
-                MaterialValueMode::AlphaMulti
-                    | MaterialValueMode::AlphaMulti2
-                    | MaterialValueMode::AlphaMulti3
-            )
+            let supported_alpha_multi = feature_flags.uses_secondary_maps
+                && ((material.bg_surface.is_some()
+                    && material.value_mode == MaterialValueMode::AlphaMulti)
+                    || matches!(
+                        material.value_mode,
+                        MaterialValueMode::AlphaMulti2 | MaterialValueMode::AlphaMulti3
+                    ));
+            !supported_alpha_multi
+                && matches!(
+                    material.value_mode,
+                    MaterialValueMode::AlphaMulti
+                        | MaterialValueMode::AlphaMulti2
+                        | MaterialValueMode::AlphaMulti3
+                )
         }),
         alpha_shaping: material.is_some_and(|material| {
             material_scalar_differs(material.alpha_aperture, 2.0)
@@ -3311,6 +3338,10 @@ fn default_material_detail_uv_scale() -> [f32; 4] {
 
 fn default_material_detail_color() -> [f32; 4] {
     [0.5, 0.5, 0.5, 1.0]
+}
+
+fn default_material_detail_color_strength() -> [f32; 4] {
+    [0.3; 4]
 }
 
 fn default_material_shader_diffuse_color() -> [f32; 4] {
@@ -5978,21 +6009,31 @@ mod color_table_bake_tests {
         assert!(prepared.uv_sources.scroll.secondary_specular);
         assert!(!prepared.unsupported_inputs.secondary_map_blend);
 
+        material.value_mode = MaterialValueMode::AlphaMulti;
+        material.value_mode_raw = Some(0x9418_20BE);
+        let unsupported_alpha_multi =
+            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
+        assert_eq!(unsupported_alpha_multi.value_mode, MaterialValueMode::AlphaMulti);
+        assert_eq!(unsupported_alpha_multi.value_mode_raw, Some(0x9418_20BE));
+        assert!(!unsupported_alpha_multi.feature_flags.uses_secondary_maps);
+        assert!(!unsupported_alpha_multi.feature_flags.uses_scroll);
+        assert!(unsupported_alpha_multi.unsupported_inputs.secondary_map_blend);
+        assert!(unsupported_alpha_multi.unsupported_inputs.alpha_multi_values);
+
         for (mode, raw) in [
-            (MaterialValueMode::AlphaMulti, 0x9418_20BE),
             (MaterialValueMode::AlphaMulti2, 0xE49A_D72B),
             (MaterialValueMode::AlphaMulti3, 0x939D_E7BD),
         ] {
             material.value_mode = mode;
             material.value_mode_raw = Some(raw);
-            let unsupported =
+            let supported =
                 prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-            assert_eq!(unsupported.value_mode, mode);
-            assert_eq!(unsupported.value_mode_raw, Some(raw));
-            assert!(!unsupported.feature_flags.uses_secondary_maps);
-            assert!(!unsupported.feature_flags.uses_scroll);
-            assert!(unsupported.unsupported_inputs.secondary_map_blend);
-            assert!(unsupported.unsupported_inputs.alpha_multi_values);
+            assert_eq!(supported.value_mode, mode);
+            assert_eq!(supported.value_mode_raw, Some(raw));
+            assert!(supported.feature_flags.uses_secondary_maps);
+            assert!(supported.feature_flags.uses_scroll);
+            assert!(!supported.unsupported_inputs.secondary_map_blend);
+            assert!(!supported.unsupported_inputs.alpha_multi_values);
         }
 
         material.value_mode = MaterialValueMode::Single;
@@ -6056,7 +6097,7 @@ mod color_table_bake_tests {
     }
 
     #[test]
-    fn prepared_material_reports_unverified_bg_detail_composition() {
+    fn prepared_material_marks_verified_bg_detail_composition_supported() {
         let mut material = test_material();
         material.shader_package_name = Some("bg.shpk".to_string());
         assert!(
@@ -6066,29 +6107,13 @@ mod color_table_bake_tests {
         );
 
         material.detail_id = 2.0;
-        assert!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .detail_composition,
-            "non-default BG detail inputs need an explicit composition diagnostic"
-        );
-
-        material.detail_id = 0.0;
         material.texture_arrays.detail_diffuse = Some(7);
         material.texture_arrays.detail_normal = Some(8);
-        assert!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .detail_composition,
-            "ready BG detail arrays remain inspectable but their Final influence is unverified"
-        );
-
-        material.shader_package_name = Some("character.shpk".to_string());
         assert!(
             !prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
                 .unsupported_inputs
                 .detail_composition,
-            "the BG composition boundary must not be generalized to character materials"
+            "BG detail composition is verified against retail bg.shpk PS972/974/976 DXBC"
         );
     }
 
@@ -7128,6 +7153,7 @@ mod color_table_bake_tests {
             multi_detail_id: 0.0,
             detail_color: [0.5, 0.5, 0.5, 1.0],
             multi_detail_color: [0.5, 0.5, 0.5, 1.0],
+            detail_color_strength: [0.3; 4],
             shader_diffuse_color: [1.0, 1.0, 1.0, 1.0],
             shader_multi_diffuse_color: [1.0, 1.0, 1.0, 1.0],
             shader_emissive_color: [0.0, 0.0, 0.0, 1.0],

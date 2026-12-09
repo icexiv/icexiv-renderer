@@ -4,7 +4,7 @@
 import package::camera::Camera;
 
 struct Material {
-    bg_alpha_multi: vec4<f32>, // transition width, normal-alpha mix, AlphaMulti enabled, strength
+    bg_alpha_multi: vec4<f32>, // transition width, normal-alpha mix, mode (0=Multi,1=AlphaMulti,2=AlphaMulti2,3=AlphaMulti3), strength
     bg_specular_glare: vec4<f32>, // RGB and glare power; negative W for other packages
     multi_specular_vertex_mode: vec4<f32>, // secondary BG tint; W: ordinary character RGB (-1), other (0), G/B mode (1)
     crystal_params: vec4<f32>, // x: authored environment blend, y: crystal cube bound
@@ -95,6 +95,7 @@ struct Material {
     cloth_params: vec4<f32>, // sphere layers, character cloth, iris reflection, sphere width
     glass_optics: vec4<f32>, // IOR, maximum thickness, glass enabled
     movement_shaft: vec4<f32>, // movement scale and limit (m), shaft angle floor and near scale
+    detail_color_strength: vec4<f32>, // bg.shpk cb0[4] (0xF769298E): layer0 min/max, layer1 min/max
 };
 
 struct VertexInput {

@@ -416,12 +416,12 @@ pub(super) fn weapon_color_table_rows(
                     emissive: row.emissive_color,
                     gloss_strength: row.gloss_strength,
                     specular_strength: row.specular_strength,
-                    tile_index: f32::from(row.tile_set),
+                    tile_index: dawntrail_tile_index(row.tile_set),
                     tile_matrix: [
                         row.material_repeat_x,
-                        row.material_repeat_y,
                         row.material_skew[0],
                         row.material_skew[1],
+                        row.material_repeat_y,
                     ],
                     ..Default::default()
                 })
@@ -634,6 +634,7 @@ pub(super) fn fallback_weapon_material(
         multi_detail_id: 0.0,
         detail_color: [0.5, 0.5, 0.5, 1.0],
         multi_detail_color: [0.5, 0.5, 0.5, 1.0],
+        detail_color_strength: [0.3; 4],
         shader_diffuse_color: [1.0, 1.0, 1.0, 1.0],
         shader_multi_diffuse_color: [1.0, 1.0, 1.0, 1.0],
         shader_emissive_color: [0.0, 0.0, 0.0, 1.0],
