@@ -93,19 +93,59 @@
         {
           "id": "data.tex_layouts",
           "name": "TEX 纹理维度布局（2D / Array / Cube / Volume）",
-          "status": "partial",
+          "status": "supported",
           "parity": "visual-verified",
-          "summary": "支持 2D、2D 数组与 Cube 立方体环境贴图上传，尚未消费 3D Volume 纹理",
-          "gap": "icexiv-data 已支持全部 4 种布局解码，但渲染器适配层尚未接入 Volume 3D 纹理采样",
-          "details": "2D 贴图、Dawntrail Tile/Detail 2D 数组以及 6 面多级 Mip Cube 环境贴图均已接通 GPU 管线；原包中的 Volume 3D 纹理（多用于查表/体积特效）尚无 GPU 消费路径。",
-          "verification": ["源码核对", "单元测试", "GPU 渲染"],
+          "summary": "支持 2D、2D 数组、Cube 和有完整 mip 数据的 3D Volume。",
+          "details": "Volume 专用加载入口返回可筛选的 D3 RGBA8 视图。逐切片解码 BC、逐级缩小三维尺寸。国服焦散体纹理 32 张不同切片和天空 Volume 六级 mip 全量采样与文件像素一致。原包立方 Volume LUT 可直接绑定至调色合成通道。此入口输出 RGBA8。",
+          "verification": [
+            "源码核对",
+            "单元测试",
+            "GPU 渲染"
+          ],
           "coverage": "原包 2D 402,715 / Cube 2,500 / Volume 482 / 2DArray 9",
           "code": [
             "icexiv-data/src/tex/mod.rs",
             "src/assets/formats/tex.rs",
+            "src/assets/loaders/texture.rs",
+            "src/render/model/grading.rs",
             "src/render/model/material/textures.rs"
           ],
-          "doc": "../verification/model-cube/"
+          "doc": "../verification/pipeline-sort-fog-tex3d/",
+          "contracts": [
+            {
+              "name": "Volume LUT 在实际合成通道与 CPU 参考逐像素一致",
+              "status": "pass",
+              "test": "retail_volume_lut_matches_cpu_lattice_in_compose_pass"
+            },
+            {
+              "name": "原包 Volume 逐 texel 采样",
+              "status": "pass",
+              "test": "retail_volume_all_texels_and_mips_sample_exactly"
+            },
+            {
+              "name": "BC 子块 mip 与切片边界",
+              "status": "pass",
+              "test": "bc_volume_subblock_mips_preserve_slice_boundaries"
+            },
+            {
+              "name": "Cube 六面与 mip",
+              "status": "pass",
+              "test": "crystal_cube_tex_faces_mips_and_reflected_views"
+            },
+            {
+              "name": "数组逐层解码",
+              "status": "pass",
+              "test": "bgra_array_layers_decode_distinctly"
+            }
+          ],
+          "tests": [
+            "retail_volume_all_texels_and_mips_sample_exactly",
+            "retail_volume_lut_matches_cpu_lattice_in_compose_pass",
+            "bc_volume_subblock_mips_preserve_slice_boundaries",
+            "crystal_cube_tex_faces_mips_and_reflected_views",
+            "bgra_array_layers_decode_distinctly"
+          ],
+          "knownIssues": []
         },
         {
           "id": "data.mtrl",

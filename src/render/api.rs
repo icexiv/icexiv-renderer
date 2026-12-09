@@ -294,6 +294,18 @@ impl Renderer {
         self.context.set_color_lut(self.custom_lut.clone());
     }
 
+    /// Load an authored RGB lattice from a Volume TEX into the color grading pass.
+    /// The current look stays active if reading or validation fails.
+    pub async fn load_color_lut(
+        &mut self,
+        resource: &impl crate::assets::AsyncResource,
+        path: &str,
+    ) -> anyhow::Result<()> {
+        let view = crate::assets::loaders::load_volume_texture(resource, path, &self.device, &self.queue).await?;
+        self.set_color_lut(Some(super::ColorLut::volume(view)?));
+        Ok(())
+    }
+
     /// Discard accumulation on a host camera cut, including same-pose resets.
     pub fn reset_temporal_history(&mut self) {
         self.context.reset_temporal_history();

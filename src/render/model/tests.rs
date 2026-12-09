@@ -1847,7 +1847,7 @@ fn transparent_triangles_sort_back_to_front_without_moving_opaque() {
         test_batch(4, PreparedRenderPass::AdditiveLightShaft, [0.0, 0.0, 200.0]),
     ];
 
-    let sorted = sorted_transparent_triangles(&batches, 0.0, 0.0);
+    let sorted = sorted_scene_transparent_batches(&[&batches], 0.0, 0.0);
 
     assert_eq!(
         sorted
@@ -1857,7 +1857,7 @@ fn transparent_triangles_sort_back_to_front_without_moving_opaque() {
             .collect::<Vec<_>>(),
         vec![1, 2]
     );
-    assert_eq!(sorted.indices, vec![3, 4, 5, 6, 7, 8]);
+    assert_eq!(sorted.indices[0], vec![3, 4, 5, 6, 7, 8]);
 }
 
 #[test]
@@ -1874,12 +1874,12 @@ fn transparent_triangles_reverse_order_with_the_camera() {
         },
     ];
 
-    let front = sorted_transparent_triangles(std::slice::from_ref(&batch), 0.0, 0.0);
+    let front = sorted_scene_transparent_batches(&[std::slice::from_ref(&batch)], 0.0, 0.0);
     let back =
-        sorted_transparent_triangles(std::slice::from_ref(&batch), std::f32::consts::PI, 0.0);
+        sorted_scene_transparent_batches(&[std::slice::from_ref(&batch)], std::f32::consts::PI, 0.0);
 
-    assert_eq!(front.indices, vec![3, 4, 5, 0, 1, 2]);
-    assert_eq!(back.indices, vec![0, 1, 2, 3, 4, 5]);
+    assert_eq!(front.indices[0], vec![3, 4, 5, 0, 1, 2]);
+    assert_eq!(back.indices[0], vec![0, 1, 2, 3, 4, 5]);
     assert_eq!(front.draws.len(), 1);
     assert_eq!(front.draws[0].index_count, 6);
 }
@@ -1903,23 +1903,26 @@ fn transparent_sort_merges_only_adjacent_batch_runs() {
         center: [0.0, 0.0, 0.0],
     }];
 
-    let sorted = sorted_transparent_triangles(&[first, second], 0.0, 0.0);
+    let sorted = sorted_scene_transparent_batches(&[&[first, second]], 0.0, 0.0);
 
-    assert_eq!(sorted.indices, vec![0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(sorted.indices[0], vec![0, 1, 2, 3, 4, 5, 6, 7, 8]);
     assert_eq!(
         sorted.draws,
         vec![
-            SortedTransparentDraw {
+            SceneTransparentDraw {
+                instance_index: 0,
                 batch_index: 0,
                 index_start: 0,
                 index_count: 3,
             },
-            SortedTransparentDraw {
+            SceneTransparentDraw {
+                instance_index: 0,
                 batch_index: 1,
                 index_start: 3,
                 index_count: 3,
             },
-            SortedTransparentDraw {
+            SceneTransparentDraw {
+                instance_index: 0,
                 batch_index: 0,
                 index_start: 6,
                 index_count: 3,
@@ -1943,6 +1946,16 @@ fn transparent_triangle_metadata_uses_global_indices_and_centroids() {
             center: [1.0, 2.0, 0.0],
         }]
     );
+}
+
+#[test]
+fn transformed_transparency_depth_preserves_source_order_on_ties() {
+    let batch = test_batch(0, PreparedRenderPass::Transparent, [1., 0., 0.]);
+    let batches = [std::slice::from_ref(&batch); 3];
+    let matrices = [glam::Mat4::IDENTITY, glam::Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2), glam::Mat4::IDENTITY];
+    let sorted = sorted_scene_transformed_batches(&batches, -glam::Vec3::Z, |_, _| true,
+        |index, center| matrices[index].transform_point3(center));
+    assert_eq!(sorted.draws.iter().map(|d| d.instance_index).collect::<Vec<_>>(), [1, 0, 2]);
 }
 
 #[test]
@@ -5106,7 +5119,6 @@ fn check_parallel_or_radial_hdr(base: &[[f32; 4]], actual: &[[f32; 4]], parallel
 
 #[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
 #[test]
-#[ignore = "requires XIV_GAME_DIR and native wgpu"]
 fn retail_point_light_character_shadow_changes_receiver_hdr() -> anyhow::Result<()> {
     use crate::assets::{resource::{Resource, SqPackResource}, *};
     use crate::render::test_support;
@@ -5129,7 +5141,7 @@ fn retail_point_light_character_shadow_changes_receiver_hdr() -> anyhow::Result<
         required_limits: ModelRenderContext::required_limits(adapter.limits()), ..Default::default()
     }))?;
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-    let target = test_support::create_target_texture(&device, 192, 192, format).create_view(&Default::default());
+    let target = test_support::create_target_texture(&device, 192, 192, format);
     let depth = test_support::create_depth_texture(&device, 192, 192, 1).create_view(&Default::default());
     let binding = |origin| json!({"origin":origin,"kind":0,"id":-1});
     let event: Event = serde_json::from_value(json!({
@@ -5166,7 +5178,14 @@ fn retail_point_light_character_shadow_changes_receiver_hdr() -> anyhow::Result<
                 if let VfxSceneEffectKind::PointLight { shadow, .. } = &mut effect.kind { *shadow = None; }
             }
         }
-        renderer.render_to(&target, &depth, [192,192], 0.,0.,2.8,[0.;2],Default::default(), Some(&batch));
+        renderer.render_to(&target.create_view(&Default::default()), &depth, [192,192], 0.,0.,2.8,[0.;2],Default::default(), Some(&batch));
+        if let Some(dir) = std::env::var_os("XIV_PIPELINE_IMAGES") {
+            if caster.starts_with("chara/") {
+                let name = if shadow_enabled { "shadow-on.png" } else { "shadow-off.png" };
+                let rgba = test_support::read_texture_rgba(renderer.context(), &target, 192, 192)?;
+                image::save_buffer(std::path::Path::new(&dir).join(name), &rgba, 192, 192, image::ColorType::Rgba8)?;
+            }
+        }
         Ok(test_support::read_texture_rgba16f(renderer.context(), renderer.hdr_scene_texture().unwrap(), 192, 192)?)
     };
     let character = "chara/test/shadow_caster.mdl";
@@ -5181,6 +5200,20 @@ fn retail_point_light_character_shadow_changes_receiver_hdr() -> anyhow::Result<
     let brightened = shaded.iter().zip(&lit).filter(|(a,b)| a[0] - b[0] > 0.008).count();
     eprintln!("retail frame 30: {darkened} darker HDR pixels, {brightened} brighter");
     assert!(darkened > 40 && brightened == 0);
+    // Compare neighboring receiver pixels in the difference image so the
+    // caster outline and shading shared by the control cancel out.
+    let delta: Vec<_> = lit.iter().zip(&shaded).map(|(a,b)| a[0] - b[0]).collect();
+    // Interior of the foreground caster. It is directly illuminated and must
+    // retain the unshadowed reference even where it slopes in atlas space.
+    for y in 67..77 {
+        for x in 91..101 {
+            assert!(delta[y * 192 + x].abs() < 0.001, "self-shadow at ({x},{y})");
+        }
+    }
+    let sharp_edges = delta.chunks_exact(192).flat_map(|row| row.windows(2))
+        .filter(|pair| (pair[0] - pair[1]).abs() > 0.02).count();
+    eprintln!("shadow horizontal neighbor contrast >0.02 HDR: {sharp_edges}");
+    assert!(sharp_edges > 10);
     Ok(())
 }
 

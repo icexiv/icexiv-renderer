@@ -420,103 +420,41 @@ pub(crate) fn transparent_triangles(
 }
 
 #[cfg(test)]
-pub(crate) fn sorted_transparent_triangles(
-    draw_batches: &[DrawBatch],
-    yaw: f32,
-    pitch: f32,
-) -> SortedTransparentDraws {
-    let sort_dir = transparent_sort_direction(yaw, pitch);
-    let mut triangles = draw_batches
-        .iter()
-        .enumerate()
-        .filter(|(_, batch)| batch.pass().sorts_back_to_front())
-        .flat_map(|(batch_index, batch)| {
-            batch
-                .transparent_triangles
-                .iter()
-                .map(move |triangle| (batch_index, triangle))
-        })
-        .collect::<Vec<_>>();
-    triangles.sort_by(|(_, left), (_, right)| {
-        let left_depth = glam::Vec3::from(left.center).dot(sort_dir);
-        let right_depth = glam::Vec3::from(right.center).dot(sort_dir);
-        right_depth
-            .partial_cmp(&left_depth)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-
-    let mut sorted = SortedTransparentDraws {
-        indices: Vec::with_capacity(triangles.len() * 3),
-        draws: Vec::new(),
-    };
-    for (batch_index, triangle) in triangles {
-        let index_start = sorted.indices.len() as u32;
-        sorted.indices.extend_from_slice(&triangle.indices);
-        if let Some(draw) = sorted
-            .draws
-            .last_mut()
-            .filter(|draw| draw.batch_index == batch_index)
-        {
-            draw.index_count += 3;
-        } else {
-            sorted.draws.push(SortedTransparentDraw {
-                batch_index,
-                index_start,
-                index_count: 3,
-            });
-        }
-    }
-    sorted
-}
-
-/// 跨实例全局透明排序的批次表核心：收集场景内全部实例的透明三角形（模型
-/// 空间中心 · 视线方向），单张深度表 back-to-front 全局排序。各实例的有序
-/// 索引流分别落到自己的 transparent index buffer（索引是实例顶点缓冲局部
-/// 的），`draws` 记录全局绘制顺序，渲染时按需切换实例缓冲逐段绘制。实例间
-/// 坐标同源（角色拼装：全部件按游戏坐标原位重叠），模型空间深度可直接比
-/// 较，与单实例排序同为静态 bind pose 中心的近似。
-#[cfg(test)]
 pub(crate) fn sorted_scene_transparent_batches(
     instance_batches: &[&[DrawBatch]],
     yaw: f32,
     pitch: f32,
 ) -> SortedSceneTransparentDraws {
-    sorted_scene_transformed_batches(instance_batches,yaw,pitch,|_,_|true,|_,c|c)
+    sorted_scene_transformed_batches(instance_batches, transparent_sort_direction(yaw, pitch), |_, _| true, |_, c| c)
 }
+
+/// Build a common depth ordering from the active instances' bind-pose triangles.
+/// Eye translation cancels when comparing depths in the same camera frame.
 pub(crate) fn sorted_scene_transformed_batches(
-    instance_batches:&[&[DrawBatch]],yaw:f32,pitch:f32, visible: impl Fn(usize, &DrawBatch) -> bool, world:impl Fn(usize,glam::Vec3)->glam::Vec3,
+    instance_batches: &[&[DrawBatch]],
+    forward: glam::Vec3,
+    visible: impl Fn(usize, &DrawBatch) -> bool,
+    world: impl Fn(usize, glam::Vec3) -> glam::Vec3,
 ) -> SortedSceneTransparentDraws {
-    let visible = &visible;
-    let sort_dir = transparent_sort_direction(yaw, pitch);
-    let mut triangles = instance_batches
-        .iter()
-        .enumerate()
-        .flat_map(|(instance_index, batches)| {
-            batches
-                .iter()
-                .enumerate()
-                .filter(move |(_, batch)| visible(instance_index, batch) && batch.pass().sorts_back_to_front())
-                .flat_map(move |(batch_index, batch)| {
-                    batch
-                        .transparent_triangles
-                        .iter()
-                        .map(move |triangle| (instance_index, batch_index, triangle))
-                })
-        })
-        .collect::<Vec<_>>();
-    triangles.sort_by(|(li, _, left), (ri, _, right)| {
-        let left_depth = world(*li,left.center.into()).dot(sort_dir);
-        let right_depth = world(*ri,right.center.into()).dot(sort_dir);
-        right_depth
-            .partial_cmp(&left_depth)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    let mut triangles = Vec::new();
+    for (instance_index, batches) in instance_batches.iter().enumerate() {
+        for (batch_index, batch) in batches.iter().enumerate() {
+            if visible(instance_index, batch) && batch.pass().sorts_back_to_front() {
+                triangles.extend(batch.transparent_triangles.iter().map(|triangle| {
+                    let depth = world(instance_index, triangle.center.into()).dot(forward);
+                    (depth, instance_index, batch_index, triangle)
+                }));
+            }
+        }
+    }
+    // Stable ties retain the instance, batch and primitive submission order.
+    triangles.sort_by(|a, b| b.0.total_cmp(&a.0));
 
     let mut sorted = SortedSceneTransparentDraws {
         indices: vec![Vec::new(); instance_batches.len()],
         draws: Vec::new(),
     };
-    for (instance_index, batch_index, triangle) in triangles {
+    for (_, instance_index, batch_index, triangle) in triangles {
         let instance_indices = &mut sorted.indices[instance_index];
         let index_start = instance_indices.len() as u32;
         instance_indices.extend_from_slice(&triangle.indices);
@@ -566,6 +504,7 @@ pub(crate) fn scene_bounds_from_spheres(spheres: &[([f32; 3], f32)]) -> ([f32; 3
     (center, radius)
 }
 
+#[cfg(test)]
 pub(crate) fn transparent_sort_direction(yaw: f32, pitch: f32) -> glam::Vec3 {
     let pitch = pitch.clamp(-1.35, 1.35);
     glam::Vec3::new(
@@ -668,21 +607,6 @@ impl DrawBatch {
 pub(crate) struct TransparentTriangle {
     pub(crate) indices: [u32; 3],
     pub(crate) center: [f32; 3],
-}
-
-#[cfg(test)]
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct SortedTransparentDraws {
-    pub(crate) indices: Vec<u32>,
-    pub(crate) draws: Vec<SortedTransparentDraw>,
-}
-
-#[cfg(test)]
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) struct SortedTransparentDraw {
-    pub(crate) batch_index: usize,
-    pub(crate) index_start: u32,
-    pub(crate) index_count: u32,
 }
 
 /// 跨实例全局排序的透明绘制计划：`indices[instance]` 是该实例按全局深度序

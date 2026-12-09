@@ -1034,7 +1034,6 @@ impl ModelRenderContext {
     /// capacity buffers. WebGPU devices expose requested limits, rather than
     /// every limit supported by the adapter.
     pub fn required_limits(adapter_limits: wgpu::Limits) -> wgpu::Limits {
-        let hardware_dissolve = dissolve::supports_hardware_sampling(&adapter_limits);
         let texture_storage_limit = adapter_limits.max_storage_buffer_binding_size.min(wgpu::Limits::default().max_storage_buffer_binding_size);
         let mut limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter_limits);
         // The decal layout also includes the mesh and Polyline bindings:
@@ -1052,10 +1051,8 @@ impl ModelRenderContext {
             )
             .max((Self::VFX_PARTICLE_CAPACITY * std::mem::size_of::<GpuVfxDecalInstance>()) as u64);
         limits.max_storage_buffer_binding_size = largest_binding.max(texture_storage_limit);
-        if hardware_dissolve {
-            limits.max_sampled_textures_per_shader_stage = dissolve::TEXTURE_LIMIT;
-            limits.max_samplers_per_shader_stage = dissolve::SAMPLER_LIMIT;
-        }
+        limits.max_sampled_textures_per_shader_stage = 16;
+        limits.max_samplers_per_shader_stage = 16;
         limits.max_vertex_buffer_array_stride = 2_048;
         limits
     }
@@ -2976,7 +2973,7 @@ impl ModelRenderContext {
                 filter: [options.color_grade_strength, 0., 0., 0.],
             }),
         );
-        let sorted_transparent = sorted_scene_transparent_triangles(instances, &lods, yaw, pitch);
+        let sorted_transparent = sorted_scene_transparent_triangles(instances, &lods, -glam::Vec3::from_slice(&uniform.view_dir));
         let has_fog = instances.iter().zip(&lods).any(|(instance, lod)| {
             instance.surfaces_visible && instance.batches_for_lod(lod)
                 .any(|batch| batch.pass() == PreparedRenderPass::VerticalFog)
@@ -4472,12 +4469,19 @@ pub(crate) fn scene_bounds(instances: &[&ModelInstance]) -> ([f32; 3], f32) {
 pub(crate) fn sorted_scene_transparent_triangles(
     instances: &[&ModelInstance],
     lods: &[FrameLod],
-    yaw: f32,
-    pitch: f32,
+    forward: glam::Vec3,
 ) -> SortedSceneTransparentDraws {
     let batches = instances
         .iter()
         .map(|instance| &instance.asset.draw_batches[..])
         .collect::<Vec<_>>();
-    sorted_scene_transformed_batches(&batches, yaw, pitch, |i,b| lods[i].includes(b), |i,c|instances[i].world.transform_point3(c))
+    sorted_scene_transformed_batches(
+        &batches, forward,
+        |i, batch| instances[i].surfaces_visible && lods[i].includes(batch),
+        |i, center| instances[i].world.transform_point3(center),
+    )
 }
+
+#[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+#[path = "pipeline_visual_tests.rs"]
+mod pipeline_visual_tests;

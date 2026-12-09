@@ -91,8 +91,12 @@ fn apply_actor_coverage(input: VertexOutput) {
 
 @fragment
 fn fs_point_shadow(input: VertexOutput) -> @location(0) f32 {
+    // A bilinear comparison can read up to one shadow texel away on both axes.
+    // Account for depth variation across that footprint on sloped casters.
+    let z = input.clip_position.z;
+    let stored = min(1., z + fwidth(z) + 0.000001);
     apply_actor_coverage(input);
-    return input.clip_position.z;
+    return stored;
 }
 
 @vertex

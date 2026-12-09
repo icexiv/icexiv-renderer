@@ -104,6 +104,7 @@ pub use outfit::{
 };
 
 mod texture;
+pub use texture::load_volume_texture;
 
 #[cfg(test)]
 mod weapon_material_tests;

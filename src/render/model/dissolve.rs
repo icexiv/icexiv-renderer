@@ -18,7 +18,8 @@ pub(super) const TEXTURE_LIMIT: u32 = 18;
 pub(super) const SAMPLER_LIMIT: u32 = 17;
 
 pub(in crate::render::model) fn supports_hardware_sampling(limits: &wgpu::Limits) -> bool {
-    limits.max_sampled_textures_per_shader_stage >= TEXTURE_LIMIT
+    cfg!(not(target_arch = "wasm32"))
+        && limits.max_sampled_textures_per_shader_stage >= TEXTURE_LIMIT
         && limits.max_samplers_per_shader_stage >= SAMPLER_LIMIT
 }
 
