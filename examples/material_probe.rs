@@ -77,6 +77,42 @@ fn main() -> Result<()> {
             }
         }
     }
+    if matches!(control, "tattoo-default" | "tattoo-custom") {
+        bundle.options = bundle.options.with_enabled_attribute_mask(u32::MAX);
+    }
+    let tattoo_decal_index = if control == "tattoo-custom" {
+        let size = 64u16;
+        let mut rgba = vec![0u8; usize::from(size) * usize::from(size) * 4];
+        for y in 0..usize::from(size) {
+            for x in 0..usize::from(size) {
+                let u = (x as f32 + 0.5) / f32::from(size);
+                let v = (y as f32 + 0.5) / f32::from(size);
+                let dx = (u - 0.5) * 2.0;
+                let dy = (v - 0.5) * 2.0;
+                let mask = (1.0 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
+                let c = (mask * 255.0).round() as u8;
+                let o = (y * usize::from(size) + x) * 4;
+                rgba[o..o + 4].copy_from_slice(&[c, c, c, c]);
+            }
+        }
+        let idx = bundle.model.textures.len();
+        bundle.model.textures.push(icexiv_renderer::assets::model::ModelTexture {
+            path: "probe://face_decal".to_string(),
+            kind: ModelTextureKind::BaseColor,
+            cube_mips: Vec::new(),
+            texel_layout: icexiv_renderer::assets::model::ModelTextureTexelLayout::Standard,
+            width: size,
+            height: size,
+            array_size: 1,
+            array_layer_height: size,
+            rgba,
+            rgba_f32: None,
+            bc: None,
+        });
+        Some(idx)
+    } else {
+        None
+    };
     for m in &mut bundle.model.materials {
         eprintln!(
             "{:?} {:?} wind {:?} ssao {} sphere {:?}",
@@ -119,6 +155,31 @@ fn main() -> Result<()> {
             } else {
                 [0.90, 0.66, 0.53, 1.0]
             };
+            m.character_colors = Some(colors);
+        }
+        if matches!(control, "stocking-light" | "stocking-dark")
+            && m.shader_package_name.as_deref() == Some("characterstockings.shpk")
+        {
+            let mut colors = icexiv_renderer::assets::model::ModelMaterialCharacterColors {
+                colors: Default::default(),
+                decal_texture: None,
+            };
+            colors.colors.skin = if control == "stocking-dark" {
+                [0.22, 0.12, 0.08, 1.0]
+            } else {
+                [0.92, 0.70, 0.58, 1.0]
+            };
+            m.character_colors = Some(colors);
+        }
+        if control == "tattoo-custom"
+            && m.shader_package_name.as_deref() == Some("charactertattoo.shpk")
+        {
+            let mut colors = icexiv_renderer::assets::model::ModelMaterialCharacterColors {
+                colors: Default::default(),
+                decal_texture: tattoo_decal_index,
+            };
+            colors.colors.option = [0.06, 0.72, 0.85, 1.0];
+            colors.colors.decal = [0.95, 0.18, 0.32, 0.85];
             m.character_colors = Some(colors);
         }
         if disable_sheen {
@@ -192,10 +253,11 @@ fn main() -> Result<()> {
         "ao" | "ao-off" => frame.options.ambient_visibility = 0.35,
         "no-bloom" | "default-glare-no-bloom" => frame.options.bloom = false,
         "" | "vertex-mode-off" | "neutral-specular" | "default-glare" | "no-sheen"
-        | "no-sphere" | "glass-control" => {}
+        | "no-sphere" | "glass-control" | "stocking-light"
+        | "stocking-dark" | "scroll-later" | "tattoo-default" | "tattoo-custom" => {}
         _ => anyhow::bail!("unknown control: {control}"),
     }
-    if control == "stream-later" {
+    if matches!(control, "stream-later" | "scroll-later") {
         for _ in 0..20 {
             scene.advance(&assets, 0.1)?;
         }

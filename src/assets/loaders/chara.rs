@@ -536,8 +536,9 @@ pub(super) async fn load_character_decal_texture_from_async_resource<R: AsyncRes
 
 /// 把角色级颜色写入单个部件新增的材质（材质合成阶段的落地）。数据侧只按
 /// shader family 判断"该材质是否消费角色色"（skin 全收；hair 收发色/挑染；
-/// iris 收眼色；charactertattoo 收特征色），各通道的具体消费方式由渲染侧
-/// 按 family/GetMaterialValue 决定；其余 family（装备 character 等）不写入。
+/// iris 收眼色；charactertattoo 收特征色；characterstockings 收底层肤色），
+/// 各通道的具体消费方式由渲染侧按 family/GetMaterialValue 决定；其余 family
+/// （普通装备 character 等）不写入。
 pub(super) fn apply_character_appearance_to_materials(
     materials: &mut [ModelMaterial],
     appearance: &CharacterAppearanceColors,
@@ -550,6 +551,7 @@ pub(super) fn apply_character_appearance_to_materials(
                 | MaterialShaderFamily::Hair
                 | MaterialShaderFamily::Iris
                 | MaterialShaderFamily::CharacterTattoo
+                | MaterialShaderFamily::CharacterStockings
         );
         if !consumes {
             continue;

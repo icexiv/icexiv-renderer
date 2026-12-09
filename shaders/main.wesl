@@ -223,6 +223,7 @@ fn shade_material(input: VertexOutput, seed_decal: bool, projected: vec4<f32>) -
         pass_flags,
         samples,
         tile_array,
+        extra,
     );
     if projected.a >= 0.0 {
         surface.base = projected.rgb * projected.rgb;
@@ -260,7 +261,9 @@ fn shade_material(input: VertexOutput, seed_decal: bool, projected: vec4<f32>) -
         }
     }
     // A clear pane can still reflect at grazing angles. Evaluate its optical alpha in Final.
-    if pass_flags.uses_alpha && surface.alpha < 0.01 && material.movement_shaft.w < 0.0 && material.glass_optics.z < 0.5 && material.feature_params.y < 0.5 {
+    let subshader = u32(round(material.character_subshader.x));
+    let alpha_floor = select(0.01, 0.001, subshader == 5u || subshader == 6u);
+    if pass_flags.uses_alpha && surface.alpha < alpha_floor && material.movement_shaft.w < 0.0 && material.glass_optics.z < 0.5 && material.feature_params.y < 0.5 {
         discard;
     }
     if seed_decal {

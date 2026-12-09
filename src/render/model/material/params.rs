@@ -36,7 +36,12 @@ pub(crate) fn material_tile_lod_params<M: ModelRenderData + ?Sized>(
             && material
                 .shader_package_name
                 .as_deref()
-                .is_some_and(|name| name.eq_ignore_ascii_case("character.shpk"))
+                .is_some_and(|name| {
+                    name.eq_ignore_ascii_case("character.shpk")
+                        || name.eq_ignore_ascii_case("charactertransparency.shpk")
+                        || name.eq_ignore_ascii_case("characterstockings.shpk")
+                        || name.eq_ignore_ascii_case("characterscroll.shpk")
+                })
         {
             1.0
         } else {
@@ -167,6 +172,8 @@ pub(crate) fn fallback_material() -> ModelMaterial {
         skin_value_mode: crate::render::MaterialSkinValueMode::None,
         character_scroll_variant: crate::render::MaterialCharacterScrollVariant::None,
         character_scroll_variant_raw: None,
+        character_scroll_slot0: [1.0, 1.0, 0.0, 0.0],
+        character_scroll_slot1: [1.0, 1.0, 0.0, 0.0],
         transparency: 0.0,
         water_deep_color: [0.3529, 0.372_549, 0.3921, 1.0],
         water_refraction_color: [0.4117, 0.4313, 0.4509, 1.0],
@@ -272,6 +279,7 @@ pub(crate) fn fallback_material() -> ModelMaterial {
         secondary_specular_texture: None,
         emissive_texture: None,
         environment_texture: None,
+        catchlight_texture: None,
         material_properties_texture: None,
         tile_properties_texture: None,
         sheen_properties_texture: None,
@@ -387,6 +395,9 @@ pub(crate) fn material_alpha_composition_params(material: &ModelMaterial) -> [f3
             name.eq_ignore_ascii_case("character.shpk")
                 || name.eq_ignore_ascii_case("characterlegacy.shpk")
                 || name.eq_ignore_ascii_case("characterglass.shpk")
+                || name.eq_ignore_ascii_case("charactertransparency.shpk")
+                || name.eq_ignore_ascii_case("characterstockings.shpk")
+                || name.eq_ignore_ascii_case("characterscroll.shpk")
         });
     [
         finite_or(material.vertex_alpha_to_one, 0.0),
@@ -593,6 +604,9 @@ pub(crate) fn material_has_character_colortable_final(material: &ModelMaterial) 
         && material.shader_package_name.as_deref().is_some_and(|name| {
             name.eq_ignore_ascii_case("character.shpk")
                 || name.eq_ignore_ascii_case("characterlegacy.shpk")
+                || name.eq_ignore_ascii_case("charactertransparency.shpk")
+                || name.eq_ignore_ascii_case("characterstockings.shpk")
+                || name.eq_ignore_ascii_case("characterscroll.shpk")
         })
 }
 
@@ -897,16 +911,75 @@ pub(crate) struct CharacterColorChannels {
     pub(crate) params: [f32; 4],
 }
 
+/// Warm-neutral linear (squared-RGB) fallback skin tone for standalone
+/// `characterstockings.shpk` equipment previews without a host character.
+pub(crate) const DEFAULT_STOCKINGS_SKIN_COLOR: [f32; 4] = [0.72, 0.48, 0.37, 1.0];
+
+pub(crate) fn material_character_subshader_params(
+    material: &ModelMaterial,
+    prepared_material: PreparedMaterial,
+    has_scroll_catchlight: bool,
+    has_reflection_catchlight: bool,
+) -> [f32; 4] {
+    use crate::render::{MaterialCharacterScrollVariant, MaterialDecalColorMode};
+
+    match prepared_material.shader_family {
+        MaterialShaderFamily::CharacterTransparency => [1.0, 0.0, 0.0, 0.0],
+        MaterialShaderFamily::CharacterStockings => [2.0, 0.0, 0.0, 0.0],
+        MaterialShaderFamily::CharacterScroll => {
+            let variant = match material.character_scroll_variant {
+                MaterialCharacterScrollVariant::ValueD21b9bed => 1.0,
+                MaterialCharacterScrollVariant::Value9a8a46f5 => 2.0,
+                MaterialCharacterScrollVariant::None
+                | MaterialCharacterScrollVariant::Value69eb4ae0
+                | MaterialCharacterScrollVariant::Unknown => 0.0,
+            };
+            [3.0, variant, f32::from(has_scroll_catchlight), 0.0]
+        }
+        MaterialShaderFamily::CharacterReflection => {
+            [4.0, f32::from(has_reflection_catchlight), 0.0, 0.0]
+        }
+        MaterialShaderFamily::CharacterTattoo => {
+            let decal_mode = match material.decal_color_mode {
+                MaterialDecalColorMode::Alpha => 1.0,
+                MaterialDecalColorMode::Rgba => 2.0,
+                MaterialDecalColorMode::Off | MaterialDecalColorMode::Unknown => 0.0,
+            };
+            [5.0, decal_mode, 0.0, 0.0]
+        }
+        MaterialShaderFamily::CharacterOcclusion => [6.0, 0.0, 0.0, 0.0],
+        _ => [0.0; 4],
+    }
+}
+
+pub(crate) fn material_character_scroll_slot(slot: [f32; 4]) -> [f32; 4] {
+    [
+        finite_or(slot[0], 1.0),
+        finite_or(slot[1], 1.0),
+        finite_or(slot[2], 0.0),
+        finite_or(slot[3], 0.0),
+    ]
+}
+
 pub(crate) fn material_character_color_channels(
     material: &ModelMaterial,
 ) -> CharacterColorChannels {
     let mut channels = CharacterColorChannels::default();
+    let family = material_shader_family(material.shader_package_name.as_deref());
+    let with_flag = |color: [f32; 4], active: f32| [color[0], color[1], color[2], active];
+    if family == MaterialShaderFamily::CharacterStockings {
+        channels.skin = material
+            .character_colors
+            .as_ref()
+            .map(|character| with_flag(character.colors.skin, 1.0))
+            .unwrap_or(DEFAULT_STOCKINGS_SKIN_COLOR);
+        return channels;
+    }
     let Some(character) = material.character_colors.as_ref() else {
         return channels;
     };
     let colors = &character.colors;
-    let with_flag = |color: [f32; 4], active: f32| [color[0], color[1], color[2], active];
-    match material_shader_family(material.shader_package_name.as_deref()) {
+    match family {
         MaterialShaderFamily::Skin => {
             channels.skin = with_flag(colors.skin, 1.0);
             // LipColor 只落在脸材质（脸部法线 A 通道给出唇形遮罩）；
@@ -948,6 +1021,19 @@ pub(crate) fn material_character_color_channels(
         }
         MaterialShaderFamily::CharacterTattoo => {
             channels.option = with_flag(colors.option, 1.0);
+            if character.decal_texture.is_some()
+                && !matches!(
+                    material.decal_color_mode,
+                    crate::render::MaterialDecalColorMode::Off
+                )
+            {
+                channels.decal = colors.decal;
+                channels.decal_uv = if colors.face_paint_reversed {
+                    [-1.0, 1.0, 1.0, 1.0]
+                } else {
+                    [1.0, 0.0, 0.0, 1.0]
+                };
+            }
         }
         _ => {}
     }

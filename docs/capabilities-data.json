@@ -42,12 +42,12 @@
     "实机对照"
   ],
   "counts": {
-    "supported": 89,
-    "partial": 38,
+    "supported": 94,
+    "partial": 33,
     "missing": 3,
     "investigate": 2,
     "total": 132,
-    "supportedRate": 67.4
+    "supportedRate": 71.2
   },
   "modules": [
     {
@@ -776,24 +776,24 @@
       "name": "材质与着色器",
       "summary": "覆盖原包全部 23 种具名 SHPK 材质族的分派实现，以及 PBR、染色查表与高级着色特性",
       "counts": {
-        "supported": 14,
-        "partial": 14,
+        "supported": 19,
+        "partial": 9,
         "missing": 0,
         "investigate": 1,
         "total": 29,
-        "supportedRate": 48.3
+        "supportedRate": 65.5
       },
       "groups": [
         {
           "id": "material.shpk_chara",
           "name": "角色与装备着色器族（SHPK）",
           "counts": {
-            "supported": 3,
-            "partial": 8,
+            "supported": 8,
+            "partial": 3,
             "missing": 0,
             "investigate": 0,
             "total": 11,
-            "supportedRate": 27.3
+            "supportedRate": 72.7
           },
           "items": [
             {
@@ -897,9 +897,9 @@
             {
               "id": "material.shpk.charactertransparency",
               "name": "角色半透明材质（charactertransparency.shpk）",
-              "status": "partial",
-              "summary": "已接入半透明混合通道与透明度参数，支持纱质衣料与透明部件显示",
-              "details": "正常路由到透明渲染通道并消费基础透明度、法线与高光贴图。",
+              "status": "supported",
+              "summary": "支持顶点 Alpha 重映射、掠射菲涅尔增厚、Dither 深度预通道与 ENABLE_LIGHTING=Off 柔光无高光分支",
+              "details": "对照原包 DXBC 还原 g_VertexAlphaToOne、g_AlphaAperture/g_AlphaOffset 视角透度增厚及无方向光时的环境+柔光+织物光泽着色，在纱质礼服（e6242）与头纱（e0199）上完成 GPU 实测。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -907,96 +907,120 @@
               ],
               "code": [
                 "src/assets/model.rs",
-                "src/render/model/material/params.rs"
+                "src/render/model/material/params.rs",
+                "shaders/surface.wesl",
+                "shaders/shading.wesl"
               ],
-              "gap": "部分半透明混合细节、深度写入策略与特殊光照分支仍在补齐",
-              "coverage": "原包 299 份材质"
+              "coverage": "原包 299 份材质",
+              "doc": "../verification/chara-subshaders/"
             },
             {
               "id": "material.shpk.characterstockings",
               "name": "丝袜与透肤织物（characterstockings.shpk）",
               "status": "partial",
-              "summary": "已识别分派并渲染织物纹理与基础材质通道",
-              "details": "可正常显示丝袜基础色彩与纹理，但未将穿戴者运行时肤色按视角厚度动态透出。",
+              "summary": "支持 TileOrb Alpha 织物透孔、掠射菲涅尔增厚、双层透肤公式与穿戴者肤色（含单件预览回退）混合",
+              "details": "按原包 DXBC 在不透明通道内完成丝袜与底层肤色（(1-blend)^2 透射、皮肤粗糙度与环绕散射）混合，着装时自动承接角色 SkinColor，单件预览提供暖中性默认肤色并在 e0170 上完成深浅肤色 GPU 对照。",
               "verification": [
                 "源码核对",
-                "单元测试"
+                "单元测试",
+                "CPU 装配",
+                "GPU 渲染"
               ],
               "code": [
-                "src/assets/model.rs",
-                "src/render/model/material/params.rs"
+                "src/assets/loaders/chara.rs",
+                "src/assets/loaders/outfit.rs",
+                "src/render/model/material/params.rs",
+                "shaders/arrays.wesl",
+                "shaders/surface.wesl",
+                "shaders/shading.wesl"
               ],
-              "gap": "尚未实现底层动态皮肤材质与丝袜半透明层的真实叠加混合",
-              "coverage": "原包 53 份材质"
+              "gap": "丝袜透肤按穿戴者肤色均匀透出，暂未叠加角色底层身体皮肤细节贴图（受 WebGPU 16 纹理槽上限约束）",
+              "coverage": "原包 53 份材质",
+              "doc": "../verification/chara-subshaders/"
             },
             {
               "id": "material.shpk.characterscroll",
               "name": "角色纹理滚动材质（characterscroll.shpk）",
-              "status": "partial",
-              "summary": "已识别分派并支持基础 UV 滚动动画与角色材质着色",
-              "details": "用于发光武器与特效装备的流动纹路，常规滚动路径可用。",
-              "verification": [
-                "源码核对",
-                "单元测试"
-              ],
-              "code": [
-                "src/assets/model.rs",
-                "src/render/model/material/params.rs"
-              ],
-              "gap": "部分滚动变体（ScrollVariant）与特殊叠加混合模式尚未完整特化",
-              "coverage": "原包 74 份材质"
-            },
-            {
-              "id": "material.shpk.characterreflection",
-              "name": "角色环境反射材质（characterreflection.shpk）",
-              "status": "partial",
-              "summary": "已识别分派并走角色 PBR 高光反射通道",
-              "details": "当前回退到通用摄影棚环境反射近似，高反光镜面装备观感偏柔。",
-              "verification": [
-                "源码核对",
-                "单元测试"
-              ],
-              "code": [
-                "src/assets/model.rs",
-                "src/render/model/material/params.rs"
-              ],
-              "gap": "未完整实现角色专用的实时环境反射贴图采样与金属镜面特化",
-              "coverage": "原包 26 份材质"
-            },
-            {
-              "id": "material.shpk.charactertattoo",
-              "name": "纹身与面部特征材质（charactertattoo.shpk）",
-              "status": "partial",
-              "summary": "已支持角色特征色（OptionColor）着色与法线 Alpha 裁剪",
-              "details": "常规面部纹身、鳞片与胡须特征可正常按捏脸特征色显示。",
+              "status": "supported",
+              "summary": "完整支持全部 3 种 ScrollVariant（球面数组/Catchlight 双源）、双槽 8 常量 UV1 动画与加性/乘性双层自发光调制",
+              "details": "解析 ColorTable 行 A/B 的滚动槽位（unknown8）与 g_SamplerCatchlight，按原包 DXBC 区分 mask1>=0 加性叠加与 mask1<0 乘性调制并关闭错误的视法线球面反射，在 m0153 上完成静帧与跨时钟动画 GPU 实测。",
               "verification": [
                 "源码核对",
                 "单元测试",
                 "GPU 渲染"
               ],
               "code": [
+                "src/assets/loaders/material.rs",
+                "src/assets/model.rs",
                 "src/render/model/material/params.rs",
+                "src/render/model/material/bind_groups.rs",
+                "shaders/surface.wesl",
                 "shaders/shading.wesl"
               ],
-              "gap": "复杂贴花色彩模式（DecalColorMode）与细粒度光照分支未完全还原",
-              "coverage": "原包 180 份材质"
+              "coverage": "原包 74 份材质",
+              "doc": "../verification/chara-subshaders/"
+            },
+            {
+              "id": "material.shpk.characterreflection",
+              "name": "角色环境反射材质（characterreflection.shpk）",
+              "status": "supported",
+              "summary": "支持视空间法线 MatCap（g_SamplerCatchlight）、mask.r^2 加权金属 GGX/IBL 镜面反射与织物光泽",
+              "details": "修复原 AlphaThreshold 误裁剪导致的整模消失问题，按原包 DXBC 直接以视空间法线采样 Catchlight 环境反射图并叠加金属镜面高光与 Sheen，在 m0311 与 m0072 上完成 GPU 实测。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/assets/loaders/material.rs",
+                "src/assets/model.rs",
+                "src/render/model/material/bind_groups.rs",
+                "shaders/surface.wesl",
+                "shaders/shading.wesl"
+              ],
+              "coverage": "原包 26 份材质",
+              "doc": "../verification/chara-subshaders/"
+            },
+            {
+              "id": "material.shpk.charactertattoo",
+              "name": "纹身与面部特征材质（charactertattoo.shpk）",
+              "status": "supported",
+              "summary": "支持顶点色平方与 OptionColor 按 normal.b 混合、DecalColorMode（Alpha/RGBA）面妆叠加、g_DiffuseColor^2 与皮肤环绕光照",
+              "details": "对照原包 VS0/PS0/PS1 完整落地透明叠加通道、面妆亮度调制（0.7+0.3*luma）与镜像面妆 UV，在猫魅男女面部（c0701/c0801）特征网格上完成 GPU 实测。",
+              "verification": [
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
+              ],
+              "code": [
+                "src/assets/model.rs",
+                "src/render/model/material/params.rs",
+                "shaders/surface.wesl",
+                "shaders/shading.wesl"
+              ],
+              "coverage": "原包 180 份材质",
+              "doc": "../verification/chara-subshaders/"
             },
             {
               "id": "material.shpk.characterocclusion",
               "name": "角色遮挡阴影材质（characterocclusion.shpk）",
-              "status": "partial",
-              "summary": "已识别分派并参与角色网格绘制",
-              "details": "用于耳廓/口腔/睫毛阴影等辅助暗化片，当前走简化着色路径。",
+              "status": "supported",
+              "summary": "支持法线 Alpha 遮罩与专用 Multiply 乘法暗化管线，准确还原眼睑/睫毛环境遮挡阴影",
+              "details": "经 7.0 原包 DXBC（PS0..PS3）核实该着色器不读取 SubColor，而是按 normal.a*COLOR0.a 将 COLOR0.g^2/b^2 乘算到场景反照率与 AO；通过专用 Multiply 混合管线保持目标 Alpha 不变，在 c0101/c0201 面部眼睑阴影上完成 GPU 实测。",
               "verification": [
                 "源码核对",
-                "单元测试"
+                "单元测试",
+                "GPU 渲染"
               ],
               "code": [
                 "src/assets/model.rs",
-                "src/render/model/material/params.rs"
+                "src/render/model/pipelines.rs",
+                "src/render/model/context.rs",
+                "shaders/surface.wesl",
+                "shaders/shading.wesl"
               ],
-              "gap": "未实现专用子色（SubColor）与环境遮挡暗化合成逻辑",
-              "coverage": "原包 302 份材质"
+              "coverage": "原包 302 份材质",
+              "doc": "../verification/chara-subshaders/"
             }
           ]
         },

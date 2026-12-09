@@ -118,7 +118,19 @@ pub(super) const CHARACTER_SCROLL_VARIANT: u32 = 0xF886_E10E;
 
 pub(super) const CHARACTER_SCROLL_VARIANT_69EB4AE0: u32 = 0x69EB_4AE0;
 
+pub(super) const CHARACTER_SCROLL_VARIANT_D21B9BED: u32 = 0xD21B_9BED;
+
 pub(super) const CHARACTER_SCROLL_VARIANT_9A8A46F5: u32 = 0x9A8A_46F5;
+
+// `characterscroll.shpk` UV1 dual-slot scroll constants (cb0[19].w..cb0[22].x).
+pub(super) const G_CHARACTER_SCROLL_SCALE_U0: u32 = 0x4334_5395;
+pub(super) const G_CHARACTER_SCROLL_SCALE_V0: u32 = 0x4172_EDCC;
+pub(super) const G_CHARACTER_SCROLL_SPEED_U0: u32 = 0x738A_241C;
+pub(super) const G_CHARACTER_SCROLL_SPEED_V0: u32 = 0x71CC_9A45;
+pub(super) const G_CHARACTER_SCROLL_SCALE_U1: u32 = 0xDA3D_022F;
+pub(super) const G_CHARACTER_SCROLL_SCALE_V1: u32 = 0xD87B_BC76;
+pub(super) const G_CHARACTER_SCROLL_SPEED_U1: u32 = 0xEA83_75A6;
+pub(super) const G_CHARACTER_SCROLL_SPEED_V1: u32 = 0xE8C5_CBFF;
 
 pub(super) const LIGHTSHAFT_TYPE: u32 = 0x0DA8_270B;
 
@@ -475,6 +487,8 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
     let skin_value_mode = composed_material_skin_value_mode(&semantics);
     let (character_scroll_variant, character_scroll_variant_raw) =
         composed_material_character_scroll_variant(&semantics);
+    let character_scroll_slot0 = composed_material_character_scroll_slot0(&semantics);
+    let character_scroll_slot1 = composed_material_character_scroll_slot1(&semantics);
     let (lightshaft_type, lightshaft_type_raw) = composed_material_lightshaft_type(&semantics);
     let transparency = composed_material_transparency(&semantics, &shader_package_name);
     let water_deep_color = composed_material_water_deep_color(&semantics);
@@ -601,6 +615,8 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
         skin_value_mode,
         character_scroll_variant,
         character_scroll_variant_raw,
+        character_scroll_slot0,
+        character_scroll_slot1,
         lightshaft_type,
         lightshaft_type_raw,
         transparency,
@@ -703,6 +719,7 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
         secondary_specular_texture: texture_set.secondary_specular,
         emissive_texture: texture_set.emissive,
         environment_texture: texture_set.environment,
+        catchlight_texture: texture_set.catchlight,
         material_properties_texture: texture_set.material_properties,
         tile_properties_texture: texture_set.tile_properties,
         sheen_properties_texture: texture_set.sheen_properties,
@@ -1275,7 +1292,6 @@ fn character_alpha_threshold_cutout_applies(
     matches!(
         crate::assets::model::material_shader_family(Some(shader_package_name)),
         crate::assets::model::MaterialShaderFamily::Character
-            | crate::assets::model::MaterialShaderFamily::CharacterReflection
             | crate::assets::model::MaterialShaderFamily::CharacterScroll
             | crate::assets::model::MaterialShaderFamily::CharacterTattoo
             | crate::assets::model::MaterialShaderFamily::CharacterOcclusion
@@ -1596,10 +1612,33 @@ pub(super) fn composed_material_character_scroll_variant(
     let variant = match raw {
         None => MaterialCharacterScrollVariant::None,
         Some(CHARACTER_SCROLL_VARIANT_69EB4AE0) => MaterialCharacterScrollVariant::Value69eb4ae0,
+        Some(CHARACTER_SCROLL_VARIANT_D21B9BED) => MaterialCharacterScrollVariant::ValueD21b9bed,
         Some(CHARACTER_SCROLL_VARIANT_9A8A46F5) => MaterialCharacterScrollVariant::Value9a8a46f5,
         Some(_) => MaterialCharacterScrollVariant::Unknown,
     };
     (variant, raw)
+}
+
+pub(super) fn composed_material_character_scroll_slot0(
+    semantics: &ComposedMaterialSemantics,
+) -> [f32; 4] {
+    [
+        composed_material_finite_constant(semantics, G_CHARACTER_SCROLL_SCALE_U0, 1.0),
+        composed_material_finite_constant(semantics, G_CHARACTER_SCROLL_SCALE_V0, 1.0),
+        composed_material_finite_constant(semantics, G_CHARACTER_SCROLL_SPEED_U0, 0.0),
+        composed_material_finite_constant(semantics, G_CHARACTER_SCROLL_SPEED_V0, 0.0),
+    ]
+}
+
+pub(super) fn composed_material_character_scroll_slot1(
+    semantics: &ComposedMaterialSemantics,
+) -> [f32; 4] {
+    [
+        composed_material_finite_constant(semantics, G_CHARACTER_SCROLL_SCALE_U1, 1.0),
+        composed_material_finite_constant(semantics, G_CHARACTER_SCROLL_SCALE_V1, 1.0),
+        composed_material_finite_constant(semantics, G_CHARACTER_SCROLL_SPEED_U1, 0.0),
+        composed_material_finite_constant(semantics, G_CHARACTER_SCROLL_SPEED_V1, 0.0),
+    ]
 }
 
 pub(super) fn composed_material_lightshaft_type(
@@ -2629,6 +2668,7 @@ fn known_sampler_names() -> &'static [(&'static str, MaterialSamplerLogicalRole)
         ("g_Sampler0", Role::BaseColor),
         ("g_Sampler1", Role::SecondaryBaseColor),
         ("g_SamplerEnvMap", Role::Environment),
+        ("g_SamplerCatchlight", Role::Catchlight),
         ("g_SamplerWaveMap", Role::WaterWave),
         ("g_SamplerWaveMap1", Role::WaterWaveSecondary),
         ("g_SamplerWhitecapMap", Role::WaterWhitecap),

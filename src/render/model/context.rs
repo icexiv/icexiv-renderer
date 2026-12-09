@@ -587,6 +587,8 @@ pub struct ModelRenderContext {
     transparent_culled_pipeline: SurfacePipeline,
     dither_transparent_pipeline: SurfacePipeline,
     dither_transparent_culled_pipeline: SurfacePipeline,
+    multiply_pipeline: SurfacePipeline,
+    multiply_culled_pipeline: SurfacePipeline,
     glass_pipeline: SurfacePipeline,
     glass_culled_pipeline: SurfacePipeline,
     additive_pipeline: SurfacePipeline,
@@ -1622,6 +1624,24 @@ impl ModelRenderContext {
             true,
             msaa_samples,
         );
+        let multiply_pipeline = create_model_pipeline(
+            &device,
+            &shader,
+            &pipeline_layout,
+            "weapon multiply occlusion model pipeline",
+            ModelPipelineBlend::Multiply,
+            false,
+            msaa_samples,
+        );
+        let multiply_culled_pipeline = create_model_pipeline(
+            &device,
+            &shader,
+            &pipeline_layout,
+            "weapon multiply occlusion culled model pipeline",
+            ModelPipelineBlend::Multiply,
+            true,
+            msaa_samples,
+        );
         let glass_pipeline = create_model_pipeline(
             &device,
             &shader,
@@ -2113,6 +2133,8 @@ impl ModelRenderContext {
             transparent_culled_pipeline,
             dither_transparent_pipeline,
             dither_transparent_culled_pipeline,
+            multiply_pipeline,
+            multiply_culled_pipeline,
             glass_pipeline,
             glass_culled_pipeline,
             additive_pipeline,
@@ -3383,6 +3405,14 @@ impl ModelRenderContext {
                         &self.glass_pipeline
                     } else {
                         &self.glass_culled_pipeline
+                    }
+                } else if batch.prepared_material.shader_family
+                    == MaterialShaderFamily::CharacterOcclusion
+                {
+                    if batch.render_backfaces() {
+                        &self.multiply_pipeline
+                    } else {
+                        &self.multiply_culled_pipeline
                     }
                 } else if dithered {
                     if batch.render_backfaces() {

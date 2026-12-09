@@ -756,6 +756,12 @@ pub struct ModelMaterial {
     pub character_scroll_variant: MaterialCharacterScrollVariant,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub character_scroll_variant_raw: Option<u32>,
+    /// `characterscroll.shpk` UV1 scroll slot 0 (`[scale_u, scale_v, speed_u, speed_v]`).
+    #[serde(default = "default_material_character_scroll_slot")]
+    pub character_scroll_slot0: [f32; 4],
+    /// `characterscroll.shpk` UV1 scroll slot 1 (`[scale_u, scale_v, speed_u, speed_v]`).
+    #[serde(default = "default_material_character_scroll_slot")]
+    pub character_scroll_slot1: [f32; 4],
     #[serde(default)]
     pub transparency: f32,
     #[serde(default = "default_material_water_deep_color")]
@@ -968,6 +974,11 @@ pub struct ModelMaterial {
     pub emissive_texture: Option<usize>,
     #[serde(default)]
     pub environment_texture: Option<usize>,
+    /// Explicit `g_SamplerCatchlight` (`0xFEA0F3D2`) texture used by
+    /// `characterscroll.shpk` (2D scroll source) and `characterreflection.shpk`
+    /// (view-space normal MatCap reflection map).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catchlight_texture: Option<usize>,
     #[serde(default)]
     pub material_properties_texture: Option<usize>,
     #[serde(default)]
@@ -1123,6 +1134,7 @@ pub enum MaterialCharacterScrollVariant {
     #[default]
     None,
     Value69eb4ae0,
+    ValueD21b9bed,
     Value9a8a46f5,
     Unknown,
 }
@@ -2502,7 +2514,6 @@ pub fn prepared_material_alpha_policy(
         shader_family,
         MaterialShaderFamily::Character
             | MaterialShaderFamily::CharacterGlass
-            | MaterialShaderFamily::CharacterReflection
             | MaterialShaderFamily::CharacterTransparency
             | MaterialShaderFamily::CharacterScroll
             | MaterialShaderFamily::CharacterTattoo
@@ -2512,14 +2523,23 @@ pub fn prepared_material_alpha_policy(
         PreparedAlphaSource::MaterialTransparency
     } else if matches!(shader_family, MaterialShaderFamily::CharacterStockings) {
         PreparedAlphaSource::Opaque
+    } else if matches!(shader_family, MaterialShaderFamily::CharacterReflection) {
+        // Installed characterreflection.shpk PS1/PS3/PS4 never sample normal.b
+        // for alpha clipping; keep it opaque unless explicitly flagged Blend/Glass.
+        match material.alpha_mode {
+            MaterialAlphaMode::Blend | MaterialAlphaMode::Glass => {
+                PreparedAlphaSource::BaseColorAlpha
+            }
+            MaterialAlphaMode::Opaque | MaterialAlphaMode::Mask => PreparedAlphaSource::Opaque,
+        }
     } else if matches!(
         shader_family,
-        MaterialShaderFamily::CharacterTattoo | MaterialShaderFamily::Hair
+        MaterialShaderFamily::CharacterTattoo
+            | MaterialShaderFamily::CharacterOcclusion
+            | MaterialShaderFamily::Hair
     ) {
-        // charactertattoo.shpk 按 MeddleTools 节点从法线贴图 Alpha 取透明度；
-        // hair.shpk 同理（真实纹理解码：normal A 为 0..255 的发丝透明度图，
-        // mask A 是明暗渐变副本）——头发无 base 纹理，BaseColorAlpha 恒 1
-        // 会渲染成实心头盔。
+        // charactertattoo.shpk / characterocclusion.shpk 按 DXBC PS0 从法线贴图
+        // Alpha * vertex.a 取透明度；hair.shpk 同理。
         PreparedAlphaSource::NormalAlpha
     } else if matches!(
         shader_family,
@@ -3189,7 +3209,12 @@ fn prepared_render_pass(
     if matches!(shader_family, MaterialShaderFamily::CharacterGlass) {
         return PreparedRenderPass::Glass;
     }
-    if matches!(shader_family, MaterialShaderFamily::CharacterTransparency) {
+    if matches!(
+        shader_family,
+        MaterialShaderFamily::CharacterTransparency
+            | MaterialShaderFamily::CharacterTattoo
+            | MaterialShaderFamily::CharacterOcclusion
+    ) {
         return PreparedRenderPass::Transparent;
     }
     if matches!(shader_family, MaterialShaderFamily::CharacterStockings) {
@@ -3261,6 +3286,10 @@ fn default_material_vertex_movement() -> f32 {
 
 fn default_material_alpha_aperture() -> f32 {
     2.0
+}
+
+fn default_material_character_scroll_slot() -> [f32; 4] {
+    [1.0, 1.0, 0.0, 0.0]
 }
 
 fn default_material_shadow_alpha_threshold() -> f32 {
@@ -3724,6 +3753,10 @@ pub struct ColorTableRowColors {
     pub sheen_aperture: f32,
     pub sphere_index: f32,
     pub sphere_mask: f32,
+    /// Dawntrail ColorTable pixel 5 alpha (`unknown8`): `characterscroll.shpk`
+    /// scroll slot selector (`0` = disabled, `1` = slot 0, `2` = slot 1).
+    #[serde(default)]
+    pub scroll_slot: f32,
     /// Meddle TileMatrix 顺序: UU / UV / VU / VV。
     pub tile_matrix: [f32; 4],
 }
@@ -3747,6 +3780,7 @@ impl Default for ColorTableRowColors {
             sheen_aperture: 0.0,
             sphere_index: 0.0,
             sphere_mask: 0.0,
+            scroll_slot: 0.0,
             tile_matrix: [1.0, 0.0, 0.0, 1.0],
         }
     }
@@ -3982,9 +4016,15 @@ pub fn bake_color_table_maps(
         sphere_properties_rgba_f32.push(sphere_properties);
         push_unorm_pixel(&mut sphere_properties_rgba, sphere_properties);
         for row in [row_a, row_b] {
-            let properties = [row.sphere_index / 255.0, row.sphere_mask, 1.0, 1.0];
-            sphere_properties_ab_rgba_f32.push(properties);
-            push_unorm_pixel(&mut sphere_properties_ab_rgba, properties);
+            let unorm_properties = [row.sphere_index / 255.0, row.sphere_mask, 1.0, 1.0];
+            let float_properties = [
+                row.sphere_index / 255.0,
+                row.sphere_mask,
+                row.scroll_slot,
+                1.0,
+            ];
+            sphere_properties_ab_rgba_f32.push(float_properties);
+            push_unorm_pixel(&mut sphere_properties_ab_rgba, unorm_properties);
         }
         tile_matrix_rgba_f32.push(tile_matrix);
         push_unorm_pixel(&mut tile_matrix_rgba, tile_matrix);
@@ -7086,6 +7126,8 @@ mod color_table_bake_tests {
             skin_value_mode: MaterialSkinValueMode::None,
             character_scroll_variant: MaterialCharacterScrollVariant::None,
             character_scroll_variant_raw: None,
+            character_scroll_slot0: [1.0, 1.0, 0.0, 0.0],
+            character_scroll_slot1: [1.0, 1.0, 0.0, 0.0],
             lightshaft_type: MaterialLightShaftType::None,
             lightshaft_type_raw: None,
             transparency: 0.0,
@@ -7191,6 +7233,7 @@ mod color_table_bake_tests {
             secondary_specular_texture: None,
             emissive_texture: None,
             environment_texture: None,
+            catchlight_texture: None,
             material_properties_texture: None,
             tile_properties_texture: None,
             sheen_properties_texture: None,

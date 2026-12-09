@@ -3,7 +3,7 @@ use crate::assets::resource::AsyncResource;
 use crate::assets::staining::{DAWNTRAIL_STAINING_TEMPLATE_PATH, MAX_STAIN_ID};
 use std::collections::HashMap;
 use super::{BG_DETAIL_DIFFUSE_ARRAY_PATH, BG_DETAIL_NORMAL_ARRAY_PATH, CHARACTER_TILE_NORMAL_ARRAY_PATH, CHARACTER_TILE_ORB_ARRAY_PATH};
-use super::material::{APPLY_ALPHA_TEST, APPLY_ALPHA_TEST_OFF, APPLY_ALPHA_TEST_ON, CATEGORY_FLOW_MAP_TYPE, CATEGORY_SPECULAR_TYPE, CHARACTER_SCROLL_VARIANT, CHARACTER_SCROLL_VARIANT_69EB4AE0, CHARACTER_SCROLL_VARIANT_9A8A46F5, ComposedMaterialSemantics, DRAW_DEPTH_MODE, DRAW_DEPTH_MODE_DITHER, ENABLE_LIGHTING, ENABLE_LIGHTING_OFF, ENABLE_LIGHTING_ON, FLOW_MAP_FLOW, FLOW_MAP_STANDARD, GET_ALPHA_MULTI_VALUES, GET_ALPHA_MULTI_VALUES2, GET_ALPHA_MULTI_VALUES3, GET_DECAL_COLOR, GET_DECAL_COLOR_ALPHA, GET_DECAL_COLOR_OFF, GET_DECAL_COLOR_RGBA, GET_MATERIAL_VALUE, GET_MATERIAL_VALUE_BODY, GET_MATERIAL_VALUE_BODY_JJM, GET_MATERIAL_VALUE_FACE, GET_MATERIAL_VALUE_FACE_EMISSIVE, GET_SUB_COLOR, GET_SUB_COLOR_FACE, GET_SUB_COLOR_HAIR, GET_VALUES, GET_VALUES_COMPATIBILITY, GET_VALUES_MULTI, GET_VALUES_MULTI_MATERIAL, GET_VALUES_SINGLE, GET_VALUES_TEXTURE_TYPE, GET_VALUES_TEXTURE_TYPE_COMPATIBILITY, G_ALPHA_APERTURE, G_ALPHA_OFFSET, G_ALPHA_THRESHOLD, G_AMBIENT_OCCLUSION_MASK, G_DETAIL_COLOR, G_DETAIL_COLOR_UV_SCALE, G_DETAIL_ID, G_DETAIL_NORMAL_SCALE, G_DETAIL_NORMAL_UV_SCALE, G_DIFFUSE_COLOR, G_EMISSIVE_COLOR, G_GLASS_IOR, G_GLASS_THICKNESS_MAX, G_IRIS_RING_COLOR, G_IRIS_RING_EMISSIVE_INTENSITY, G_IRIS_RING_UV_RADIUS, G_LIGHTSHAFT_ANGLE_CLIP, G_LIGHTSHAFT_COLOR, G_LIGHTSHAFT_NEAR_CLIP, G_LIGHTSHAFT_RAY, G_LIGHTSHAFT_TEX_ANIM, G_LIGHTSHAFT_TEX_U, G_LIGHTSHAFT_TEX_V, G_MULTI_DETAIL_COLOR, G_MULTI_DETAIL_ID, G_MULTI_DETAIL_NORMAL_SCALE, G_MULTI_DIFFUSE_COLOR, G_MULTI_EMISSIVE_COLOR, G_MULTI_NORMAL_SCALE, G_NORMAL_SCALE, G_OUTLINE_COLOR, G_OUTLINE_WIDTH, G_SHADOW_ALPHA_THRESHOLD, G_SHADOW_POS_OFFSET, G_SHEEN_APERTURE, G_SHEEN_RATE, G_SHEEN_TINT_RATE, G_SPECULAR_COLOR_MASK, G_SPHERE_MAP_INDEX, G_SSAO_MASK, G_TEXTURE_MIP_BIAS, G_TILE_ALPHA, G_TILE_INDEX, G_TILE_MIP_BIAS_OFFSET, G_TILE_SCALE, G_TOON_INDEX, G_TOON_LIGHT_SCALE, G_TOON_LIGHT_SPEC_APERTURE, G_TOON_REFLECTION_SCALE, G_TOON_SPEC_INDEX, G_TRANSPARENCY, G_UV_SCROLL_TIME, G_VERTEX_ALPHA_TO_ONE, G_VERTEX_MOVEMENT_MAX_LENGTH, G_VERTEX_MOVEMENT_SCALE, G_WATER_DEEP_COLOR, G_WATER_REFRACTION_COLOR, G_WATER_WHITECAP_COLOR, LIGHTSHAFT_TYPE, LIGHTSHAFT_TYPE_0, LIGHTSHAFT_TYPE_1, ResolvedMaterialValue, SPECULAR_TYPE_DEFAULT, SPECULAR_TYPE_MASK, bake_weapon_color_table_textures, classify_sampler_logical_role_name, classify_sampler_name, classify_sampler_usage, classify_weapon_texture, composed_material_alpha_aperture, composed_material_alpha_offset, composed_material_alpha_threshold, composed_material_ambient_occlusion_mask, composed_material_character_scroll_variant, composed_material_decal_color_mode, composed_material_detail_color, composed_material_detail_color_uv_scale, composed_material_detail_id, composed_material_detail_normal_scale, composed_material_detail_normal_uv_scale, composed_material_draw_depth_mode, composed_material_flow_mode, composed_material_glass_ior, composed_material_glass_thickness_max, composed_material_iris_ring_color, composed_material_iris_ring_emissive_intensity, composed_material_iris_ring_uv_fade_width, composed_material_iris_ring_uv_radius, composed_material_lighting_mode, composed_material_lightshaft_angle_clip, composed_material_lightshaft_color, composed_material_lightshaft_near_clip, composed_material_lightshaft_ray, composed_material_lightshaft_tex_anim, composed_material_lightshaft_tex_u, composed_material_lightshaft_tex_v, composed_material_lightshaft_type, composed_material_multi_detail_color, composed_material_multi_detail_id, composed_material_multi_detail_normal_scale, composed_material_multi_normal_scale, composed_material_normal_scale, composed_material_outline_color, composed_material_outline_width, composed_material_shader_diffuse_color, composed_material_shader_emissive_color, composed_material_shader_multi_diffuse_color, composed_material_shader_multi_emissive_color, composed_material_shadow_alpha_threshold, composed_material_shadow_pos_offset, composed_material_sheen_aperture, composed_material_sheen_rate, composed_material_sheen_tint_rate, composed_material_skin_value_mode, composed_material_specular_color_mask, composed_material_specular_type, composed_material_sphere_map_index, composed_material_ssao_mask, composed_material_sub_color_mode, composed_material_texture_mip_bias, composed_material_tile_alpha, composed_material_tile_index, composed_material_tile_mip_bias_offset, composed_material_tile_scale, composed_material_toon_index, composed_material_toon_light_scale, composed_material_toon_light_spec_aperture, composed_material_toon_reflection_scale, composed_material_toon_spec_index, composed_material_transparency, composed_material_uses_compatibility_values, composed_material_uv_scroll, composed_material_value_mode, composed_material_vertex_alpha_to_one, composed_material_vertex_movement_max_length, composed_material_vertex_movement_scale, composed_material_water_deep_color, composed_material_water_refraction_color, composed_material_water_whitecap_color, composed_material_white_eye_color, loaded_color_table_reference_index_texture, material_constant_debug, material_constants, material_shader_table_layout, merge_texture_kind, parse_material_sampler_records, parse_material_sampler_roles, resolve_loaded_color_table_reference, reuse_loaded_material_for_missing_reference, shader_package_material_defaults, shader_package_material_parameters_for_platform, weapon_material_alpha_mode, weapon_material_opacity};
+use super::material::{APPLY_ALPHA_TEST, APPLY_ALPHA_TEST_OFF, APPLY_ALPHA_TEST_ON, CATEGORY_FLOW_MAP_TYPE, CATEGORY_SPECULAR_TYPE, CHARACTER_SCROLL_VARIANT, CHARACTER_SCROLL_VARIANT_69EB4AE0, CHARACTER_SCROLL_VARIANT_9A8A46F5, CHARACTER_SCROLL_VARIANT_D21B9BED, ComposedMaterialSemantics, DRAW_DEPTH_MODE, DRAW_DEPTH_MODE_DITHER, ENABLE_LIGHTING, ENABLE_LIGHTING_OFF, ENABLE_LIGHTING_ON, FLOW_MAP_FLOW, FLOW_MAP_STANDARD, GET_ALPHA_MULTI_VALUES, GET_ALPHA_MULTI_VALUES2, GET_ALPHA_MULTI_VALUES3, GET_DECAL_COLOR, GET_DECAL_COLOR_ALPHA, GET_DECAL_COLOR_OFF, GET_DECAL_COLOR_RGBA, GET_MATERIAL_VALUE, GET_MATERIAL_VALUE_BODY, GET_MATERIAL_VALUE_BODY_JJM, GET_MATERIAL_VALUE_FACE, GET_MATERIAL_VALUE_FACE_EMISSIVE, GET_SUB_COLOR, GET_SUB_COLOR_FACE, GET_SUB_COLOR_HAIR, GET_VALUES, GET_VALUES_COMPATIBILITY, GET_VALUES_MULTI, GET_VALUES_MULTI_MATERIAL, GET_VALUES_SINGLE, GET_VALUES_TEXTURE_TYPE, GET_VALUES_TEXTURE_TYPE_COMPATIBILITY, G_ALPHA_APERTURE, G_ALPHA_OFFSET, G_ALPHA_THRESHOLD, G_AMBIENT_OCCLUSION_MASK, G_CHARACTER_SCROLL_SCALE_U0, G_CHARACTER_SCROLL_SCALE_U1, G_CHARACTER_SCROLL_SCALE_V0, G_CHARACTER_SCROLL_SCALE_V1, G_CHARACTER_SCROLL_SPEED_U0, G_CHARACTER_SCROLL_SPEED_U1, G_CHARACTER_SCROLL_SPEED_V0, G_CHARACTER_SCROLL_SPEED_V1, G_DETAIL_COLOR, G_DETAIL_COLOR_UV_SCALE, G_DETAIL_ID, G_DETAIL_NORMAL_SCALE, G_DETAIL_NORMAL_UV_SCALE, G_DIFFUSE_COLOR, G_EMISSIVE_COLOR, G_GLASS_IOR, G_GLASS_THICKNESS_MAX, G_IRIS_RING_COLOR, G_IRIS_RING_EMISSIVE_INTENSITY, G_IRIS_RING_UV_RADIUS, G_LIGHTSHAFT_ANGLE_CLIP, G_LIGHTSHAFT_COLOR, G_LIGHTSHAFT_NEAR_CLIP, G_LIGHTSHAFT_RAY, G_LIGHTSHAFT_TEX_ANIM, G_LIGHTSHAFT_TEX_U, G_LIGHTSHAFT_TEX_V, G_MULTI_DETAIL_COLOR, G_MULTI_DETAIL_ID, G_MULTI_DETAIL_NORMAL_SCALE, G_MULTI_DIFFUSE_COLOR, G_MULTI_EMISSIVE_COLOR, G_MULTI_NORMAL_SCALE, G_NORMAL_SCALE, G_OUTLINE_COLOR, G_OUTLINE_WIDTH, G_SHADOW_ALPHA_THRESHOLD, G_SHADOW_POS_OFFSET, G_SHEEN_APERTURE, G_SHEEN_RATE, G_SHEEN_TINT_RATE, G_SPECULAR_COLOR_MASK, G_SPHERE_MAP_INDEX, G_SSAO_MASK, G_TEXTURE_MIP_BIAS, G_TILE_ALPHA, G_TILE_INDEX, G_TILE_MIP_BIAS_OFFSET, G_TILE_SCALE, G_TOON_INDEX, G_TOON_LIGHT_SCALE, G_TOON_LIGHT_SPEC_APERTURE, G_TOON_REFLECTION_SCALE, G_TOON_SPEC_INDEX, G_TRANSPARENCY, G_UV_SCROLL_TIME, G_VERTEX_ALPHA_TO_ONE, G_VERTEX_MOVEMENT_MAX_LENGTH, G_VERTEX_MOVEMENT_SCALE, G_WATER_DEEP_COLOR, G_WATER_REFRACTION_COLOR, G_WATER_WHITECAP_COLOR, LIGHTSHAFT_TYPE, LIGHTSHAFT_TYPE_0, LIGHTSHAFT_TYPE_1, ResolvedMaterialValue, SPECULAR_TYPE_DEFAULT, SPECULAR_TYPE_MASK, bake_weapon_color_table_textures, classify_sampler_logical_role_name, classify_sampler_name, classify_sampler_usage, classify_weapon_texture, composed_material_alpha_aperture, composed_material_alpha_offset, composed_material_alpha_threshold, composed_material_ambient_occlusion_mask, composed_material_character_scroll_slot0, composed_material_character_scroll_slot1, composed_material_character_scroll_variant, composed_material_decal_color_mode, composed_material_detail_color, composed_material_detail_color_uv_scale, composed_material_detail_id, composed_material_detail_normal_scale, composed_material_detail_normal_uv_scale, composed_material_draw_depth_mode, composed_material_flow_mode, composed_material_glass_ior, composed_material_glass_thickness_max, composed_material_iris_ring_color, composed_material_iris_ring_emissive_intensity, composed_material_iris_ring_uv_fade_width, composed_material_iris_ring_uv_radius, composed_material_lighting_mode, composed_material_lightshaft_angle_clip, composed_material_lightshaft_color, composed_material_lightshaft_near_clip, composed_material_lightshaft_ray, composed_material_lightshaft_tex_anim, composed_material_lightshaft_tex_u, composed_material_lightshaft_tex_v, composed_material_lightshaft_type, composed_material_multi_detail_color, composed_material_multi_detail_id, composed_material_multi_detail_normal_scale, composed_material_multi_normal_scale, composed_material_normal_scale, composed_material_outline_color, composed_material_outline_width, composed_material_shader_diffuse_color, composed_material_shader_emissive_color, composed_material_shader_multi_diffuse_color, composed_material_shader_multi_emissive_color, composed_material_shadow_alpha_threshold, composed_material_shadow_pos_offset, composed_material_sheen_aperture, composed_material_sheen_rate, composed_material_sheen_tint_rate, composed_material_skin_value_mode, composed_material_specular_color_mask, composed_material_specular_type, composed_material_sphere_map_index, composed_material_ssao_mask, composed_material_sub_color_mode, composed_material_texture_mip_bias, composed_material_tile_alpha, composed_material_tile_index, composed_material_tile_mip_bias_offset, composed_material_tile_scale, composed_material_toon_index, composed_material_toon_light_scale, composed_material_toon_light_spec_aperture, composed_material_toon_reflection_scale, composed_material_toon_spec_index, composed_material_transparency, composed_material_uses_compatibility_values, composed_material_uv_scroll, composed_material_value_mode, composed_material_vertex_alpha_to_one, composed_material_vertex_movement_max_length, composed_material_vertex_movement_scale, composed_material_water_deep_color, composed_material_water_refraction_color, composed_material_water_whitecap_color, composed_material_white_eye_color, loaded_color_table_reference_index_texture, material_constant_debug, material_constants, material_shader_table_layout, merge_texture_kind, parse_material_sampler_records, parse_material_sampler_roles, resolve_loaded_color_table_reference, reuse_loaded_material_for_missing_reference, shader_package_material_defaults, shader_package_material_parameters_for_platform, weapon_material_alpha_mode, weapon_material_opacity};
 use super::material_diagnostics::{MaterialSamplerDebug, MaterialSamplerLogicalRole, MaterialShaderKeyDebug, ShaderPackageKeyDefaultDebug, ShaderPackageMaterialConstantDebug, hex_u32, known_material_constant_name, known_shader_label, material_color_dye_table_debug, material_color_table_debug, material_low_level_debug, material_semantic_summary, material_texture_paths_from_offsets, model_color_dye_table, shader_package_semantic_debug_from_resource, shader_package_semantic_debug_from_shpk_bytes};
 use super::mesh::{MeshIndexRange, load_exact_model_from_async_resource, meshes_from_mdl_bytes, normalize_submesh_index_ranges, remap_mesh_vertices, remap_mesh_vertices_with_shapes};
 use super::mtrl_adapter::{DawntrailColorDyeTableData, DawntrailColorDyeTableRow, DawntrailColorTableData, DawntrailColorTableRow, LegacyColorDyeTableData, LegacyColorDyeTableRow, LegacyColorTableData, LegacyColorTableRow, ParsedColorDyeTable, ParsedColorTable, ParsedMaterial};
@@ -1190,6 +1190,7 @@ fn baked_diffuse_specular_emissive_sheen_and_sphere_textures_preserve_float_chan
             emissive: [61.46875, 2.0, 0.5],
             sheen_aperture: 4.0,
             sphere_index: 2.0,
+            scroll_slot: 2.0,
             ..Default::default()
         },
         ColorTableRowColors::default(),
@@ -1234,7 +1235,7 @@ fn baked_diffuse_specular_emissive_sheen_and_sphere_textures_preserve_float_chan
     assert_eq!(textures[baked.sphere_properties].rgba[0], 2);
     assert_eq!(
         textures[baked.sphere_properties].rgba_f32,
-        Some(vec![[2.0 / 255.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0],])
+        Some(vec![[2.0 / 255.0, 0.0, 2.0, 1.0], [0.0, 0.0, 0.0, 1.0],])
     );
     let emissive = baked.emissive.expect("HDR emissive texture");
     assert_eq!(
@@ -4264,4 +4265,138 @@ fn mount_uses_default_subset_and_equipment_uses_the_requested_slot() {
             assert_eq!(mesh.submesh.unwrap().imc_attribute_mask, Some(1));
         }
     }
+}
+
+#[test]
+fn character_scroll_variant_and_slot_constants_parse_all_dxbc_values() {
+    let mut semantics = ComposedMaterialSemantics::default();
+    assert_eq!(
+        composed_material_character_scroll_slot0(&semantics),
+        [1.0, 1.0, 0.0, 0.0]
+    );
+    assert_eq!(
+        composed_material_character_scroll_slot1(&semantics),
+        [1.0, 1.0, 0.0, 0.0]
+    );
+
+    for (raw, expected) in [
+        (
+            CHARACTER_SCROLL_VARIANT_69EB4AE0,
+            MaterialCharacterScrollVariant::Value69eb4ae0,
+        ),
+        (
+            CHARACTER_SCROLL_VARIANT_D21B9BED,
+            MaterialCharacterScrollVariant::ValueD21b9bed,
+        ),
+        (
+            CHARACTER_SCROLL_VARIANT_9A8A46F5,
+            MaterialCharacterScrollVariant::Value9a8a46f5,
+        ),
+    ] {
+        semantics.material_keys.insert(
+            CHARACTER_SCROLL_VARIANT,
+            ResolvedMaterialValue {
+                value: raw,
+                source: "material",
+            },
+        );
+        assert_eq!(
+            composed_material_character_scroll_variant(&semantics),
+            (expected, Some(raw))
+        );
+    }
+
+    for (id, value) in [
+        (G_CHARACTER_SCROLL_SCALE_U0, 2.5_f32),
+        (G_CHARACTER_SCROLL_SCALE_V0, 1.5),
+        (G_CHARACTER_SCROLL_SPEED_U0, 0.25),
+        (G_CHARACTER_SCROLL_SPEED_V0, -0.5),
+        (G_CHARACTER_SCROLL_SCALE_U1, 3.0),
+        (G_CHARACTER_SCROLL_SCALE_V1, 4.0),
+        (G_CHARACTER_SCROLL_SPEED_U1, -0.1),
+        (G_CHARACTER_SCROLL_SPEED_V1, 0.2),
+    ] {
+        semantics.material_constants.insert(
+            id,
+            ResolvedMaterialValue {
+                value: vec![value],
+                source: "material",
+            },
+        );
+    }
+    assert_eq!(
+        composed_material_character_scroll_slot0(&semantics),
+        [2.5, 1.5, 0.25, -0.5]
+    );
+    assert_eq!(
+        composed_material_character_scroll_slot1(&semantics),
+        [3.0, 4.0, -0.1, 0.2]
+    );
+    assert_eq!(
+        classify_sampler_logical_role_name("g_SamplerCatchlight"),
+        Some(MaterialSamplerLogicalRole::Catchlight)
+    );
+    assert_eq!(
+        icexiv_data::shpk::name_id(b"g_SamplerCatchlight"),
+        0xFEA0_F3D2
+    );
+}
+
+#[test]
+fn character_reflection_does_not_apply_spurious_alpha_threshold_cutout() {
+    let textures = WeaponTextureSet::default();
+    assert_eq!(
+        weapon_material_alpha_mode("characterreflection.shpk", 0, &textures, false, Some(0.5)),
+        MaterialAlphaMode::Opaque
+    );
+    assert_eq!(
+        weapon_material_alpha_mode("character.shpk", 0, &textures, false, Some(0.5)),
+        MaterialAlphaMode::Mask
+    );
+}
+
+#[test]
+fn dawntrail_color_table_rows_preserve_scroll_slot_in_float_sphere_ramp() {
+    let mut row_a = DawntrailColorTableRow {
+        diffuse_color: [1.0, 1.0, 1.0],
+        unknown1: 1.0,
+        specular_color: [1.0, 1.0, 1.0],
+        unknown2: 1.0,
+        emissive_color: [0.5, 0.25, 1.0],
+        unknown3: 0.0,
+        sheen_rate: 0.0,
+        sheen_tint: 0.0,
+        sheen_aperture: 0.0,
+        unknown4: 0.0,
+        roughness: 0.5,
+        unknown5: 0.0,
+        metalness: 0.0,
+        anisotropy: 0.0,
+        unknown6: 0.0,
+        sphere_mask: 0.8,
+        unknown7: 0.0,
+        unknown8: 1.0,
+        shader_index: 0,
+        tile_set: 0,
+        tile_alpha: 1.0,
+        sphere_index: half::f16::from_f32(29.0).to_bits(),
+        material_repeat: [1.0, 0.0],
+        material_skew: [0.0, 1.0],
+    };
+    let mut row_b = row_a.clone();
+    row_b.sphere_mask = -0.6;
+    row_b.unknown8 = 2.0;
+    let rows = weapon_color_table_rows(&ParsedColorTable::DawntrailColorTable(
+        DawntrailColorTableData {
+            rows: vec![row_a.clone(), row_b],
+        },
+    ))
+    .expect("dawntrail rows");
+    assert_eq!(rows[0].scroll_slot, 1.0);
+    assert_eq!(rows[1].scroll_slot, 2.0);
+    let baked = bake_color_table_maps(&rows, &[0, 255, 0, 255]).expect("baked maps");
+    assert!((baked.sphere_properties_ab_rgba_f32[0][2] - 1.0).abs() < 1e-6);
+    assert!((baked.sphere_properties_ab_rgba_f32[1][2] - 2.0).abs() < 1e-6);
+    assert!((baked.sphere_properties_ab_rgba_f32[1][1] + 0.6).abs() < 1e-6);
+    let _ = &mut row_a;
 }

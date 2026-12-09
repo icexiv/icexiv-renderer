@@ -511,6 +511,13 @@ pub(crate) async fn load_dressed_model<R: AsyncResource + ?Sized>(
                 }
             }
         }
+        if let Some(appearance) = &request.appearance {
+            apply_character_appearance_to_materials(
+                &mut materials[materials_before..],
+                appearance,
+                None,
+            );
+        }
         loaded_pieces.push(DressedPieceLoad {
             item_id: piece.item_id,
             equip_slot_category: piece.equip_slot_category,

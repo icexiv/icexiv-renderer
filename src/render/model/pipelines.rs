@@ -232,6 +232,7 @@ pub(crate) enum ModelPipelineBlend {
     VerticalFogDepth,
     Alpha,
     DitherAlpha,
+    Multiply,
     Additive,
 }
 
@@ -250,6 +251,18 @@ impl ModelPipelineBlend {
             ModelPipelineBlend::Alpha | ModelPipelineBlend::DitherAlpha => {
                 Some(wgpu::BlendState::ALPHA_BLENDING)
             }
+            ModelPipelineBlend::Multiply => Some(wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Zero,
+                    dst_factor: wgpu::BlendFactor::Src,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Zero,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+            }),
             ModelPipelineBlend::Additive => Some(wgpu::BlendState {
                 color: wgpu::BlendComponent {
                     src_factor: wgpu::BlendFactor::One,
