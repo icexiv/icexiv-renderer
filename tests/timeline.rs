@@ -344,3 +344,104 @@ fn reachable_face_windows_preserve_ties_nested_tracks_and_parent_limits() -> Res
         [(1,10./30.,20./30.), (2,10./30.,20./30.), (0,15./30.,20./30.)]);
     Ok(())
 }
+
+#[test]
+fn retail_facing_curve_interpolates_host_heading_and_rewinds() -> Result<()> {
+    let cue: Value = serde_json::from_str(include_str!("fixtures/tmb/facing.json"))?;
+    let config = serde_json::from_value(
+        json!({"units_per_second":30,"bindings":[],"visualCommands":[cue]}),
+    )?;
+    let (mut player, _) = ActionPlayer::load(vec![], config, |_| unreachable!())?;
+    for (frame, progress) in [
+        (0, 0.),
+        (5, 0.),
+        (9, 0.509736),
+        (13, 1.),
+        (15, 1.),
+        (9, 0.509736),
+    ] {
+        let actual = player.facing_radians(frame as f64 / 30., 2.8, 1.2).unwrap();
+        let target: f32 = 2.8 + 1.2 * progress;
+        assert!((actual - target.sin().atan2(target.cos())).abs() < 2e-5);
+    }
+    player.end_commands();
+    assert_eq!(player.facing_radians(1., 0., 1.), None);
+    Ok(())
+}
+
+#[test]
+fn c031_replacement_resolves_each_host_attachment_independently() -> Result<()> {
+    use icexiv_renderer::scene::timeline::visual::AnimationAttachment::*;
+    let mut cues = vec![];
+    for (target, frame, animation) in [(0, 1, 17), (1, 1, 8), (2, 3, 4), (3, 3, 9), (0, 4, 11)] {
+        cues.push(
+            json!({"kind":"weaponAnimation","target":target,"animation":animation,
+            "chain":[link("killshot",1,frame-1,1,Value::Null)]}),
+        );
+    }
+    let cfg =
+        serde_json::from_value(json!({"units_per_second":30,"bindings":[],"visualCommands":cues}))?;
+    let (player, _) = ActionPlayer::load(vec![], cfg, |_| unreachable!())?;
+    for frame in [4, 3, 0, 4] {
+        let mut events = Vec::new();
+        player.visit_weapon_animations(frame as f64 / 30., |e| {
+            events.push((
+                e.attachment().unwrap(),
+                e.animation,
+                (e.local_seconds * 30.).round() as i32,
+            ))
+        });
+        let expected = match frame {
+            4 => vec![
+                (MainWeaponOrPet, 11, 0),
+                (OffHand, 8, 3),
+                (Summon(0), 4, 1),
+                (Summon(1), 9, 1),
+            ],
+            3 => vec![
+                (MainWeaponOrPet, 17, 2),
+                (OffHand, 8, 2),
+                (Summon(0), 4, 0),
+                (Summon(1), 9, 0),
+            ],
+            _ => vec![],
+        };
+        assert_eq!(events, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn retail_layout_cues_follow_actor_time_and_rewind() -> Result<()> {
+    use icexiv_renderer::scene::timeline::visual::LayoutOperation;
+    let cues: Value = serde_json::from_str(include_str!("fixtures/tmb/layout.json"))?;
+    let config = serde_json::from_value(json!({
+        "units_per_second":30,"bindings":[],"visualCommands":cues
+    }))?;
+    let (mut player, _) = ActionPlayer::load(vec![], config, |_| unreachable!())?;
+    for (frame, count) in [(99, 0), (100, 3), (102, 5), (103, 6), (100, 3)] {
+        let mut result = Vec::new();
+        player.visit_layout_cues(frame as f64 / 30., |cue| result.push(cue));
+        assert_eq!(result.len(), count);
+        for (i, cue) in result.iter().enumerate() {
+            assert_eq!(cue.occurrence, i);
+            assert_eq!(cue.binding_word, [268873, 279001, 258445, 258449, 258453, 258457][i]);
+            let start = [100, 100, 100, 101, 102, 103][i];
+            assert_eq!((cue.start, cue.end), (f64::from(start) / 30., f64::from(start + 1) / 30.));
+            match cue.layout {
+                LayoutOperation::GroupTimeline { selector: 13, wait_for_completion } => {
+                    assert!(i < 2);
+                    assert_eq!(wait_for_completion, i == 1);
+                }
+                LayoutOperation::Transform { scale, .. } => {
+                    assert!(i >= 2);
+                    assert_eq!(scale, [1.; 3]);
+                }
+                _ => panic!("unexpected layout cue {cue:?}"),
+            }
+        }
+    }
+    player.end_commands();
+    player.visit_layout_cues(4., |_| panic!("stopped layout emitted a command"));
+    Ok(())
+}

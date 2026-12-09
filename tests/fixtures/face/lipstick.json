@@ -1,0 +1,70 @@
+[
+  {
+    "chain": [
+      {
+        "ability_delay": 0,
+        "actor": 2,
+        "actor_start": 0,
+        "command": 20,
+        "conditions": null,
+        "duration": 160,
+        "start": 0,
+        "tmb": "chara/action/event/event_bt_lipstick_ryne.tmb",
+        "track": 8,
+        "track_start": 0
+      }
+    ],
+    "name": "cfxf_smile",
+    "neutralBlendFrames": 5,
+    "sourceFrames": [
+      0.0,
+      1.0
+    ],
+    "pap": "chara/human/c0101/animation/f0002/nonresident/smile.pap",
+    "sklb": "chara/human/c0101/skeleton/face/f0002/skl_c0101f0002.sklb"
+  },
+  {
+    "chain": [
+      {
+        "ability_delay": 0,
+        "actor": 2,
+        "actor_start": 0,
+        "command": 22,
+        "conditions": null,
+        "duration": 410,
+        "start": 140,
+        "tmb": "chara/action/event/event_bt_lipstick_ryne.tmb",
+        "track": 9,
+        "track_start": 0
+      }
+    ],
+    "name": "cfxf_blush",
+    "neutralBlendFrames": 5,
+    "sourceFrames": [
+      0.0,
+      1.0
+    ],
+    "pap": "chara/human/c0101/animation/f0002/nonresident/blush.pap",
+    "sklb": "chara/human/c0101/skeleton/face/f0002/skl_c0101f0002.sklb"
+  },
+  {
+    "chain": [
+      {
+        "ability_delay": 0,
+        "actor": 2,
+        "actor_start": 0,
+        "command": 24,
+        "conditions": null,
+        "duration": 10,
+        "start": 151,
+        "tmb": "chara/action/event/event_bt_lipstick_ryne.tmb",
+        "track": 10,
+        "track_start": 0
+      }
+    ],
+    "name": "cfxl_lip_sho2",
+    "neutralBlendFrames": 3,
+    "pap": "chara/human/c0101/animation/f0002/resident/face.pap",
+    "sklb": "chara/human/c0101/skeleton/face/f0002/skl_c0101f0002.sklb"
+  }
+]

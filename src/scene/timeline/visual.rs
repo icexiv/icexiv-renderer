@@ -31,6 +31,13 @@ enum Operation {
         backwards: bool,
         keys: Vec<[f32; 5]>,
     },
+    Layout {
+        binding_word: u32,
+        layout: LayoutOperation,
+    },
+    Facing {
+        keys: Vec<[f32; 5]>,
+    },
     WeaponPart {
         part: u32,
         hide_start: bool,
@@ -40,6 +47,45 @@ enum Operation {
         animation: u16,
         target: u16,
     },
+}
+
+/// Scene layout events need a host owning the referenced layout instance.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, serde::Serialize)]
+#[serde(
+    tag = "command",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum LayoutOperation {
+    Transform {
+        translation: [f32; 3],
+        rotation: [f32; 3],
+        scale: [f32; 3],
+    },
+    EffectStart {
+        time: f32,
+        mode: u8,
+    },
+    EffectTrigger {
+        trigger: i32,
+    },
+    GroupTimeline {
+        wait_for_completion: bool,
+        selector: u8,
+    },
+    Control {
+        flags: [u8; 4],
+    },
+}
+
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LayoutCue {
+    pub occurrence: usize,
+    pub binding_word: u32,
+    pub start: f64,
+    pub end: f64,
+    pub layout: LayoutOperation,
 }
 
 struct Cue {
@@ -67,6 +113,25 @@ pub struct WeaponAnimation {
     pub target: u16,
     pub animation: u16,
     pub local_seconds: f64,
+}
+
+/// Attachment chosen by the host for a decoded C031 target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnimationAttachment {
+    MainWeaponOrPet,
+    OffHand,
+    Summon(u8),
+}
+
+impl WeaponAnimation {
+    pub fn attachment(self) -> Option<AnimationAttachment> {
+        match self.target {
+            0 => Some(AnimationAttachment::MainWeaponOrPet),
+            1 => Some(AnimationAttachment::OffHand),
+            2 | 3 => Some(AnimationAttachment::Summon((self.target - 2) as u8)),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -122,7 +187,7 @@ impl VisualTrack {
                     scope_end = scope_end.min((origin + i64::from(l.duration)) as f64 / rate);
                 }
             }
-            if let Operation::Move { keys, .. } = &op {
+            if let Operation::Move { keys, .. } | Operation::Facing { keys } = &op {
                 ensure!(
                     !keys.is_empty()
                         && keys.len() <= 4096
@@ -189,6 +254,36 @@ impl VisualTrack {
         state
     }
 
+    pub fn visit_layout(&self, time: f64, mut visit: impl FnMut(LayoutCue)) {
+        for cue in self.active(time) {
+            if let Operation::Layout {
+                binding_word,
+                layout,
+            } = cue.op
+            {
+                visit(LayoutCue {
+                    occurrence: cue.occurrence,
+                    binding_word,
+                    start: cue.start.max(cue.scope_start),
+                    end: cue.end.min(cue.scope_end),
+                    layout,
+                });
+            }
+        }
+    }
+
+    pub fn facing_progress(&self, t: f64) -> Option<f32> {
+        self.active(t)
+            .filter_map(|cue| {
+                let Operation::Facing { keys } = &cue.op else {
+                    return None;
+                };
+                let frame = ((t.min(cue.end) - cue.start) * self.rate) as f32;
+                Some(sample_progress(keys, frame))
+            })
+            .last()
+    }
+
     pub fn displacement(&self, t: f64) -> f32 {
         self.active(t)
             .filter_map(|c| {
@@ -196,7 +291,7 @@ impl VisualTrack {
                     return None;
                 };
                 let frame = ((t.min(c.end) - c.start) * self.rate) as f32;
-                let distance = sample_curve(keys, frame) - sample_curve(keys, 0.);
+                let distance = sample_progress(keys, frame) - sample_progress(keys, 0.);
                 Some(if *backwards { -distance } else { distance })
             })
             .sum()
@@ -221,6 +316,11 @@ impl VisualTrack {
             visit(event);
         }
     }
+}
+
+// C117/C177/C178 share the native progress controller (slot 27).
+fn sample_progress(keys: &[[f32; 5]], frame: f32) -> f32 {
+    sample_curve(keys, frame).clamp(0., 1.)
 }
 
 // TMFC key layout in the manifest is [frame, value, incoming slope, outgoing slope, mode].
@@ -284,6 +384,24 @@ mod tests {
             p.reset();
         }
     }
+    #[test]
+    fn retail_c117_clamps_progress_before_applying_host_travel() {
+        // SqPack 27221cf19f4f9c5c, command 15, TMFC 17.
+        let keys = json!([
+            [0, 0, 0, 0, 1],
+            [10, 20, 0.100085206, 0.100085206, 1],
+            [50, 20, 0, 0, 0]
+        ]);
+        let p = player(vec![command(
+            10,
+            10,
+            json!({"kind":"move","backwards":false,"keys":keys}),
+        )]);
+        for (t, weight) in [(10., 0.), (10.25, 0.5), (11., 1.), (20., 1.), (10., 0.)] {
+            assert_eq!(p.visuals.displacement(t), weight);
+        }
+    }
+
     #[test]
     fn movement_parts_and_host_animation_are_absolute() {
         let movement = json!({"kind":"move","backwards":false,"keys":[[0,0,0,0,0],[4,1,0,0,0]]});

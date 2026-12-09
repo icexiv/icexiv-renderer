@@ -5,3 +5,4 @@ pub mod mdl;
 pub(crate) mod pcb;
 pub mod stm;
 pub mod tex;
+pub mod tmb;
