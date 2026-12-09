@@ -1,3 +1,4 @@
+import package::bg_noise::{bg_noise_uv, bg_noise_color, bg_noise_normal};
 import package::crest::sample_equipment_crest;
 // Model shader module, part of the `package` WESL package
 // (compiled to OUT_DIR/model.wgsl by the build script).
@@ -33,6 +34,8 @@ fn resolve_surface_pass_flags() -> SurfacePassFlags {
 }
 
 struct SurfaceSamples {
+    primary_noise_normal: vec3<f32>,
+    secondary_noise_normal: vec3<f32>,
     base: vec4<f32>,
     secondary_base: vec4<f32>,
     normal: vec4<f32>,
@@ -142,11 +145,11 @@ fn water_wave_sample(input: VertexOutput) -> vec4<f32> {
 fn resolve_surface_samples(input: VertexOutput, color_table_weight: f32) -> SurfaceSamples {
     // bg 域逐贴图 UV 缩放（uv_scale_* 仅 Bg 家族非 1；其余家族直乘 1 无操作）。
     let base_uv = resolve_uv(input, material.uv_sources0.x, material.uv_scroll_masks0.x)
-        * material.uv_scale_a.xy;
+        * material.uv_scale_a.xy * select(vec2<f32>(1.), material.uv_scale_b.xy, material.bg_env_modes.x > 0.);
     let normal_uv = resolve_uv(input, material.uv_sources0.y, material.uv_scroll_masks0.y)
         * material.uv_scale_b.xy;
     var secondary_base_uv = resolve_uv(input, material.uv_sources2.x, material.uv_scroll_masks2.x)
-        * material.uv_scale_a.zw;
+        * material.uv_scale_a.zw * select(vec2<f32>(1.), material.uv_scale_b.zw, material.bg_env_modes.x > 0.);
     if material.draw_role_params.w > 1.5 {
         secondary_base_uv = input.uv1_texcoord2.xy * material.uv_scale_a.zw;
     }
@@ -216,6 +219,20 @@ fn resolve_surface_samples(input: VertexOutput, color_table_weight: f32) -> Surf
         tile_sampler,
         secondary_base_uv,
     );
+    let layers = u32(material.bg_env_modes.x);
+    let depth = dot(camera.camera_position.xyz - input.world_position, camera.view_dir.xyz);
+    if (layers & 1u) != 0u {
+        let uv = bg_noise_uv(normal_uv, depth, material.bg_noise_range.xy);
+        out.base = bg_noise_color(base_color_texture, base_color_sampler, uv, out.base);
+        out.primary_noise_normal = bg_noise_normal(normal_texture, normal_sampler, uv,
+            out.normal.rg, material.shader_params.x);
+    }
+    if (layers & 2u) != 0u && material.secondary_map_params.w > 0.5 {
+        let uv = bg_noise_uv(secondary_normal_uv, depth, material.bg_noise_range.zw);
+        out.secondary_base = bg_noise_color(tile_properties_texture, tile_sampler, uv, out.secondary_base);
+        out.secondary_noise_normal = bg_noise_normal(sheen_properties_texture, sheen_sampler, uv,
+            out.secondary_normal.rg, material.shader_params.y);
+    }
     out.emissive = sample_color_table_emissive(emissive_uv, color_table_weight);
     return out;
 }
@@ -350,8 +367,7 @@ fn resolve_surface_state(
     let subshader = u32(round(material.character_subshader.x));
     out.normal = resolve_normal(
         input,
-        samples.normal,
-        samples.secondary_normal,
+        samples,
         samples.secondary_blend,
         tile_array,
         detail_array,
@@ -846,8 +862,7 @@ fn resolve_extra_properties(input: VertexOutput, color_table_weight: f32) -> Ext
 
 fn resolve_normal(
     input: VertexOutput,
-    normal_sample: vec4<f32>,
-    secondary_normal_sample: vec4<f32>,
+    samples: SurfaceSamples,
     secondary_blend: f32,
     tile_array: TileArraySample,
     detail_array: DetailArraySample,
@@ -881,7 +896,7 @@ fn resolve_normal(
     let bitangent = select(primary_bitangent, flow_bitangent_unoriented * flow_orientation, uses_flow);
     let primary_sampled = select(
         vec3<f32>(0.0, 0.0, 1.0),
-        decode_normal(normal_sample),
+        decode_normal(samples.normal),
         material.params.z > 0.5,
     );
     let primary_scale = select(clamp(material.shader_params.x, 0.0, 4.0), 1., material.feature_params.y > 0.5);
@@ -890,11 +905,13 @@ fn resolve_normal(
         primary_sampled.xy * primary_scale,
         primary_sampled.z,
     ));
-    let decoded_secondary = decode_normal(secondary_normal_sample);
+    let decoded_secondary = decode_normal(samples.secondary_normal);
     var scaled_secondary = normalize(vec3<f32>(
         decoded_secondary.xy * secondary_scale,
         decoded_secondary.z,
     ));
+    if samples.primary_noise_normal.z > 0. && material.params.z > 0.5 { scaled_primary = samples.primary_noise_normal; }
+    if samples.secondary_noise_normal.z > 0. && material.secondary_map_params.y > 0.5 { scaled_secondary = samples.secondary_noise_normal; }
     if detail_array.has_primary > 0.5 {
         scaled_primary = blend_rnm_normal(scaled_primary, detail_array.primary_normal);
     }

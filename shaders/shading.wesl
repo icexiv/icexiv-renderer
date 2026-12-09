@@ -588,7 +588,11 @@ fn resolve_lightshaft_color(
     vertex_color: vec4<f32>,
 ) -> vec4<f32> {
     if material.movement_shaft.w >= 0.0 {
-        return vec4<f32>(primary * secondary * material.lightshaft_color.rgb * vertex_color.a, 0.0);
+        var illumination = vec3<f32>(1.);
+        if material.bg_env_modes.z > 0.5 {
+            illumination = select(vec3<f32>(1.), camera.weather_key.rgb, camera.weather_key.w > 0.) * camera.viewport.z;
+        }
+        return vec4<f32>(primary * secondary * material.lightshaft_color.rgb * vertex_color.a * illumination, 0.0);
     }
     let multiply_factor = clamp(vertex_color.b, 0.0, 1.0)
         * material.secondary_map_params.x;

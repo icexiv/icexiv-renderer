@@ -122,7 +122,7 @@ impl VerticalFogPass {
         for (index, instance) in instances
             .iter()
             .enumerate()
-            .filter(|(_, m)| m.surfaces_visible)
+            .filter(|(_, m)| m.surfaces_visible && m.vertical_fog_gain > 0.)
         {
             for batch in instance
                 .batches_for_lod(&lods[index])

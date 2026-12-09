@@ -705,7 +705,15 @@ pub struct ModelMaterialCharacterColors {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[serde(default)]
 pub struct VerticalFogMaterial {
+    pub layer_color: [f32; 4],
+    pub scroll: [f32; 2],
+    pub layer_depth: f32,
+    pub layer_spread: f32,
+    pub uv_scale: f32,
+    pub layer_density: f32,
+    pub color_falloff: f32,
     pub color: [f32; 4],
     pub density: f32,
     pub radial_fade: Option<[f32; 2]>,
@@ -715,6 +723,13 @@ pub struct VerticalFogMaterial {
 impl Default for VerticalFogMaterial {
     fn default() -> Self {
         Self {
+            layer_color: [1.; 4],
+            scroll: [10., 0.],
+            layer_depth: 10.,
+            layer_spread: 0.5,
+            uv_scale: 0.01,
+            layer_density: 0.05,
+            color_falloff: 0.5,
             color: [0.8, 0.8, 0.8, 1.0],
             density: 0.01,
             radial_fade: None,
@@ -1024,11 +1039,20 @@ pub struct ModelMaterial {
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BgSurfaceParameters {
+    /// Enabled stochastic texture layers, from bg.shpk selector 0x36f72d5f.
+    #[serde(default)]
+    pub noise_layers: u8,
+    #[serde(default = "default_bg_noise_range")]
+    pub noise_range: [f32; 4],
     pub specular: [f32; 3],
     pub multi_specular: [f32; 3],
     #[serde(default)]
     pub alpha_multi_param: [f32; 4],
     pub emissive_glare_power: f32,
+}
+
+pub(crate) fn default_bg_noise_range() -> [f32; 4] {
+    [50., 100., 50., 100.]
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -2874,7 +2898,7 @@ pub fn prepared_material_unsupported_inputs(
             && material.is_some_and(|m| {
                 matches!(
                     m.lightshaft_type,
-                    MaterialLightShaftType::Type1 | MaterialLightShaftType::Unknown
+                    MaterialLightShaftType::Unknown
                 )
             }),
         decal_color_mode: material.is_some_and(|material| {
@@ -5464,7 +5488,7 @@ mod color_table_bake_tests {
             prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::LightShaft);
         assert_eq!(lightshaft.lightshaft_type, MaterialLightShaftType::Type1);
         assert_eq!(lightshaft.lightshaft_type_raw, Some(0xC601_7195));
-        assert!(lightshaft.unsupported_inputs.lightshaft_clip);
+        assert!(!lightshaft.unsupported_inputs.lightshaft_clip);
         assert!(lightshaft.unsupported_inputs.incomplete_shader_family_logic);
 
         material.ambient_occlusion_mask = Some(0.5);

@@ -43,16 +43,16 @@
   ],
   "counts": {
     "supported": 98,
-    "partial": 30,
+    "partial": 31,
     "missing": 3,
-    "investigate": 2,
+    "investigate": 1,
     "total": 133,
     "supportedRate": 73.7
   },
   "parityCounts": {
     "assembly-verified": 47,
-    "visual-verified": 59,
-    "runtime-only": 27,
+    "visual-verified": 60,
+    "runtime-only": 26,
     "total": 133
   },
   "supportedParityCounts": {
@@ -1088,16 +1088,16 @@
       "summary": "覆盖原包全部 23 种具名 SHPK 材质族的分派实现，以及 PBR、染色查表与高级着色特性",
       "counts": {
         "supported": 22,
-        "partial": 7,
+        "partial": 8,
         "missing": 0,
-        "investigate": 1,
+        "investigate": 0,
         "total": 30,
         "supportedRate": 73.3
       },
       "parityCounts": {
         "assembly-verified": 14,
-        "visual-verified": 15,
-        "runtime-only": 1,
+        "visual-verified": 16,
+        "runtime-only": 0,
         "total": 30
       },
       "supportedParityCounts": {
@@ -1732,43 +1732,98 @@
               "name": "垂直雾效网格（verticalfog.shpk）",
               "status": "partial",
               "parity": "visual-verified",
-              "summary": "已按原版颜色/深度双遍顺序完成基于场景深度的雾层渐变，兼容 1×/4× MSAA 与 LOD 选档",
-              "details": "独立垂直雾管线正确读取场景深度缓冲并执行柔和过渡，在三张原包雾地图板上均完成原生 GPU 与 WebGPU 实测。",
+              "summary": "双遍雾网格支持有符号厚度、天气雾色、实例强度与附加层的多通道流动噪声。",
+              "details": "VS4/PS5 使用投影 UV 和两次噪声采样，分别由 B 和 RG 调制。近远实例色与两层不透明度可设置，实例强度为零时跳过颜色和深度提交。",
               "verification": [
                 "源码核对",
-                "单元测试",
-                "GPU 渲染"
+                "GPU 渲染",
+                "单元测试"
               ],
               "code": [
+                "src/assets/loaders/material.rs",
                 "src/render/model/vertical_fog.rs",
+                "src/render/model/options.rs",
                 "shaders/vertical_fog.wesl"
               ],
-              "gap": "预览采用中性天气光照与单位不透明度，尚未接入天气动态噪声与实例门控",
+              "gap": "天气散射仍复用场景主雾，客户端天空缓冲与雾权重 LUT 未接入。",
               "coverage": "原包 307 份材质",
-              "doc": "../verification/model-vertical-fog/"
+              "doc": "../verification/bg-noise-env-shaders/",
+              "contracts": [
+                {
+                  "name": "原包地图板附加层随时间改变，双层关闭时雾消失",
+                  "status": "pass",
+                  "test": "retail_vertical_fog_layer_changes_with_time"
+                },
+                {
+                  "name": "主层近远深度与透明遮挡",
+                  "status": "pass",
+                  "test": "retail_fog_over_controlled_receivers"
+                },
+                {
+                  "name": "天气散射仍复用场景主雾，客户端天空缓冲与雾权重 LUT 未接入。",
+                  "status": "gap"
+                }
+              ],
+              "tests": [
+                "retail_vertical_fog_layer_changes_with_time",
+                "retail_fog_over_controlled_receivers"
+              ],
+              "knownIssues": [
+                {
+                  "id": "verticalfog-sky-lut",
+                  "summary": "局部天空散射、天空采样和雾 LUT 尚未复现。",
+                  "status": "open"
+                }
+              ]
             },
             {
               "id": "material.shpk.lightshaft",
               "name": "体积光柱材质（lightshaft.shpk）",
               "status": "partial",
               "parity": "visual-verified",
-              "summary": "光柱按侧视角和相机距离衰减，叠乘主纹理与滚动投影纹理，并按材质颜色加色混合",
-              "details": "用于窗光、灯柱与圣光柱体，可呈现基本光束效果。",
+              "summary": "Type1 按太阳射线重定位光束、旋转视角衰减法线，并将主光颜色乘入双贴图加色输出。",
+              "details": "VS0/VS1 共用 PS0，Type1 额外读取射线和两个场景参数寄存器。控制实验分别改变主光方向与颜色。",
               "verification": [
                 "源码核对",
-                "单元测试",
-                "CPU 装配",
-                "GPU 渲染"
+                "GPU 渲染",
+                "单元测试"
               ],
               "code": [
-                "src/assets/model.rs",
-                "src/render/model/material/params.rs",
+                "src/assets/loaders/material.rs",
+                "src/render/model/material/uniforms.rs",
                 "shaders/main.wesl",
                 "shaders/shading.wesl"
               ],
-              "gap": "依赖太阳的 Type1 光柱还不能随太阳方向旋转或按日照变色。",
+              "gap": "客户端逐帧公共亮度和实例颜色来源尚未逐帧比对。",
               "coverage": "原包 1,921 份材质",
-              "doc": "../verification/material-features/"
+              "doc": "../verification/bg-noise-env-shaders/",
+              "contracts": [
+                {
+                  "name": "真实 Type1 房屋光柱分别响应太阳方向与日照 RGB",
+                  "status": "pass",
+                  "test": "retail_lightshaft_type1_sun_direction_and_color"
+                },
+                {
+                  "name": "材质射线、投影轴与滚动输入保留",
+                  "status": "pass",
+                  "test": "material_lightshaft_params_preserve_shader_inputs"
+                },
+                {
+                  "name": "客户端逐帧公共亮度和实例颜色来源尚未逐帧比对。",
+                  "status": "gap"
+                }
+              ],
+              "tests": [
+                "retail_lightshaft_type1_sun_direction_and_color",
+                "material_lightshaft_params_preserve_shader_inputs"
+              ],
+              "knownIssues": [
+                {
+                  "id": "lightshaft-exposure",
+                  "summary": "亮度沿用预览主光强度，实例色来自模型调制，尚无游戏同机位 HDR 标定。",
+                  "status": "open"
+                }
+              ]
             }
           ]
         },
@@ -1777,16 +1832,16 @@
           "name": "材质通用渲染特性",
           "counts": {
             "supported": 10,
-            "partial": 1,
+            "partial": 2,
             "missing": 0,
-            "investigate": 1,
+            "investigate": 0,
             "total": 12,
             "supportedRate": 83.3
           },
           "parityCounts": {
             "assembly-verified": 2,
-            "visual-verified": 9,
-            "runtime-only": 1,
+            "visual-verified": 10,
+            "runtime-only": 0,
             "total": 12
           },
           "supportedParityCounts": {
@@ -1991,23 +2046,43 @@
               "name": "顶点风动位移（VertexMovement）与 AO / SSAO 遮罩",
               "status": "partial",
               "parity": "visual-verified",
-              "summary": "角色顶点按第二组顶点色、风向和材质长度上限摆动，材质 SSAO 权重同时调制全局环境遮蔽与逐像素双边滤波 SSAO",
-              "details": "角色主通道与轮廓通道共用第二组顶点色驱动的风动位移，材质 SSAO 权重直接调节双边滤波 SSAO 与间接漫反射/环境高光衰减，已在发型、角色与家具上完成原包 GPU 对照。",
+              "summary": "BG 与 bgprop 按 COLOR1.r/g/b、风向、相位和第二组位移向量摆动，角色保留既有风动和材质 SSAO。",
+              "details": "BG VS11 与 bgprop VS7 的场景键为 ApplyWavingAnim。红通道控制正弦振幅，绿通道控制相位，蓝通道控制独立方向的位移。",
               "verification": [
                 "源码核对",
-                "单元测试",
-                "CPU 装配",
-                "GPU 渲染"
+                "GPU 渲染",
+                "单元测试"
               ],
               "code": [
                 "src/render/model/options.rs",
-                "src/render/model/material/params.rs",
-                "src/render/model/visibility.rs",
+                "src/render/model/context.rs",
                 "shaders/main.wesl",
-                "shaders/shading.wesl"
+                "shaders/skinning.wesl",
+                "src/render/model/visibility.rs"
               ],
-              "gap": "暂缺全局动态风场驱动的植被/旗帜实时风速风向参数",
-              "doc": "../verification/material-features/"
+              "gap": "实时天气的风场与原生实例相位仍需宿主提供；bgprop 的动态波纹置换未验证。",
+              "doc": "../verification/bg-noise-env-shaders/",
+              "contracts": [
+                {
+                  "name": "原包树木同机位在两个时间点产生不同像素",
+                  "status": "pass",
+                  "test": "retail_bg_waving_changes_with_phase"
+                },
+                {
+                  "name": "实时天气的风场与原生实例相位仍需宿主提供；bgprop 的动态波纹置换未验证。",
+                  "status": "gap"
+                }
+              ],
+              "tests": [
+                "retail_bg_waving_changes_with_phase"
+              ],
+              "knownIssues": [
+                {
+                  "id": "bg-weather-wind",
+                  "summary": "独立预览以显式风参数驱动，缺少实时天气到实例的风参数采集。",
+                  "status": "open"
+                }
+              ]
             },
             {
               "id": "material.feat.crest_decal",
@@ -2086,19 +2161,52 @@
             {
               "id": "material.feat.unknown_shpk_keys",
               "name": "BG 噪声混合分支与少数匿名材质参数",
-              "status": "investigate",
-              "parity": "runtime-only",
-              "summary": "原包 BG 材质存在噪声表混合分支及极少数尚未逆向的匿名参数（原 f769298e 已按 bg.shpk 汇编查明为 Detail 蓝通道色染强度并移入已支持项）",
-              "details": "Track 2 已按 bg.shpk PS972/974/976 汇编查明 0xF769298E 为 Detail 蓝通道色染强度（g_DetailColorStrength）并实装验证；剩余调研仅聚焦于 BG 噪声表采样分支（36f72d5f）及匿名常量 b8acce58。",
+              "status": "partial",
+              "parity": "visual-verified",
+              "summary": "BG 远景去重复采样可作用于主层、副层或双层的底色与切线法线，两层分别读取材质的深度渐变区间。",
+              "details": "对齐 bg.shpk 的 PS21/23/39/51 和含法线的 PS3756/3770/3842。另四个 BG 包声明同一常量，所查 VS/PS 全部没有读取字节 112 的向量。",
               "verification": [
-                "源码核对"
+                "源码核对",
+                "GPU 渲染",
+                "单元测试"
               ],
               "code": [
                 "src/assets/loaders/material.rs",
-                "src/assets/loaders/material_diagnostics.rs"
+                "src/assets/loaders/material_diagnostics.rs",
+                "src/render/model/material/uniforms.rs",
+                "shaders/bg_noise.wesl",
+                "shaders/surface.wesl"
               ],
-              "gap": "BG 噪声分支（36f72d5f 的三组非默认值）与匿名参数 b8acce58 的混合区间与着色公式尚待逆向确认",
-              "coverage": "原包 BG 噪声分支 36f72d5f（6,220 份材质）；匿名参数 b8acce58（3,236 份偏离）"
+              "gap": "缺少客户端实际上传的 cNoiseTables0 数值；预览使用可替换的确定性表。",
+              "coverage": "原包 BG 噪声分支 36f72d5f（6,220 份材质）；匿名参数 b8acce58（3,236 份偏离）",
+              "doc": "../verification/bg-noise-env-shaders/",
+              "contracts": [
+                {
+                  "name": "三个非默认值和缺省深度区间",
+                  "status": "pass",
+                  "test": "bg_noise_selectors_and_default_ranges_match_package"
+                },
+                {
+                  "name": "三个选择值与一份偏离默认区间的原包材质都影响远景像素",
+                  "status": "pass",
+                  "test": "retail_bg_noise_layers_and_ranges"
+                },
+                {
+                  "name": "缺少客户端实际上传的 cNoiseTables0 数值；预览使用可替换的确定性表。",
+                  "status": "gap"
+                }
+              ],
+              "tests": [
+                "bg_noise_selectors_and_default_ranges_match_package",
+                "retail_bg_noise_layers_and_ranges"
+              ],
+              "knownIssues": [
+                {
+                  "id": "bg-noise-table",
+                  "summary": "相同材质和机位下，缺少客户端噪声表会改变随机图块的空间分布。",
+                  "status": "open"
+                }
+              ]
             }
           ]
         }

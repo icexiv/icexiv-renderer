@@ -604,6 +604,7 @@ pub struct ModelRenderContext {
     compose_pipeline: SurfacePipeline,
     scene_effect_pipeline: SurfacePipeline,
     camera_buffer: wgpu::Buffer,
+    bg_noise_table: [[u32; 4]; 128],
     camera_bind_group: wgpu::BindGroup,
     visibility_buffer: wgpu::Buffer,
     visibility: Option<visibility::VisibilityPass>,
@@ -692,6 +693,7 @@ pub struct ModelInstance {
     world: glam::Mat4,
     surfaces_visible: bool,
     appearance: crate::scene::timeline::visual::Appearance,
+    vertical_fog_gain: f32,
     transparent_index_buffer: wgpu::Buffer,
     bounds_center: [f32; 3],
     bounds_radius: f32,
@@ -2153,6 +2155,7 @@ impl ModelRenderContext {
             compose_pipeline,
             scene_effect_pipeline,
             camera_buffer,
+            bg_noise_table: PREVIEW_BG_NOISE,
             camera_bind_group,
             visibility_buffer,
             visibility: None,
@@ -2322,6 +2325,7 @@ impl ModelRenderContext {
                 world: crate::assets::IDENTITY_MAT4,
                 plate_edge: [[0.; 4]; 3],
                 modulation: [1.; 4],
+                bg_environment: [1., 0., 1., 1.],
             }),
         );
         if let Some(skeleton) = skeleton.filter(|_| joint_count > 0) {
@@ -2914,6 +2918,7 @@ impl ModelRenderContext {
             pan,
             options,
         );
+        uniform.bg_noise_table = self.bg_noise_table;
         let effects = || batches.iter().flat_map(|batch| batch.scene_effects.iter().map(|(_, _, effect)| effect));
         apply_quake(&mut uniform, effects());
         let focus = bounds_radius.max(0.1) * zoom.max(1.15);
@@ -2977,8 +2982,8 @@ impl ModelRenderContext {
             }),
         );
         let sorted_transparent = sorted_scene_transparent_triangles(instances, &lods, yaw, pitch);
-        let has_fog = instances.iter().zip(&lods).any(|(instance, lod)| {
-            instance.surfaces_visible && instance.batches_for_lod(lod)
+        let has_fog = options.vertical_fog_opacity.iter().any(|&v| v > 0.) && instances.iter().zip(&lods).any(|(instance, lod)| {
+            instance.surfaces_visible && instance.vertical_fog_gain > 0. && instance.batches_for_lod(lod)
                 .any(|batch| batch.pass() == PreparedRenderPass::VerticalFog)
         });
         if has_fog && self.vertical_fog.is_none() {
@@ -3960,6 +3965,17 @@ impl ModelRenderContext {
         self.queue.submit(std::iter::once(encoder.finish()));
     }
 
+    /// Supply the two used components of the client cNoiseTables0 constant buffer.
+    /// Each row contains a permutation index and a scalar noise sample.
+    pub fn set_bg_noise_table(&mut self, entries: &[(u8, f32); 256]) {
+        for (row, pair) in self.bg_noise_table.iter_mut().zip(entries.chunks_exact(2)) {
+            for (slot, &(index, value)) in row.chunks_exact_mut(2).zip(pair) {
+                slot[0] = u32::from(index);
+                slot[1] = if value.is_finite() { value.to_bits() } else { 0 };
+            }
+        }
+    }
+
     /// Replace the host look. None restores weather-driven grading.
     pub fn set_color_lut(&mut self, lut: Option<Arc<ColorLut>>) {
         self.custom_lut = lut;
@@ -4084,6 +4100,7 @@ impl ModelInstance {
             asset,
             world: glam::Mat4::IDENTITY,
             surfaces_visible: true,
+            vertical_fog_gain: 1.,
             appearance: Default::default(),
             transparent_index_buffer,
             bounds_center,
@@ -4092,6 +4109,21 @@ impl ModelInstance {
             joint_bind_group,
             joint_count,
         }
+    }
+
+    /// Supply the three instance components read by the bg/bgprop waving VS.
+    pub fn set_bg_waving(&mut self, ctx: &ModelRenderContext, gain: f32, phase: f32, secondary_gain: f32) {
+        let values = [gain, phase, secondary_gain].map(|v| if v.is_finite() { v } else { 0. });
+        ctx.queue.write_buffer(&self.joint_buffer,
+            std::mem::offset_of!(JointStorageHeader, bg_environment) as u64, bytemuck::bytes_of(&values));
+    }
+
+    /// Scale this instance's vertical fog layers. Zero skips both mesh submissions.
+    pub fn set_vertical_fog_gain(&mut self, ctx: &ModelRenderContext, gain: f32) {
+        self.vertical_fog_gain = if gain.is_finite() { gain.clamp(0., 1.) } else { 0. };
+        ctx.queue.write_buffer(&self.joint_buffer,
+            std::mem::offset_of!(JointStorageHeader, bg_environment) as u64 + 12,
+            bytemuck::bytes_of(&self.vertical_fog_gain));
     }
 
     /// Supply terrain.shpk's g_PlateEadg rows and g_EadgBias for this plate's

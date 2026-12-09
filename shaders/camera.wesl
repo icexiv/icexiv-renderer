@@ -29,6 +29,9 @@ struct Camera {
     cascade_params: vec4<f32>, // split distance, blend half-width, world units per texel
     visibility_layout: vec4<u32>, // first shadow word, cascade side, first SSAO word, AO row pitch
     occlusion_params: vec4<f32>, // AO width, height, world sampling radius
+    bg_wind: vec4<f32>, // secondary displacement xyz, phase rate w
+    bg_noise_table: array<vec4<u32>, 128>,
+    vertical_fog_instance: array<vec4<f32>, 2>, // near/far RGB, base/additional opacity
 
 };
 

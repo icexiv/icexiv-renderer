@@ -1,0 +1,181 @@
+{
+  "bg.shpk": {
+    "bytes": 90101224,
+    "sha256": "9617282ff8a947ceecd11846a73fc1d5ec7782cf19fe22ec363cc6d3195375be",
+    "programCounts": {
+      "VS": 56,
+      "PS": 3850
+    },
+    "programs": {
+      "VS5": {
+        "offset": 12246980,
+        "length": 2964,
+        "sha256": "3c5cc6b95df1ace59735e4ae42869eb445a870339cf7ec2b81a1fb37653c9acf"
+      },
+      "VS7": {
+        "offset": 12252996,
+        "length": 3068,
+        "sha256": "7e702a1d75818755fdf012487806600f221c4f3618dd3b76a9746e7a686eb89e"
+      },
+      "VS11": {
+        "offset": 12266204,
+        "length": 3004,
+        "sha256": "a26c331d6977efbdee71ee4ef27e1c256129225e7d82753008e8821badcd3bbe"
+      },
+      "PS3": {
+        "offset": 12426032,
+        "length": 5104,
+        "sha256": "c0b667ed29c730b48002d771cfb8695e0089a475f596da482210b3a42ea318d9"
+      },
+      "PS5": {
+        "offset": 12436344,
+        "length": 5992,
+        "sha256": "0a028aa3368fba33bfd0de83d5af2ec35a7b52a6f3b93669aa342e7704c123c7"
+      },
+      "PS21": {
+        "offset": 12582272,
+        "length": 7376,
+        "sha256": "58e31ee1de9ea59cadc92e026a4c9df103ad0d93392e808e65e269a67d15aee9"
+      },
+      "PS23": {
+        "offset": 12597128,
+        "length": 8240,
+        "sha256": "1c6fb1d6aeb4007e0b742c3f93cf1838beccbe4d2934a48b5a2374f2ea517bec"
+      },
+      "PS39": {
+        "offset": 12793528,
+        "length": 8240,
+        "sha256": "ce88c8ecbd258475b5673d57ec2ff4bb83ce473a25a134c061c13276923bf267"
+      },
+      "PS51": {
+        "offset": 12945176,
+        "length": 9836,
+        "sha256": "de123fcc5629f261a41da8f39d5faa8d4376046d086f042f87650c7bc727e600"
+      },
+      "PS3756": {
+        "offset": 87340052,
+        "length": 28660,
+        "sha256": "ed15566afeea7b989bfb55896c3fa09413b9d70d7308e3a22885ce8aee6e8ce1"
+      },
+      "PS3770": {
+        "offset": 87750468,
+        "length": 28660,
+        "sha256": "f99bb2a855b0dd03775985ded68d5efbf7cb147cfe51a6d7497134bf7acddc10"
+      },
+      "PS3842": {
+        "offset": 89819692,
+        "length": 31724,
+        "sha256": "736f089d1a54a885a514c9609c8d913da2e79f036d6f8af39e3ba76d6cadfde0"
+      }
+    }
+  },
+  "bgprop.shpk": {
+    "bytes": 2720448,
+    "sha256": "c70944a1a30d15c05e7ca63eb759399bf1634cc9cb924043102a76d33fa4b98b",
+    "programCounts": {
+      "VS": 70,
+      "PS": 138
+    },
+    "programs": {
+      "VS7": {
+        "offset": 667144,
+        "length": 3004,
+        "sha256": "a26c331d6977efbdee71ee4ef27e1c256129225e7d82753008e8821badcd3bbe"
+      },
+      "VS14": {
+        "offset": 689872,
+        "length": 4416,
+        "sha256": "b15acca624c8f706995a59e2a8fbf2a44642a1b241ca0f2ecbb3c3f98bb37ffb"
+      }
+    }
+  },
+  "bgcolorchange.shpk": {
+    "bytes": 164318,
+    "sha256": "8b48a2487cfc29aa42d2ad38e7579520b9cefab66d6efe95d8937961e9eaf667",
+    "programCounts": {
+      "VS": 9,
+      "PS": 12
+    }
+  },
+  "bgcrestchange.shpk": {
+    "bytes": 168369,
+    "sha256": "fa60e4f6a706c5ee0ff9190d9740248d8fc1802df0bfcb572049a6af5e6ad3d6",
+    "programCounts": {
+      "VS": 9,
+      "PS": 12
+    }
+  },
+  "bguvscroll.shpk": {
+    "bytes": 3480458,
+    "sha256": "c8d6516868ec8d805dc72bafb3d8429face93e53704f7657c630cd15d7b45c29",
+    "programCounts": {
+      "VS": 22,
+      "PS": 202
+    }
+  },
+  "lightshaft.shpk": {
+    "bytes": 10706,
+    "sha256": "bef224ebd302f5101e4e29c9dba86192df1a01c7366cf0cbca7893f6c27df6d0",
+    "programCounts": {
+      "VS": 2,
+      "PS": 1
+    },
+    "programs": {
+      "VS0": {
+        "offset": 1236,
+        "length": 3592,
+        "sha256": "efefca7d9ec96d7a6b333b9af98a5af6a5bd358bf9638c9d5beb431d052b80ef"
+      },
+      "VS1": {
+        "offset": 4836,
+        "length": 4796,
+        "sha256": "62abe152b5254db7514e2a9b8bd39da93bbc0b25e662424f9d8cc9a1779bd586"
+      },
+      "PS0": {
+        "offset": 9632,
+        "length": 964,
+        "sha256": "cc96cdc48ac225c22298c219082da2aa6c33564f392ff07002b9f083eb0ed467"
+      }
+    }
+  },
+  "verticalfog.shpk": {
+    "bytes": 79991,
+    "sha256": "5e506155d8888fd7cc2ba57e497ee371721ba1e0c774f1634648145e8d716b8b",
+    "programCounts": {
+      "VS": 6,
+      "PS": 9
+    },
+    "programs": {
+      "VS0": {
+        "offset": 4708,
+        "length": 2840,
+        "sha256": "5426647a8594650dc463f6a62744fc3c6ef42033396fcd5d10179c069b90b2e9"
+      },
+      "VS1": {
+        "offset": 7556,
+        "length": 1768,
+        "sha256": "8d8e53faad5960bd239104c48ea99cb5060a7e957fad930a4b947d14eba4c716"
+      },
+      "VS4": {
+        "offset": 14084,
+        "length": 2976,
+        "sha256": "a436cde4361b400c4f2f8e9bbd9749f9d094af66a223f64172cc8df56f94e77f"
+      },
+      "PS0": {
+        "offset": 20144,
+        "length": 6616,
+        "sha256": "ad0b7a4bc6bbf8e18a826626a42c00558b290782c1fd3bb97998bad585e49b6a"
+      },
+      "PS1": {
+        "offset": 26760,
+        "length": 500,
+        "sha256": "afd4ae6456e53baa4bb675dd3701f00c1031077e4f81866a8d99cd671fce7845"
+      },
+      "PS5": {
+        "offset": 47860,
+        "length": 7804,
+        "sha256": "8fbc9d5f3c2e4be790a10e4c86812b058955edbb96eb3bb0c4abb477919dc3f4"
+      }
+    }
+  }
+}
