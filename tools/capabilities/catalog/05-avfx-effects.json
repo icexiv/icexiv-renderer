@@ -11,6 +11,7 @@
           "id": "avfx.scheduler_timeline",
           "name": "Scheduler 调度器与 Timeline 时间线（含 7 类 Clip）",
           "status": "supported",
+          "parity": "assembly-verified",
           "summary": "完整驱动 Scheduler 触发、Timeline 帧推进与 Kill/Reset/End/FadeIn/UnlockLoopPoint/Trigger/RandomTrigger",
           "details": "独立仿真引擎按固定帧率推进特效生命周期，支持循环点解锁与随机分支触发。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
@@ -25,6 +26,7 @@
           "id": "avfx.curves_random",
           "name": "标量 / 矢量 / 色彩曲线与客户端确定性 RNG",
           "status": "supported",
+          "parity": "assembly-verified",
           "summary": "完整支持关键帧插值、随机振幅、色彩相位曲线及客户端一致的随机数/三角近似",
           "details": "多项黄金夹具（golden fixture）验证曲线求值、色彩相位和客户端随机序列。",
           "verification": ["源码核对", "单元测试", "实机对照"],
@@ -33,12 +35,17 @@
             "crates/avfx/src/sim/particle_curves.rs",
             "crates/avfx/src/sim/vector_curves.rs",
             "crates/avfx/src/sim/client_random.rs"
+          ],
+          "tests": [
+            "color_always_draws_for_animated_zero_at_repeated_age_but_skips_single_zero",
+            "color_first_initializes_disabled_channels_from_shared_empty_descriptor"
           ]
         },
         {
           "id": "avfx.param_link",
           "name": "参数链接（PrLk）与父子继承",
           "status": "partial",
+          "parity": "assembly-verified",
           "summary": "直接生成的粒子与子发射器共享参数缓存；延迟出生由参数对象下的 helper 回调原发射器。",
           "gap": "PrLk 与即时结束派生、或与多次延迟结束派生组合时仍回退；原包未检出这两类已启用组合。",
           "details": "ItPr 与 ItEm 延迟回调都向目标工厂传入空链接。结束时带延迟且数量不超过一的条目跳过工厂与参数分配。",
@@ -52,6 +59,7 @@
           "id": "avfx.textures_shading",
           "name": "4 槽贴图合成、UV 曲线、软粒子与色调（bATM）",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "完整支持 TC1–TC4 混合、法线/反射/调色板槽、UV 曲线、深度偏移、软粒子、近远淡出及粒子曝光色调",
           "details": "在 vfx.wesl 统一实现粒子贴图叠加、场景深度差软粒子淡出，以及按分组标志独立合批的雾/环境光/平行光。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -66,6 +74,7 @@
           "id": "avfx.collision",
           "name": "粒子表面碰撞反弹（PCB / 地形）",
           "status": "partial",
+          "parity": "runtime-only",
           "summary": "支持按运动线段查询 PCB 与场景三角形，执行销毁、反射及吸附响应。",
           "gap": "对出生空更新会积分运动的粒子，尚未逐步保留预推进中的命中与反射状态。",
           "details": "Quad 和 Windmill 的出生空更新仅推进时钟，首个普通数值更新按原先保存的位置查询。实档 Quad 搭配受控预推进在首帧命中家具 PCB。",
@@ -86,6 +95,7 @@
           "id": "avfx.emit.point",
           "name": "Point 点发射器",
           "status": "supported",
+          "parity": "assembly-verified",
           "summary": "从单点或局部偏移按速度/方向/旋转曲线发射粒子与子发射器",
           "details": "覆盖游戏中使用频率最高的点状发射场景，支持出生率、速度分散与子发射器链。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -99,6 +109,7 @@
           "id": "avfx.emit.cone",
           "name": "Cone 圆锥发射器",
           "status": "supported",
+          "parity": "assembly-verified",
           "summary": "沿圆锥张角与半径范围分布发射方向与初始位置",
           "details": "完整实现圆锥内外角、高度与切向速度采样。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -112,6 +123,7 @@
           "id": "avfx.emit.cone_model",
           "name": "ConeModel 圆锥网格发射器",
           "status": "supported",
+          "parity": "assembly-verified",
           "summary": "沿参数化圆锥网格顶点/分段生成粒子位置与法线方向",
           "details": "完整按圆锥分段数、内外半径与旋转参数生成发射点集。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -125,6 +137,7 @@
           "id": "avfx.emit.sphere_model",
           "name": "SphereModel 球面网格发射器",
           "status": "supported",
+          "parity": "assembly-verified",
           "summary": "沿参数化球面经纬网格分布粒子出生点与外法线",
           "details": "支持球面分段、半径曲线与顺序/随机索引发射。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -138,6 +151,7 @@
           "id": "avfx.emit.cylinder_model",
           "name": "CylinderModel 圆柱网格发射器",
           "status": "supported",
+          "parity": "assembly-verified",
           "summary": "沿参数化圆柱面顶点分布粒子出生点与径向方向",
           "details": "支持圆柱高度、半径、分段及上下端分布曲线。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -151,6 +165,7 @@
           "id": "avfx.emit.model",
           "name": "Model 模型表面发射器（含 Smpl 顶点采样）",
           "status": "partial",
+          "parity": "visual-verified",
           "summary": "支持内嵌 AVFX 网格与 Smpl 顶点出生、法线朝向及跟随顶点运动",
           "gap": "缺少模型槽位原值时依赖宿主显式传入目标网格表面，独立播放无宿主时回退",
           "details": "常规武器/角色表面附着发射已接通，内嵌网格发射器可直接离线工作。",
@@ -171,6 +186,7 @@
           "id": "avfx.ptcl.quad",
           "name": "Quad 公告板 / 朝向面片",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "完整支持相机公告板、树状/轴向朝向、混合模式与 4 槽贴图动画",
           "details": "最核心的面片粒子类型，支持所有标准朝向基、深度偏移与软粒子。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -184,6 +200,7 @@
           "id": "avfx.ptcl.powder",
           "name": "Powder 轻量粒子群（Simple）",
           "status": "supported",
+          "parity": "assembly-verified",
           "summary": "完整实现客户端 Powder 运动步进、色彩曲线与批量面片绘制",
           "details": "通过黄金夹具验证步进运动与槽位构造行为，广泛用于星尘、火星、烟雾与魔法微粒。",
           "verification": ["源码核对", "单元测试", "GPU 渲染", "实机对照"],
@@ -192,12 +209,16 @@
             "crates/avfx/src/sim/powder.rs",
             "crates/avfx/src/sim/powder/client.rs",
             "shaders/vfx.wesl"
+          ],
+          "tests": [
+            "original_prefill_and_initialization_preserve_slots_and_final_tls"
           ]
         },
         {
           "id": "avfx.ptcl.model",
           "name": "Model 3D 网格粒子（含双模型 Morph 形变）",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "支持内嵌 3D 网格渲染及双网格顶点位置/颜色/法线/切线插值形变（允许顶点数不同）",
           "details": "覆盖法阵立体柱体、刀气模型、结晶碎片与形变动画特效。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -211,6 +232,7 @@
           "id": "avfx.ptcl.light_model",
           "name": "LightModel 光照网格粒子",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "支持带法线光照响应的 3D 特效网格与自发光/纹理合成",
           "details": "与 Model 粒子共享网格提交与形变路径，并消费场景光照与特效光源。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -224,6 +246,7 @@
           "id": "avfx.ptcl.disc",
           "name": "Disc 圆盘 / 环形扇面粒子",
           "status": "supported",
+          "parity": "assembly-verified",
           "summary": "完整程序化生成圆盘/环形网格、内外径曲线、角度裁剪与 UV 映射",
           "details": "广泛用于地面冲击波、光环扩散与魔法阵底盘，已通过几何黄金夹具校验。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -237,6 +260,7 @@
           "id": "avfx.ptcl.windmill",
           "name": "Windmill 风车交叉面片",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "完整支持风车多面片几何构建、曲线驱动与纹理混合渲染",
           "details": "常用于火焰涡流、旋风与立体星芒效果。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -250,6 +274,7 @@
           "id": "avfx.ptcl.polyline",
           "name": "Polyline 拖尾丝带（武器剑光 / 运动轨迹）",
           "status": "supported",
+          "parity": "assembly-verified",
           "summary": "支持轴向、位置历史、目标连接及静态或运动中的主副手双列、三列丝带。",
           "details": "C012 使用对应手的 ElementId 3、5，省略中点 4 时取两端中点。独立武器直接提供主手端点；缺失任一端点时沿原版单中心轨迹绘制。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -262,12 +287,17 @@
             "src/render/api/retail_effects/weapon_trail.rs",
             "docs/verification/avfx-core-gaps/README.md"
           ],
-          "doc": "../verification/avfx-core-gaps/"
+          "doc": "../verification/avfx-core-gaps/",
+          "tests": [
+            "original_polyline_point_history_regressions",
+            "retail_static_ribbon_uses_the_standalone_weapon_endpoints"
+          ]
         },
         {
           "id": "avfx.ptcl.line",
           "name": "Line 线段粒子",
           "status": "supported",
+          "parity": "assembly-verified",
           "summary": "完整支持线段几何构建、线宽曲线与槽位独立寿命控制",
           "details": "常用于电弧、雨丝、速度线与瞬发射线，已通过几何与寿命黄金夹具校验。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -281,6 +311,7 @@
           "id": "avfx.ptcl.laser",
           "name": "Laser 激光束粒子",
           "status": "supported",
+          "parity": "assembly-verified",
           "summary": "完整支持起止点激光束几何生成、粗细与贴图滚动绘制",
           "details": "用于连线光束与射线类技能，已通过几何与绘制夹具验证。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -294,6 +325,7 @@
           "id": "avfx.ptcl.polygon",
           "name": "Polygon 多边形面片",
           "status": "supported",
+          "parity": "runtime-only",
           "summary": "完整支持程序化正多边形面片几何生成与纹理渲染",
           "details": "已解析并求值多边形边数曲线（Polygon.Cnt）与缩放曲线，构建平面多边形并送入统一 VFX 渲染通道。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -307,6 +339,7 @@
           "id": "avfx.ptcl.decal",
           "name": "Decal 投影贴花（地面 / 水面 / 延迟材质）",
           "status": "partial",
+          "parity": "visual-verified",
           "summary": "已实现基于场景深度的前向投影贴花（Multiply/Screen/Blend）、水面贴花与材质 G-Buffer 贴花",
           "gap": "水面投影贴花依赖场景已加载对应水面网格；延迟材质贴花在极复杂材质组合下仍有简化",
           "details": "支持 1×/4× MSAA 深度还原与局部投影空间重构，用于地面焦痕、魔法阵与水面波纹。",
@@ -323,6 +356,7 @@
           "id": "avfx.ptcl.decal_ring",
           "name": "DecalRing 环形投影贴花",
           "status": "partial",
+          "parity": "visual-verified",
           "summary": "与 Decal 共享深度投影管线，支持内外径环形范围裁剪与边缘渐变",
           "gap": "与 Decal 相同，水面接收依赖场景水面网格，部分边缘混合模式为近似",
           "details": "常用于 Boss 技能提示圈、环形扩散波与地面裂纹环。",
@@ -337,6 +371,7 @@
           "id": "avfx.ptcl.modelskin",
           "name": "ModelSkin 表面光环 / Aura",
           "status": "partial",
+          "parity": "visual-verified",
           "summary": "已实现三平面投影、颜色曲线与角色/武器宿主表面的 Aura 叠加渲染",
           "gap": "极少数使用 FrsT=3 特殊朝向基的 ModelSkin 粒子仍会触发回退，且依赖宿主提供兼容表面绑定",
           "details": "用于发光武器附魔、角色周身气场与 Buff 表面流光。",
@@ -352,6 +387,7 @@
           "id": "avfx.ptcl.dissolve",
           "name": "Dissolve 材质溶解效果",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "完整实现三平面噪声纹理采样、形状距离场裁切与溶解边缘渐变发光",
           "details": "支持角色/怪物召唤消散与装备显隐过渡效果，使用独立 Storage 纹理绑定避免占用主材质纹理槽。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -366,6 +402,7 @@
           "id": "avfx.ptcl.parameter",
           "name": "Parameter 辅助控制粒子（无几何）",
           "status": "supported",
+          "parity": "runtime-only",
           "summary": "支持不产生渲染几何的参数容器粒子，用于驱动曲线状态与子发射器",
           "details": "在仿真层完整维护其寿命、变换与参数链接，不提交多余绘制批次。",
           "verification": ["源码核对", "单元测试"],
@@ -384,6 +421,7 @@
           "id": "avfx.bind.point",
           "name": "Point 单点绑定（含骨骼 / ElementId / FitGround / DamageCircle）",
           "status": "partial",
+          "parity": "visual-verified",
           "summary": "支持施术者、目标、ElementId、贴地与伤害圈定位，支持随目标旋转、缩放、位置偏移及弹簧。",
           "gap": "Character 监听器的 BPID=0 命名骨骼仍缺少按名宿主查询。固定挂点路径中的复合绑定与非恒定弹簧仍需动态宿主。",
           "details": "固定 ElementId 的常量 Point 也按 bFTO 旋转属性与发射器偏移，支持循环和回放。Point 忽略 Linear 专用 bStG 与 Camera 专用屏幕缩放标志。",
@@ -400,6 +438,7 @@
           "id": "avfx.bind.camera",
           "name": "Camera 相机绑定",
           "status": "partial",
+          "parity": "runtime-only",
           "summary": "支持跟随实时相机视点、距离曲线及 bAGS 辅助矩阵计算",
           "gap": "复杂随机距离曲线输入与非标准连接模式仍存在限制",
           "details": "用于屏幕前置特效、镜头雨雪光晕与全屏覆层粒子。",
@@ -413,6 +452,7 @@
           "id": "avfx.bind.linear",
           "name": "Linear 双端线性飞行绑定",
           "status": "partial",
+          "parity": "runtime-only",
           "summary": "已实现起止点本地矩阵插值、方向目标查询与 COF 惯性因子",
           "gap": "跨实体的动态外部目标追踪与完整 Data 运动曲线仍在补全",
           "details": "用于投射物、火球、箭矢等从施法者飞向目标的直线弹道特效。",
@@ -428,6 +468,7 @@
           "id": "avfx.bind.linear_adjust",
           "name": "LinearAdjust 自适应线性绑定",
           "status": "partial",
+          "parity": "runtime-only",
           "summary": "支持双端全局方向计算与 COF 惯性系数插值",
           "gap": "与 Linear 类似，动态外部目标联动及部分完整 motion 字段尚未全量覆盖",
           "details": "常用于需自动拉伸/对齐两端距离的光束与连线类技能。",
@@ -442,6 +483,7 @@
           "id": "avfx.bind.spline",
           "name": "Spline 贝塞尔 / 样条曲线轨迹绑定",
           "status": "partial",
+          "parity": "assembly-verified",
           "summary": "已实现多控制点样条轨迹求值与子动画跟随（含黄金夹具验证）",
           "gap": "复杂外部目标实时联动与部分保留载荷字段仍可能回退",
           "details": "用于弧线飞行的魔法弹、回旋镖与环绕轨迹特效。",
@@ -462,6 +504,7 @@
           "id": "avfx.efct.point_light",
           "name": "PointLight 动态点光源（含实时阴影）",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "完整支持点光源色彩、距离衰减曲线与双点光源实时阴影贴图",
           "details": "技能爆发或武器发光产生的动态点光源可实时照亮角色和场景，并投射 ShadowOnly/不透明阴影。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -475,6 +518,7 @@
           "id": "avfx.efct.dir_light",
           "name": "DirectionalLight 动态平行光与环境光偏移",
           "status": "supported",
+          "parity": "runtime-only",
           "summary": "完整支持特效方向光、强度曲线与环境光色调实时注入",
           "details": "常用于大型技能/LB 瞬间的全场压暗或闪光染色。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -488,6 +532,7 @@
           "id": "avfx.efct.radial_blur",
           "name": "RadialBlur 径向模糊",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "支持径向模糊强度曲线、内外径渐变和多文档距离衰减。",
           "details": "FaBP=1 经文档监听器取得施术者位置，计入 C012 挂点覆盖与命令变换；查询失败时取相机。范围内最高活动文档索引占用模糊槽。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -500,12 +545,16 @@
             "src/render/api/retail_effects/screen_slots.rs",
             "docs/verification/avfx-core-gaps/README.md"
           ],
-          "doc": "../verification/avfx-core-gaps/"
+          "doc": "../verification/avfx-core-gaps/",
+          "tests": [
+            "retail_screen_slots_resolve_overlapping_documents"
+          ]
         },
         {
           "id": "avfx.efct.gaussian_blur",
           "name": "GaussianBlur 高斯模糊",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "支持高斯模糊半径、强度渐变遮罩及跨文档模糊槽优先级。",
           "details": "高斯、方向与径向模糊共用一个槽。距离筛选先于优先级判定，高优先级径向模糊超出范围后可显示低优先级高斯模糊。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -518,12 +567,16 @@
             "src/render/api/retail_effects/screen_slots.rs",
             "docs/verification/avfx-core-gaps/README.md"
           ],
-          "doc": "../verification/avfx-core-gaps/"
+          "doc": "../verification/avfx-core-gaps/",
+          "tests": [
+            "retail_screen_slots_resolve_overlapping_documents"
+          ]
         },
         {
           "id": "avfx.efct.directional_blur",
           "name": "DirectionalBlur 方向运动模糊",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "支持方向角度、单侧开关、长度强度曲线及跨文档模糊槽优先级。",
           "details": "方向模糊进入共享模糊槽，使用获选文档的遮罩。更高索引的超距模糊不能挤掉有效方向模糊。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -536,12 +589,16 @@
             "src/render/api/retail_effects/screen_slots.rs",
             "docs/verification/avfx-core-gaps/README.md"
           ],
-          "doc": "../verification/avfx-core-gaps/"
+          "doc": "../verification/avfx-core-gaps/",
+          "tests": [
+            "retail_screen_slots_resolve_overlapping_documents"
+          ]
         },
         {
           "id": "avfx.efct.chromatic",
           "name": "ChromaticAberration 屏幕色散",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "支持红蓝分离、强度和内外半径衰减，色散和模糊在同帧独立生效。",
           "details": "色散使用独立槽，先绘模糊再绘色散。高优先级模糊超出范围或文档释放时，另一文档的色散仍然生效。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -554,12 +611,16 @@
             "src/render/api/retail_effects/screen_slots.rs",
             "docs/verification/avfx-core-gaps/README.md"
           ],
-          "doc": "../verification/avfx-core-gaps/"
+          "doc": "../verification/avfx-core-gaps/",
+          "tests": [
+            "retail_screen_slots_resolve_overlapping_documents"
+          ]
         },
         {
           "id": "avfx.efct.quake",
           "name": "CameraQuake 镜头震动（含两种变体）",
           "status": "supported",
+          "parity": "runtime-only",
           "summary": "完整支持位置/旋转震动曲线、随机振幅与内外半径距离衰减",
           "details": "涵盖原包编号 6 与编号 9 两类镜头震动效果器，直接叠加至渲染相机矩阵。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],

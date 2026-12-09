@@ -11,6 +11,7 @@
           "id": "pipe.studio_light",
           "name": "预览摄影棚光照（主光 / 半球环境光 / 轮廓光）",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "提供稳定线性 HDR 摄影棚光照契约，含相机相对主光、天地半球环境光与 GGX 反射环境",
           "details": "保证单件装备、角色与家具在脱离游戏大地图时色彩还原准确、明暗层次清晰，并叠加 AVFX 实时动态光源。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -23,6 +24,7 @@
           "id": "pipe.world_env",
           "name": "游戏世界光照与天气环境表（ENVB / AMB / IBL）",
           "status": "partial",
+          "parity": "visual-verified",
           "summary": "原包天气和昼夜相位可驱动日月主光、球谐环境光、天空背景与基础镜面反射。",
           "gap": "尚缺自动选区与天气过渡、实时天体方位、动态云星和高频天空反射。",
           "details": "ENVB 设置主光颜色与强度，世界空间昼夜轨道近似光向；天空与 PBR 材质共享 AMB 九项球谐，晶体仍可叠加自带 Cube。已用三种地图天气做原生 GPU 对照。",
@@ -39,6 +41,7 @@
           "id": "pipe.point_shadow",
           "name": "AVFX 动态点光源阴影贴图",
           "status": "supported",
+          "parity": "runtime-only",
           "summary": "支持最多 2 盏 AVFX 动态点光源为不透明与 ShadowOnly 网格生成实时阴影",
           "details": "独立 PointShadowPass 渲染点光深度图并在主着色器中计算阴影可见度。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -51,6 +54,7 @@
           "id": "pipe.dir_shadow",
           "name": "场景主方向光阴影（CSM）与屏幕空间环境遮蔽（SSAO）",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "预览主光和天气日月光支持两级方向阴影，SSAO 为接触面和凹陷处补充环境遮蔽。两项均可独立开启。",
           "details": "静态与蒙皮模型使用当前姿态、LOD 和 Alpha 裁剪投影。两级阴影在交界处混合，接收面使用 3×3 PCF。SSAO 从深度重建法线，经双边滤波后按材质权重衰减环境漫反射与 IBL。已对装备角色、家具及同一天气的两种光向进行原生 GPU 验证。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -73,6 +77,7 @@
           "id": "pipe.fog",
           "name": "雾效（VerticalFog 深度雾与粒子全局雾）",
           "status": "partial",
+          "parity": "visual-verified",
           "summary": "支持 VerticalFog 双遍深度雾、AVFX 全局雾和 ENVB 主层高度雾。",
           "gap": "尚缺 ENVB 第二层雾与沿主光方向的散射。",
           "details": "天气主层按游戏时间更新雾色、起始距离、密度、高度和衰减，作用于模型表面与开启全局雾的粒子及投影贴花。另有白银乡远景雾开关 GPU 对照。",
@@ -89,6 +94,7 @@
           "id": "pipe.transparency_sort",
           "name": "透明通道分层与特效排序",
           "status": "partial",
+          "parity": "runtime-only",
           "summary": "已按 Opaque → Cutout → Glass → Transparent → VerticalFog → VFX 分通道绘制，并对 VFX Document 按客户端规则排序",
           "gap": "普通半透明模型网格之间未做逐批次/逐三角形深度排序，复杂多层透明叠放可能出现穿插",
           "details": "透明通道关闭深度写入并按标准 Alpha 混合，VFX Document 组内遵循客户端排序键。",
@@ -102,6 +108,7 @@
           "id": "pipe.scene_graph",
           "name": "多实例场景图、声明式协议与三时钟同步",
           "status": "supported",
+          "parity": "runtime-only",
           "summary": "支持 SceneDocument 声明式场景编译、父子骨骼挂载（骑乘/手持）与场景/动作/特效三时钟解耦",
           "details": "统一 Native 与 Web 的场景图编译器与运行时，支持自由相机、轨道相机及多实例同帧独立控制。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
@@ -109,6 +116,9 @@
             "src/scene/runtime.rs",
             "src/scene/protocol.rs",
             "src/scene/clock.rs"
+          ],
+          "tests": [
+            "new_host_can_load_compile_and_advance_scene_using_only_prelude"
           ]
         }
       ]
@@ -121,6 +131,7 @@
           "id": "pipe.bloom_tonemap",
           "name": "HDR Bloom 泛光与 PBR Neutral 色调映射",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "完整实现线性亮部提取、多级高斯模糊 Bloom、曝光控制、Khronos PBR Neutral 色调映射与透明背景合成",
           "details": "支持自定义纯色或透明画布背景输出，自动适配 sRGB 与非 sRGB 目标表面编码。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -133,18 +144,23 @@
           "id": "pipe.msaa",
           "name": "多重采样抗锯齿（1× / 4× MSAA）",
           "status": "supported",
-          "summary": "支持运行时动态切换 1× 与 4× MSAA，兼容 VerticalFog、材质贴花、水面贴花与 Bloom",
-          "details": "4× MSAA 在 HDR 场景目标解析后再进入后处理，同时保持 4× 深度读取供贴花与垂直雾精确采样。",
+          "parity": "visual-verified",
+          "summary": "支持运行时动态切换 1× 与 4× MSAA，兼容 VerticalFog、屏幕折射、材质贴花、水面贴花与 Bloom",
+          "details": "4× MSAA 在 HDR 场景目标解析后再进入后处理，同时保持 4× 深度读取供贴花、折射与垂直雾精确采样。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
           "code": [
             "src/render/model/postprocess.rs",
             "src/render/capabilities.rs"
+          ],
+          "tests": [
+            "screen_refraction_glass_distorts_background_and_rejects_foreground_in_1x_and_4x_msaa"
           ]
         },
         {
           "id": "pipe.screen_effects",
           "name": "特效触发的屏幕滤镜（模糊 / 色散 / 镜头震动）",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "后处理管线完整承接 AVFX 效果器产出的径向/高斯/方向模糊、屏幕色散与相机抖动",
           "details": "支持内外径渐变遮罩与屏幕空间坐标映射。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -157,6 +173,7 @@
           "id": "pipe.game_post_fx",
           "name": "游戏高级后处理（景深 DOF / TAA / 色彩分级 LUT）",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "支持 ENVB 天气或宿主 3D LUT 分级、主深度景深和基于相机重投影的 TAA，三项均可独立开关。",
           "gap": "快速运动的蒙皮与粒子缺少逐物体运动向量；透明表面的景深取决于主深度写入。",
           "details": "HDR 阶段按 Halton 亚像素序列累积历史，使用 3×3 邻域夹紧，再以近远分离的散景核处理焦外像素。Bloom 与 PBR Neutral 合成后在显示线性空间采样 3D LUT。天气 LUT 来自 ENVB 已解码光色与色调字段的预览映射。RTX Vulkan 验证了 1×/4× MSAA、16 槽、resize 和默认逐像素一致性。",
@@ -171,7 +188,20 @@
             "examples/game_post_fx.rs",
             "docs/verification/game-post-fx/README.md"
           ],
-          "doc": "../verification/game-post-fx/"
+          "doc": "../verification/game-post-fx/",
+          "contracts": [
+            {
+              "name": "3D LUT 色彩分级、主深度散景 DOF 与相机重投影 TAA 均满足 WebGPU 16 槽约束与 resize 稳定",
+              "status": "pass",
+              "test": "lens_switches_resize_and_lut_at_webgpu_limits"
+            }
+          ],
+          "tests": [
+            "cube_axes_and_neutral_grade",
+            "signed_coc_preserves_the_focus_band_and_separates_near_far",
+            "jitter_history_and_cuts",
+            "lens_switches_resize_and_lut_at_webgpu_limits"
+          ]
         }
       ]
     }

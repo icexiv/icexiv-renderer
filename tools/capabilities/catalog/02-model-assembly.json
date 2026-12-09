@@ -11,6 +11,7 @@
           "id": "assembly.character",
           "name": "玩家角色拼装（种族 / 性别 / 体型 / 捏脸）",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "完整支持 18 种族性别骨架、脸型、发型、耳尾、小衣、CMP 调色板与 RGSP 体型缩放",
           "details": "根据捏脸参数拼装头部、身体、发型、尾巴及耳朵模型，应用 human.cmp 肤色/发色/瞳色/唇妆/面妆与种族体型骨骼缩放系数。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
@@ -20,12 +21,30 @@
             "src/assets/chara/make.rs",
             "src/assets/chara/scaling.rs",
             "src/scene/actor.rs"
+          ],
+          "contracts": [
+            {
+              "name": "18 种族性别路径、发型共享重定向与小衣回退映射正确",
+              "status": "pass",
+              "test": "race_code_combines_race_and_gender"
+            },
+            {
+              "name": "human.cmp 调色板与 RGSP 种族体型缩放按性别插值",
+              "status": "pass",
+              "test": "body_scaling_lerps_sliders_per_gender"
+            }
+          ],
+          "tests": [
+            "customize_bytes_round_trip",
+            "cmp_palette_extracts_common_and_tribe_colors",
+            "installed_human_cmp_scaling_table_is_sane"
           ]
         },
         {
           "id": "assembly.equipment",
           "name": "装备、饰品与面饰穿戴",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "支持全装备槽位、饰品、眼镜面饰及套装整体替换，自动补齐裸露肢体与种族回退",
           "details": "处理头/身/手/腿/脚及耳环/项链/手镯/戒指与面饰槽位的加载和动态换装，并自动拼接裸手、裸腿等基础身体部件。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
@@ -34,12 +53,17 @@
             "src/assets/loaders/equipment.rs",
             "src/assets/loaders/outfit.rs",
             "src/scene/runtime/actor.rs"
+          ],
+          "tests": [
+            "equipment_model_load_request_decodes_and_builds",
+            "load_dressed_au_ra_with_e0908_set_from_installed_game"
           ]
         },
         {
           "id": "assembly.weapon",
           "name": "武器、副手与双持装配",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "支持主手、副手、双持武器加载、拔刀/收刀挂点切换及武器常驻特效挂载",
           "details": "处理单手/双手武器、盾牌及双持副手路径，支持按角色战斗/收刀状态切换骨骼挂点，并自动装载武器关联的常驻 AVFX。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
@@ -48,12 +72,17 @@
             "src/assets/loaders/weapon.rs",
             "src/assets/loaders/vfx.rs",
             "src/scene/runtime/actor.rs"
+          ],
+          "tests": [
+            "weapon_components_use_their_own_subset_of_the_shared_imc",
+            "weapon_model_load_request_normalizes_stain_ids"
           ]
         },
         {
           "id": "assembly.chara_npc",
           "name": "坐骑、宠物、怪物与时尚配饰",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "支持怪物/亚人/坐骑/宠物模型、陆行鸟半装甲拼装与角色骑乘挂载",
           "details": "覆盖 monster/demihuman 独立模型、带甲陆行鸟多部件装配、坐骑与骑手骨骼挂载以及阳伞/翅膀等时尚配饰。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
@@ -62,12 +91,16 @@
             "src/assets/chara/models.rs",
             "src/assets/loaders/chara.rs",
             "src/scene/standalone.rs"
+          ],
+          "tests": [
+            "mount_uses_default_subset_and_equipment_uses_the_requested_slot"
           ]
         },
         {
           "id": "assembly.furniture",
           "name": "家具与庭具（SGB 复合场景）",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "递归展开 SGB 内的 BG 模型、SharedGroup 嵌套与局部变换，支持室内外家具",
           "details": "解析家具 SGB 图元层级与共享组引用，组合所有子模型与材质变体，同时提取附带碰撞网格。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
@@ -82,6 +115,7 @@
           "id": "assembly.props",
           "name": "情感动作与交互手持道具（C198）",
           "status": "supported",
+          "parity": "runtime-only",
           "summary": "支持骨骼挂载的 3D 动作道具（茶杯、扫帚、书籍、食物等）与时间窗口显隐",
           "details": "将情感动作引用的独立模型绑定到角色指定骨骼节点，并按 TMB 时间线窗口动态控制出现与消失。",
           "verification": ["源码核对", "单元测试", "CPU 装配"],
@@ -101,6 +135,7 @@
           "id": "assembly.atr_eqp",
           "name": "部件显隐与装备遮挡规则（ATR / EQP）",
           "status": "supported",
+          "parity": "assembly-verified",
           "summary": "消费 EQP 装备规则与 MDL 非变体 ATR 属性，自动隐藏被头盔/护手/长靴遮挡的身体与装备部位",
           "details": "结合装备 EQP 标志与网格非变体 ATR 属性，正确处理耳朵隐藏、头发裁切、手腕/脚踝防穿模遮蔽，以及跨槽位装备本体遮挡（长/中手套遮蔽上衣 atr_ude/atr_hij、头盔遮蔽 atr_nek、长靴遮蔽下装 atr_leg/atr_sne/atr_hiz、上衣裁切护手 atr_arm），且非变体属性（atr_lod/atr_ude/atr_hij/atr_hiz 等）绝不受 IMC 变体掩码误杀。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
@@ -111,12 +146,36 @@
             "src/assets/model.rs",
             "docs/verification/imc-attr-epbd/README.md"
           ],
-          "doc": "../verification/imc-attr-epbd/"
+          "doc": "../verification/imc-attr-epbd/",
+          "contracts": [
+            {
+              "name": "长/中手套 EQP 跨槽遮挡上衣 atr_ude/atr_hij 且不影响短手套",
+              "status": "pass",
+              "test": "visibility_e0672_variant_and_glove_occlusion_rules"
+            },
+            {
+              "name": "头盔头发裁切、耳朵与尾巴显隐遵循原生 EQP 位定义",
+              "status": "pass",
+              "test": "visibility_hair_rules_follow_met_eqp"
+            },
+            {
+              "name": "非变体属性（atr_lod/atr_ude/atr_hij 等）不受 IMC 变体掩码误杀",
+              "status": "pass",
+              "test": "retail_30690_standalone_and_dressed_imc_and_glove_occlusion"
+            }
+          ],
+          "tests": [
+            "visibility_e0672_variant_and_glove_occlusion_rules",
+            "visibility_hand_hiding_cross_slot_override",
+            "dressed_eqp_visibility_tags_from_installed_game",
+            "gpu_30690_standalone_and_dressed_preserves_waist_and_hides_variant_a"
+          ]
         },
         {
           "id": "assembly.shapes",
           "name": "网格形变目标（MDL Shape Key）",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "按启用形变掩码烘焙顶点位移（帽檐压发、袖口/靴筒收束等）",
           "details": "在模型准备阶段根据部位规则启用对应 Shape Key，将 MDL 形变增量应用到顶点缓冲。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
@@ -129,6 +188,7 @@
           "id": "assembly.race_deform",
           "name": "跨种族装备骨骼变形（PBD / EQDP）",
           "status": "supported",
+          "parity": "assembly-verified",
           "summary": "按装备与配饰 EQDP 槽位选择共享模型，结合 human.pbd 主表、扩展 EPBD 与逐边祖先骨继承烘焙到穿戴者体型",
           "details": "从穿戴族向模型族遍历 human.pbd 主表或扩展 EPBD PACK（覆盖原包全部 4 条 c1501/c1601/c1701/c1801 借用头饰记录），保留矩阵乘法顺序、非均匀缩放、剪切及平移；路径任一边缺少同名骨矩阵时（如 j_kami_a/b、n_sippo_a..e、n_hara_noanim_trans）沿源骨架父链继承最近祖先骨矩阵，仅在骨名不在基础骨架内时回退绑定姿态。注：顶点在绑定姿态离线烘焙，原包 c1801 的 5 个 EPBD selector 目前矩阵相同。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
@@ -141,12 +201,36 @@
             "docs/verification/anim-deform-polish/README.md",
             "docs/verification/imc-attr-epbd/README.md"
           ],
-          "doc": "../verification/imc-attr-epbd/"
+          "doc": "../verification/imc-attr-epbd/",
+          "contracts": [
+            {
+              "name": "human.pbd 主表路径矩阵乘法顺序、非均匀缩放与剪切对齐原包",
+              "status": "pass",
+              "test": "retail_prebone_geometry_matches_row_major_resource_points"
+            },
+            {
+              "name": "扩展 EPBD 4 条借用记录（c1501/c1601/c1701/c1801）完整解析与路由",
+              "status": "pass",
+              "test": "retail_epbd_selectors_and_missing_bone_inheritance"
+            },
+            {
+              "name": "缺骨路径沿源骨架父链继承最近祖先骨变形矩阵",
+              "status": "pass",
+              "test": "pbd_chain_inherits_nearest_ancestor_matrix_for_missing_bones"
+            }
+          ],
+          "tests": [
+            "retail_prebone_geometry_matches_row_major_resource_points",
+            "pbd_chain_inherits_nearest_ancestor_matrix_for_missing_bones",
+            "retail_epbd_selectors_and_missing_bone_inheritance",
+            "gpu_epbd_cross_race_headgear_renders_c1501_and_c1801"
+          ]
         },
         {
           "id": "assembly.partial_skeleton",
           "name": "局部附加骨架（EST 脸部 / 发型 / 装备摆件）",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "按 EST 索引加载脸部、发型、裙摆等独立局部 SKLB 并与主骨架合帧蒙皮",
           "details": "为每份局部骨架维护独立骨骼命名空间，防止骨骼重名冲突，保证表情、发丝与装备附带骨骼独立驱动。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
@@ -160,6 +244,7 @@
           "id": "assembly.imc_variant",
           "name": "IMC 材质变体与部件掩码选择",
           "status": "supported",
+          "parity": "assembly-verified",
           "summary": "武器、坐骑与装备按实际加载的模型、子集和槽位读取 IMC，并统一按 MDL 变体属性名映射 10 位部件开关",
           "details": "多子集武器、装备与坐骑均在加载 MDL 后按实际模型与槽位查询对应 IMC 条目，统一应用目标材质目录、特效 ID 与按属性名（atr_{m,t,g,d,s,b,e,n,w,r,l}v_{a..j} → 位 0..9）映射的部件可见性掩码；单件、试穿、武器挂接与渲染准备共用同一映射函数，非变体属性不被误杀，同时保留 Inspector 原始 MDL 全开预览模式。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
@@ -173,12 +258,44 @@
             "src/scene/standalone.rs",
             "docs/verification/imc-attr-epbd/README.md"
           ],
-          "doc": "../verification/imc-attr-epbd/"
+          "doc": "../verification/imc-attr-epbd/",
+          "contracts": [
+            {
+              "name": "材质目录、特效 ID 与多子集武器/装备/坐骑 IMC 槽位选择正确",
+              "status": "pass",
+              "test": "weapon_components_use_their_own_subset_of_the_shared_imc"
+            },
+            {
+              "name": "部件显隐掩码按 MDL 变体属性名映射（atr_*v_{a..j} → bit 0..9，而非 MDL 本地属性表序号）",
+              "status": "pass",
+              "test": "retail_audit_imc_variant_mapping_across_all_items"
+            },
+            {
+              "name": "单件、试穿与 GPU 渲染对 #30690 等变体装备完整保留腰带并隐藏变体位 A",
+              "status": "pass",
+              "test": "gpu_30690_standalone_and_dressed_preserves_waist_and_hides_variant_a"
+            }
+          ],
+          "tests": [
+            "imc_variant_attribute_bit_maps_all_slot_prefixes_and_ignores_non_variants",
+            "retail_30690_standalone_and_dressed_imc_and_glove_occlusion",
+            "retail_audit_imc_variant_mapping_across_all_items",
+            "gpu_30690_standalone_and_dressed_preserves_waist_and_hides_variant_a"
+          ],
+          "knownIssues": [
+            {
+              "id": "icexiv-db#10",
+              "url": "https://github.com/icexiv/icexiv-db/issues/10",
+              "summary": "寄叶五三式强袭军装（#30690）等装备因 IMC 变体位误按 MDL 本地属性表序过滤导致腰带消失、短袖残留；已统一改为按 MDL 属性名映射并通过全量原包扫描回归",
+              "status": "fixed"
+            }
+          ]
         },
         {
           "id": "assembly.staining",
           "name": "装备/武器/家具染色（单染与 7.0 双通道染色）",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "完整支持旧版单通道与 Dawntrail 双通道染剂覆盖，作用于 ColorTable 与变色家具",
           "details": "按 STM 染色模板实时重写材质颜色表的漫反射、高光、自发光、光泽与金属度通道，支持任意染剂组合即时预览。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
@@ -186,6 +303,10 @@
             "src/assets/loaders/staining.rs",
             "src/assets/formats/stm.rs",
             "src/assets/loaders/material.rs"
+          ],
+          "tests": [
+            "runtime_staining_reuses_base_rows_and_non_color_table_assets",
+            "apply_dressed_piece_stains_restains_only_target_slice"
           ]
         }
       ]
@@ -196,20 +317,55 @@
       "items": [
         {
           "id": "assembly.skinning",
-          "name": "GPU 骨骼蒙皮（4 权重 / 骨表映射）",
+          "name": "GPU 骨骼蒙皮（4/8 权重 / 骨表映射 / 副切线同步蒙皮）",
           "status": "supported",
-          "summary": "完整支持 MDL 局部骨表映射、每顶点 4 骨骼加权蒙皮与法线/切线同步变换",
-          "details": "每实例上传关节矩阵 Storage Buffer，支持无骨架静态网格零开销直通与带骨架动态蒙皮。",
-          "verification": ["源码核对", "单元测试", "GPU 渲染"],
+          "parity": "assembly-verified",
+          "summary": "完整支持 MDL 局部骨表映射、每顶点 4/8 骨骼加权蒙皮与位置/法线/手性副切线（BINORMAL）同步骨骼变换",
+          "details": "每实例上传关节矩阵 Storage Buffer，静态网格（joint_data.count == 0）零开销直通；对照原包 character/characterlegacy/skin/hair/iris 顶点着色器 DXBC 汇编，在骨骼循环中同步对位置、法线与带手性副切线（BINORMAL.xyz，保留 w 手性符号）施加 3×3 骨骼线性变换，彻底消除动画摆姿与镜像 UV 下的切线空间错位（修复 icexiv-db#11）。",
+          "verification": ["源码核对", "单元测试", "GPU 渲染", "实机对照"],
           "code": [
             "shaders/skinning.wesl",
-            "src/assets/formats/mdl/geometry.rs"
+            "shaders/main.wesl",
+            "src/assets/formats/mdl/geometry.rs",
+            "docs/verification/tangent-normal-arrays/README.md"
+          ],
+          "doc": "../verification/tangent-normal-arrays/",
+          "contracts": [
+            {
+              "name": "位置与法线 4/8 骨骼加权蒙皮及局部骨表映射正确",
+              "status": "pass",
+              "test": "model_shader_skins_bitangent_and_uses_retail_tile_and_multi_formulas"
+            },
+            {
+              "name": "带手性副切线 BINORMAL 随骨骼 3×3 线性矩阵同步蒙皮，大角度转骨下法线与解析 R*n 一致",
+              "status": "pass",
+              "test": "gpu_bitangent_skinning_rotates_tangent_normal_under_large_bone_rotation"
+            },
+            {
+              "name": "镜像 UV（handedness = ±1）在静态与蒙皮摆姿下保持对称切线法线",
+              "status": "pass",
+              "test": "gpu_mirrored_uv_handedness_preserves_symmetric_normals_static_and_skinned"
+            }
+          ],
+          "tests": [
+            "model_shader_skins_bitangent_and_uses_retail_tile_and_multi_formulas",
+            "gpu_bitangent_skinning_rotates_tangent_normal_under_large_bone_rotation",
+            "gpu_mirrored_uv_handedness_preserves_symmetric_normals_static_and_skinned"
+          ],
+          "knownIssues": [
+            {
+              "id": "icexiv-db#11",
+              "url": "https://github.com/icexiv/icexiv-db/issues/11",
+              "summary": "迷你阿尔菲诺（#10074）等骨骼角色模型因 BINORMAL 未参与骨骼蒙皮且默认法线 Y 反向产生暗斑/阴影翻转；已补齐副切线蒙皮与 +B 法线约定并完成 GPU 实证",
+              "status": "fixed"
+            }
           ]
         },
         {
           "id": "assembly.lod",
           "name": "多级细节（LOD0 / LOD1 / LOD2）准备与自动切换",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "完整准备普通 MDL 全部可用 LOD，支持按距离阈值自动切档、少档回退与手动锁定",
           "details": "在原生 GPU 与 WebGPU 均验证了三档几何绘制、同帧双实例不同档位以及少档模型安全回退，并通过统一能力设置暴露自动/手动 LOD 选择。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
@@ -219,24 +375,32 @@
             "src/render/model/context.rs",
             "src/render/capabilities.rs"
           ],
-          "doc": "../verification/model-lod/"
+          "doc": "../verification/model-lod/",
+          "tests": [
+            "retail_plate_meshes_and_declarations_follow_each_lod"
+          ]
         },
         {
           "id": "assembly.vertex_base",
           "name": "基础顶点属性（位置 / 法线 / 切线 / 双 UV / 顶点色）",
           "status": "supported",
+          "parity": "assembly-verified",
           "summary": "完整解码 MDL 压缩顶点声明，支持 UV0/UV1、双顶点色与手性副法线重构",
           "details": "兼容浮点、半浮点、UNORM/SNORM 压缩格式，正确传递 UV 通道、顶点色及切线空间手性符号。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
           "code": [
             "src/assets/formats/mdl/geometry.rs",
             "shaders/main.wesl"
+          ],
+          "tests": [
+            "gpu_vertex_layout_exposes_extended_model_channels"
           ]
         },
         {
           "id": "assembly.vertex_extra",
           "name": "河面与地形额外顶点通道（TEXCOORD2 / TEXCOORD5）",
           "status": "partial",
+          "parity": "visual-verified",
           "summary": "已解码并驱动河面白浪遮罩（TEXCOORD2）与地形板块边缘衔接位移（TEXCOORD5）",
           "gap": "GPU 位移与白浪路径已实测通过，但地形板块邻接系数仍需由宿主外部传入，尚未接入完整大地图流式邻接",
           "details": "在 RTX 与 llvmpipe 及 WebGPU 上分别验证了河面 TEXCOORD2 蓝通道白浪控制与地形板块 TEXCOORD5 边缘位移（与独立 CPU 求值零误差）。",
@@ -253,6 +417,7 @@
           "id": "assembly.eid_attach",
           "name": "角色与武器特效挂点（MDL ElementId & EID）",
           "status": "partial",
+          "parity": "runtime-only",
           "summary": "已完整接通 MDL ElementId 与 .eid 挂点解析及随骨骼实时变换",
           "gap": "引擎路径完整，但当前默认 VFS 资产包缺失部分角色类物品的 .eid 文件（涉及 780 件物品的独有挂点）",
           "details": "武器剑身基部/中部/尖部及角色 EID 挂点均可实时输出世界矩阵供 AVFX Binder 绑定；补齐对应 .eid 资源即可消除缺失。",
@@ -268,6 +433,7 @@
           "id": "assembly.pcb_collision",
           "name": "家具与地形碰撞网格（PCB）",
           "status": "partial",
+          "parity": "runtime-only",
           "summary": "已支持家具 PCB 及按 TerritoryType 加载的地形碰撞射线查询，驱动粒子落地与反弹",
           "gap": "默认 VFS 缺失 998 件家具的独立 PCB 文件，且尚未支持角色动态胶囊体碰撞",
           "details": "静态家具碰撞与大地图地形碰撞已接入场景 runtime 的地面/反弹查询接口，供 AVFX 粒子碰撞和 FitGround 绑定使用。",

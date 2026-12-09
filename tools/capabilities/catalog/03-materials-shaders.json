@@ -9,27 +9,98 @@
       "items": [
         {
           "id": "material.shpk.character",
-          "name": "角色主材质（character / characterlegacy / characterinc）",
+          "name": "7.0 角色主材质（character.shpk / characterinc.shpk）",
           "status": "supported",
-          "summary": "完整支持 7.0 PBR 与 6.x Legacy 装备/武器着色、ColorTable 查表、法线 +B 方向校准、骨骼副切线蒙皮与材质切换",
-          "details": "逐族对照国服原包 22 份 SHPK 汇编核实法线 +B 方向与副切线蒙皮约定，覆盖 Legacy DXBC 光泽度-粗糙度换算（exp2(-Gloss/15)）、高光反射率映射及 7.0 RNM / Legacy swapc Tile 法线混合，已在迷你阿尔菲诺 #10074、e6050 与 7.0 装备 e6220 上完成修前/修后 RTX 同机位实证。",
+          "parity": "assembly-verified",
+          "summary": "完整支持 7.0 Dawntrail PBR 装备/武器着色、32 行双染 ColorTable、法线 +B 与副切线蒙皮、矩阵旋转 Tile RNM 及 ORB 柔光粗糙度",
+          "details": "对照国服原包 character.shpk（VS26/PS1）与 characterinc.shpk（VS25/PS1）DXBC 汇编核实切线空间 +B 法线约定、副切线骨骼蒙皮、列归一化 tile_matrix 旋转的 RNM Tile 法线混合、W3C Soft Light 粗糙度调制（ORB.g）与高光倍率（ORB.a），已在 7.0 装备 e6220 等样本上完成 RTX 同机位修前/修后实证。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染", "实机对照"],
-          "coverage": "原包 38,675 份材质（Legacy 31,633 / 7.0 7,029 / Inc 13）",
+          "coverage": "原包 7,042 份材质（character 7,029 / characterinc 13）",
           "code": [
             "src/assets/loaders/material.rs",
             "shaders/skinning.wesl",
+            "shaders/arrays.wesl",
             "shaders/surface.wesl",
             "shaders/shading.wesl"
           ],
-          "doc": "../verification/tangent-normal-arrays/"
+          "doc": "../verification/tangent-normal-arrays/",
+          "contracts": [
+            {
+              "name": "SHPK DXBC 汇编 TBN +B 法线 Y 约定与副切线骨骼蒙皮一致",
+              "status": "pass",
+              "test": "model_render_options_default_normal_y_sign_is_positive"
+            },
+            {
+              "name": "32 行 ColorTable 查表与 Tile RNM / ORB.g Soft Light 粗糙度 / ORB.b 漫反射混合对齐 PS1 汇编",
+              "status": "pass",
+              "test": "gpu_tile_rnm_orb_and_bg_detail_composition_affect_final_render"
+            }
+          ],
+          "tests": [
+            "model_render_options_default_normal_y_sign_is_positive",
+            "model_shader_skins_bitangent_and_uses_retail_tile_and_multi_formulas",
+            "gpu_bitangent_skinning_rotates_tangent_normal_under_large_bone_rotation",
+            "gpu_tile_rnm_orb_and_bg_detail_composition_affect_final_render"
+          ]
+        },
+        {
+          "id": "material.shpk.characterlegacy",
+          "name": "6.x 传统角色与宠物材质（characterlegacy.shpk）",
+          "status": "supported",
+          "parity": "assembly-verified",
+          "summary": "完整支持 6.x Legacy 装备/武器/宠物着色、16 行 ColorTable f16 解码、法线 +B、副切线蒙皮、Gloss-Roughness 换算与 swapc Tile 叠加",
+          "details": "独立拆出 6.x 传统管线以防与 7.0 混装掩盖差异：逐条核对 characterlegacy.shpk（VS18 / PS1, PS135/156/391/412）DXBC 汇编，验证 +B 法线与 BINORMAL 蒙皮、16 行 ColorTable f16 tile_index*64 与 Texel 3 tile_matrix 通道序、exp2(-Gloss/15) 粗糙度转换、MultiMaterial 高光反射率及不旋转的 DXBC swapc Tile 法线叠加，已在迷你阿尔菲诺 #10074（修复 icexiv-db#11）与 e6050 上完成 RTX GPU 实证。",
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染", "实机对照"],
+          "coverage": "原包 31,633 份材质（characterlegacy.shpk）",
+          "code": [
+            "src/assets/loaders/material.rs",
+            "src/assets/loaders/texture.rs",
+            "shaders/skinning.wesl",
+            "shaders/arrays.wesl",
+            "shaders/surface.wesl",
+            "shaders/shading.wesl"
+          ],
+          "doc": "../verification/tangent-normal-arrays/",
+          "contracts": [
+            {
+              "name": "characterlegacy VS18 BINORMAL 同步骨骼蒙皮与 PS1/PS135 +B 法线方向对齐汇编",
+              "status": "pass",
+              "test": "gpu_bitangent_skinning_rotates_tangent_normal_under_large_bone_rotation"
+            },
+            {
+              "name": "16 行 Legacy ColorTable f16 tile_index、tile_matrix 通道序与 swapc Tile 法线叠加对齐汇编",
+              "status": "pass",
+              "test": "model_shader_skins_bitangent_and_uses_retail_tile_and_multi_formulas"
+            },
+            {
+              "name": "镜像 UV 角色/宠物模型（handedness = ±1）在摆姿下无阴影反转或暗斑",
+              "status": "pass",
+              "test": "gpu_mirrored_uv_handedness_preserves_symmetric_normals_static_and_skinned"
+            }
+          ],
+          "tests": [
+            "model_render_options_default_normal_y_sign_is_positive",
+            "model_shader_skins_bitangent_and_uses_retail_tile_and_multi_formulas",
+            "gpu_bitangent_skinning_rotates_tangent_normal_under_large_bone_rotation",
+            "gpu_mirrored_uv_handedness_preserves_symmetric_normals_static_and_skinned"
+          ],
+          "knownIssues": [
+            {
+              "id": "icexiv-db#11",
+              "url": "https://github.com/icexiv/icexiv-db/issues/11",
+              "summary": "characterlegacy.shpk 因默认 normal_y_sign = -1 叠加 BINORMAL 未蒙皮导致迷你阿尔菲诺 #10074 出现反转暗斑；已按 22 族 SHPK 汇编统一校准为 +B 并补齐副切线蒙皮",
+              "status": "fixed"
+            }
+          ]
         },
         {
           "id": "material.shpk.skin",
           "name": "皮肤与面部材质（skin.shpk）",
           "status": "partial",
+          "parity": "visual-verified",
           "summary": "支持肤色与唇妆遮罩、面妆叠加、分色环绕散射、逆光边缘透射和法线细节双瓣高光",
           "gap": "散射使用表面近似，缺跨像素扩散、动态皱纹和运行时面妆 UV 变换",
-          "details": "原包脸部法线 B/A 分别控制肤色与唇妆，唇部粗糙度读取材质参数。两种肤色在正面光与侧逆光下完成 RTX 同机位对照。",
+          "details": "原包脸部法线 B/A 分别控制肤色与唇妆，唇部粗糙度读取材质参数。两种肤色在正面光与侧逆光下完成 RTX 同机位对照，并已完成 skin.shpk VS18/PS0 +B 法线与副切线蒙皮核对。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
           "coverage": "原包 570 份材质",
           "code": [
@@ -38,14 +109,25 @@
             "shaders/surface.wesl",
             "shaders/shading.wesl"
           ],
-          "doc": "../verification/skin-water-shaders/"
+          "doc": "../verification/skin-water-shaders/",
+          "contracts": [
+            {
+              "name": "脸部法线 B/A 通道驱动肤色与唇妆遮罩及双瓣高光",
+              "status": "pass"
+            },
+            {
+              "name": "跨像素次表面扩散与动态皱纹贴图",
+              "status": "gap"
+            }
+          ]
         },
         {
           "id": "material.shpk.hair",
           "name": "毛发、兽耳与尾巴材质（hair.shpk）",
           "status": "supported",
-          "summary": "支持主发色、挑染（Highlight）、mask 发丝明暗渐变与 Alpha 裁剪渲染",
-          "details": "正确区分 mask R 通道（发丝明暗细节/眉睫压暗）与 G 通道（挑染遮罩），兼容头发、眉毛、尾巴与兔耳材质。",
+          "parity": "visual-verified",
+          "summary": "支持主发色、挑染（Highlight）、mask 发丝明暗渐变、+B 法线与 Alpha 抖动软边缘裁剪",
+          "details": "正确区分 mask R 通道（发丝明暗细节/眉睫压暗）与 G 通道（挑染遮罩），兼容头发、眉毛、尾巴与兔耳材质，并已通过 hair.shpk VS26/PS1 汇编核实 +B 法线与副切线蒙皮。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
           "coverage": "原包 1,187 份材质",
           "code": [
@@ -57,6 +139,7 @@
           "id": "material.shpk.iris",
           "name": "虹膜与眼球材质（iris.shpk）",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "支持左右异色瞳、眼白着色、mask 虹膜过渡及角膜发光环（Limbal Ring）",
           "details": "按顶点色 G 通道区分左右眼，结合 g_IrisRingColor、半径、淡出宽度和自发光强度参数准确还原敖龙族等角膜发光环。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -65,14 +148,18 @@
             "src/assets/loaders/material.rs",
             "src/render/model/material/params.rs",
             "shaders/shading.wesl"
+          ],
+          "tests": [
+            "composed_iris_ring_constants_use_meddle_defaults_and_overrides"
           ]
         },
         {
           "id": "material.shpk.characterglass",
           "name": "角色玻璃材质（characterglass.shpk）",
           "status": "supported",
+          "parity": "assembly-verified",
           "summary": "完整支持基于屏幕空间抓帧背景的折射扭曲、按折射率与厚度的 Beer-Lambert 透射吸收、深度防穿帮及菲涅尔反射",
-          "details": "按原包 g_GlassIOR 与 g_GlassThicknessMax 执行 Snell 折射并深度感知双线性采样抓帧背景，结合高光、丝绒/球面图与斜视菲涅尔反射，兼容 1×/4× MSAA、视口 resize 及 WebGPU 16 纹理槽约束，已在多副眼镜与角色头部上完成原包 GPU 对照。",
+          "details": "对照原包 characterglass.shpk（VS10/PS1/PS4）DXBC 汇编按 g_GlassIOR 与 g_GlassThicknessMax 执行 Snell 折射并深度感知双线性采样抓帧背景（4× MSAA 取 4 样本最小深度防前景漏色），结合 +B 法线、高光、丝绒/球面图与斜视菲涅尔反射，兼容 1×/4× MSAA、视口 resize 及 WebGPU 16 纹理槽约束，已在多副眼镜与角色头部上完成原包 GPU 对照。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
           "coverage": "原包 722 份材质",
           "code": [
@@ -83,14 +170,38 @@
             "shaders/main.wesl",
             "shaders/shading.wesl"
           ],
-          "doc": "../verification/screen-refraction/"
+          "doc": "../verification/screen-refraction/",
+          "contracts": [
+            {
+              "name": "按 1/g_GlassIOR 与 g_GlassThicknessMax 执行 Snell 屏幕空间抓帧折射且深度拒绝前景遮挡（1×/4× MSAA）",
+              "status": "pass",
+              "test": "screen_refraction_glass_distorts_background_and_rejects_foreground_in_1x_and_4x_msaa"
+            },
+            {
+              "name": "非折射场景零抓帧开销、零额外分配",
+              "status": "pass",
+              "test": "screen_refraction_zero_overhead_for_non_refractive_scenes"
+            },
+            {
+              "name": "严格满足 WebGPU 16 采样纹理 / 16 采样器 / 4 存储纹理 / 15 阶段间变量上限",
+              "status": "pass",
+              "test": "refraction_shaders_stay_within_webgpu_resource_and_interstage_limits"
+            }
+          ],
+          "tests": [
+            "refraction_gate_matches_only_glass_and_water_in_final_pass",
+            "refraction_shaders_stay_within_webgpu_resource_and_interstage_limits",
+            "screen_refraction_zero_overhead_for_non_refractive_scenes",
+            "screen_refraction_glass_distorts_background_and_rejects_foreground_in_1x_and_4x_msaa"
+          ]
         },
         {
           "id": "material.shpk.charactertransparency",
           "name": "角色半透明材质（charactertransparency.shpk）",
           "status": "supported",
+          "parity": "assembly-verified",
           "summary": "支持顶点 Alpha 重映射、掠射菲涅尔增厚、Dither 深度预通道与 ENABLE_LIGHTING=Off 柔光无高光分支",
-          "details": "对照原包 DXBC 还原 g_VertexAlphaToOne、g_AlphaAperture/g_AlphaOffset 视角透度增厚及无方向光时的环境+柔光+织物光泽着色，在纱质礼服（e6242）与头纱（e0199）上完成 GPU 实测。",
+          "details": "对照原包 DXBC（VS12/PS1/PS2/PS9/PS11）还原 g_VertexAlphaToOne、g_AlphaAperture/g_AlphaOffset 视角透度增厚及无方向光时的环境+柔光+织物光泽着色，在纱质礼服（e6242）与头纱（e0199）上完成 GPU 实测。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
           "coverage": "原包 299 份材质",
           "code": [
@@ -99,15 +210,32 @@
             "shaders/surface.wesl",
             "shaders/shading.wesl"
           ],
-          "doc": "../verification/chara-subshaders/"
+          "doc": "../verification/chara-subshaders/",
+          "contracts": [
+            {
+              "name": "掠射菲涅尔透度增厚（g_AlphaAperture/g_AlphaOffset）与 g_VertexAlphaToOne 重映射对齐 DXBC",
+              "status": "pass",
+              "test": "gpu_character_transparency_fresnel_grazing_and_unlit_branch"
+            },
+            {
+              "name": "ENABLE_LIGHTING=Off 分支使用柔和环境/视角补光而非裸平底色",
+              "status": "pass",
+              "test": "gpu_character_transparency_fresnel_grazing_and_unlit_branch"
+            }
+          ],
+          "tests": [
+            "character_subshader_params_and_channels_match_dxbc_contracts",
+            "gpu_character_transparency_fresnel_grazing_and_unlit_branch"
+          ]
         },
         {
           "id": "material.shpk.characterstockings",
           "name": "丝袜与透肤织物（characterstockings.shpk）",
           "status": "partial",
+          "parity": "assembly-verified",
           "summary": "支持 TileOrb Alpha 织物透孔、掠射菲涅尔增厚、双层透肤公式与穿戴者肤色（含单件预览回退）混合",
           "gap": "丝袜透肤按穿戴者肤色均匀透出，暂未叠加角色底层身体皮肤细节贴图（受 WebGPU 16 纹理槽上限约束）",
-          "details": "按原包 DXBC 在不透明通道内完成丝袜与底层肤色（(1-blend)^2 透射、皮肤粗糙度与环绕散射）混合，着装时自动承接角色 SkinColor，单件预览提供暖中性默认肤色并在 e0170 上完成深浅肤色 GPU 对照。",
+          "details": "按原包 DXBC（VS12/PS1/PS2）在不透明通道内完成丝袜与底层肤色（(1-blend)^2 透射、皮肤粗糙度与环绕散射）混合，着装时自动承接角色 SkinColor，单件预览提供暖中性默认肤色并在 e0170 上完成深浅肤色 GPU 对照。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
           "coverage": "原包 53 份材质",
           "code": [
@@ -118,14 +246,30 @@
             "shaders/surface.wesl",
             "shaders/shading.wesl"
           ],
-          "doc": "../verification/chara-subshaders/"
+          "doc": "../verification/chara-subshaders/",
+          "contracts": [
+            {
+              "name": "TileOrb.a 织物透孔、掠射菲涅尔与 (1-blend)^2 双层肤色透射对齐 DXBC",
+              "status": "pass",
+              "test": "gpu_character_stockings_skin_transmission_and_tile_orb_alpha"
+            },
+            {
+              "name": "透肤通道叠加底层角色身体皮肤贴图细节（受 16 纹理槽约束暂缺）",
+              "status": "gap"
+            }
+          ],
+          "tests": [
+            "character_subshader_params_and_channels_match_dxbc_contracts",
+            "gpu_character_stockings_skin_transmission_and_tile_orb_alpha"
+          ]
         },
         {
           "id": "material.shpk.characterscroll",
           "name": "角色纹理滚动材质（characterscroll.shpk）",
           "status": "supported",
+          "parity": "assembly-verified",
           "summary": "完整支持全部 3 种 ScrollVariant（球面数组/Catchlight 双源）、双槽 8 常量 UV1 动画与加性/乘性双层自发光调制",
-          "details": "解析 ColorTable 行 A/B 的滚动槽位（unknown8）与 g_SamplerCatchlight，按原包 DXBC 区分 mask1>=0 加性叠加与 mask1<0 乘性调制并关闭错误的视法线球面反射，在 m0153 上完成静帧与跨时钟动画 GPU 实测。",
+          "details": "对照原包 DXBC（VS22/PS3/PS12/PS17）解析 ColorTable 行 A/B 的滚动槽位（unknown8）与 g_SamplerCatchlight，区分 mask1>=0 加性叠加与 mask1<0 乘性调制并关闭错误的视法线球面反射，在 m0153 上完成静帧与跨时钟动画 GPU 实测。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
           "coverage": "原包 74 份材质",
           "code": [
@@ -136,14 +280,32 @@
             "shaders/surface.wesl",
             "shaders/shading.wesl"
           ],
-          "doc": "../verification/chara-subshaders/"
+          "doc": "../verification/chara-subshaders/",
+          "contracts": [
+            {
+              "name": "3 种 ScrollVariant 与双槽 8 常量 UV1 滚动速度/缩放解析对齐 DXBC",
+              "status": "pass",
+              "test": "character_scroll_variant_and_slot_constants_parse_all_dxbc_values"
+            },
+            {
+              "name": "UV1 双层加性/乘性自发光调制与时钟动画在 GPU 实测生效",
+              "status": "pass",
+              "test": "gpu_character_scroll_dual_layer_uv1_animation_and_blend_modes"
+            }
+          ],
+          "tests": [
+            "character_scroll_variant_and_slot_constants_parse_all_dxbc_values",
+            "dawntrail_color_table_rows_preserve_scroll_slot_in_float_sphere_ramp",
+            "gpu_character_scroll_dual_layer_uv1_animation_and_blend_modes"
+          ]
         },
         {
           "id": "material.shpk.characterreflection",
           "name": "角色环境反射材质（characterreflection.shpk）",
           "status": "supported",
+          "parity": "assembly-verified",
           "summary": "支持视空间法线 MatCap（g_SamplerCatchlight）、mask.r^2 加权金属 GGX/IBL 镜面反射与织物光泽",
-          "details": "修复原 AlphaThreshold 误裁剪导致的整模消失问题，按原包 DXBC 直接以视空间法线采样 Catchlight 环境反射图并叠加金属镜面高光与 Sheen，在 m0311 与 m0072 上完成 GPU 实测。",
+          "details": "对照原包 DXBC（VS20/PS1/PS3/PS4）修复原 AlphaThreshold 误裁剪导致的整模消失问题，直接以视空间法线采样 Catchlight 环境反射图并叠加金属镜面高光与 Sheen，在 m0311 与 m0072 上完成 GPU 实测。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
           "coverage": "原包 26 份材质",
           "code": [
@@ -153,12 +315,29 @@
             "shaders/surface.wesl",
             "shaders/shading.wesl"
           ],
-          "doc": "../verification/chara-subshaders/"
+          "doc": "../verification/chara-subshaders/",
+          "contracts": [
+            {
+              "name": "保留 Opaque 通道不被非零 AlphaThreshold 误裁切",
+              "status": "pass",
+              "test": "character_reflection_does_not_apply_spurious_alpha_threshold_cutout"
+            },
+            {
+              "name": "视空间法线 MatCap + mask.r^2 金属镜面高光 + Sheen 对齐 DXBC",
+              "status": "pass",
+              "test": "gpu_character_reflection_matcap_and_metallic_specular"
+            }
+          ],
+          "tests": [
+            "character_reflection_does_not_apply_spurious_alpha_threshold_cutout",
+            "gpu_character_reflection_matcap_and_metallic_specular"
+          ]
         },
         {
           "id": "material.shpk.charactertattoo",
           "name": "纹身与面部特征材质（charactertattoo.shpk）",
           "status": "supported",
+          "parity": "assembly-verified",
           "summary": "支持顶点色平方与 OptionColor 按 normal.b 混合、DecalColorMode（Alpha/RGBA）面妆叠加、g_DiffuseColor^2 与皮肤环绕光照",
           "details": "对照原包 VS0/PS0/PS1 完整落地透明叠加通道、面妆亮度调制（0.7+0.3*luma）与镜像面妆 UV，在猫魅男女面部（c0701/c0801）特征网格上完成 GPU 实测。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -169,12 +348,24 @@
             "shaders/surface.wesl",
             "shaders/shading.wesl"
           ],
-          "doc": "../verification/chara-subshaders/"
+          "doc": "../verification/chara-subshaders/",
+          "contracts": [
+            {
+              "name": "顶点色平方 + normal.b OptionColor 混合 + DecalColorMode（Alpha/RGBA）+ g_DiffuseColor^2 对齐 DXBC",
+              "status": "pass",
+              "test": "gpu_character_tattoo_option_color_diffuse_square_and_decal_modes"
+            }
+          ],
+          "tests": [
+            "character_subshader_params_and_channels_match_dxbc_contracts",
+            "gpu_character_tattoo_option_color_diffuse_square_and_decal_modes"
+          ]
         },
         {
           "id": "material.shpk.characterocclusion",
           "name": "角色遮挡阴影材质（characterocclusion.shpk）",
           "status": "supported",
+          "parity": "assembly-verified",
           "summary": "支持法线 Alpha 遮罩与专用 Multiply 乘法暗化管线，准确还原眼睑/睫毛环境遮挡阴影",
           "details": "经 7.0 原包 DXBC（PS0..PS3）核实该着色器不读取 SubColor，而是按 normal.a*COLOR0.a 将 COLOR0.g^2/b^2 乘算到场景反照率与 AO；通过专用 Multiply 混合管线保持目标 Alpha 不变，在 c0101/c0201 面部眼睑阴影上完成 GPU 实测。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -186,7 +377,23 @@
             "shaders/surface.wesl",
             "shaders/shading.wesl"
           ],
-          "doc": "../verification/chara-subshaders/"
+          "doc": "../verification/chara-subshaders/",
+          "contracts": [
+            {
+              "name": "专用 Multiply 管线保留目标 Alpha 且关闭深度写入",
+              "status": "pass",
+              "test": "model_pipeline_blend_multiply_preserves_dst_alpha_and_disables_depth_write"
+            },
+            {
+              "name": "按 normal.a*COLOR0.a 执行反照率/AO 乘算暗化且不污染背景 Alpha",
+              "status": "pass",
+              "test": "gpu_character_occlusion_multiply_darkens_background_preserving_alpha"
+            }
+          ],
+          "tests": [
+            "model_pipeline_blend_multiply_preserves_dst_alpha_and_disables_depth_write",
+            "gpu_character_occlusion_multiply_darkens_background_preserving_alpha"
+          ]
         }
       ]
     },
@@ -198,36 +405,64 @@
           "id": "material.shpk.bg",
           "name": "建筑与家具基础材质（bg / bgprop / bgcolorchange / bgcrestchange）",
           "status": "supported",
-          "summary": "完整支持建筑与家具 PBR 通道、逐贴图 UV 缩放及家具染色 Alpha 遮罩",
-          "details": "覆盖原包数量最多的场景与家具材质，正确区分 bgcolorchange 漫反射 Alpha 作为染色遮罩而非透明度的语义（部队纹章动态贴图合成另列于材质特性）。",
+          "parity": "assembly-verified",
+          "summary": "完整支持建筑与家具 PBR 通道、+B 法线、逐贴图 UV 缩放、Detail RNM/色染及家具染色 Alpha 遮罩",
+          "details": "覆盖原包数量最多的场景与家具材质，已按 bg/bgprop/bgcolorchange/bgcrestchange DXBC 汇编核实 +B 法线方向、Detail RNM 与 0xF769298E 蓝通道色染，正确区分 bgcolorchange 漫反射 Alpha 作为染色遮罩而非透明度的语义（部队纹章动态贴图合成另列于材质特性）。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
           "coverage": "原包 65,024 份材质（bg 62,860 / colorchange 1,083 / prop 1,042 / crestchange 39）",
           "code": [
             "src/assets/loaders/material.rs",
             "src/render/model/material/params.rs",
+            "shaders/arrays.wesl",
             "shaders/surface.wesl"
+          ],
+          "doc": "../verification/tangent-normal-arrays/",
+          "contracts": [
+            {
+              "name": "单层/双层 BG 切线空间法线均按 +B 合成并与 Detail RNM / 蓝通道色染一致",
+              "status": "pass",
+              "test": "gpu_tile_rnm_orb_and_bg_detail_composition_affect_final_render"
+            }
+          ],
+          "tests": [
+            "gpu_tile_rnm_orb_and_bg_detail_composition_affect_final_render"
           ]
         },
         {
           "id": "material.shpk.bguvscroll",
           "name": "场景 UV 滚动材质（bguvscroll.shpk）",
           "status": "supported",
-          "summary": "完整支持单层与双层（Multi）UV 速度滚动动画及透明混合",
-          "details": "用于瀑布、流动光带、机械传送带等动态表面，按场景时钟实时推进 UV 偏移。",
+          "parity": "assembly-verified",
+          "summary": "完整支持单层与双层（Multi / AlphaMulti2 / AlphaMulti3）UV 速度滚动动画、逐贴图 UV 缩放与透明混合",
+          "details": "按 bguvscroll.shpk（VS5/6/7, PS3/4/5）DXBC 汇编验证单层 +B 法线、UV 缩放、AlphaMulti2（滚动次法线 Alpha）与 AlphaMulti3（未滚动 UV1 次法线 Alpha）双层混合。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
           "coverage": "原包 846 份材质",
           "code": [
             "src/assets/loaders/material.rs",
+            "src/render/model/material/params.rs",
             "shaders/surface.wesl"
+          ],
+          "doc": "../verification/tangent-normal-arrays/",
+          "contracts": [
+            {
+              "name": "bguvscroll UV 缩放与 AlphaMulti2/AlphaMulti3 混合模式对齐 PS4/PS5 汇编",
+              "status": "pass",
+              "test": "material_detail_color_strength_and_bguvscroll_uv_scales_preserve_values"
+            }
+          ],
+          "tests": [
+            "material_detail_color_strength_and_bguvscroll_uv_scales_preserve_values",
+            "gpu_tile_rnm_orb_and_bg_detail_composition_affect_final_render"
           ]
         },
         {
           "id": "material.shpk.water",
           "name": "水体与河流材质（water.shpk / river.shpk）",
           "status": "partial",
+          "parity": "assembly-verified",
           "summary": "支持距离与两种水深取色、跨实体实时场景水深、抓帧背景动态波纹折射与前景深度防穿帮、深浅吸收、岸边透明、环境菲涅尔反射及岸边/河流白浪",
           "gap": "反射来自天气天空与摄影棚环境，暂缺周围场景物体的实时平面镜像与水下焦散投影",
-          "details": "按原包键值选择视线光程或叠加垂向水深，优先读取抓帧场景深度并按水体折射率（0.75）随双波法线偏移采样水下背景，前景露出水面的石柱与岸边由深度掩码防穿帮；庭院小溪与 r2d2 建筑水池已在 1×/4× MSAA 下完成原包 RTX 同机位对照。",
+          "details": "按原包 water.shpk（PS2）/ river.shpk（PS10）DXBC 核实水体折射率（0.75）、+B 双波法线与视线光程/垂向水深模式，优先读取抓帧场景深度并随双波法线偏移采样水下背景，前景露出水面的石柱与岸边由深度掩码防穿帮；庭院小溪与 r2d2 建筑水池已在 1×/4× MSAA 下完成原包 RTX 同机位对照。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
           "coverage": "原包 1,112 份材质（water 739 / river 373）",
           "code": [
@@ -240,12 +475,28 @@
             "shaders/shading.wesl",
             "src/render/model/water_decal.rs"
           ],
-          "doc": "../verification/screen-refraction/"
+          "doc": "../verification/screen-refraction/",
+          "contracts": [
+            {
+              "name": "动态双波 +B 法线驱动水下背景抓帧折射（eta=0.75）与视口 resize 稳定（1×/4× MSAA）",
+              "status": "pass",
+              "test": "screen_refraction_water_ripples_underwater_backdrop_and_handles_resize_in_1x_and_4x_msaa"
+            },
+            {
+              "name": "周围场景物体实时平面镜像反射与水下焦散投影",
+              "status": "gap"
+            }
+          ],
+          "tests": [
+            "refraction_gate_matches_only_glass_and_water_in_final_pass",
+            "screen_refraction_water_ripples_underwater_backdrop_and_handles_resize_in_1x_and_4x_msaa"
+          ]
         },
         {
           "id": "material.shpk.crystal",
           "name": "晶体与立方体反射材质（crystal.shpk）",
           "status": "partial",
+          "parity": "visual-verified",
           "summary": "已完整加载并采样 Cube 环境贴图、按副法线重建晶体法线并混合环境反射",
           "gap": "预览使用静态摄影棚光照，缺少游戏世界环境旋转、动态实例光照与实机同机位色彩校准",
           "details": "5 件晶体家具已在原生双机位与 WebGPU 上完成环境贴图反射验证。",
@@ -262,6 +513,7 @@
           "id": "material.shpk.verticalfog",
           "name": "垂直雾效网格（verticalfog.shpk）",
           "status": "partial",
+          "parity": "visual-verified",
           "summary": "已按原版颜色/深度双遍顺序完成基于场景深度的雾层渐变，兼容 1×/4× MSAA 与 LOD 选档",
           "gap": "预览采用中性天气光照与单位不透明度，尚未接入天气动态噪声与实例门控",
           "details": "独立垂直雾管线正确读取场景深度缓冲并执行柔和过渡，在三张原包雾地图板上均完成原生 GPU 与 WebGPU 实测。",
@@ -277,6 +529,7 @@
           "id": "material.shpk.lightshaft",
           "name": "体积光柱材质（lightshaft.shpk）",
           "status": "partial",
+          "parity": "visual-verified",
           "summary": "光柱按侧视角和相机距离衰减，叠乘主纹理与滚动投影纹理，并按材质颜色加色混合",
           "gap": "依赖太阳的 Type1 光柱还不能随太阳方向旋转或按日照变色。",
           "details": "用于窗光、灯柱与圣光柱体，可呈现基本光束效果。",
@@ -300,6 +553,7 @@
           "id": "material.feat.pbr",
           "name": "法线贴图、高光 / 粗糙度 / 金属度与各向异性 GGX",
           "status": "supported",
+          "parity": "assembly-verified",
           "summary": "完整支持按原包 SHPK 汇编校准的 +B 切线空间法线解码、骨骼蒙皮副切线 TBN、Mask/Multi 通道提取与各向异性 GGX",
           "details": "统一支撑 7.0 现代 PBR 与 6.x 高光-光泽度转换；全 20 个法线贴图 SHPK 族均已按 DXBC 汇编校准为沿 +B 合成法线，并在大角度转骨与镜像 UV（handedness ±1）下通过 GPU 数值回归。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -310,12 +564,38 @@
             "shaders/shading.wesl",
             "src/render/model/options.rs"
           ],
-          "doc": "../verification/tangent-normal-arrays/"
+          "doc": "../verification/tangent-normal-arrays/",
+          "contracts": [
+            {
+              "name": "全 20 个法线贴图 SHPK 族默认沿 +B（normal_y_sign = +1.0）合成切线空间法线",
+              "status": "pass",
+              "test": "model_render_options_default_normal_y_sign_is_positive"
+            },
+            {
+              "name": "静态与蒙皮网格在镜像 UV（handedness = ±1）下保持对称世界法线",
+              "status": "pass",
+              "test": "gpu_mirrored_uv_handedness_preserves_symmetric_normals_static_and_skinned"
+            }
+          ],
+          "tests": [
+            "model_render_options_default_normal_y_sign_is_positive",
+            "gpu_bitangent_skinning_rotates_tangent_normal_under_large_bone_rotation",
+            "gpu_mirrored_uv_handedness_preserves_symmetric_normals_static_and_skinned"
+          ],
+          "knownIssues": [
+            {
+              "id": "icexiv-db#11",
+              "url": "https://github.com/icexiv/icexiv-db/issues/11",
+              "summary": "默认 normal_y_sign 曾设为 -1.0 导致单层法线贴图 Y 轴反向；已按全 22 族原包 SHPK DXBC 汇编统一修正为 +1.0",
+              "status": "fixed"
+            }
+          ]
         },
         {
           "id": "material.feat.colortable_arrays",
           "name": "ColorTable 查表与 7.0 Tile / Detail 纹理数组",
           "status": "supported",
+          "parity": "assembly-verified",
           "summary": "完整支持 16/32 行 ColorTable 查表、Tile Normal/ORB 与 BG Detail 纹理数组、mip 偏置及 Multi / AlphaMulti2 / AlphaMulti3 混合",
           "details": "按原包 character/characterlegacy/bg/bguvscroll DXBC 汇编校对：修复 16 行 Legacy ColorTable 的 f16 tile_index 与 tile_matrix 通道序，实现现代 RNM 与 Legacy swapc Tile 法线混合、ORB 漫反射/W3C 柔光粗糙度/高光调制、BG Detail RNM 法线与 0xF769298E 蓝通道色染（0–50 m 距离衰减），以及 AlphaMulti2/3 双层混合，已在 7.0 装备 e6220 与室内家具 m0072/m0105 上完成 RTX GPU 对照。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
@@ -327,25 +607,47 @@
             "src/assets/loaders/material.rs",
             "src/assets/loaders/mesh.rs"
           ],
-          "doc": "../verification/tangent-normal-arrays/"
+          "doc": "../verification/tangent-normal-arrays/",
+          "contracts": [
+            {
+              "name": "16/32 行 ColorTable 解码与现代 RNM / Legacy swapc Tile 法线 + ORB 柔光粗糙度对齐 DXBC",
+              "status": "pass",
+              "test": "gpu_tile_rnm_orb_and_bg_detail_composition_affect_final_render"
+            },
+            {
+              "name": "BG Detail RNM、0xF769298E 蓝通道色染（0–50 m 衰减）与 AlphaMulti2/3 混合对齐 DXBC",
+              "status": "pass",
+              "test": "material_detail_color_strength_and_bguvscroll_uv_scales_preserve_values"
+            }
+          ],
+          "tests": [
+            "model_shader_skins_bitangent_and_uses_retail_tile_and_multi_formulas",
+            "material_detail_color_strength_and_bguvscroll_uv_scales_preserve_values",
+            "gpu_tile_rnm_orb_and_bg_detail_composition_affect_final_render"
+          ]
         },
         {
           "id": "material.feat.alpha_cull",
           "name": "Alpha 裁剪、半透明混合、双面渲染与 Dither 深度预通道",
           "status": "supported",
-          "summary": "支持 Opaque/Cutout/Glass/Transparent 四通道、背面法线翻转与可选 Dither 预通道",
+          "parity": "visual-verified",
+          "summary": "支持 Opaque/Cutout/Glass/Transparent/Multiply 通道、背面法线翻转与可选 Dither 预通道",
           "details": "按材质标志自动配置背面剔除、alpha 阈值丢弃与混合模式，并支持游戏同款有序抖动深度预通道开关。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
           "code": [
             "shaders/alpha.wesl",
             "src/render/model/pipelines.rs",
             "src/render/model/options.rs"
+          ],
+          "tests": [
+            "model_pipeline_blend_multiply_preserves_dst_alpha_and_disables_depth_write"
           ]
         },
         {
           "id": "material.feat.emissive_uv",
           "name": "自发光与 UV 滚动动画",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "完整支持材质/颜色表 HDR 自发光（触发 Bloom）与时钟驱动 UV 滚动",
           "details": "在线性 HDR 缓冲中输出超 1.0 自发光亮度供后处理泛光，同时支持多通道独立 UV 滚动速度。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -358,6 +660,7 @@
           "id": "material.feat.cube_env",
           "name": "Cube 立方体环境贴图采样",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "完整解码 6 面带 Mip 链的 Cube 纹理并上传 GPU 立方体贴图采样",
           "details": "已用于 crystal.shpk 晶体环境反射，在原生 Vulkan 与 WebGPU（含 16 纹理槽位约束设备）均验证通过。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -373,6 +676,7 @@
           "id": "material.feat.sheen_sphere",
           "name": "丝绒光泽（Sheen）与球面反射图（SphereMap）",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "角色材质按颜色表的强度、染色及光圈生成丝绒边光，并按视角、层号和有符号遮罩采样原包球面反射图",
           "details": "着色器按 ColorTable 行控制丝绒强度、染色与掠射角曲线，球面图按视空间法线投影与有符号遮罩叠加或调制间接光；加载器按需读取共用球面图集，已在多件装备、怪物和眼镜上完成原包 GPU 对照。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
@@ -388,6 +692,7 @@
           "id": "material.feat.toon_outline",
           "name": "卡通光照与轮廓描边（Toon / Outline）",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "按原包材质的漫反射与高光色阶着色，支持宿主指定卡通级数、边缘光和随骨骼变形的外轮廓",
           "details": "characterinc.shpk 自动读取 -toon.tex 和 MTRL 的色阶行、光照强度与高光光圈。普通材质可显式指定 2–8 级色阶。非零线宽在不透明与裁切表面沿蒙皮法线外扩，描边颜色取自材质；已在原包武器与上衣上完成 Vulkan 三态对照。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -399,12 +704,16 @@
             "shaders/shading.wesl",
             "docs/verification/toon-crest-materials/README.md"
           ],
-          "doc": "../verification/toon-crest-materials/"
+          "doc": "../verification/toon-crest-materials/",
+          "tests": [
+            "outline_writes_depth_for_dof_and_taa"
+          ]
         },
         {
           "id": "material.feat.vertex_move_ao",
           "name": "顶点风动位移（VertexMovement）与 AO / SSAO 遮罩",
           "status": "partial",
+          "parity": "visual-verified",
           "summary": "角色顶点按第二组顶点色、风向和材质长度上限摆动，材质 SSAO 权重同时调制全局环境遮蔽与逐像素双边滤波 SSAO",
           "gap": "暂缺全局动态风场驱动的植被/旗帜实时风速风向参数",
           "details": "角色主通道与轮廓通道共用第二组顶点色驱动的风动位移，材质 SSAO 权重直接调节双边滤波 SSAO 与间接漫反射/环境高光衰减，已在发型、角色与家具上完成原包 GPU 对照。",
@@ -422,6 +731,7 @@
           "id": "material.feat.crest_decal",
           "name": "部队纹章动态贴图合成（CrestChange）",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "从原包盾形、图案、底纹和调色板合成 RGBA 纹章，支持按实体替换房屋招牌、盾牌和装备纹章",
           "details": "bgcrestchange 自动替换第二张底色图，装备按宿主选定的材质槽使用原网格第二套 UV。装备纹章的多级纹理与颜色表共用存储缓冲，保留 WebGPU 的 16 个采样纹理槽预算。已在原包招牌、方枫木盾与上衣上完成无纹章和两套纹章的 Vulkan 对照。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
@@ -434,12 +744,16 @@
             "shaders/surface.wesl",
             "docs/verification/toon-crest-materials/README.md"
           ],
-          "doc": "../verification/toon-crest-materials/"
+          "doc": "../verification/toon-crest-materials/",
+          "tests": [
+            "field_charge_and_border_use_independent_masks"
+          ]
         },
         {
           "id": "material.feat.vertex_color_emissive",
           "name": "角色顶点色发光模式（VertexColor Emissive）",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "角色材质可用顶点色绿通道控制底色、蓝通道控制镜面和丝绒高光，保留颜色表自发光。",
           "details": "角色像素程序切换后使用平方再插值的顶点色。普通模式按 RGB 染底色，发光模式按 G 调制底色、按 B 调制反射与丝绒；颜色表自发光按最终照明亮度合成。已用原包装备在 Vulkan 下切换同一材质键并对照。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -458,6 +772,7 @@
           "id": "material.feat.bg_specular_glare",
           "name": "BG 镜面颜色与发光眩光强度（SpecularColor / EmissiveGlarePower）",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "BG 建筑与家具按材质和镜面贴图着色高光，并可独立调节发光区域的泛光。",
           "details": "镜面贴图的红通道控制反射，灰度与彩色系数按原包不同编码还原。BG 有发光时，眩光强度只参与泛光提取，缺省为 1，最小为 2/255。已用原包家具、建筑部件在 Vulkan 下逐项开关对照。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -477,11 +792,12 @@
           "id": "material.feat.unknown_shpk_keys",
           "name": "BG 噪声混合分支与少数匿名材质参数",
           "status": "investigate",
-          "summary": "原包 BG 材质存在噪声表混合分支及少数高频偏离默认值的匿名参数，具体混合公式尚未还原",
-          "gap": "BG 噪声分支（36f72d5f 的三组非默认值）与匿名参数 f769298e、b8acce58 的混合区间与着色公式尚待逆向确认",
-          "details": "已消费的三类 UV 缩放与常规诊断命名已归回对应材质能力，高频真缺口已拆出为待实现项；剩余调研聚焦于 BG 噪声表采样分支及上述匿名常量的混合行为。",
+          "parity": "runtime-only",
+          "summary": "原包 BG 材质存在噪声表混合分支及极少数尚未逆向的匿名参数（原 f769298e 已按 bg.shpk 汇编查明为 Detail 蓝通道色染强度并移入已支持项）",
+          "gap": "BG 噪声分支（36f72d5f 的三组非默认值）与匿名参数 b8acce58 的混合区间与着色公式尚待逆向确认",
+          "details": "Track 2 已按 bg.shpk PS972/974/976 汇编查明 0xF769298E 为 Detail 蓝通道色染强度（g_DetailColorStrength）并实装验证；剩余调研仅聚焦于 BG 噪声表采样分支（36f72d5f）及匿名常量 b8acce58。",
           "verification": ["源码核对"],
-          "coverage": "原包 BG 噪声分支 6,220 份材质；匿名参数 f769298e（14,127 份偏离）/ b8acce58（3,236 份偏离）",
+          "coverage": "原包 BG 噪声分支 36f72d5f（6,220 份材质）；匿名参数 b8acce58（3,236 份偏离）",
           "code": [
             "src/assets/loaders/material.rs",
             "src/assets/loaders/material_diagnostics.rs"

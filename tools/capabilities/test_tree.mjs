@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import {
+  PARITY_ORDER,
   buildSearchIndex,
   filterModules,
   primaryVerification,
@@ -31,6 +32,7 @@ test("filterModules returns full totals when unfiltered", () => {
   const res = filterModules(data);
   assert.equal(res.active, false);
   assert.equal(res.matchedTotals.total, data.counts.total);
+  assert.equal(res.matchedParityTotals.total, data.parityCounts.total);
   assert.equal(res.modules.length, data.modules.length);
 });
 
@@ -45,7 +47,45 @@ test("gaps filter keeps only partial and missing items", () => {
   );
 });
 
-test("multi-token search narrows by name, gap, SHPK, and code path", () => {
+test("parityFilter isolates assembly-verified, visual-verified, and runtime-only items", () => {
+  for (const parity of PARITY_ORDER) {
+    const res = filterModules(data, { parityFilter: parity });
+    assert.equal(res.active, true);
+    assert.equal(res.matchedTotals.total, data.parityCounts[parity]);
+    assert.equal(res.matchedParityTotals[parity], data.parityCounts[parity]);
+    for (const mod of res.modules) {
+      for (const grp of mod.groups) {
+        for (const item of grp.items) {
+          assert.equal(item.parity, parity);
+        }
+      }
+    }
+  }
+});
+
+test("combined supported + runtime-only filter isolates false-green triage candidates", () => {
+  const res = filterModules(data, {
+    filterMode: "supported",
+    parityFilter: "runtime-only",
+  });
+  assert.equal(res.active, true);
+  assert.equal(
+    res.matchedTotals.total,
+    data.supportedParityCounts["runtime-only"],
+  );
+  assert.equal(res.matchedTotals.supported, res.matchedTotals.total);
+  assert.ok(res.matchedTotals.total > 0);
+  for (const mod of res.modules) {
+    for (const grp of mod.groups) {
+      for (const item of grp.items) {
+        assert.equal(item.status, "supported");
+        assert.equal(item.parity, "runtime-only");
+      }
+    }
+  }
+});
+
+test("multi-token search matches contracts, tests, knownIssues, and split characterlegacy node", () => {
   const searchIndex = buildSearchIndex(data);
   const cube = filterModules(data, { query: "crystal cube", searchIndex });
   assert.equal(cube.active, true);
@@ -59,6 +99,28 @@ test("multi-token search narrows by name, gap, SHPK, and code path", () => {
   const volume = filterModules(data, { query: "volume 3d", searchIndex });
   assert.equal(volume.matchedTotals.total, 1);
   assert.equal(volume.modules[0].groups[0].items[0].id, "data.tex_layouts");
+
+  const issue10 = filterModules(data, { query: "icexiv-db#10", searchIndex });
+  assert.ok(
+    issue10.modules.some((m) =>
+      m.groups.some((g) => g.items.some((i) => i.id === "assembly.imc_variant")),
+    ),
+  );
+
+  const issue11 = filterModules(data, { query: "icexiv-db#11", searchIndex });
+  assert.ok(
+    issue11.modules.some((m) =>
+      m.groups.some((g) =>
+        g.items.some((i) => i.id === "material.shpk.characterlegacy"),
+      ),
+    ),
+  );
+
+  const testAnchor = filterModules(data, {
+    query: "gpu_bitangent_skinning_rotates_tangent_normal_under_large_bone_rotation",
+    searchIndex,
+  });
+  assert.ok(testAnchor.matchedTotals.total >= 1);
 });
 
 test("empty search match produces empty modules list", () => {

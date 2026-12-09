@@ -11,6 +11,7 @@
           "id": "plat.native_gpu",
           "name": "原生 GPU 与软件光栅渲染（wgpu）",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "完整支持原生桌面硬件 GPU（Vulkan 等）及 llvmpipe 无头离屏渲染与 PNG 截图读回",
           "details": "一套 wgpu 渲染核心支撑交互窗口与自动化 GPU 回归测试，支持像素级差异比对。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -23,21 +24,42 @@
           "id": "plat.web_wasm",
           "name": "Web / WASM 浏览器 SDK（WebGPU）",
           "status": "supported",
-          "summary": "提供统一 Web Component 视口、Worker 异步特效仿真、多轨时间线面板与 TypeScript 协议声明",
-          "details": "单 WASM 产物配合 icexiv-viewport、icexiv-controls、icexiv-timeline 与 effect-worker，在浏览器端与原生共享同一套场景协议与渲染核心。",
+          "parity": "assembly-verified",
+          "summary": "提供统一 Web Component 视口、Worker 异步特效仿真、多轨时间线面板、TypeScript 协议声明及 Chromium Dawn/Tint WGSL 门禁",
+          "details": "单 WASM 产物配合 icexiv-viewport、icexiv-controls、icexiv-timeline 与 effect-worker，在浏览器端与原生共享同一套场景协议与渲染核心；全量 12 份 WGSL 经 Naga 均匀性审计与 Chromium Dawn/Tint 浏览器编译零警告校验。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
           "code": [
             "src/scene/web.rs",
             "web/icexiv-viewport.js",
             "web/effect-worker.js",
             "web/icexiv-timeline.js",
-            "web/icexiv-controls.js"
+            "web/icexiv-controls.js",
+            "scripts/check-webgpu-wgsl.mjs"
+          ],
+          "contracts": [
+            {
+              "name": "全部编译 WGSL 模块通过 Naga 静态校验与无短路隐式导数均匀性检查",
+              "status": "pass",
+              "test": "no_implicit_derivative_builtins_on_short_circuit_rhs"
+            },
+            {
+              "name": "全部 WGSL 模块在真实浏览器 Chromium Dawn/Tint 编译 0 errors 0 warnings",
+              "status": "pass",
+              "test": "scripts/check-webgpu-wgsl.mjs"
+            }
+          ],
+          "tests": [
+            "compiled_shader_inventory_matches_build_rs",
+            "all_compiled_wgsl_parse_and_validate_with_naga",
+            "no_implicit_derivative_builtins_on_short_circuit_rhs",
+            "scripts/check-webgpu-wgsl.mjs"
           ]
         },
         {
           "id": "plat.headless_audit",
           "name": "无头全库装配审计工具（icexiv-item-audit）",
           "status": "supported",
+          "parity": "runtime-only",
           "summary": "支持多线程分片无头装配全库 51,228 件物品、导出结构化诊断与版本差异对比",
           "details": "复用与 Web SDK 一致的配方和加载路径，在无需窗口的环境下批量回归验证全量物品。",
           "verification": ["源码核对", "单元测试", "CPU 装配"],
@@ -52,6 +74,7 @@
           "id": "plat.inspector",
           "name": "原生桌面检查器（icexiv-inspector）",
           "status": "supported",
+          "parity": "runtime-only",
           "summary": "基于 eframe 的本地 SqPack 模型、动画与帧诊断浏览器",
           "details": "可直接指向本地游戏目录，浏览归档资产、骨架曲线、时间线控制与实时渲染视口。",
           "verification": ["源码核对"],
@@ -70,6 +93,7 @@
           "id": "plat.debug_views",
           "name": "材质与着色器诊断调试视图",
           "status": "supported",
+          "parity": "visual-verified",
           "summary": "内置法线、UV、绘制角色及 UnsupportedInputs 缺口高亮调试模式",
           "details": "可在视口中一键高亮所有仍存在简化或未支持着色特性的材质区域，避免视觉近似被悄悄掩盖。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
@@ -83,18 +107,23 @@
           "id": "plat.render_settings",
           "name": "统一运行时能力配置（MSAA / LOD）",
           "status": "supported",
+          "parity": "runtime-only",
           "summary": "Native 与 Web 共享的设置 Schema，支持运行时动态切换抗锯齿（1×/4×）与模型 LOD",
           "details": "通过 RenderCapabilities 自动驱动宿主设置面板，避免多端重复维护默认值和选项列表。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
           "code": [
             "src/render/capabilities.rs",
             "src/scene/protocol_ts.rs"
+          ],
+          "tests": [
+            "public_api_inventory_matches_snapshot"
           ]
         },
         {
           "id": "plat.audio",
           "name": "游戏音频解码与播放（SCD 音效 / 音乐）",
           "status": "missing",
+          "parity": "runtime-only",
           "summary": "尚未集成 FFXIV .scd 音频格式解码与原生/Web Audio 播放后端",
           "gap": "不支持解析 .scd 音频容器及播放动作/技能音效（C063）与环境背景音",
           "details": "当前渲染器专注视觉画面输出，音频播放列为后续独立能力模块。",
