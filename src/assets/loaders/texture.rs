@@ -36,6 +36,7 @@ pub(super) struct WeaponTextureSet {
     pub(super) secondary_specular: Option<usize>,
     pub(super) emissive: Option<usize>,
     pub(super) environment: Option<usize>,
+    pub(super) catchlight: Option<usize>,
     pub(super) material_properties: Option<usize>,
     pub(super) tile_properties: Option<usize>,
     pub(super) sheen_properties: Option<usize>,
@@ -123,6 +124,9 @@ pub(super) fn assign_weapon_texture_slot(
         }
         Some(Role::Environment) => {
             set.environment.get_or_insert(texture_index);
+        }
+        Some(Role::Catchlight) => {
+            set.catchlight.get_or_insert(texture_index);
         }
         Some(Role::WaterWave) => {
             set.water_wave.get_or_insert(texture_index);
@@ -397,6 +401,7 @@ pub(super) fn weapon_color_table_rows(
                     sheen_aperture: row.sheen_aperture,
                     sphere_index: dawntrail_sphere_index(row.sphere_index),
                     sphere_mask: row.sphere_mask,
+                    scroll_slot: row.unknown8,
                     tile_matrix: [
                         row.material_repeat[0],
                         row.material_repeat[1],
@@ -592,6 +597,8 @@ pub(super) fn fallback_weapon_material(
         skin_value_mode: MaterialSkinValueMode::None,
         character_scroll_variant: MaterialCharacterScrollVariant::None,
         character_scroll_variant_raw: None,
+        character_scroll_slot0: [1.0, 1.0, 0.0, 0.0],
+        character_scroll_slot1: [1.0, 1.0, 0.0, 0.0],
         lightshaft_type: MaterialLightShaftType::None,
         lightshaft_type_raw: None,
         transparency: 0.0,
@@ -698,6 +705,7 @@ pub(super) fn fallback_weapon_material(
         secondary_specular_texture: None,
         emissive_texture: None,
         environment_texture: None,
+        catchlight_texture: None,
         material_properties_texture: None,
         tile_properties_texture: None,
         sheen_properties_texture: None,

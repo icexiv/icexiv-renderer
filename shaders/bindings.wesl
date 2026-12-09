@@ -96,6 +96,12 @@ struct Material {
     glass_optics: vec4<f32>, // IOR, maximum thickness, glass enabled
     movement_shaft: vec4<f32>, // movement scale and limit (m), shaft angle floor and near scale
     detail_color_strength: vec4<f32>, // bg.shpk cb0[4] (0xF769298E): layer0 min/max, layer1 min/max
+    // x: subshader id (1=transparency, 2=stockings, 3=scroll, 4=reflection, 5=tattoo, 6=occlusion)
+    // y: variant/mode (scroll variant / tattoo DecalColorMode / reflection catchlight present)
+    // z: scroll catchlight present, w: reserved
+    character_subshader: vec4<f32>,
+    scroll_slot0: vec4<f32>, // scale_u, scale_v, speed_u, speed_v
+    scroll_slot1: vec4<f32>, // scale_u, scale_v, speed_u, speed_v
 };
 
 struct VertexInput {

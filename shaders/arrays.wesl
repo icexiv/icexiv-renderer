@@ -6,6 +6,7 @@ import package::surface::{ExtraProperties, resolve_uv};
 struct TileArraySample {
     normal: vec3<f32>,
     orb: vec4<f32>,
+    orb_alpha: f32,
     normal_weight: f32,
     color_multiplier: f32,
 };
@@ -33,6 +34,7 @@ fn resolve_tile_array(input: VertexOutput, extra: ExtraProperties) -> TileArrayS
     var out: TileArraySample;
     out.normal = vec3<f32>(0.0, 0.0, 1.0);
     out.orb = vec4<f32>(1.0, 0.5, 1.0, 1.0);
+    out.orb_alpha = 1.0;
     out.normal_weight = 0.0;
     out.color_multiplier = 1.0;
     if material.array_params.z <= 0.5 {
@@ -114,6 +116,7 @@ fn resolve_tile_array(input: VertexOutput, extra: ExtraProperties) -> TileArrayS
         neutral_orb + orb_alpha_b * (orb_sample_b - neutral_orb),
         ramp_blend,
     );
+    out.orb_alpha = clamp(out.orb.a, 0.0, 1.0);
     out.normal_weight = mix(tile_alpha_a, tile_alpha_b, ramp_blend);
     out.color_multiplier = clamp(out.orb.b, 0.0, 1.0);
     return out;

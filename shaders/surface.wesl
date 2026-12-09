@@ -3,7 +3,7 @@ import package::crest::sample_equipment_crest;
 // (compiled to OUT_DIR/model.wgsl by the build script).
 import package::alpha::{resolve_material_alpha};
 import package::arrays::{DetailArraySample, TileArraySample};
-import package::bindings::{VertexOutput, camera, color_table_index_texture, index_sampler, mask_sampler, mask_texture, material, material_properties_sampler, material_properties_texture, normal_sampler, normal_texture, sheen_properties_texture, sheen_sampler, sphere_properties_texture, sphere_sampler, tile_matrix_texture, tile_properties_texture, tile_sampler};
+import package::bindings::{VertexOutput, base_color_sampler, base_color_texture, camera, color_table_index_texture, colorset_diffuse_texture, face_decal_sampler, index_sampler, mask_sampler, mask_texture, material, material_properties_sampler, material_properties_texture, multi_map_sampler, multi_map_texture, normal_sampler, normal_texture, sheen_properties_texture, sheen_sampler, sphere_pixels, sphere_properties_texture, sphere_sampler, surface_overlay_sampler, surface_overlay_texture, tile_matrix_texture, tile_properties_texture, tile_sampler};
 import package::color_table::{load_packed_material_properties, load_packed_sheen, load_packed_specular, load_packed_sphere, load_packed_tile_matrix, load_packed_tile_properties, sample_color_table_base, sample_color_table_emissive, sample_color_table_specular};
 import package::crystal::{crystal_base_color, crystal_normal};
 import package::shading::{orient_geometric_normal_toward_viewer, resolve_character_family_base, resolve_emissive, resolve_lightshaft_color, resolve_shader_diffuse_tint, resolve_view_direction};
@@ -235,6 +235,8 @@ struct SurfaceState {
     lightshaft: vec4<f32>,
     alpha: f32,
     ring_emission: vec3<f32>,
+    stocking_blend: f32,
+    occlusion_mult: vec3<f32>,
 };
 
 // Reoriented Normal Mapping (RNM), verified against character.shpk PS1 and bg.shpk PS972/974/976.
@@ -259,6 +261,45 @@ fn soft_light_roughness(base_r: f32, tile_g: f32) -> f32 {
     let low = 2.0 * r * g + r * r * (1.0 - 2.0 * g);
     let high = 2.0 * r * (1.0 - g) + sqrt(r) * (2.0 * g - 1.0);
     return clamp(select(high, low, g <= 0.5), 0.0, 1.0);
+}
+
+fn sample_sphere_wrap_linear(uv: vec2<f32>, layer: f32) -> vec3<f32> {
+    let layers = u32(material.cloth_params.x);
+    let width = u32(material.cloth_params.w);
+    if layers == 0u || width == 0u {
+        return vec3<f32>(1.0);
+    }
+    let height = arrayLength(&sphere_pixels) / (width * layers);
+    if height == 0u {
+        return vec3<f32>(1.0);
+    }
+    let wrapped = fract(uv);
+    let pixel = wrapped * vec2<f32>(f32(width), f32(height)) - vec2<f32>(0.5);
+    let base_i = vec2<i32>(floor(pixel));
+    let w_i = i32(width);
+    let h_i = i32(height);
+    let lo_x = u32(((base_i.x % w_i) + w_i) % w_i);
+    let lo_y = u32(((base_i.y % h_i) + h_i) % h_i);
+    let hi_x = (lo_x + 1u) % width;
+    let hi_y = (lo_y + 1u) % height;
+    let start = u32(clamp(round(layer), 0.0, f32(layers - 1u))) * width * height;
+    let a = unpack4x8unorm(sphere_pixels[start + lo_y * width + lo_x]).rgb;
+    let b = unpack4x8unorm(sphere_pixels[start + lo_y * width + hi_x]).rgb;
+    let c = unpack4x8unorm(sphere_pixels[start + hi_y * width + lo_x]).rgb;
+    let d = unpack4x8unorm(sphere_pixels[start + hi_y * width + hi_x]).rgb;
+    let f = fract(pixel);
+    let srgb = mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+    return srgb * srgb;
+}
+
+fn sample_character_scroll_layer(uv: vec2<f32>, use_catchlight: bool, sphere_layer: f32) -> vec3<f32> {
+    if use_catchlight && material.character_subshader.z > 0.5 {
+        return textureSampleLevel(multi_map_texture, multi_map_sampler, uv, 0.0).rgb;
+    }
+    if material.cloth_params.x > 0.0 {
+        return sample_sphere_wrap_linear(uv, sphere_layer);
+    }
+    return vec3<f32>(1.0);
 }
 
 // river.shpk VS1 + PS6: COLOR0 weights G/R/B from three independently
@@ -299,8 +340,12 @@ fn resolve_surface_state(
     samples: SurfaceSamples,
     tile_array: TileArraySample,
     detail_array: DetailArraySample,
+    extra: ExtraProperties,
 ) -> SurfaceState {
     var out: SurfaceState;
+    out.stocking_blend = 1.0;
+    out.occlusion_mult = vec3<f32>(1.0);
+    let subshader = u32(round(material.character_subshader.x));
     out.normal = resolve_normal(
         input,
         samples.normal,
@@ -483,6 +528,177 @@ fn resolve_surface_state(
     out.emissive_texture_term = samples.emissive * material.emissive_color.a;
     out.color_table_emissive =
         out.emissive_texture_term * camera.dynamic_emissive_color.rgb;
+
+    // 1. charactertransparency.shpk (PS1/PS2/PS9/PS11): grazing Fresnel sheer thickening.
+    if subshader == 1u && out.alpha < 1.0 && material.alpha_params.y > 0.0 {
+        let view = resolve_view_direction(input.world_position);
+        let ndotv = min(abs(dot(normalize(out.normal), view)), 1.0);
+        let fresnel = pow(1.0 - ndotv, max(material.alpha_params.x, 0.01)) * material.alpha_params.y;
+        out.alpha = clamp(out.alpha + fresnel * clamp(out.alpha * 3.333333, 0.0, 1.0), 0.0, 1.0);
+    }
+
+    // 2. characterstockings.shpk (PS1/PS2): grazing sheer coverage + double-attenuated skin transmission.
+    if subshader == 2u {
+        let view = resolve_view_direction(input.world_position);
+        let geometric_normal = orient_geometric_normal_toward_viewer(input.normal, view);
+        let remapped_v_alpha = mix(
+            clamp(input.color.a, 0.0, 1.0),
+            1.0,
+            material.alpha_composition_params.x,
+        );
+        let raw_alpha = clamp(
+            select(1.0, samples.normal.b, material.params.z > 0.5)
+                * remapped_v_alpha
+                * tile_array.orb_alpha,
+            0.0,
+            1.0,
+        );
+        var stock_blend = raw_alpha;
+        if raw_alpha < 1.0 && raw_alpha > 0.0 && material.alpha_params.y > 0.0 {
+            let ndotv = min(abs(dot(normalize(out.normal), view)), 1.0);
+            let fresnel = pow(1.0 - ndotv, max(material.alpha_params.x, 0.01)) * material.alpha_params.y;
+            stock_blend = clamp(raw_alpha + fresnel * clamp(raw_alpha * 3.333333, 0.0, 1.0), 0.0, 1.0);
+        }
+        let inv = 1.0 - stock_blend;
+        let skin_rgb = material.character_skin.rgb;
+        out.base = stock_blend * out.base + inv * inv * skin_rgb;
+        out.normal = normalize(mix(geometric_normal, out.normal, stock_blend));
+        out.properties.x = mix(0.0, out.properties.x, stock_blend);
+        out.properties.y = mix(0.55, out.properties.y, stock_blend);
+        out.material_specular = mix(vec3<f32>(0.04), out.material_specular, stock_blend);
+        out.emissive *= stock_blend;
+        out.emissive_texture_term *= stock_blend;
+        out.color_table_emissive *= stock_blend;
+        out.stocking_blend = stock_blend;
+        out.alpha = 1.0;
+    }
+
+    // 3. characterscroll.shpk (PS3/PS12/PS17): UV1 dual-layer additive/multiplicative scroll modulation.
+    if subshader == 3u && extra.flags.z > 0.5 {
+        let slot0 = i32(round(extra.sphere_a.z));
+        let mask0 = extra.sphere_a.y;
+        let layer0 = round(extra.sphere_a.x * 255.0);
+        let slot1 = i32(round(extra.sphere_b.z));
+        let mask1 = extra.sphere_b.y;
+        let layer1 = round(extra.sphere_b.x * 255.0);
+        let clock = camera.options.z;
+        var scroll_val = vec3<f32>(1.0);
+        var scroll_active = false;
+        if slot0 > 0 {
+            let p0 = select(material.scroll_slot1, material.scroll_slot0, slot0 == 1);
+            let uv0 = input.uv1_texcoord2.xy * p0.xy + p0.zw * clock;
+            let use_catch0 = material.character_subshader.y > 0.5;
+            let tex0 = sample_character_scroll_layer(uv0, use_catch0, layer0);
+            scroll_val = tex0 * max(mask0, 0.0);
+            scroll_active = true;
+        }
+        if slot1 > 0 {
+            let p1 = select(material.scroll_slot1, material.scroll_slot0, slot1 == 1);
+            let uv1 = input.uv1_texcoord2.xy * p1.xy + p1.zw * clock;
+            let use_catch1 = material.character_subshader.y > 1.5;
+            let tex1 = sample_character_scroll_layer(uv1, use_catch1, layer1);
+            if mask1 >= 0.0 {
+                scroll_val = scroll_val + tex1 * mask1;
+            } else {
+                scroll_val = scroll_val * (vec3<f32>(1.0) - mask1 * (tex1 - vec3<f32>(1.0)));
+            }
+            scroll_active = true;
+        }
+        if scroll_active {
+            let scroll_mod = max(scroll_val, vec3<f32>(0.0));
+            let base_emissive_non_tex = out.emissive - out.emissive_texture_term;
+            out.emissive_texture_term *= scroll_mod;
+            out.color_table_emissive *= scroll_mod;
+            out.emissive = base_emissive_non_tex + out.emissive_texture_term;
+        }
+    }
+
+    // 4. characterreflection.shpk (PS1/PS3/PS4): view-space normal MatCap via g_SamplerCatchlight.
+    if subshader == 4u {
+        let normal_w = normalize(out.normal);
+        let matcap_uv = clamp(
+            vec2<f32>(dot(normal_w, camera.view_right.xyz), -dot(normal_w, camera.view_up.xyz)) * 0.5
+                + vec2<f32>(0.5),
+            vec2<f32>(0.001),
+            vec2<f32>(0.999),
+        );
+        let matcap = select(
+            out.base,
+            textureSampleLevel(
+                base_color_texture,
+                base_color_sampler,
+                matcap_uv,
+                max(resolve_texture_mip_bias(), 0.0),
+            ).rgb * material.shader_diffuse_color.rgb,
+            material.character_subshader.y > 0.5,
+        );
+        out.base = matcap;
+        out.emissive = material.shader_emissive_color.rgb * material.shader_emissive_color.rgb;
+        out.emissive_texture_term = vec3<f32>(0.0);
+        out.color_table_emissive = vec3<f32>(0.0);
+    }
+
+    // 5. charactertattoo.shpk (VS0/PS0/PS1): squared vertex color + normal.b OptionColor mix
+    //    + DecalColorMode face paint blend + g_DiffuseColor^2.
+    if subshader == 5u {
+        let view = resolve_view_direction(input.world_position);
+        out.normal = orient_geometric_normal_toward_viewer(input.normal, view);
+        out.alpha = clamp(
+            select(1.0, samples.normal.a, material.params.z > 0.5) * clamp(input.color.a, 0.0, 1.0),
+            0.0,
+            1.0,
+        );
+        let v_color_sq = input.color.rgb * input.color.rgb;
+        var tattoo_base = v_color_sq;
+        if material.character_option.a > 0.5 {
+            let opt_weight = select(1.0, clamp(samples.normal.b, 0.0, 1.0), material.params.z > 0.5);
+            tattoo_base = mix(v_color_sq, material.character_option.rgb, opt_weight);
+        }
+        if material.character_subshader.y > 0.5
+            && material.character_decal.a > 0.0
+            && material.character_decal_uv.w > 0.5
+        {
+            let uv1 = input.uv1_texcoord2.xy;
+            let use_uv1 = dot(uv1, uv1) > 1e-6;
+            let decal_src = select(input.uv0, uv1, use_uv1);
+            let decal_uv = vec2<f32>(
+                decal_src.x * material.character_decal_uv.x + material.character_decal_uv.y,
+                decal_src.y,
+            );
+            var decal_sample: vec4<f32>;
+            if material.character_decal_uv.w > 1.5 {
+                decal_sample = textureSampleLevel(colorset_diffuse_texture, face_decal_sampler, decal_uv, 0.0);
+            } else {
+                decal_sample = textureSampleLevel(surface_overlay_texture, surface_overlay_sampler, decal_uv, 0, 0.0);
+            }
+            let opt_for_luma = select(v_color_sq, material.character_option.rgb, material.character_option.a > 0.5);
+            let luma_mod = 0.7 + 0.3 * clamp(dot(opt_for_luma, vec3<f32>(0.29891, 0.58661, 0.11448)), 0.0, 1.0);
+            if material.character_subshader.y > 1.5 {
+                let decal_w = clamp(decal_sample.a * material.character_decal.a * luma_mod, 0.0, 1.0);
+                tattoo_base = mix(tattoo_base, decal_sample.rgb * material.character_decal.rgb, decal_w);
+            } else {
+                let decal_w = clamp(decal_sample.r * material.character_decal.a * luma_mod, 0.0, 1.0);
+                tattoo_base = mix(tattoo_base, material.character_decal.rgb, decal_w);
+            }
+        }
+        out.base = tattoo_base * (material.shader_diffuse_color.rgb * material.shader_diffuse_color.rgb);
+    }
+
+    // 6. characterocclusion.shpk (VS0/PS0): normal.a * vertex.a mask + multiplicative albedo/AO darkening.
+    if subshader == 6u {
+        out.alpha = clamp(
+            select(1.0, samples.normal.a, material.params.z > 0.5) * clamp(input.color.a, 0.0, 1.0),
+            0.0,
+            1.0,
+        );
+        let v_color_sq = input.color.rgb * input.color.rgb;
+        let albedo_sqrt = mix(1.0, v_color_sq.g, out.alpha);
+        let spec_ao = mix(1.0, v_color_sq.b, out.alpha);
+        let dark = clamp(albedo_sqrt * albedo_sqrt * mix(1.0, spec_ao, 0.35), 0.0, 1.0);
+        out.occlusion_mult = vec3<f32>(dark);
+        out.base = out.occlusion_mult;
+    }
+
     return out;
 }
 
@@ -547,6 +763,8 @@ struct ExtraProperties {
     tile_b: vec4<f32>,
     sheen: vec4<f32>,
     sphere: vec4<f32>,
+    sphere_a: vec4<f32>,
+    sphere_b: vec4<f32>,
     tile_matrix_a: vec4<f32>,
     tile_matrix_b: vec4<f32>,
     tile_blend: f32,
@@ -569,6 +787,8 @@ fn resolve_extra_properties(input: VertexOutput, color_table_weight: f32) -> Ext
     extra.tile_b = vec4<f32>(0.0, 1.0, 0.0, 1.0);
     extra.sheen = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     extra.sphere = vec4<f32>(0.0, 0.0, 1.0, 1.0);
+    extra.sphere_a = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    extra.sphere_b = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     extra.tile_matrix_a = vec4<f32>(1.0, 0.0, 0.0, 1.0);
     extra.tile_matrix_b = vec4<f32>(1.0, 0.0, 0.0, 1.0);
     extra.tile_blend = 0.0;
@@ -595,10 +815,14 @@ fn resolve_extra_properties(input: VertexOutput, color_table_weight: f32) -> Ext
     }
     if has_sphere {
         extra.sphere = textureSample(sphere_properties_texture, sphere_sampler, resolve_uv(input, material.uv_sources2.z, material.uv_scroll_masks2.z));
+        extra.sphere_a = extra.sphere;
+        extra.sphere_b = extra.sphere;
         if material.tile_lod_params.y > 0.5 {
             let uv = resolve_uv(input, material.uv_sources2.z, material.uv_scroll_masks2.z);
             let a = load_packed_sphere(uv, 0u);
             let b = load_packed_sphere(uv, 1u);
+            extra.sphere_a = a;
+            extra.sphere_b = b;
             extra.sphere = mix(a, b, color_table_weight);
             extra.sphere.x = select(a.x, b.x, color_table_weight > 0.5);
         }

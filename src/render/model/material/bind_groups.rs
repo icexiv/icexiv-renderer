@@ -258,9 +258,17 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     let iris_params = material_iris_params(material, prepared_material);
     let arrays = material_array_params(prepared_material);
     let toon_ramp = material.toon_ramp_texture.filter(|&i| material.toon_bands == 0 && model.textures().get(i).is_some());
-    let multi_map_index = toon_ramp.or(material.multi_map_texture);
+    let scroll_catchlight = (prepared_material.shader_family == MaterialShaderFamily::CharacterScroll)
+        .then_some(material.catchlight_texture)
+        .flatten()
+        .filter(|&i| model.textures().get(i).is_some());
+    let reflection_catchlight = (prepared_material.shader_family == MaterialShaderFamily::CharacterReflection)
+        .then_some(material.catchlight_texture.or(material.base_color_texture))
+        .flatten()
+        .filter(|&i| model.textures().get(i).is_some());
+    let multi_map_index = toon_ramp.or(scroll_catchlight).or(material.multi_map_texture);
     let has_multi_map = material.multi_map_texture.and_then(|i| model.textures().get(i)).is_some();
-    let free_multi_slot = !has_multi_map && toon_ramp.is_none();
+    let free_multi_slot = !has_multi_map && toon_ramp.is_none() && scroll_catchlight.is_none();
     let mut toon_params = material_toon_params(material, prepared_material);
     if toon_ramp.is_some() { toon_params[3] = -1.; }
     let noise_slot = if arrays[2] < 0.5 { 1 } else if free_multi_slot { 3 } else { 0 };
@@ -371,8 +379,8 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
             material.roughness,
         ],
         params: [
-            material
-                .base_color_texture
+            reflection_catchlight
+                .or(material.base_color_texture)
                 .and_then(|index| model.textures().get(index))
                 .map(|_| 1.0)
                 .unwrap_or(0.0),
@@ -501,6 +509,14 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         iris_ring_color: iris_params.1,
         iris_ring_a: iris_params.2,
         iris_ring_b: iris_params.3,
+        character_subshader: material_character_subshader_params(
+            material,
+            prepared_material,
+            scroll_catchlight.is_some(),
+            reflection_catchlight.is_some(),
+        ),
+        scroll_slot0: material_character_scroll_slot(material.character_scroll_slot0),
+        scroll_slot1: material_character_scroll_slot(material.character_scroll_slot1),
     };
     let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("weapon material uniform"),
@@ -508,12 +524,20 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         usage: wgpu::BufferUsages::UNIFORM,
     });
 
-    let (base_color_key, base_color_label) = material
-        .base_color_texture
+    let (base_color_key, base_color_label) = reflection_catchlight
+        .or(material.base_color_texture)
         .and_then(|index| model.textures().get(index).map(|texture| (index, texture)))
         .map(|(index, texture)| {
             let label = format!("weapon texture {}", texture.path);
-            if texture.rgba_f32.is_some() {
+            if reflection_catchlight.is_some() {
+                (
+                    MaterialTextureKey::Mipped {
+                        index,
+                        semantic: RgbaMipSemantic::SrgbColor,
+                    },
+                    label,
+                )
+            } else if texture.rgba_f32.is_some() {
                 (
                     MaterialTextureKey::FloatRamp {
                         index,
@@ -993,13 +1017,23 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     let (multi_map_key, multi_map_label) = multi_map_index
         .and_then(|index| model.textures().get(index).map(|texture| (index, texture)))
         .map(|(index, texture)| {
-            (
-                MaterialTextureKey::Rgba {
-                    index,
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                },
-                format!("weapon multi map texture {}", texture.path),
-            )
+            if scroll_catchlight == Some(index) {
+                (
+                    MaterialTextureKey::Mipped {
+                        index,
+                        semantic: RgbaMipSemantic::SrgbColor,
+                    },
+                    format!("weapon character scroll catchlight texture {}", texture.path),
+                )
+            } else {
+                (
+                    MaterialTextureKey::Rgba {
+                        index,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                    },
+                    format!("weapon multi map texture {}", texture.path),
+                )
+            }
         })
         .unwrap_or_else(|| {
             (
@@ -1096,7 +1130,15 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     let multi_map_sampler = create_sampler_for_sampling(
         device,
         "weapon multi map sampler",
-        prepared_material.texture_sampling.multi_map,
+        if scroll_catchlight.is_some() {
+            PreparedTextureSampling {
+                color_space: PreparedTextureColorSpace::Srgb,
+                filter: PreparedTextureFilter::Linear,
+                address_mode: PreparedTextureAddressMode::Repeat,
+            }
+        } else {
+            prepared_material.texture_sampling.multi_map
+        },
     );
     let tile_array_sampler = create_sampler_for_sampling(
         device,
@@ -1359,4 +1401,10 @@ pub(crate) struct MaterialUniform {
     pub(crate) glass_optics: [f32; 4],
     pub(crate) movement_shaft: [f32; 4],
     pub(crate) detail_color_strength: [f32; 4],
+    // x: subshader id (1=transparency, 2=stockings, 3=scroll, 4=reflection, 5=tattoo, 6=occlusion),
+    // y: variant/mode (scroll variant / tattoo DecalColorMode / reflection catchlight present),
+    // z: scroll catchlight present, w: reserved.
+    pub(crate) character_subshader: [f32; 4],
+    pub(crate) scroll_slot0: [f32; 4],
+    pub(crate) scroll_slot1: [f32; 4],
 }

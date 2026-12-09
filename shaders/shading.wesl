@@ -28,8 +28,11 @@ fn resolve_character_family_base(
 ) -> vec3<f32> {
     // Character customization colors are supplied per material.
     var color = base;
+    let subshader = u32(round(material.character_subshader.x));
     // skin family（Face/Body/BodyJJM 同路径）：diffuse × SkinColor。
-    if material.character_skin.a > 0.5 {
+    // characterstockings.shpk 在 surface.wesl 中以双层透肤公式消费 character_skin，
+    // 不能在这里直接相乘。
+    if material.character_skin.a > 0.5 && subshader != 2u {
         let skin_mask = select(1., samples.normal.b, material.params.z > 0.5);
         color *= mix(vec3<f32>(1.), material.character_skin.rgb, skin_mask);
         // Face PS191 uses normal B for the skin tint and A for lipstick.
@@ -117,8 +120,9 @@ fn resolve_character_family_base(
         *ring_emission += material.iris_ring_color.rgb
             * (factor * limbal * max(material.iris_ring_a.x, 0.0));
     }
-    // charactertattoo family：OptionColor 平铺（形状由法线贴图 alpha 的透明策略给）。
-    if material.character_option.a > 0.5 {
+    // 非 charactertattoo 子着色器路径保留 OptionColor 回退（charactertattoo.shpk
+    // 已在 surface.wesl 中按 DXBC VS0/PS0/PS1 做 normal.b + DecalColorMode 混合）。
+    if material.character_option.a > 0.5 && subshader != 5u {
         color = material.character_option.rgb;
     }
     return color;
@@ -157,8 +161,9 @@ fn character_cloth_lighting(base: vec3<f32>, normal: vec3<f32>, normal_view: f32
         let vertex_sheen = select(1.0, input_vertex_blue, material.multi_specular_vertex_mode.w > 0.5);
         cloth = vertex_sheen * sheen.x * mix(vec3<f32>(1.0), tint, sheen.y)
             * pow(1.0 - normal_view, max(sheen.z, 0.01));
+        let subshader = u32(round(material.character_subshader.x));
         let sphere = extra.sphere.rg * vec2<f32>(255.0, 1.0);
-        if sphere.y != 0.0 && material.cloth_params.x > 0.0 {
+        if sphere.y != 0.0 && material.cloth_params.x > 0.0 && subshader != 2u && subshader != 3u {
             let view_normal = vec2<f32>(dot(normal, camera.view_right.xyz), -dot(normal, camera.view_up.xyz));
             let sample_rgb = sample_sphere(view_normal * 0.5 + 0.5, sphere.x);
             let map = select(sample_rgb * sample_rgb, vec3<f32>(1.0), sphere.x < 0.0);
@@ -175,6 +180,15 @@ fn resolve_surface_output(
     dissolve_state: vec2<f32>,
     extra: ExtraProperties,
 ) -> FragmentOutput {
+    let subshader = u32(round(material.character_subshader.x));
+    if subshader == 6u {
+        // characterocclusion.shpk: multiplicative albedo/AO darkening pass.
+        // Glare delta uses the same Multiply blend state, so 1.0 is identity.
+        return FragmentOutput(
+            vec4<f32>(surface.occlusion_mult, 1.0),
+            vec4<f32>(1.0),
+        );
+    }
     let normal = normalize(surface.normal);
     let light = normalize(camera.light_dir.xyz);
     let view = resolve_view_direction(input.world_position);
@@ -239,10 +253,14 @@ fn resolve_surface_output(
         / max(4.0 * normal_view * normal_light, 0.001);
     let diffuse_weight = (vec3<f32>(1.0) - fresnel) * (1.0 - metalness);
     let specular_mask = clamp(resolve_specular_mask_factor(surface.mask.r), 0.0, 1.35);
-    let is_skin = material.skin_optics.x > 0.5;
+    let is_skin = material.skin_optics.x > 0.5 || subshader == 5u;
     var diffuse_term = vec3<f32>(normal_light);
-    if is_skin {
-        let scatter = select(0.45, clamp(surface.mask.b, 0., 1.), material.params.w > 0.5);
+    if is_skin || (subshader == 2u && surface.stocking_blend < 0.999) {
+        let scatter = select(
+            0.45,
+            clamp(surface.mask.b, 0., 1.),
+            material.params.w > 0.5 && subshader != 5u && subshader != 2u,
+        );
         let geometric = orient_geometric_normal_toward_viewer(input.normal, view);
         let broad_normal = normalize(mix(normal, geometric, 0.65 * scatter));
         let cosine = dot(broad_normal, light);
@@ -252,7 +270,12 @@ fn resolve_surface_output(
         let wrapped = max((cosine + radius) / (1. + radius), vec3<f32>(0.));
         let rim = pow(1. - clamp(dot(geometric, view), 0., 1.), 1.4);
         let transmission = scatter * rim * max(-cosine, 0.) * max(-dot(light, view), 0.);
-        diffuse_term = wrapped + transmission * vec3<f32>(0.90, 0.30, 0.13);
+        let skin_diffuse = wrapped + transmission * vec3<f32>(0.90, 0.30, 0.13);
+        diffuse_term = select(
+            mix(skin_diffuse, diffuse_term, surface.stocking_blend),
+            skin_diffuse,
+            is_skin,
+        );
     }
     let world_active = camera.weather_key.w > 0.;
     let key_color = select(PREVIEW_KEY_COLOR, camera.weather_key.rgb, world_active);
@@ -324,6 +347,9 @@ fn resolve_surface_output(
     let ao_weight = clamp(material.surface_params.x, 0.0, 1.0);
     let ambient_visibility = mix(1.0, camera.particle_tone.w * camera.particle_tone.w * screen_visibility(input.clip_position), 0.85 * ao_weight);
     var cloth = character_cloth_lighting(surface.base, normal, normal_view, extra, input.color.b);
+    if subshader == 2u {
+        cloth.added *= surface.stocking_blend;
+    }
     if material.cloth_params.z > 0.5 && material.cloth_params.x > 0.0 && material.sheen_sphere_params.y >= 0.0 {
         let projected = vec2<f32>(dot(normal, camera.view_right.xyz), -dot(normal, camera.view_up.xyz));
         let eye = sample_sphere(projected * 0.5 + 0.5, material.sheen_sphere_params.y);
@@ -334,7 +360,36 @@ fn resolve_surface_output(
     var opaque_lit = (direct_diffuse + direct_specular) * camera.viewport.z * key_visibility
         + ((ambient_diffuse + environment_specular) * cloth.tint * ambient_visibility + rim_tint * rim + cloth.added) * camera.viewport.w
         + effector_lights;
-    if material.toon_params.w < 0. {
+    if subshader == 4u {
+        // characterreflection.shpk (PS1/PS3/PS4): view-space MatCap reflection +
+        // sheen + mask.r^2 modulated metallic GGX/IBL specular without N·L diffuse attenuation.
+        let spec_mult = select(1.0, surface.mask.r * surface.mask.r, material.params.w > 0.5);
+        let refl_rough = clamp(select(material.specular_color.a, surface.mask.g, material.params.w > 0.5), 0.06, 1.0);
+        let refl_metal = clamp(select(material.params.y, surface.mask.b, material.params.w > 0.5), 0.0, 1.0);
+        let refl_f0 = mix(vec3<f32>(0.04), clamp(surface.base, vec3<f32>(0.0), vec3<f32>(1.0)), refl_metal);
+        let refl_fresnel = fresnel_schlick(view_half, refl_f0);
+        let refl_d = ggx_distribution(clamp(dot(normal, half_dir), 0.0, 1.0), refl_rough);
+        let refl_g = ggx_geometry_schlick(normal_view, refl_rough)
+            * ggx_geometry_schlick(normal_light, refl_rough);
+        let refl_direct_spec = (refl_d * refl_g * refl_fresnel / max(4.0 * normal_view * normal_light, 0.001))
+            * normal_light
+            * PREVIEW_DIRECT_SPECULAR_SCALE
+            * key_color;
+        let refl_env = select(
+            studio_environment(reflection, refl_rough),
+            weather_sky(camera, reflection, refl_rough),
+            world_active,
+        );
+        let refl_env_spec = refl_env * fresnel_schlick(normal_view, refl_f0) * mix(0.95, 0.28, refl_rough);
+        let sheen_luma = dot(surface.base, vec3<f32>(0.29891, 0.58661, 0.11448)) + 0.001;
+        let sheen_tint = surface.base / sheen_luma;
+        let refl_sheen = material.toon_sheen_params.z
+            * mix(vec3<f32>(1.0), sheen_tint, material.toon_sheen_params.w)
+            * pow(1.0 - normal_view, max(material.sheen_sphere_params.x, 0.01));
+        opaque_lit = (surface.base + refl_sheen) * mix(1.0, ambient_visibility, 0.35) * camera.viewport.w
+            + refl_direct_spec * spec_mult * camera.viewport.z * key_visibility
+            + refl_env_spec * spec_mult * ambient_visibility * camera.viewport.w;
+    } else if material.toon_params.w < 0. {
         let ramp = sample_toon_ramp(dot(normal, light) * 0.5 + 0.5, material.toon_sheen_params.x);
         let lobe = pow(saturate(dot(normal, half_dir)), clamp(material.toon_params.x, 1., 256.));
         let spec = sample_toon_ramp(lobe, material.toon_params.z);
@@ -354,7 +409,12 @@ fn resolve_surface_output(
             + effector_lights;
     }
     let lighting_enabled = material.alpha_policy_params.y > 0.5;
-    let lit = select(surface.base, opaque_lit, lighting_enabled);
+    let cam_fill = 0.25 + 0.75 * clamp(dot(normal, view), 0.0, 1.0);
+    let unlit_transparency = (surface.base + cloth.added)
+        * (ambient * ambient_scale * 0.65 + vec3<f32>(0.35 * cam_fill))
+        * camera.viewport.w;
+    let unlit_color = select(surface.base, unlit_transparency, subshader == 1u);
+    let lit = select(unlit_color, opaque_lit, lighting_enabled);
     // Installed Character/Legacy ColorTable Final shaders scale only the
     // ColorTable emissive term by the luminance of the already-lit RGB branch.
     // g_EmissiveColor and other shader emissive terms remain independent.

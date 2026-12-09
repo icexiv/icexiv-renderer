@@ -5365,6 +5365,24 @@ fn model_render_options_default_normal_y_sign_is_positive() {
 }
 
 #[test]
+fn model_pipeline_blend_multiply_preserves_dst_alpha_and_disables_depth_write() {
+    let multiply = ModelPipelineBlend::Multiply
+        .blend_state()
+        .expect("multiply pipeline must configure a blend state");
+    assert_eq!(multiply.color.src_factor, wgpu::BlendFactor::Zero);
+    assert_eq!(multiply.color.dst_factor, wgpu::BlendFactor::Src);
+    assert_eq!(multiply.color.operation, wgpu::BlendOperation::Add);
+    assert_eq!(multiply.alpha.src_factor, wgpu::BlendFactor::Zero);
+    assert_eq!(multiply.alpha.dst_factor, wgpu::BlendFactor::One);
+    assert_eq!(multiply.alpha.operation, wgpu::BlendOperation::Add);
+    assert!(!ModelPipelineBlend::Multiply.writes_depth());
+    assert_eq!(
+        ModelPipelineBlend::Multiply.depth_compare(),
+        wgpu::CompareFunction::LessEqual
+    );
+}
+
+#[test]
 fn model_shader_skins_bitangent_and_uses_retail_tile_and_multi_formulas() {
     let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
     for required in [
@@ -5385,6 +5403,114 @@ fn model_shader_skins_bitangent_and_uses_retail_tile_and_multi_formulas() {
         assert!(
             shader.contains(required),
             "compiled model.wgsl must include retail DXBC-verified fragment: {required}"
+        );
+    }
+}
+
+#[test]
+fn character_subshader_params_and_channels_match_dxbc_contracts() {
+    use crate::assets::model::{
+        MaterialCharacterScrollVariant, MaterialDecalColorMode, ModelMaterialCharacterColors,
+        ModelMeshDrawRole, PreparedAlphaSource, PreparedRenderPass,
+        prepare_material_for_draw_role,
+    };
+
+    // 1. Vertex alpha remap scope matches DXBC packages with g_VertexAlphaToOne.
+    let mut material = fallback_material();
+    material.vertex_alpha_to_one = 0.25;
+    for pkg in [
+        "charactertransparency.shpk",
+        "characterstockings.shpk",
+        "characterscroll.shpk",
+    ] {
+        material.shader_package_name = Some(pkg.to_string());
+        assert_eq!(
+            material_alpha_composition_params(&material),
+            [0.25, 1.0, 0.0, 0.0],
+            "{pkg} must enable vertex alpha remap"
+        );
+    }
+
+    // 2. CharacterStockings provides standalone fallback skin and wearer skin override.
+    let mut stockings = fallback_material();
+    stockings.shader_package_name = Some("characterstockings.shpk".to_string());
+    assert_eq!(
+        material_character_color_channels(&stockings).skin,
+        DEFAULT_STOCKINGS_SKIN_COLOR
+    );
+    stockings.character_colors = Some(ModelMaterialCharacterColors {
+        colors: crate::render::CharacterAppearanceColors {
+            skin: [0.3, 0.2, 0.15, 1.0],
+            ..Default::default()
+        },
+        decal_texture: None,
+    });
+    assert_eq!(
+        material_character_color_channels(&stockings).skin,
+        [0.3, 0.2, 0.15, 1.0]
+    );
+
+    // 3. CharacterTattoo encodes OptionColor, DecalColorMode, and reversed face paint UV.
+    let mut tattoo = fallback_material();
+    tattoo.shader_package_name = Some("charactertattoo.shpk".to_string());
+    tattoo.decal_color_mode = MaterialDecalColorMode::Alpha;
+    tattoo.character_colors = Some(ModelMaterialCharacterColors {
+        colors: crate::render::CharacterAppearanceColors {
+            option: [0.1, 0.6, 0.8, 1.0],
+            decal: [0.9, 0.2, 0.3, 0.75],
+            face_paint_reversed: true,
+            ..Default::default()
+        },
+        decal_texture: Some(0),
+    });
+    let tattoo_channels = material_character_color_channels(&tattoo);
+    assert_eq!(tattoo_channels.option, [0.1, 0.6, 0.8, 1.0]);
+    assert_eq!(tattoo_channels.decal, [0.9, 0.2, 0.3, 0.75]);
+    assert_eq!(tattoo_channels.decal_uv, [-1.0, 1.0, 1.0, 1.0]);
+    let tattoo_prep = prepare_material_for_draw_role(Some(&tattoo), ModelMeshDrawRole::Normal);
+    assert_eq!(tattoo_prep.render_pass, PreparedRenderPass::Transparent);
+    assert_eq!(tattoo_prep.alpha_policy.source, PreparedAlphaSource::NormalAlpha);
+    assert_eq!(
+        material_character_subshader_params(&tattoo, tattoo_prep, false, false),
+        [5.0, 1.0, 0.0, 0.0]
+    );
+
+    // 4. CharacterOcclusion uses NormalAlpha + Transparent (dispatched to Multiply pipeline).
+    let mut occlusion = fallback_material();
+    occlusion.shader_package_name = Some("characterocclusion.shpk".to_string());
+    let occ_prep = prepare_material_for_draw_role(Some(&occlusion), ModelMeshDrawRole::Normal);
+    assert_eq!(occ_prep.render_pass, PreparedRenderPass::Transparent);
+    assert_eq!(occ_prep.alpha_policy.source, PreparedAlphaSource::NormalAlpha);
+    assert_eq!(
+        material_character_subshader_params(&occlusion, occ_prep, false, false),
+        [6.0, 0.0, 0.0, 0.0]
+    );
+
+    // 5. CharacterReflection stays Opaque even when alpha_threshold > 0.
+    let mut refl = fallback_material();
+    refl.shader_package_name = Some("characterreflection.shpk".to_string());
+    refl.alpha_threshold = 0.5;
+    let refl_prep = prepare_material_for_draw_role(Some(&refl), ModelMeshDrawRole::Normal);
+    assert_eq!(refl_prep.render_pass, PreparedRenderPass::Opaque);
+    assert_eq!(refl_prep.alpha_policy.source, PreparedAlphaSource::Opaque);
+    assert_eq!(
+        material_character_subshader_params(&refl, refl_prep, false, true),
+        [4.0, 1.0, 0.0, 0.0]
+    );
+
+    // 6. CharacterScroll encodes all 3 ScrollVariant values and catchlight presence.
+    let mut scroll = fallback_material();
+    scroll.shader_package_name = Some("characterscroll.shpk".to_string());
+    let scroll_prep = prepare_material_for_draw_role(Some(&scroll), ModelMeshDrawRole::Normal);
+    for (variant, expected_code) in [
+        (MaterialCharacterScrollVariant::Value69eb4ae0, 0.0),
+        (MaterialCharacterScrollVariant::ValueD21b9bed, 1.0),
+        (MaterialCharacterScrollVariant::Value9a8a46f5, 2.0),
+    ] {
+        scroll.character_scroll_variant = variant;
+        assert_eq!(
+            material_character_subshader_params(&scroll, scroll_prep, true, false),
+            [3.0, expected_code, 1.0, 0.0]
         );
     }
 }
@@ -5906,3 +6032,7 @@ fn gpu_tile_rnm_orb_and_bg_detail_composition_affect_final_render() -> anyhow::R
 #[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
 #[path = "terrain_river_tests.rs"]
 mod terrain_river_tests;
+
+#[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
+#[path = "chara_subshader_tests.rs"]
+mod chara_subshader_tests;
