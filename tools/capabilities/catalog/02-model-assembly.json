@@ -113,12 +113,21 @@
         },
         {
           "id": "assembly.props",
-          "name": "情感动作与交互手持道具（C198）",
+          "name": "情感动作与交互手持道具（C198 / C043 类型 8）",
           "status": "supported",
-          "parity": "runtime-only",
+          "parity": "visual-verified",
           "summary": "支持骨骼挂载的 3D 动作道具（茶杯、扫帚、书籍、食物等）与时间窗口显隐",
-          "details": "将情感动作引用的独立模型绑定到角色指定骨骼节点，并按 TMB 时间线窗口动态控制出现与消失。",
-          "verification": ["源码核对", "单元测试", "CPU 装配"],
+          "details": "原包 C198 的 w1916 与 C043 类型 8 的 w0694 在显式条件轨、固定右手骨下分别改变 420 和 11,091 个像素。窗口关闭和倒拖均逐像素复原。其他 C043 武器状态与客户端挂点选择见动画条目 anim.tmb_prop_weapon。",
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
+          "doc": "../verification/anim-tmb-parity/",
+          "tests": ["retail_prop_windows_hide_and_restore_meshes"],
+          "contracts": [
+            {
+              "name": "原包 C198 与 C043 类型 8 在指定骨骼上的道具显隐与倒拖复原",
+              "status": "pass",
+              "test": "retail_prop_windows_hide_and_restore_meshes"
+            }
+          ],
           "code": [
             "src/scene/prop.rs",
             "src/scene/timeline.rs",

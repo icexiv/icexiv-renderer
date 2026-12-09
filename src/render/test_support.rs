@@ -263,16 +263,21 @@ impl ModelSnapshotOptions {
     }
 }
 
+pub(crate) fn snapshot_target_dir() -> PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join("target")
+        })
+}
+
 impl Default for ModelSnapshotOptions {
     fn default() -> Self {
         let output_dir = std::env::var_os("XIV_WEAPON_RENDER_SNAPSHOT_DIR")
             .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                std::env::current_dir()
-                    .unwrap_or_else(|_| PathBuf::from("."))
-                    .join("target")
-                    .join("weapon-render-snapshots")
-            });
+            .unwrap_or_else(|| snapshot_target_dir().join("weapon-render-snapshots"));
 
         Self {
             name: "weapon-model".to_string(),

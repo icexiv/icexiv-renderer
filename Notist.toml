@@ -11,5 +11,9 @@ directory_urls = true
 select = true
 
 [[site.mounts]]
-source = "tests/fixtures/face"
-path = "verification/facial-inputs"
+source = "tests"
+path = "verification/test-sources"
+
+[[site.mounts]]
+source = "crates/avfx/src/sim/fixtures"
+path = "verification/avfx-fixtures"

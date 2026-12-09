@@ -75,6 +75,7 @@
             ./src
             ./examples
             ./tests
+            ./docs/verification/anim-tmb-parity/census.json
             ./web
             ./package.json
             ./README.md
@@ -123,17 +124,18 @@
         action-import = craneLib.buildPackage {
           pname = "icexiv-action";
           version = common.version;
-          src = pkgs.lib.fileset.toSource {
-            root = ./tools/action;
-            fileset = pkgs.lib.fileset.unions [
-              ./tools/action/Cargo.toml
-              ./tools/action/Cargo.lock
-              ./tools/action/import_action.rs
-              ./tools/action/visual_commands.rs
-              ./tools/action/pack_action.rs
-              ./tools/action/data_snapshot
-            ];
-          };
+          src = source [
+            ./tools/action/Cargo.toml
+            ./tools/action/Cargo.lock
+            ./tools/action/import_action.rs
+            ./tools/action/visual_commands.rs
+            ./tools/action/pack_action.rs
+            ./tools/action/data_snapshot
+            ./src/assets/formats/tmb.rs
+            ./tests/fixtures/tmb
+          ];
+          cargoLock = ./tools/action/Cargo.lock;
+          postUnpack = ''sourceRoot="$sourceRoot/tools/action"'';
           CARGO_BUILD_JOBS = "3";
           doCheck = false;
         };
@@ -156,6 +158,12 @@
                   ./Notist.toml
                   ./docs
                   ./tests/fixtures/face
+                  ./tests/fixtures/tmb
+                  ./tests/anim_tmb_parity.rs
+                  ./tests/timeline.rs
+                  ./tests/tmb_command_layouts.rs
+                  ./crates/avfx/src/sim/fixtures/parameter-retail.json
+                  ./crates/avfx/src/sim/fixtures/disc-polygon-geometry.json
                 ]
               }/. .
               notist build

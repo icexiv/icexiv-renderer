@@ -615,9 +615,13 @@
     }
   },
   "counts": {
+    "distinct_tags": 70,
+    "extended_envelopes": 6,
     "index_records": 1803008,
     "indexes": 59,
-    "standalone_tmlb": 24344
+    "standalone_tmlb": 24344,
+    "standard_envelopes": 24338,
+    "with_tmtr": 24340
   },
   "curves": {
     "C117": {

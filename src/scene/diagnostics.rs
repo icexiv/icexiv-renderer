@@ -69,8 +69,8 @@ pub(super) fn retain_scene_gaps(file: &mut AvfxFile) {
             !warning.contains("bATM=1 tone-map application is parsed but the VFX forward target")
                 && !warning.contains("EnvT/DirT=")
                 && !warning.contains("bAFg=1 requests particle fog")
-                && !warning.contains("binder transform options have incomplete runtime support")
-                && !warning.contains("binder position animation is parsed but unsupported")
+                && !warning.ends_with("binder transform options depend on available host inputs")
+                && !warning.ends_with("binder position animation requires a compatible staged reader")
                 && !warning.contains("AvfxMain.DLST/PL1S/PL2S=")
                 && !warning.contains("AvfxMain.bLTS=1")
                 && !warning.contains("global fog")
@@ -81,7 +81,6 @@ pub(super) fn retain_scene_gaps(file: &mut AvfxFile) {
                 && !soft_particle_is_rendered(file, warning)
                 && !scene_effector_is_sampled(file, warning)
                 && !model_skin_is_rendered(file, warning)
-                && !binder_motion_is_sampled(file, warning)
         })
         .collect();
 }
@@ -211,41 +210,6 @@ fn model_skin_is_rendered(file: &AvfxFile, warning: &str) -> bool {
             AvfxParticleData::ModelSkin(data) if (1..=15).contains(&(data.aura_target & !0x3e0))
         )
     })
-}
-
-/// The data simulator consumes the explicit spring/carry/distance curves. A
-/// Data block with only those known leaves has no additional motion left for
-/// this preview to sample; unknown leaves keep the warning.
-fn binder_motion_is_sampled(file: &AvfxFile, warning: &str) -> bool {
-    let Some(rest) = warning.strip_prefix("Bind[") else {
-        return false;
-    };
-    let Some(index) = rest
-        .split_once(']')
-        .and_then(|(index, rest)| {
-            rest.starts_with(".Data: full binder motion")
-                .then_some(index)
-        })
-        .and_then(|index| index.parse::<usize>().ok())
-    else {
-        return false;
-    };
-    let Some(data) = file
-        .binders
-        .get(index)
-        .and_then(|binder| binder.data.as_ref())
-    else {
-        return false;
-    };
-    let known = ["SpS", "SpSR", "COF", "COFR", "Dst", "DstR"];
-    data.source.scalars.is_empty()
-        && data
-            .source
-            .curves
-            .keys()
-            .all(|name| known.contains(&name.as_str()))
-        && data.source.curve3s.is_empty()
-        && data.source.color_curves.is_empty()
 }
 
 #[cfg(test)]

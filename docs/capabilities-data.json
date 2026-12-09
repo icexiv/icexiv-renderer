@@ -51,14 +51,14 @@
   },
   "parityCounts": {
     "assembly-verified": 53,
-    "visual-verified": 68,
-    "runtime-only": 12,
+    "visual-verified": 69,
+    "runtime-only": 11,
     "total": 133
   },
   "supportedParityCounts": {
     "assembly-verified": 44,
-    "visual-verified": 50,
-    "runtime-only": 5,
+    "visual-verified": 51,
+    "runtime-only": 4,
     "total": 99
   },
   "modules": [
@@ -399,8 +399,8 @@
               "name": "TMB / TMLB 动作时间线封装",
               "status": "partial",
               "parity": "assembly-verified",
-              "summary": "完整解析时间线封装、Actor/Track/TMTR 条件与核心动作/特效命令",
-              "details": "覆盖独立 TMB 文件与 PAP 内嵌 TMLB 的标准容器结构、命令链接与轨道条件，为动作回放提供核心事件流。",
+              "summary": "读取标准时间线封套、Actor/Track/TMTR 条件与核心事件，另解码 12 种低频命令的紧凑载荷。",
+              "details": "覆盖独立 TMB 与 PAP 内嵌 TMLB 的标准结构。渲染器单独解码 C018/C021/C056/C057/C058/C059/C083/C084/C104/C178/C194/C215 的定长字段，原包首例有字段值与截断拒绝回归。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -408,10 +408,15 @@
               ],
               "code": [
                 "icexiv-data/src/tmb.rs",
+                "src/assets/formats/tmb.rs",
                 "src/scene/timeline.rs"
               ],
-              "gap": "仅结构化解析了 C002/C009/C010/C012/C063 等核心命令，其余 50 余种低频 C 命令保留原始字节",
-              "coverage": "原包 24,344 份 TMLB（70 种标签）"
+              "gap": "6 份扩展封套的首项位于偏移 32，其中一条 C056 有 40 字节载荷。紧凑解码未覆盖该格式；C021、C215 的运行效果与部分布局宿主行为仍待核对。",
+              "coverage": "原包 24,344 份独立 TMLB，共 70 种标签；24,338 份标准封套、6 份扩展封套。24,340 份含 TMTR。12 种低频命令共 274 条紧凑记录。",
+              "doc": "../verification/anim-tmb-parity/",
+              "tests": [
+                "retail_rare_payloads_decode_typed_fields_and_reject_truncation"
+              ]
             },
             {
               "id": "data.avfx",
@@ -515,14 +520,14 @@
       },
       "parityCounts": {
         "assembly-verified": 5,
-        "visual-verified": 10,
-        "runtime-only": 3,
+        "visual-verified": 11,
+        "runtime-only": 2,
         "total": 18
       },
       "supportedParityCounts": {
         "assembly-verified": 5,
-        "visual-verified": 9,
-        "runtime-only": 1,
+        "visual-verified": 10,
+        "runtime-only": 0,
         "total": 15
       },
       "groups": [
@@ -539,14 +544,14 @@
           },
           "parityCounts": {
             "assembly-verified": 0,
-            "visual-verified": 5,
-            "runtime-only": 1,
+            "visual-verified": 6,
+            "runtime-only": 0,
             "total": 6
           },
           "supportedParityCounts": {
             "assembly-verified": 0,
-            "visual-verified": 5,
-            "runtime-only": 1,
+            "visual-verified": 6,
+            "runtime-only": 0,
             "total": 6
           },
           "items": [
@@ -681,20 +686,32 @@
             },
             {
               "id": "assembly.props",
-              "name": "情感动作与交互手持道具（C198）",
+              "name": "情感动作与交互手持道具（C198 / C043 类型 8）",
               "status": "supported",
-              "parity": "runtime-only",
+              "parity": "visual-verified",
               "summary": "支持骨骼挂载的 3D 动作道具（茶杯、扫帚、书籍、食物等）与时间窗口显隐",
-              "details": "将情感动作引用的独立模型绑定到角色指定骨骼节点，并按 TMB 时间线窗口动态控制出现与消失。",
+              "details": "原包 C198 的 w1916 与 C043 类型 8 的 w0694 在显式条件轨、固定右手骨下分别改变 420 和 11,091 个像素。窗口关闭和倒拖均逐像素复原。其他 C043 武器状态与客户端挂点选择见动画条目 anim.tmb_prop_weapon。",
               "verification": [
                 "源码核对",
                 "单元测试",
-                "CPU 装配"
+                "CPU 装配",
+                "GPU 渲染"
               ],
               "code": [
                 "src/scene/prop.rs",
                 "src/scene/timeline.rs",
                 "src/scene/runtime/actor.rs"
+              ],
+              "doc": "../verification/anim-tmb-parity/",
+              "contracts": [
+                {
+                  "name": "原包 C198 与 C043 类型 8 在指定骨骼上的道具显隐与倒拖复原",
+                  "status": "pass",
+                  "test": "retail_prop_windows_hide_and_restore_meshes"
+                }
+              ],
+              "tests": [
+                "retail_prop_windows_hide_and_restore_meshes"
               ]
             }
           ]
@@ -2455,7 +2472,7 @@
               "code": [
                 "src/scene/timeline/condition.rs"
               ],
-              "coverage": "原包 24,334 份 TMLB 含 TMTR 轨道",
+              "coverage": "24,334 份标准封套与 6 份扩展封套含 TMTR，共 24,340 份独立资源",
               "tests": [
                 "text_and_integer_edges",
                 "native_condition_rows",

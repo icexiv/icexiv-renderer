@@ -39,6 +39,7 @@ def record_curves(raw, entries, stats):
 
 def scan(root):
     counts = Counter()
+    all_tags = set()
     commands = {}
     for tag in TAGS:
         commands[tag] = dict(files=0, records=0, payload_sizes=set(),
@@ -64,6 +65,7 @@ def scan(root):
                         raise ValueError((index, offset, magic, declared, size))
                     counts["standalone_tmlb"] += 1
                     wide = raw[12:16] != b"TMDH" and raw[32:36] == b"TMDH"
+                    counts["extended_envelopes" if wide else "standard_envelopes"] += 1
                     pos = 32 if wide else 12
                     tags = set()
                     rows = []
@@ -73,13 +75,15 @@ def scan(root):
                         if length < 8 or pos + length > size:
                             raise ValueError((index, offset, pos, length))
                         tag = tag.decode("ascii")
-                        if tag.startswith("C"):
-                            tags.add(tag)
+                        tags.add(tag)
                         if tag in curves or tag == "TMFC":
                             entries.append((tag, pos, raw[pos+8:pos+length]))
                         if tag in commands:
                             rows.append((tag, raw[pos+8:pos+length]))
                         pos += length
+                    all_tags.update(tags)
+                    counts["with_tmtr"] += int("TMTR" in tags)
+                    tags = {tag for tag in tags if tag.startswith("C")}
                     if wide:
                         extended.append(dict(key=f"{key:016x}", index=str(index.relative_to(root)),
                                              tags=sorted(tags), payloads=[(t,p.hex()) for t,p in rows]))
@@ -99,6 +103,7 @@ def scan(root):
                             row["sample"] = dict(index=str(index.relative_to(root)), dat=number,
                                                  offset=offset, key=f"{key:016x}", payload=payload.hex(),
                                                  sha256=hashlib.sha256(raw).hexdigest())
+    counts["distinct_tags"] = len(all_tags)
     return dict(version=(root.parent/"ffxivgame.ver").read_text().strip(),
                 counts=counts, extended=extended, commands=commands, curves=curves)
 

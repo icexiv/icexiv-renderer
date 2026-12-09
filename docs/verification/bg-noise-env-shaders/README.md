@@ -1,6 +1,6 @@
 # BG 远景噪声、光柱、垂直雾与风动
 
-国服 Win32 SqPack `2026.11.25.0000.0000`。本轮确认了 BG 噪声键的三种选层方式、匿名常量的两个深度区间，以及三项环境输入的着色器读点。四项均有原包 GPU 对照。客户端噪声表、环境散射缓冲和实例数据的实时来源仍有缺口，能力树保留四项 partial。[逐包 SHA-256、DXBC 偏移和长度](programs.json) · [完整 RGBA 帧](frames/) · [测量数据](measurements.json)
+国服 Win32 SqPack `2026.11.25.0000.0000`。本轮确认了 BG 噪声键的三种选层方式、匿名常量的两个深度区间，以及三项环境输入的着色器读点。四项均有原包 GPU 对照。客户端噪声表、环境散射缓冲和实例数据的实时来源仍有缺口，能力树保留四项 partial。[逐包 SHA-256、DXBC 偏移和长度](programs.json) · [测量数据](measurements.json)
 
 ## BG 远景去重复采样
 
@@ -47,18 +47,18 @@ BG 对照保留命中指定键的原始材质槽及其网格，各帧使用相�
 
 每张对照从左到右为控制帧、实验帧、放大 4 倍的 RGB 绝对差。任一 RGBA 通道不同即计一个变化像素，max/mean 是全帧全部 RGBA8 通道的绝对差，量程 0–255。
 
-| 对照图 | 变化像素 | 最大差 | 平均差 |
-|---|---:|---:|---:|
-| [主层，基线 → 当前](bg-primary.png) | 642 | 17 | 0.013045 |
-| [副层，基线 → 当前](bg-secondary.png) | 226 | 78 | 0.014842 |
-| [双层，基线 → 当前](bg-both.png) | 1,145 | 54 | 0.048082 |
-| [岩石，默认区间 → 原材质区间](bg-range.png) | 646 | 58 | 0.046936 |
-| [光柱方向](shaft-direction.png) | 34,067 | 67 | 1.211202 |
-| [光柱颜色](shaft-color.png) | 20,633 | 39 | 0.605003 |
-| [雾层时间](fog-time.png) | 21,209 | 12 | 0.271069 |
-| [关闭 → 启用雾层](fog-gate.png) | 22,886 | 162 | 15.005395 |
-| [树木风相位](wind-phase.png) | 2,334 | 86 | 0.180433 |
-| [家具近景，基线 → 当前](furniture.png) | 0 | 0 | 0.000000 |
+| 对照图 | 原始 RGBA 帧 | 变化像素 | 最大差 | 平均差 |
+|---|---|---:|---:|---:|
+| [主层，基线 → 当前](bg-primary.png) | [控制](frames/bg-1-baseline.png) · [实验](frames/bg-1-on.png) | 642 | 17 | 0.013045 |
+| [副层，基线 → 当前](bg-secondary.png) | [控制](frames/bg-2-baseline.png) · [实验](frames/bg-2-on.png) | 226 | 78 | 0.014842 |
+| [双层，基线 → 当前](bg-both.png) | [控制](frames/bg-3-baseline.png) · [实验](frames/bg-3-on.png) | 1,145 | 54 | 0.048082 |
+| [岩石，默认区间 → 原材质区间](bg-range.png) | [控制](frames/bg-1-default-range.png) · [实验](frames/bg-1-on.png) | 646 | 58 | 0.046936 |
+| [光柱方向](shaft-direction.png) | [控制](frames/shaft-aligned.png) · [实验](frames/shaft-tilted.png) | 34,067 | 67 | 1.211202 |
+| [光柱颜色](shaft-color.png) | [控制](frames/shaft-tilted.png) · [实验](frames/shaft-warm.png) | 20,633 | 39 | 0.605003 |
+| [雾层时间](fog-time.png) | [控制](frames/fog-t0.png) · [实验](frames/fog-t20.png) | 21,209 | 12 | 0.271069 |
+| [关闭 → 启用雾层](fog-gate.png) | [控制](frames/fog-off.png) · [实验](frames/fog-t0.png) | 22,886 | 162 | 15.005395 |
+| [树木风相位](wind-phase.png) | [控制](frames/wind-t0.png) · [实验](frames/wind-t1.png) | 2,334 | 86 | 0.180433 |
+| [家具近景，基线 → 当前](furniture.png) | [控制](frames/furniture-baseline.png) · [实验](frames/furniture-current.png) | 0 | 0 | 0.000000 |
 
 另用完整室内家具 `bgcommon/hou/indoor/general/1631/bgparts/fun_b0_m1631.mdl` 验证近景。其 `material/fun_b0_m1631_0b.mtrl` 命中副层选择，区间为 (50,100,50,100)。该组使用 material_probe 默认机位（512×512，yaw 0.55、pitch 0.18、zoom 2.7）。0098 雾板的时间对照中，21,209 个变化像素全部落在单独启用雾层会改变的区域内。
 

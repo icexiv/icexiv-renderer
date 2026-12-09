@@ -306,6 +306,11 @@ fn aura_targets_matching_compatible_model_surfaces() {
 }
 
 #[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
+fn model_skin_snapshot_dir() -> std::path::PathBuf {
+    crate::render::test_support::snapshot_target_dir().join("weapon-vfx-audit/model-skin-shaders")
+}
+
+#[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
 #[test]
 #[ignore = "requires a native GPU adapter"]
 fn face_decal_survives_array_slot_in_model_pipeline() {
@@ -341,7 +346,7 @@ fn face_decal_survives_array_slot_in_model_pipeline() {
         meshes: vec![mesh],
     };
     let options = ModelSnapshotOptions::new("face-decal-array-slot-on")
-        .with_output_dir("target/weapon-vfx-audit/model-skin-shaders")
+        .with_output_dir(model_skin_snapshot_dir())
         .with_viewport(96, 96)
         .with_hdr_scene_capture();
     let with_decal = render_model_snapshot_with_options(options.clone(), &model)
@@ -501,7 +506,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
     for family in ["skin", "character", "characterlegacy"] {
         model.materials[0].shader_package_name = Some(format!("{family}.shpk"));
         let options = ModelSnapshotOptions::new(format!("aura-{family}-off"))
-            .with_output_dir("target/weapon-vfx-audit/model-skin-shaders")
+            .with_output_dir(model_skin_snapshot_dir())
             .with_viewport(96, 96)
             .with_hdr_scene_capture()
             .with_weapon_vfx(mounts.clone(), 0.1);
@@ -604,7 +609,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
         ..Default::default()
     }));
     let dual_options = ModelSnapshotOptions::new("aura-independent-targets-off")
-        .with_output_dir("target/weapon-vfx-audit/model-skin-shaders")
+        .with_output_dir(model_skin_snapshot_dir())
         .with_viewport(128, 96)
         .with_camera(0.0, 0.0, 3.2, [0.0; 2])
         .with_hdr_scene_capture()
@@ -670,7 +675,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
         }).collect();
         let options = ModelSnapshotOptions::new("aura-body-submesh")
             .with_prepared_model_options(PreparedModelOptions::default().with_enabled_attribute_mask(u32::MAX))
-            .with_output_dir("target/weapon-vfx-audit/model-skin-shaders")
+            .with_output_dir(model_skin_snapshot_dir())
             .with_viewport(128, 96)
             .with_camera(0.0, 0.0, 3.2, [0.0; 2])
             .with_hdr_scene_capture()
@@ -711,7 +716,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
         });
         render_model_snapshot_with_options(
             ModelSnapshotOptions::new(format!("aura-mode3-angle-{angle}"))
-                .with_output_dir("target/weapon-vfx-audit/model-skin-shaders")
+                .with_output_dir(model_skin_snapshot_dir())
                 .with_viewport(96, 96)
                 .with_hdr_scene_capture()
                 .with_weapon_vfx(attachment, 0.1)
@@ -760,7 +765,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
             ModelSnapshotOptions::new(format!(
                 "aura-mode3-rbdt-{mode}-{axis}-roll-{roll}-msaa-{msaa}"
             ))
-            .with_output_dir("target/weapon-vfx-audit/model-skin-shaders")
+            .with_output_dir(model_skin_snapshot_dir())
             .with_viewport(96, 96)
             .with_camera(0.0, 0.0, 3.2, [0.0; 2])
             .with_render_options(ModelRenderOptions {
@@ -816,7 +821,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
         data.uv_point_density.y = Some(constant(y));
         render_model_snapshot_with_options(
             ModelSnapshotOptions::new(format!("aura-uvpd-{x}-{y}-msaa-{msaa}"))
-                .with_output_dir("target/weapon-vfx-audit/model-skin-shaders")
+                .with_output_dir(model_skin_snapshot_dir())
                 .with_viewport(96, 96)
                 .with_camera(0.0, 0.0, 3.2, [0.0; 2])
                 .with_render_options(ModelRenderOptions {
@@ -859,7 +864,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
         data.fresnel_type = 0;
         render_model_snapshot_with_options(
             ModelSnapshotOptions::new(name)
-                .with_output_dir("target/weapon-vfx-audit/model-skin-shaders")
+                .with_output_dir(model_skin_snapshot_dir())
                 .with_viewport(96, 96)
                 .with_camera(0.0, 0.0, 3.2, [0.0; 2])
                 .with_hdr_scene_capture()
@@ -903,7 +908,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
             ModelSnapshotOptions::new(format!(
                 "aura-cm-{cm}-gate-{enabled}-dynamic-{dynamic_green}"
             ))
-            .with_output_dir("target/weapon-vfx-audit/model-skin-shaders")
+            .with_output_dir(model_skin_snapshot_dir())
             .with_viewport(96, 96)
             .with_hdr_scene_capture()
             .with_weapon_vfx(attachment, 0.1)
@@ -1085,7 +1090,7 @@ fn aura_first_plane_uses_zy_model_position() {
         });
         render_model_snapshot_with_options(
             ModelSnapshotOptions::new(name)
-                .with_output_dir("target/weapon-vfx-audit/model-skin-shaders")
+                .with_output_dir(model_skin_snapshot_dir())
                 .with_viewport(96, 96)
                 .with_hdr_scene_capture()
                 .with_weapon_vfx(attachment, 0.1)

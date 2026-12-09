@@ -5222,6 +5222,30 @@ mod tests {
         samples.set_attachment_pose("main.mdl", &pose).unwrap();
         samples.sample(0.125, 8, |_| Some([0.; 3]));
         assert_eq!(samples.quads[0].position, [7.5, 8., 9.]);
+
+        // The host supplies C178's heading as the actor world transform.
+        // A resident named Point follows that transform, including on seek.
+        let cue: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/tmb/facing.json")).unwrap();
+        let config = serde_json::from_value(serde_json::json!({
+            "units_per_second": 30, "bindings": [], "visualCommands": [cue]
+        }))
+        .unwrap();
+        let (player, _) =
+            crate::scene::timeline::ActionPlayer::load(vec![], config, |_| unreachable!()).unwrap();
+        for frame in [5, 9, 13, 9] {
+            let time = f64::from(frame) / 30.;
+            let yaw = player.facing_radians(time, 0., 1.5).unwrap();
+            let world = glam::Mat4::from_rotation_y(yaw);
+            samples.set_instance_pose(Some(&pose), world).unwrap();
+            samples.sample(time as f32, 8, |_| Some([0.; 3]));
+            let actual = glam::Vec3::from(samples.quads[0].position);
+            let expected = world.transform_point3(glam::vec3(7.5, 8., 9.));
+            assert!(
+                actual.distance(expected) < 1e-4,
+                "frame {frame}: {actual} vs {expected}"
+            );
+        }
     }
 
     #[test]
