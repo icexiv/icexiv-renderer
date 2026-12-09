@@ -537,7 +537,7 @@ pub(crate) mod tests {
         assert_eq!(meshes[1].material_name, "/mt_glass.mtrl");
         assert_eq!(meshes[1].submeshes[0].index_offset, 0);
         assert_eq!(meshes[1].submeshes[0].info.attribute_index_mask, 1);
-        assert_eq!(meshes[1].submeshes[0].info.attribute_names, vec!["attr_a"]);
+        assert_eq!(meshes[1].submeshes[0].info.attribute_names, vec!["atr_bv_a"]);
         assert_eq!(meshes[1].indices, vec![0, 1, 2]);
     }
 
@@ -894,7 +894,7 @@ pub(crate) mod tests {
         }
 
         let runtime_start = bytes.len();
-        let string_table = b"attr_a\0/mt_normal.mtrl\0/mt_glass.mtrl\0";
+        let string_table = b"atr_bv_a\0/mt_normal.mtrl\0/mt_glass.mtrl\0";
         let string_header = bytes.len();
         bytes.extend_from_slice(&[0; 8]);
         write_u16(&mut bytes, string_header, 3);
@@ -947,8 +947,8 @@ pub(crate) mod tests {
             write_u32(&mut bytes, submesh + 8, 1);
         }
 
-        let material_a_offset = b"attr_a\0".len() as u32;
-        let material_b_offset = b"attr_a\0/mt_normal.mtrl\0".len() as u32;
+        let material_a_offset = b"atr_bv_a\0".len() as u32;
+        let material_b_offset = b"atr_bv_a\0/mt_normal.mtrl\0".len() as u32;
         bytes.extend_from_slice(&material_a_offset.to_le_bytes());
         bytes.extend_from_slice(&material_b_offset.to_le_bytes());
         // Submesh bone map length (0) + runtime padding byte (0) + 4 bounding boxes (4 * 32 bytes)

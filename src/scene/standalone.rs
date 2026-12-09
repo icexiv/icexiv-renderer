@@ -119,18 +119,14 @@ impl StandaloneMotion {
     }
 }
 
-/// Filter standalone equipment submeshes by IMC variant bits while keeping
-/// the glove cuff visible in the absence of a covering body piece,
+/// Filter standalone equipment submeshes by IMC variant attribute names
+/// (`atr_{slot}v_{a..j}` mapped to bits `0..=9`), keeping non-variant
+/// attributes (`atr_lod`, `atr_ude`, `atr_hij`, `atr_arm`, etc.) visible,
 /// and strip embedded bare-body skin filler (`b0001`) when garment meshes exist.
 fn apply_equipment_standalone_visibility(data: &mut crate::assets::LoadedModel) {
     data.meshes.retain(|mesh| {
         let Some(submesh) = &mesh.submesh else { return true };
-        let mut mask = submesh.imc_attribute_mask.map_or(u32::MAX, u32::from);
-        let mdl = mesh.path.split('#').next().unwrap_or(&mesh.path);
-        if mdl.ends_with("_glv.mdl") {
-            mask |= submesh.attribute_bit("atr_arm");
-        }
-        submesh.attribute_index_mask & !mask == 0
+        submesh.is_visible_for_imc(submesh.imc_attribute_mask)
     });
     let is_embedded_body_skin =
         |mesh: &crate::assets::ModelMesh| mesh.material_name.contains("b0001");
@@ -646,56 +642,61 @@ mod tests {
 
     #[test]
     fn standalone_equipment_visibility_applies_imc_and_strips_embedded_skin() {
-        let mesh = |path: &str, mat: &str, mask: u32, x: f32| crate::assets::ModelMesh {
-            lod: Default::default(),
-            path: path.into(),
-            part_index: 0,
-            mesh_category: Some("normal".into()),
-            submesh: Some(crate::assets::ModelSubmeshInfo {
-                index: 0,
-                table_index: 0,
-                imc_attribute_mask: Some(if path.contains("_glv.mdl") { 0 } else { 3 }),
-                attribute_index_mask: mask,
-                attribute_index_mask_hex: format!("0x{mask:08X}"),
-                attribute_names: Vec::new(),
-                bone_start_index: 0,
-                bone_count: 0,
-            }),
-            shape_influences: Vec::new(),
-            shape_targets: Vec::new(),
-            material_index: 0,
-            material_slot: 0,
-            material_name: mat.into(),
-            color: [1.0; 3],
-            bone_table: None,
-            vertices: vec![crate::assets::ModelVertex {
-                position: [x, 1.0, 0.0],
-                normal: [0.0, 0.0, 1.0],
-                bitangent: [1.0, 0.0, 0.0, 1.0],
-                color: [1.0; 4],
-                uv0: [0.0; 2],
-                uv1: [0.0; 2],
-                uv2: [0.0; 2],
-                uv3: [0.0; 2],
-                texcoord2: None,
-                texcoord5: None,
-                flow0: None,
-                flow1: None,
-                normal1: None,
-                bitangent1: None,
-                color1: None,
-                blend_weights: None,
-                blend_indices: None,
-            }],
-            indices: vec![0, 0, 0],
+        let mesh = |path: &str, mat: &str, imc: u16, mask: u32, names: &[&str], x: f32| {
+            crate::assets::ModelMesh {
+                lod: Default::default(),
+                path: path.into(),
+                part_index: 0,
+                mesh_category: Some("normal".into()),
+                submesh: Some(crate::assets::ModelSubmeshInfo {
+                    index: 0,
+                    table_index: 0,
+                    imc_attribute_mask: Some(imc),
+                    attribute_index_mask: mask,
+                    attribute_index_mask_hex: format!("0x{mask:08X}"),
+                    attribute_names: names.iter().map(|n| (*n).into()).collect(),
+                    bone_start_index: 0,
+                    bone_count: 0,
+                }),
+                shape_influences: Vec::new(),
+                shape_targets: Vec::new(),
+                material_index: 0,
+                material_slot: 0,
+                material_name: mat.into(),
+                color: [1.0; 3],
+                bone_table: None,
+                vertices: vec![crate::assets::ModelVertex {
+                    position: [x, 1.0, 0.0],
+                    normal: [0.0, 0.0, 1.0],
+                    bitangent: [1.0, 0.0, 0.0, 1.0],
+                    color: [1.0; 4],
+                    uv0: [0.0; 2],
+                    uv1: [0.0; 2],
+                    uv2: [0.0; 2],
+                    uv3: [0.0; 2],
+                    texcoord2: None,
+                    texcoord5: None,
+                    flow0: None,
+                    flow1: None,
+                    normal1: None,
+                    bitangent1: None,
+                    color1: None,
+                    blend_weights: None,
+                    blend_indices: None,
+                }],
+                indices: vec![0, 0, 0],
+            }
         };
 
+        // Mirrors #30690 (e0672_top subset 2, IMC 0x3FE = hide atr_tv_a, show atr_tv_b):
+        // MDL local bits are [0: atr_lod, 1: atr_tv_a, 2: atr_ude, 3: atr_tv_b].
         let mut data = crate::scene::empty_model_data();
         data.meshes = vec![
-            mesh("chara/equipment/e0160/model/c0101e0160_top.mdl#part-0-submesh-0", "/mt_c0101e0160_top_a.mtrl", 0, 0.2),
-            mesh("chara/equipment/e0160/model/c0101e0160_top.mdl#part-0-submesh-1", "/mt_c0101e0160_top_a.mtrl", 0b0010, 0.5),
-            mesh("chara/equipment/e0160/model/c0101e0160_top.mdl#part-0-submesh-2", "/mt_c0101e0160_top_a.mtrl", 0b0100, 0.9),
-            mesh("chara/equipment/e0160/model/c0101e0160_top.mdl#part-1-submesh-0", "/mt_c0101b0001_a.mtrl", 0, 0.02),
+            mesh("chara/equipment/e0672/model/c0101e0672_top.mdl#part-0-submesh-0", "/mt_c0101e0672_top_a.mtrl", 0x3FE, 0, &[], 0.2),
+            mesh("chara/equipment/e0672/model/c0101e0672_top.mdl#part-0-submesh-1", "/mt_c0101e0672_top_a.mtrl", 0x3FE, 0b0001, &["atr_lod"], 0.4),
+            mesh("chara/equipment/e0672/model/c0101e0672_top.mdl#part-0-submesh-2", "/mt_c0101e0672_top_a.mtrl", 0x3FE, 0b0010, &["atr_tv_a"], 0.9),
+            mesh("chara/equipment/e0672/model/c0101e0672_top.mdl#part-0-submesh-3", "/mt_c0101e0672_top_a.mtrl", 0x3FE, 0b1101, &["atr_lod", "atr_ude", "atr_tv_b"], 0.5),
+            mesh("chara/equipment/e0672/model/c0101e0672_top.mdl#part-1-submesh-0", "/mt_c0101b0001_a.mtrl", 0x3FE, 0, &[], 0.02),
         ];
 
         apply_equipment_standalone_visibility(&mut data);
@@ -703,21 +704,18 @@ mod tests {
         assert_eq!(
             remaining,
             vec![
-                "chara/equipment/e0160/model/c0101e0160_top.mdl#part-0-submesh-0",
-                "chara/equipment/e0160/model/c0101e0160_top.mdl#part-0-submesh-1",
+                "chara/equipment/e0672/model/c0101e0672_top.mdl#part-0-submesh-0",
+                "chara/equipment/e0672/model/c0101e0672_top.mdl#part-0-submesh-1",
+                "chara/equipment/e0672/model/c0101e0672_top.mdl#part-0-submesh-3",
             ]
         );
         assert!((data.bounds.max[0] - 0.5).abs() < 1e-6);
 
-        // Glove IMC is zero. Its cuff is visible, but a second, disabled
-        // attribute on the same submesh must still suppress that submesh.
+        // Glove IMC is zero. Non-variant cuff (`atr_arm`) stays visible, while
+        // a variant attribute (`atr_gv_a`) on the same submesh hides that submesh.
         let path = "chara/equipment/e0160/model/c0101e0160_glv.mdl";
-        let mut cuff = mesh(path, "/mt_c0101e0160_glv_a.mtrl", 4, 0.4);
-        cuff.submesh.as_mut().unwrap().attribute_names = vec!["atr_arm".into()];
-        let mut gated = cuff.clone();
-        let attrs = gated.submesh.as_mut().unwrap();
-        attrs.attribute_index_mask |= 8;
-        attrs.attribute_names.push("atr_gv_a".into());
+        let cuff = mesh(path, "/mt_c0101e0160_glv_a.mtrl", 0, 4, &["atr_arm"], 0.4);
+        let gated = mesh(path, "/mt_c0101e0160_glv_a.mtrl", 0, 12, &["atr_arm", "atr_gv_a"], 0.4);
         data.meshes = vec![gated, cuff];
         apply_equipment_standalone_visibility(&mut data);
         assert_eq!(data.meshes.len(), 1);
@@ -729,6 +727,8 @@ mod tests {
             "chara/equipment/e0000/model/c0101e0000_glv.mdl",
             "/mt_c0101b0001_a.mtrl",
             0,
+            0,
+            &[],
             0.3,
         )];
         apply_equipment_standalone_visibility(&mut bare_only);

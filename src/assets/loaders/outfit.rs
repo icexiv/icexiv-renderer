@@ -23,7 +23,9 @@ use crate::assets::character_make::CharacterAppearanceColors;
 use crate::assets::equipment_params::{
     EQUIPMENT_PARAMETER_PATH, EquipmentParameterEntry, EquipmentParameterTable,
 };
-use crate::assets::imc::{ImcEntry, ImcFile, equipment_imc_path, imc_slot_offset};
+use crate::assets::imc::{
+    ImcEntry, ImcFile, equipment_imc_path, imc_slot_offset, is_attribute_enabled_by_imc,
+};
 use crate::assets::model::{
     EquipmentSlotInfo, LoadedModel, ModelBlendIndices, ModelBlendWeights, ModelBoneTable,
     PackedEquipmentModelId, PackedModelId, ModelLoadCandidateStatus,
@@ -105,7 +107,7 @@ pub struct DressedPieceModel {
     pub equip_slot_category: u32,
     pub is_accessory: bool,
     pub stain_ids: [u8; 2],
-    /// 该件 IMC 条目 attribute 可见性位（该件 MDL 本地表序）；缺失 → None
+    /// 该件 IMC 条目 10 位变体可见性掩码（位 0..9 对应变体字母 A..J）；缺失 → None
     /// （全显示）。
     pub imc_mask: Option<u16>,
     /// 该件套装 EQP 条目（饰品恒 None；表/块缺失 → None，按不遮蔽降级）。
@@ -195,7 +197,7 @@ pub(super) struct DressedPieceLoad {
     pub(super) mesh_end: usize,
     pub(super) material_start: usize,
     pub(super) material_end: usize,
-    /// IMC 条目 attribute 可见性位（该件 MDL 本地表序）；缺失 → None（全显示）。
+    /// IMC 条目 10 位变体可见性掩码（位 0..9 对应变体字母 A..J）；缺失 → None（全显示）。
     pub(super) imc_mask: Option<u16>,
     /// 套装 EQP 条目（饰品无 EQP；表/块缺失 → None，按不遮蔽降级）。
     pub(super) eqp: Option<EquipmentParameterEntry>,
@@ -781,10 +783,12 @@ async fn load_dressed_weapon_piece_from_async_resource<R: AsyncResource + ?Sized
     .await;
 
     // Dressed characters apply their own shared visibility options after merging.
-    // Resolve weapon-local IMC bits before those options can override them.
-    meshes.retain(|mesh| mesh.submesh.as_ref().is_none_or(|s| {
-        s.imc_attribute_mask.is_none_or(|mask| s.attribute_index_mask & !u32::from(mask) == 0)
-    }));
+    // Resolve weapon IMC variant bits by attribute name before those options apply.
+    meshes.retain(|mesh| {
+        mesh.submesh
+            .as_ref()
+            .is_none_or(|s| s.is_visible_for_imc(s.imc_attribute_mask))
+    });
 
     if meshes.is_empty() {
         load_diagnostics.push(ModelLoadDiagnostic {
@@ -1170,6 +1174,84 @@ fn glove_cuff_visible(top: Option<EquipmentParameterEntry>, hand: Option<Equipme
     !top.flag(flag)
 }
 
+/// Cross-slot EQP occlusion rules applied to equipped garment non-variant attributes
+/// (shared by both [`plan_dressed_concealment`] and [`apply_dressed_visibility`]).
+struct EquipmentAttributeOcclusion {
+    top_hide: Vec<&'static str>,
+    glv_show_cuff: bool,
+    dwn_hide: Vec<&'static str>,
+    has_sho: bool,
+}
+
+impl EquipmentAttributeOcclusion {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        met_eqp: Option<EquipmentParameterEntry>,
+        glv_eqp: Option<EquipmentParameterEntry>,
+        sho_eqp: Option<EquipmentParameterEntry>,
+        has_sho: bool,
+        body_show_head: bool,
+        body_show_hand: bool,
+        body_show_leg: bool,
+        show_cuff: bool,
+    ) -> Self {
+        use EquipmentParameterEntry as E;
+        let mut top_hide = Vec::new();
+        if body_show_hand && show_cuff {
+            if let Some(eqp) = glv_eqp {
+                if eqp.flag(E::HAND_HIDE_FOREARM) {
+                    top_hide.push("atr_ude");
+                }
+                if eqp.flag(E::HAND_HIDE_ELBOW) && eqp.flag(E::HAND_HIDE_FOREARM) {
+                    top_hide.push("atr_hij");
+                }
+            }
+        }
+        if body_show_head
+            && let Some(eqp) = met_eqp
+            && eqp.flag(E::HEAD_HIDE_NECK)
+        {
+            top_hide.push("atr_nek");
+        }
+        let mut dwn_hide = Vec::new();
+        if body_show_leg
+            && let Some(eqp) = sho_eqp
+        {
+            if eqp.flag(E::FOOT_HIDE_ANKLE) {
+                dwn_hide.push("atr_sne");
+            }
+            if eqp.flag(E::FOOT_HIDE_KNEE) && eqp.flag(E::FOOT_HIDE_CALF) {
+                dwn_hide.push("atr_hiz");
+            }
+        }
+        Self {
+            top_hide,
+            glv_show_cuff: show_cuff,
+            dwn_hide,
+            has_sho,
+        }
+    }
+
+    fn is_hidden(&self, slot_category: u32, name: &str) -> bool {
+        match slot_category {
+            4 => self.top_hide.contains(&name),
+            5 => !self.glv_show_cuff && name == "atr_arm",
+            7 => (self.has_sho && name == "atr_leg") || self.dwn_hide.contains(&name),
+            _ => false,
+        }
+    }
+
+    fn note_for(&self, slot_category: u32, name: &str) -> Option<String> {
+        match slot_category {
+            4 if self.top_hide.contains(&name) => Some(format!("top-gear:{name}")),
+            7 if (self.has_sho && name == "atr_leg") || self.dwn_hide.contains(&name) => {
+                Some(format!("dwn-gear:{name}"))
+            }
+            _ => None,
+        }
+    }
+}
+
 /// 计算逐件着装场景的遮蔽计划（纯函数，不动模型数据）：规则与合并版
 /// [`DressedCharacterData`] 的加载期网格过滤一致（EQP 位语义见
 /// [`EquipmentParameterEntry`]），以隐藏标签表达——身体整网格隐藏记
@@ -1418,38 +1500,47 @@ pub fn plan_dressed_concealment(
         record_note(&mut plan, "face:ear-miqo-unsupported".to_string());
     }
 
+    let piece_occlusion = EquipmentAttributeOcclusion::new(
+        met.and_then(|piece| piece.eqp),
+        glv.and_then(|piece| piece.eqp),
+        sho.and_then(|piece| piece.eqp),
+        sho.is_some(),
+        body_show_head,
+        body_show_hand,
+        body_show_leg,
+        show_cuff,
+    );
+
     for piece in pieces {
         // 武器件不参与遮蔽：无 IMC/EQP，网格全显示（挂点骨挂接与身体遮蔽
         // 规则无关）。
         if piece.attach.is_some() {
             continue;
         }
-        // IMC 变体位 → 该件 MDL 本地 attribute 名启用名单（位是该件本地表序，
-        // 名单跨件不可比，只能逐件判定）；IMC 缺失 → 全部名启用。
+        // 按 MDL attribute 名映射 IMC 变体位（A..J -> bits 0..9），非变体位
+        // （atr_lod/atr_ude/atr_hij/atr_arm 等）不受 IMC 误杀，仅服从跨件 EQP
+        // 遮挡规则；IMC 缺失 → 所有变体位启用。
         let mut enabled = Vec::new();
         for mesh in &piece.model.meshes {
             let Some(submesh) = &mesh.submesh else {
                 continue;
             };
-            let mut names = submesh.attribute_names.iter();
-            for bit in 0..u32::BITS {
-                if submesh.attribute_index_mask & (1 << bit) == 0 {
+            let imc_mask = submesh.imc_attribute_mask.or(piece.imc_mask);
+            for (_bit, name) in submesh.attribute_entries() {
+                if piece_occlusion.is_hidden(piece.equip_slot_category, name) {
+                    if let Some(note) = piece_occlusion.note_for(piece.equip_slot_category, name) {
+                        record_note(&mut plan, note);
+                    }
                     continue;
                 }
-                let Some(name) = names.next() else {
-                    break;
-                };
-                let visible = if piece.equip_slot_category == 5 && name == "atr_arm" {
-                    show_cuff
-                } else {
-                    submesh.imc_attribute_mask.or(piece.imc_mask).is_none_or(|mask| u32::from(mask) & (1 << bit) != 0)
-                };
-                if visible && !enabled.iter().any(|existing| existing == name) {
-                    enabled.push(name.clone());
+                if is_attribute_enabled_by_imc(name, imc_mask)
+                    && !enabled.iter().any(|existing| existing == name)
+                {
+                    enabled.push(name.to_string());
                 }
             }
         }
-        // 跨件规则：sho 在身时 dwn 件自身的 atr_leg 子网格隐藏（裤脚塞靴）。
+        // 跨件规则：sho 在身时记录 dwn-gear:atr_leg（保留既有诊断行为）。
         if piece.equip_slot_category == 7 && sho.is_some() {
             enabled.retain(|name| name != "atr_leg");
             record_note(&mut plan, "dwn-gear:atr_leg".to_string());
@@ -1829,6 +1920,17 @@ pub(super) fn apply_dressed_visibility(
         record(&mut hidden, "face:ear-miqo-unsupported".to_string());
     }
 
+    let piece_occlusion = EquipmentAttributeOcclusion::new(
+        met.and_then(|piece| piece.eqp),
+        glv.and_then(|piece| piece.eqp),
+        sho.and_then(|piece| piece.eqp),
+        sho.is_some(),
+        body_show_head,
+        body_show_hand,
+        body_show_leg,
+        show_cuff,
+    );
+
     for piece in pieces {
         // 耳饰件整件丢弃（头部条目耳饰位门控）。
         if earring_hide && piece.is_accessory && piece.equip_slot_category == 9 {
@@ -1842,20 +1944,16 @@ pub(super) fn apply_dressed_visibility(
             let Some(submesh) = &meshes[index].submesh else {
                 continue;
             };
-            let mut mask = submesh.imc_attribute_mask.or(piece.imc_mask).map_or(u32::MAX, u32::from);
-            if piece.equip_slot_category == 5 {
-                let cuff = submesh.attribute_bit("atr_arm");
-                mask = if show_cuff { mask | cuff } else { mask & !cuff };
-            }
-            if submesh.attribute_index_mask & !mask != 0 {
+            let imc_mask = submesh.imc_attribute_mask.or(piece.imc_mask);
+            if !submesh.is_visible_for_imc(imc_mask) {
                 dropped[index] = true;
             }
-        }
-        if piece.equip_slot_category == 7 && sho.is_some() {
-            for index in piece.mesh_start..piece.mesh_end {
-                if submesh_zipped_attribute_names(&meshes[index]).contains(&"atr_leg") {
+            for (_bit, name) in submesh.attribute_entries() {
+                if piece_occlusion.is_hidden(piece.equip_slot_category, name) {
                     dropped[index] = true;
-                    record(&mut hidden, "dwn-gear:atr_leg".to_string());
+                    if let Some(note) = piece_occlusion.note_for(piece.equip_slot_category, name) {
+                        record(&mut hidden, note);
+                    }
                 }
             }
         }

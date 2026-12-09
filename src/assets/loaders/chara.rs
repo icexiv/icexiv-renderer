@@ -451,9 +451,12 @@ pub(crate) async fn bake_assembly_race_deforms_from_async_resource<R: AsyncResou
     let pbd = bytes.as_deref().map(icexiv_data::pbd::Pbd::parse).transpose()
         .context("invalid human.pbd")?;
     for (source_race, indices) in meshes_by_source_race {
-        let matrices = pbd.map(|p| super::race_deform::matrices(p, race_code, source_race))
-            .transpose().with_context(|| format!("PBD path c{race_code:04}/c{source_race:04}"))?
+        let main_chain = pbd
+            .map(|p| super::race_deform::resolve_chain(p, race_code, source_race, None))
+            .transpose()
+            .with_context(|| format!("PBD path c{race_code:04}/c{source_race:04}"))?
             .unwrap_or_default();
+        let mut epbd_chains: HashMap<u16, super::race_deform::PbdDeformChain<'_>> = HashMap::new();
         let source_path = character_skeleton_path(source_race);
         let source_skeleton =
             load_optional_skeleton_from_async_resource(resource, &source_path, owner).await;
@@ -463,11 +466,31 @@ pub(crate) async fn bake_assembly_race_deforms_from_async_resource<R: AsyncResou
         }
         for index in indices {
             let use_pbd = equipment(&meshes[index].path);
+            let selector = use_pbd
+                .then(|| super::race_deform::epbd_selector_for_mesh(&meshes[index].path))
+                .flatten();
+            if let (Some(sel), Some(table)) = (selector, pbd)
+                && !epbd_chains.contains_key(&sel)
+            {
+                let chain =
+                    super::race_deform::resolve_chain(table, race_code, source_race, Some(sel))
+                        .with_context(|| {
+                            format!("EPBD path c{race_code:04}/c{source_race:04} selector {sel}")
+                        })?;
+                epbd_chains.insert(sel, chain);
+            }
+            let active_chain = selector
+                .and_then(|sel| epbd_chains.get(&sel))
+                .unwrap_or(&main_chain);
             let skipped = bake_mesh_deform(&mut meshes[index], |name| {
                 if let Some(matrix) = partial_deforms.get(name) {
                     return *matrix;
                 }
-                if use_pbd && let Some(matrix) = matrices.get(name.as_bytes()) {
+                if use_pbd
+                    && !active_chain.is_empty()
+                    && let Some(matrix) =
+                        active_chain.matrix_for_bone(name, source_skeleton.as_ref())
+                {
                     return matrix.column_major_4x4();
                 }
                 match (&base_deform, &source_skeleton) {

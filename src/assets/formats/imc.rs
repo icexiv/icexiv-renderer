@@ -21,12 +21,56 @@ pub struct ImcEntry {
 }
 
 impl ImcEntry {
-    /// MDL 本地 attribute 可见性位；高 6 位另存 sound id。
+    /// 10-bit IMC variant visibility mask (bits `0..=9` correspond to variant
+    /// letters `A..=J`, e.g. `atr_tv_a`..`atr_tv_j`); high 6 bits store sound id.
     pub fn attribute_mask(&self) -> u16 {
         self.mask & 0x3FF
     }
     pub fn sound_id(&self) -> u8 {
         (self.mask >> 10) as u8
+    }
+}
+
+/// Map an MDL variant attribute name (`atr_{slot}v_{a..j}`) to its 0-based
+/// IMC visibility bit (`0..=9`).
+///
+/// Confirmed across all retail FFXIV equipment, accessory, weapon, monster,
+/// and demihuman MDLs:
+/// - Equipment slots: `atr_mv_` (`met`), `atr_tv_` (`top`), `atr_gv_` (`glv`),
+///   `atr_dv_` (`dwn`), `atr_sv_` (`sho`)
+/// - Weapons, monsters, demihumans, and body-variant accessories: `atr_bv_`
+/// - Accessory slots: `atr_ev_` (`ear`), `atr_nv_` (`nek`), `atr_wv_` (`wrs`),
+///   `atr_rv_` (`rir`), `atr_lv_` (`ril`)
+///
+/// Non-variant attributes (`atr_lod`, `atr_ude`, `atr_hij`, `atr_hiz`,
+/// `atr_sne`, `atr_nek`, `atr_arm`, `atr_leg`, `atr_fv_*`, `atr_parts_*`, etc.)
+/// return `None` so IMC masks never suppress them.
+pub fn imc_variant_attribute_bit(name: &str) -> Option<u32> {
+    let bytes = name.as_bytes();
+    if bytes.len() != 8 || &bytes[..4] != b"atr_" || bytes[5] != b'v' || bytes[6] != b'_' {
+        return None;
+    }
+    if !matches!(
+        bytes[4],
+        b'm' | b't' | b'g' | b'd' | b's' | b'b' | b'e' | b'n' | b'w' | b'r' | b'l'
+    ) {
+        return None;
+    }
+    let letter = bytes[7];
+    if (b'a'..=b'j').contains(&letter) {
+        Some(u32::from(letter - b'a'))
+    } else {
+        None
+    }
+}
+
+/// Evaluate whether a single MDL attribute name is enabled by an optional
+/// 10-bit IMC variant mask. Non-variant attributes and absent IMC masks
+/// always return `true`.
+pub fn is_attribute_enabled_by_imc(name: &str, imc_mask: Option<u16>) -> bool {
+    match (imc_mask, imc_variant_attribute_bit(name)) {
+        (Some(mask), Some(bit)) => (u32::from(mask) & (1 << bit)) != 0,
+        _ => true,
     }
 }
 
@@ -357,5 +401,52 @@ mod tests {
         assert_eq!(imc.entry(1, 3).unwrap().attribute_mask(), 1);
         assert_eq!(imc.entry(2, 3).unwrap().material_set, 2);
         assert!(imc.entry(1, 2).is_none());
+    }
+
+    #[test]
+    fn imc_variant_attribute_bit_maps_all_slot_prefixes_and_ignores_non_variants() {
+        for prefix in [
+            "atr_mv_", "atr_tv_", "atr_gv_", "atr_dv_", "atr_sv_", "atr_bv_", "atr_ev_",
+            "atr_nv_", "atr_wv_", "atr_rv_", "atr_lv_",
+        ] {
+            for (bit, letter) in ('a'..='j').enumerate() {
+                let name = format!("{prefix}{letter}");
+                assert_eq!(imc_variant_attribute_bit(&name), Some(bit as u32), "{name}");
+                assert!(is_attribute_enabled_by_imc(&name, Some(1 << bit)));
+                assert!(!is_attribute_enabled_by_imc(&name, Some(0x3FF & !(1 << bit))));
+            }
+            assert_eq!(imc_variant_attribute_bit(&format!("{prefix}k")), None);
+            assert_eq!(imc_variant_attribute_bit(&format!("{prefix}a1")), None);
+        }
+        // Facial features (`atr_fv_*`) and non-variant / EQP / LOD / gimmick attributes
+        // must never be interpreted as IMC variant bits.
+        for non_variant in [
+            "atr_fv_a",
+            "atr_fv_h",
+            "atr_lod",
+            "atr_lod1",
+            "atr_ude",
+            "atr_hij",
+            "atr_nek",
+            "atr_hiz",
+            "atr_sne",
+            "atr_arm",
+            "atr_leg",
+            "atr_kod",
+            "atr_lpd",
+            "atr_inr",
+            "atr_tlh",
+            "atr_tls",
+            "atr_vsr",
+            "atr_del",
+            "atr_arrow",
+            "atr_attach",
+            "atr_parts_a",
+            "atr_showhide1",
+            "atr_bv_f1",
+        ] {
+            assert_eq!(imc_variant_attribute_bit(non_variant), None, "{non_variant}");
+            assert!(is_attribute_enabled_by_imc(non_variant, Some(0)));
+        }
     }
 }

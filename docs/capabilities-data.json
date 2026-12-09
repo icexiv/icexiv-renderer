@@ -42,12 +42,12 @@
     "实机对照"
   ],
   "counts": {
-    "supported": 89,
-    "partial": 38,
+    "supported": 90,
+    "partial": 37,
     "missing": 3,
     "investigate": 2,
     "total": 132,
-    "supportedRate": 67.4
+    "supportedRate": 68.2
   },
   "modules": [
     {
@@ -382,12 +382,12 @@
       "name": "模型与角色装配",
       "summary": "从游戏资产 ID 拼装玩家角色、装备武器、坐骑家具、部件显隐规则、染色与多级几何",
       "counts": {
-        "supported": 14,
-        "partial": 4,
+        "supported": 15,
+        "partial": 3,
         "missing": 0,
         "investigate": 0,
         "total": 18,
-        "supportedRate": 77.8
+        "supportedRate": 83.3
       },
       "groups": [
         {
@@ -521,20 +521,20 @@
           "id": "assembly.rules",
           "name": "部件可见性、变形与染色",
           "counts": {
-            "supported": 5,
-            "partial": 1,
+            "supported": 6,
+            "partial": 0,
             "missing": 0,
             "investigate": 0,
             "total": 6,
-            "supportedRate": 83.3
+            "supportedRate": 100.0
           },
           "items": [
             {
               "id": "assembly.atr_eqp",
               "name": "部件显隐与装备遮挡规则（ATR / EQP）",
               "status": "supported",
-              "summary": "消费 EQP 装备规则与 MDL ATR 属性位，自动隐藏被头盔/护手/长靴遮挡的部位",
-              "details": "结合装备 EQP 标志与网格 ATR 属性掩码，正确处理耳朵隐藏、头发裁切、手腕/脚踝防穿模遮蔽。",
+              "summary": "消费 EQP 装备规则与 MDL 非变体 ATR 属性，自动隐藏被头盔/护手/长靴遮挡的身体与装备部位",
+              "details": "结合装备 EQP 标志与网格非变体 ATR 属性，正确处理耳朵隐藏、头发裁切、手腕/脚踝防穿模遮蔽，以及跨槽位装备本体遮挡（长/中手套遮蔽上衣 atr_ude/atr_hij、头盔遮蔽 atr_nek、长靴遮蔽下装 atr_leg/atr_sne/atr_hiz、上衣裁切护手 atr_arm），且非变体属性（atr_lod/atr_ude/atr_hij/atr_hiz 等）绝不受 IMC 变体掩码误杀。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -544,8 +544,11 @@
               "code": [
                 "src/assets/formats/eqp.rs",
                 "src/assets/chara/assemble.rs",
-                "src/assets/model.rs"
-              ]
+                "src/assets/loaders/outfit.rs",
+                "src/assets/model.rs",
+                "docs/verification/imc-attr-epbd/README.md"
+              ],
+              "doc": "../verification/imc-attr-epbd/"
             },
             {
               "id": "assembly.shapes",
@@ -567,9 +570,9 @@
             {
               "id": "assembly.race_deform",
               "name": "跨种族装备骨骼变形（PBD / EQDP）",
-              "status": "partial",
-              "summary": "按装备与配饰 EQDP 槽位选择共享模型，并用 human.pbd 主表逐骨仿射矩阵烘焙到穿戴者体型",
-              "details": "从穿戴族向模型族遍历 PBD 连接表，保留矩阵乘法顺序、非均匀缩放、剪切及平移。位置、法线、切线空间与形态键随权重变换。已对照六条原包矩阵路径及 e0149 头饰。",
+              "status": "supported",
+              "summary": "按装备与配饰 EQDP 槽位选择共享模型，结合 human.pbd 主表、扩展 EPBD 与逐边祖先骨继承烘焙到穿戴者体型",
+              "details": "从穿戴族向模型族遍历 human.pbd 主表或扩展 EPBD PACK（覆盖原包全部 4 条 c1501/c1601/c1701/c1801 借用头饰记录），保留矩阵乘法顺序、非均匀缩放、剪切及平移；路径任一边缺少同名骨矩阵时（如 j_kami_a/b、n_sippo_a..e、n_hara_noanim_trans）沿源骨架父链继承最近祖先骨矩阵，仅在骨名不在基础骨架内时回退绑定姿态。注：顶点在绑定姿态离线烘焙，原包 c1801 的 5 个 EPBD selector 目前矩阵相同。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -580,11 +583,12 @@
                 "src/assets/loaders/chara.rs",
                 "src/assets/loaders/race_deform.rs",
                 "src/assets/loaders/mesh.rs",
+                "src/assets/formats/havok/skeleton.rs",
                 "docs/verification/anim-deform-polish/README.md",
-                "src/assets/formats/havok/skeleton.rs"
+                "docs/verification/imc-attr-epbd/README.md"
               ],
-              "gap": "扩展 EPBD 的模型选择参数尚未接入；缺少同名矩阵的骨仍按绑定姿态回退",
-              "doc": "../verification/anim-deform-polish/"
+              "coverage": "覆盖六条主表矩阵路径、全部 4 条原包 EPBD 记录（c1501/c1601/c1701/c1801）及 c1501/c1801 穿戴 e0800/e0149 头饰的 RTX GPU 实测对照。",
+              "doc": "../verification/imc-attr-epbd/"
             },
             {
               "id": "assembly.partial_skeleton",
@@ -608,8 +612,8 @@
               "id": "assembly.imc_variant",
               "name": "IMC 材质变体与部件掩码选择",
               "status": "supported",
-              "summary": "武器、坐骑与装备按实际加载的模型、子集和槽位读取 IMC，使用该条目的材质目录、部件开关与特效 ID",
-              "details": "多子集武器、装备与坐骑均在加载 MDL 后按实际模型与槽位查询对应 IMC 条目，统一应用目标材质目录、部件显隐掩码与特效变体，原审计发现的 498 件变体选材偏差已全部修复。",
+              "summary": "武器、坐骑与装备按实际加载的模型、子集和槽位读取 IMC，并统一按 MDL 变体属性名映射 10 位部件开关",
+              "details": "多子集武器、装备与坐骑均在加载 MDL 后按实际模型与槽位查询对应 IMC 条目，统一应用目标材质目录、特效 ID 与按属性名（atr_{m,t,g,d,s,b,e,n,w,r,l}v_{a..j} → 位 0..9）映射的部件可见性掩码；单件、试穿、武器挂接与渲染准备共用同一映射函数，非变体属性不被误杀，同时保留 Inspector 原始 MDL 全开预览模式。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -621,9 +625,12 @@
                 "src/assets/loaders/mesh.rs",
                 "src/assets/model.rs",
                 "src/assets/chara/models.rs",
-                "src/assets/loaders/outfit.rs"
+                "src/assets/loaders/outfit.rs",
+                "src/scene/standalone.rs",
+                "docs/verification/imc-attr-epbd/README.md"
               ],
-              "coverage": "494 件武器、4 件坐骑的 531 条差异材质记录均已与 Win32 原包 IMC 对齐，原审计配方复跑全部命中。手锯、梣木巫书、土妖笛与雷妖笛的 GPU 同机位画面均与指定目标材质的参考图逐像素一致。"
+              "coverage": "全量原包扫描 20,425 件装备/饰品与 8,789 件武器，修复修前受本地表序偏差波及的 1,940 件装备/饰品（524 份 MDL）与 933 件武器；完成 #30690（单件、敖龙男女试穿及长短手套）与 531 条材质变体对照的 GPU 验证。",
+              "doc": "../verification/imc-attr-epbd/"
             },
             {
               "id": "assembly.staining",
