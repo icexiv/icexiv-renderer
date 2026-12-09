@@ -458,7 +458,19 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
         &bytes,
         loaded_paths,
     );
-    let sampler_roles = parse_material_sampler_roles(&bytes, &semantics);
+    let mut sampler_roles = parse_material_sampler_roles(&bytes, &semantics);
+    if shader_package_name == "verticalfog.shpk" {
+        // Only this package assigns the unqualified g_Sampler to a linear noise mask.
+        for record in parse_material_sampler_records(&bytes, &semantics) {
+            if record.texture_usage == icexiv_data::shpk::name_id(b"g_Sampler") {
+                sampler_roles.push(MaterialSamplerRole {
+                    texture_index: record.texture_index,
+                    logical_role: MaterialSamplerLogicalRole::Mask,
+                    kind: ModelTextureKind::Mask,
+                });
+            }
+        }
+    }
     let family = material_shader_family(Some(&shader_package_name));
     let toon_ramp_texture = if shader_package_name == "characterinc.shpk" {
         load_weapon_texture_from_async_resource(resource, &path, TOON_RAMP_PATH, ModelTextureKind::Other,
@@ -1376,7 +1388,15 @@ fn composed_vertical_fog(semantics: &ComposedMaterialSemantics) -> VerticalFogMa
     let fade =
         composed_material_finite_vec4_constant(semantics, 0xc7d0_db1a, [1000., 1500., 0., 0.]);
     let defaults = VerticalFogMaterial::default();
+    let [scroll_x, scroll_y, _, _] = composed_material_finite_vec4_constant(semantics, 0x7218_1e22, [10., 0., 0., 0.]);
     VerticalFogMaterial {
+        layer_color: composed_material_finite_vec4_constant(semantics, 0x35dc_0b6f, defaults.layer_color),
+        scroll: [scroll_x, scroll_y],
+        layer_depth: composed_material_finite_constant(semantics, 0xa929_5fef, defaults.layer_depth),
+        layer_spread: composed_material_finite_constant(semantics, 0x0a00_b0a1, defaults.layer_spread),
+        uv_scale: composed_material_finite_constant(semantics, 0xbfcc_6602, defaults.uv_scale),
+        layer_density: composed_material_finite_constant(semantics, 0xd04c_b491, defaults.layer_density),
+        color_falloff: composed_material_finite_constant(semantics, 0x94b4_0eee, defaults.color_falloff),
         color: composed_material_finite_vec4_constant(semantics, 0xd27c_58b9, defaults.color),
         density: composed_material_finite_constant(semantics, 0xbcba_70e1, defaults.density),
         radial_fade: matches!(key, Some(0x5492_90ea | 0xb03d_6544)).then_some([fade[0], fade[1]]),
@@ -1804,6 +1824,19 @@ fn composed_vertex_color_emissive(
         && semantics.has_material_key(CATEGORY_VERTEX_COLOR_MODE, VERTEX_COLOR_EMISSIVE)
 }
 
+#[test]
+fn bg_noise_selectors_and_default_ranges_match_package() {
+    let mut semantics = ComposedMaterialSemantics::default();
+    for (key, mask) in [
+        (0x88a3_965a, 0), (0x1e31_4009, 1), (0x6936_709f, 2), (0x9807_bac4, 3),
+    ] {
+        semantics.material_keys.insert(0x36f7_2d5f, ResolvedMaterialValue { value: key, source: "material" });
+        let bg = composed_bg_surface(&semantics);
+        assert_eq!(bg.noise_layers, mask);
+        assert_eq!(bg.noise_range, [50., 100., 50., 100.]);
+    }
+}
+
 fn composed_bg_surface(
     semantics: &ComposedMaterialSemantics,
 ) -> crate::assets::model::BgSurfaceParameters {
@@ -1812,6 +1845,15 @@ fn composed_bg_surface(
         [r, g, b]
     };
     crate::assets::model::BgSurfaceParameters {
+        noise_layers: match semantics.material_key_value(0x36f7_2d5f) {
+            Some(0x1e31_4009) => 1,
+            Some(0x6936_709f) => 2,
+            Some(0x9807_bac4) => 3,
+            _ => 0,
+        },
+        noise_range: composed_material_finite_vec4_constant(
+            semantics, 0xb8ac_ce58, crate::assets::model::default_bg_noise_range(),
+        ),
         specular: rgb(G_SPECULAR_COLOR),
         multi_specular: rgb(G_MULTI_SPECULAR_COLOR),
         alpha_multi_param: composed_material_finite_vec4_constant(

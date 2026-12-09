@@ -338,6 +338,23 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         movement_shaft: material_movement_and_shaft(material, prepared_material.shader_family),
         detail_color_strength: material_detail_color_strength(material),
         fog_color: fog.color,
+        bg_noise_range: material.bg_surface.map_or([0.; 4], |bg| bg.noise_range),
+        bg_env_modes: [
+            material.bg_surface.map_or(0., |bg| {
+                // GetSingleValues uses PS21 for every non-default selector.
+                if bg.noise_layers != 0 && material.value_mode == MaterialValueMode::Single {
+                    1.
+                } else {
+                    f32::from(bg.noise_layers)
+                }
+            }),
+            f32::from(matches!(material.shader_package_name.as_deref(), Some("bg.shpk" | "bgprop.shpk"))),
+            f32::from(material.lightshaft_type == crate::render::MaterialLightShaftType::Type1),
+            f32::from(material.mask_texture.is_some()),
+        ],
+        fog_layer_color: fog.layer_color,
+        fog_layer_depth: [fog.layer_depth, fog.layer_spread, fog.layer_density, fog.color_falloff],
+        fog_layer_scroll: [fog.scroll[0], fog.scroll[1], fog.uv_scale, 0.],
         fog_params: [fog.density, fog_range[0], fog_range[1], fog_flags as f32],
         bg_alpha_multi: {
             let [threshold, normal_blend, _, strength] = material
@@ -1396,6 +1413,11 @@ pub(crate) struct MaterialUniform {
     // TC1 binding, TD binding, authored multi-map present, diffuse AB ramp in storage.
     pub(crate) dissolve_slots: [u32; 4],
     pub(crate) fog_color: [f32; 4],
+    pub(crate) bg_noise_range: [f32; 4],
+    pub(crate) bg_env_modes: [f32; 4],
+    pub(crate) fog_layer_color: [f32; 4],
+    pub(crate) fog_layer_depth: [f32; 4],
+    pub(crate) fog_layer_scroll: [f32; 4],
     pub(crate) fog_params: [f32; 4],
     pub(crate) cloth_params: [f32; 4],
     pub(crate) glass_optics: [f32; 4],

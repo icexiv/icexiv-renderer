@@ -90,6 +90,11 @@ struct Material {
     iris_ring_b: vec4<f32>,     // xy: g_IrisRingUvFadeWidth.xy, z: 右眼 limbal 强度
     dissolve_slots: vec4<u32>, // TC1/TD material binding choices, authored multi-map present
     fog_color: vec4<f32>,
+    bg_noise_range: vec4<f32>,
+    bg_env_modes: vec4<f32>,
+    fog_layer_color: vec4<f32>,
+    fog_layer_depth: vec4<f32>,
+    fog_layer_scroll: vec4<f32>,
     fog_params: vec4<f32>, // signed density, radial fade start/end, flags (1: vertex alpha, 2: radial fade)
 
     cloth_params: vec4<f32>, // sphere layers, character cloth, iris reflection, sphere width

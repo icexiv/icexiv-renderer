@@ -157,6 +157,12 @@ pub(crate) fn camera_uniform_and_vfx_view(
         cascade_params: [0.; 4],
         visibility_layout: [0; 4],
         occlusion_params: [0.; 4],
+        bg_wind: [options.bg_wind_secondary[0], options.bg_wind_secondary[1], options.bg_wind_secondary[2], options.bg_wind_speed],
+        bg_noise_table: PREVIEW_BG_NOISE,
+        vertical_fog_instance: std::array::from_fn(|i| {
+            let [r, g, b] = options.vertical_fog_tints[i];
+            [r, g, b, options.vertical_fog_opacity[i]]
+        }),
         weather_key: weather.map(|w| w.key.extend(1.).to_array()).unwrap_or_default(),
         weather_fill: weather.map(|w| w.ambient_fill.extend(w.ambient_scale).to_array()).unwrap_or_default(),
         weather_sh: weather.map(|w| w.sh.map(|rgb| rgb.extend(0.).to_array())).unwrap_or_default(),
@@ -207,7 +213,26 @@ pub(crate) struct CameraUniform {
     pub(crate) cascade_params: [f32; 4],
     pub(crate) visibility_layout: [u32; 4],
     pub(crate) occlusion_params: [f32; 4],
+    pub(crate) bg_wind: [f32; 4],
+    pub(crate) bg_noise_table: [[u32; 4]; 128],
+    pub(crate) vertical_fog_instance: [[f32; 4]; 2],
 }
+
+// The SHPK declares cNoiseTables0 without initial data. Pack X (index) and
+// Y (float bits) from two adjacent registers into each uniform vector.
+pub(crate) const PREVIEW_BG_NOISE: [[u32; 4]; 128] = {
+    let mut rows = [[0; 4]; 128];
+    let mut i = 0;
+    while i < 256 {
+        let p = (i * (34 * i + 1) + 71) & 255;
+        let n = (i * 97) & 255;
+        let amplitude = ((n * (34 * n + 1) + 71) & 255) as f32 / 255.;
+        rows[i / 2][2 * (i % 2)] = p as u32;
+        rows[i / 2][2 * (i % 2) + 1] = amplitude.to_bits();
+        i += 1;
+    }
+    rows
+};
 
 impl CameraUniform {
     pub(crate) fn up(&self) -> [f32; 3] {
@@ -233,6 +258,7 @@ pub(crate) struct JointStorageHeader {
     pub(crate) world: [f32;16],
     pub(crate) plate_edge: [[f32; 4]; 3],
     pub(crate) modulation: [f32;4],
+    pub(crate) bg_environment: [f32; 4],
 }
 
 /// Compose uniform: bloom strength, exposure, and whether the shader must

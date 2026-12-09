@@ -1,0 +1,75 @@
+{
+  "bg-primary": {
+    "left": "bg-1-baseline.png",
+    "right": "bg-1-on.png",
+    "changedPixels": 642,
+    "maxChannelDiff": 17,
+    "meanChannelDiff": 0.01304457,
+    "baselineVsDisabledChangedPixels": 0
+  },
+  "bg-secondary": {
+    "left": "bg-2-baseline.png",
+    "right": "bg-2-on.png",
+    "changedPixels": 226,
+    "maxChannelDiff": 78,
+    "meanChannelDiff": 0.01484172,
+    "baselineVsDisabledChangedPixels": 0
+  },
+  "bg-both": {
+    "left": "bg-3-baseline.png",
+    "right": "bg-3-on.png",
+    "changedPixels": 1145,
+    "maxChannelDiff": 54,
+    "meanChannelDiff": 0.04808214,
+    "baselineVsDisabledChangedPixels": 0
+  },
+  "bg-range": {
+    "left": "bg-1-default-range.png",
+    "right": "bg-1-on.png",
+    "changedPixels": 646,
+    "maxChannelDiff": 58,
+    "meanChannelDiff": 0.04693604
+  },
+  "shaft-direction": {
+    "left": "shaft-aligned.png",
+    "right": "shaft-tilted.png",
+    "changedPixels": 34067,
+    "maxChannelDiff": 67,
+    "meanChannelDiff": 1.21120199
+  },
+  "shaft-color": {
+    "left": "shaft-tilted.png",
+    "right": "shaft-warm.png",
+    "changedPixels": 20633,
+    "maxChannelDiff": 39,
+    "meanChannelDiff": 0.60500251
+  },
+  "fog-time": {
+    "left": "fog-t0.png",
+    "right": "fog-t20.png",
+    "changedPixels": 21209,
+    "maxChannelDiff": 12,
+    "meanChannelDiff": 0.271069
+  },
+  "fog-gate": {
+    "left": "fog-off.png",
+    "right": "fog-t0.png",
+    "changedPixels": 22886,
+    "maxChannelDiff": 162,
+    "meanChannelDiff": 15.00539483
+  },
+  "wind-phase": {
+    "left": "wind-t0.png",
+    "right": "wind-t1.png",
+    "changedPixels": 2334,
+    "maxChannelDiff": 86,
+    "meanChannelDiff": 0.18043349
+  },
+  "furniture": {
+    "left": "furniture-baseline.png",
+    "right": "furniture-current.png",
+    "changedPixels": 0,
+    "maxChannelDiff": 0,
+    "meanChannelDiff": 0.0
+  }
+}

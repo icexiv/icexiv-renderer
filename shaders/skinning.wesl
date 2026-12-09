@@ -13,6 +13,7 @@ struct JointData {
     plate_edge_z: vec4<f32>,
     plate_edge_bias: vec4<f32>,
     modulation: vec4<f32>,
+    bg_environment: vec4<f32>, // waving gain, phase, secondary gain, fog strength
     matrices: array<mat4x4<f32>>,
 };
 

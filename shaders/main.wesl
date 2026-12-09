@@ -12,8 +12,15 @@ import package::surface::{resolve_color_table_blend, resolve_extra_properties, r
 
 // Character VS48 uses COLOR1.r squared for the weight and COLOR1.g to the fifth
 // power for the spatial frequency. Preview wind uses a smooth procedural noise phase.
-fn character_wind(input: VertexInput) -> vec3<f32> {
+fn vertex_wind(input: VertexInput) -> vec3<f32> {
     let wind = camera.instance_env_parameter.yzw;
+    if material.bg_env_modes.y > 0.5 {
+        if input.color1.a < 0. { return vec3<f32>(0.); }
+        let instance = joint_data.bg_environment;
+        let phase = camera.options.z * camera.bg_wind.w + instance.y + input.color1.g * 6.2831853;
+        return instance.x * (wind * (input.color1.r * sin(phase))
+            + camera.bg_wind.xyz * (0.05 * input.color1.b * instance.z));
+    }
     let weight = input.color1.r * input.color1.r * material.movement_shaft.x;
     if input.color1.a < 0.0 || weight <= 0.0 || dot(wind, wind) <= 0.0 { return vec3<f32>(0.0); }
     let coord = input.position.xz * pow(abs(input.color1.g), 5.0) + vec2<f32>(0.5);
@@ -41,8 +48,22 @@ fn surface_vertex(input: VertexInput) -> VertexOutput {
         normal = skinned.normal;
         bitangent = skinned.bitangent;
     }
+    var shaft_alignment = 1.;
+    let sun_ray = -camera.light_dir.xyz;
+    let ray = material.lightshaft_ray.xyz;
+    let type1 = material.bg_env_modes.z > 0.5 && dot(ray, ray) > 1e-10;
+    if type1 {
+        position = vec4<f32>(position.xyz - input.color.r * ray, position.w);
+    }
     position = joint_data.world * position;
-    position = vec4<f32>(position.xyz + character_wind(input), position.w);
+    if type1 {
+        let scaled_ray = (joint_data.world * vec4<f32>(ray, 0.)).xyz;
+        position += vec4<f32>(sun_ray * length(scaled_ray) * input.color.r, 0.);
+        let rotation = mat3x3<f32>(normalize(joint_data.world[0].xyz),
+            normalize(joint_data.world[1].xyz), normalize(joint_data.world[2].xyz));
+        shaft_alignment = saturate(dot(normalize(rotation * ray), sun_ray));
+    }
+    position = vec4<f32>(position.xyz + vertex_wind(input), position.w);
     normal = scene_normal(normal);
     let world_bitangent = (joint_data.world * vec4<f32>(bitangent, 0.0)).xyz;
     let bitangent_len_sq = dot(world_bitangent, world_bitangent);
@@ -74,7 +95,19 @@ fn surface_vertex(input: VertexInput) -> VertexOutput {
         let axis_v = rotation * material.lightshaft_tex_v.xyz;
         let coordinate = vec2<f32>(dot(axis_u, position.xyz), dot(axis_v, position.xyz));
         out.uv1_texcoord2 = vec4<f32>(coordinate + round(material.lightshaft_tex_anim.xy) * camera.options.z / 2048.0, out.uv1_texcoord2.zw);
-        let facing = dot(normalize(normal), camera.view_dir.xyz);
+        var face_normal = normalize(normal);
+        if type1 {
+            // VS1 shortest-arc rotation of the local normal from ray to sun.
+            let local_ray = normalize(ray);
+            let axis = cross(local_ray, sun_ray);
+            let d = dot(local_ray, sun_ray);
+            if d > -0.99999 {
+                face_normal = input.normal + cross(axis, input.normal)
+                    + cross(axis, cross(axis, input.normal)) / (1. + d);
+            }
+            out.color.a *= shaft_alignment * shaft_alignment;
+        }
+        let facing = dot(face_normal, camera.view_dir.xyz);
         let angle = mix(facing * facing, 1.0, material.movement_shaft.z);
         let distance_to_instance = distance(camera.camera_position.xyz, joint_data.world[3].xyz);
         out.color.a *= angle * clamp(distance_to_instance * material.movement_shaft.w - 1.0, 0.0, 1.0);

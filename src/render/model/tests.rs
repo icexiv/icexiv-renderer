@@ -3236,6 +3236,8 @@ fn vertex_mode_and_bg_glare_preserve_gpu_defaults_and_floor() {
         ([1.; 4], [1., 1., 1., 0.])
     );
     material.bg_surface = Some(BgSurfaceParameters {
+        noise_layers: 0,
+        noise_range: [50., 100., 50., 100.],
         specular: [0.25, 1., 4.],
         multi_specular: [0.2, 0.3, 0.4],
         alpha_multi_param: [0.; 4],
@@ -6036,3 +6038,7 @@ mod terrain_river_tests;
 #[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
 #[path = "chara_subshader_tests.rs"]
 mod chara_subshader_tests;
+
+#[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
+#[path = "bg_environment_tests.rs"]
+mod bg_environment_tests;

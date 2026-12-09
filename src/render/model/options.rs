@@ -136,6 +136,14 @@ pub struct ModelRenderOptions {
     pub uv_scroll_time: f32,
     /// World-space character wind vector. Zero selects the default no-movement permutation.
     pub material_wind: [f32; 3],
+    /// Angular speed (radians/second) of the BG waving phase.
+    pub bg_wind_speed: f32,
+    /// Secondary world-space displacement vector, weighted by COLOR1.b.
+    pub bg_wind_secondary: [f32; 3],
+    /// VerticalFog base and auxiliary layer instance strengths (g_Parameter[1,2].w).
+    pub vertical_fog_opacity: [f32; 2],
+    /// VerticalFog near and far instance color multipliers.
+    pub vertical_fog_tints: [[f32; 3]; 2],
     /// Ambient visibility supplied by the caller (1 = unoccluded).
     pub ambient_visibility: f32,
     /// Camera roll around the view direction, in radians.
@@ -192,6 +200,10 @@ impl Default for ModelRenderOptions {
             bloom_strength: DEFAULT_BLOOM_STRENGTH,
             uv_scroll_time: 0.0,
             material_wind: [0.; 3],
+            bg_wind_speed: 1.,
+            bg_wind_secondary: [0.; 3],
+            vertical_fog_opacity: [1., 0.],
+            vertical_fog_tints: [[1.; 3]; 2],
             ambient_visibility: 1.0,
             camera_roll: 0.0,
             background_color: None,
@@ -227,6 +239,10 @@ impl ModelRenderOptions {
             normal_y_sign: if self.normal_y_sign < 0.0 { -1.0 } else { 1.0 },
             bloom: self.bloom,
             bloom_strength: self.bloom_strength.clamp(0.0, 2.0),
+            bg_wind_secondary: self.bg_wind_secondary.map(|v| if v.is_finite() { v } else { 0. }),
+            bg_wind_speed: if self.bg_wind_speed.is_finite() { self.bg_wind_speed } else { 1. },
+            vertical_fog_opacity: self.vertical_fog_opacity.map(|v| if v.is_finite() { v.clamp(0., 1.) } else { 0. }),
+            vertical_fog_tints: self.vertical_fog_tints.map(|rgb| rgb.map(|v| if v.is_finite() { v.max(0.) } else { 1. })),
             material_wind: self
                 .material_wind
                 .map(|v| if v.is_finite() { v } else { 0. }),

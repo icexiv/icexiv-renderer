@@ -685,6 +685,9 @@ pub(super) fn material_semantic_summary(
 }
 
 pub(super) fn known_material_constant_name(id: u32) -> Option<String> {
+    if id == 0xb8ac_ce58 {
+        return Some("BG noise depth ranges (layers 0/1)".into());
+    }
     if id == 0x9A69_6A17 {
         return Some("UvScrollMapping".to_string());
     }
@@ -753,6 +756,12 @@ pub(super) fn known_material_constant_name(id: u32) -> Option<String> {
 
 pub(super) fn known_shader_label(id: u32) -> Option<String> {
     let fixed_label = match id {
+        // Descriptive labels for selectors without a recovered source name.
+        0x36f7_2d5f => Some("BG stochastic sampling"),
+        0x88a3_965a => Some("Off"),
+        0x1e31_4009 => Some("Primary layer"),
+        0x6936_709f => Some("Secondary layer"),
+        0x9807_bac4 => Some("Both layers"),
         CATEGORY_FLOW_MAP_TYPE => Some("CategoryFlowMapType"),
         FLOW_MAP_STANDARD => Some("Standard"),
         FLOW_MAP_FLOW => Some("Flow"),
