@@ -1,0 +1,743 @@
+use super::*;
+use crate::render::{
+    PreparedMaterialFeatureFlags, PreparedMaterialResourceAvailability,
+    PreparedMaterialRuntimeFallbacks, PreparedMaterialRuntimeInputRequirements,
+    PreparedMaterialUvSources, PreparedTextureBindings, PreparedTextureSamplingSet,
+};
+
+fn test_draw_batch(
+    family: MaterialShaderFamily,
+    pass: PreparedRenderPass,
+    draw_role: ModelMeshDrawRole,
+) -> DrawBatch {
+    DrawBatch {
+        lod: 0,
+        lod_group: 0,
+        model_path: "test.mdl".to_string(),
+        material_slot: 0,
+        material_bind_group_index: 0,
+        aura_surface_compatible: false,
+        face_decal_overlay: false,
+        dissolve_surface_compatible: false,
+        aura_parts: 0,
+        draw_role,
+        index_start: 0,
+        index_count: 6,
+        prepared_material: PreparedMaterial {
+            render_pass: pass,
+            shader_family: family,
+            flow_mode: MaterialFlowMode::Standard,
+            value_mode: crate::render::MaterialValueMode::Single,
+            value_mode_raw: None,
+            sub_color_mode: crate::render::MaterialSubColorMode::None,
+            decal_color_mode: crate::render::MaterialDecalColorMode::Off,
+            decal_color_mode_raw: None,
+            skin_value_mode: crate::render::MaterialSkinValueMode::None,
+            lightshaft_type: crate::render::MaterialLightShaftType::None,
+            lightshaft_type_raw: None,
+            alpha_policy: crate::render::PreparedMaterialAlphaPolicy::default(),
+            texture_bindings: PreparedTextureBindings::default(),
+            texture_sampling: PreparedTextureSamplingSet::default(),
+            uv_sources: PreparedMaterialUvSources::default(),
+            feature_flags: PreparedMaterialFeatureFlags::default(),
+            unsupported_inputs: PreparedMaterialUnsupportedInputs::default(),
+            resource_availability: PreparedMaterialResourceAvailability::default(),
+            runtime_fallbacks: PreparedMaterialRuntimeFallbacks::default(),
+            runtime_input_requirements: PreparedMaterialRuntimeInputRequirements::default(),
+            render_backfaces: true,
+        },
+        transparent_triangles: Vec::new(),
+    }
+}
+
+#[test]
+fn refraction_gate_matches_only_glass_and_water_in_final_pass() {
+    let final_opts = ModelRenderOptions::default();
+    let glass = test_draw_batch(
+        MaterialShaderFamily::CharacterGlass,
+        PreparedRenderPass::Glass,
+        ModelMeshDrawRole::Glass,
+    );
+    let water = test_draw_batch(
+        MaterialShaderFamily::Water,
+        PreparedRenderPass::Transparent,
+        ModelMeshDrawRole::Normal,
+    );
+    assert!(uses_screen_refraction(&glass, final_opts));
+    assert!(uses_screen_refraction(&water, final_opts));
+
+    // Additive glass blend mode must not write opaque-composited background.
+    let additive_opts = ModelRenderOptions {
+        glass_blend_mode: ModelGlassBlendMode::Additive,
+        ..final_opts
+    };
+    assert!(!uses_screen_refraction(&glass, additive_opts));
+
+    // Non-Final debug modes bypass refraction.
+    let debug_opts = ModelRenderOptions {
+        debug_mode: ModelDebugMode::Normal,
+        ..final_opts
+    };
+    assert!(!uses_screen_refraction(&glass, debug_opts));
+    assert!(!uses_screen_refraction(&water, debug_opts));
+
+    // Non-refracting families never trigger the snapshot pass.
+    for (family, pass) in [
+        (MaterialShaderFamily::Character, PreparedRenderPass::Opaque),
+        (MaterialShaderFamily::Bg, PreparedRenderPass::Opaque),
+        (
+            MaterialShaderFamily::CharacterTransparency,
+            PreparedRenderPass::Transparent,
+        ),
+        (
+            MaterialShaderFamily::VerticalFog,
+            PreparedRenderPass::VerticalFog,
+        ),
+        (
+            MaterialShaderFamily::LightShaft,
+            PreparedRenderPass::AdditiveLightShaft,
+        ),
+    ] {
+        let batch = test_draw_batch(family, pass, ModelMeshDrawRole::Normal);
+        assert!(
+            !uses_screen_refraction(&batch, final_opts),
+            "{family:?} ({pass:?}) must not trigger screen refraction"
+        );
+    }
+
+    // Empty batches never trigger the snapshot pass.
+    let mut empty_glass = glass;
+    empty_glass.index_count = 0;
+    assert!(!uses_screen_refraction(&empty_glass, final_opts));
+}
+
+#[test]
+fn refraction_shaders_stay_within_webgpu_resource_and_interstage_limits() {
+    let model_wgsl = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let module = wgpu::naga::front::wgsl::parse_str(model_wgsl).expect("parse model.wgsl");
+
+    let mut sampled_textures = 0u32;
+    let mut samplers = 0u32;
+    let mut storage_textures = 0u32;
+    let mut max_group = 0u32;
+    for (_, var) in module.global_variables.iter() {
+        let Some(binding) = &var.binding else {
+            continue;
+        };
+        max_group = max_group.max(binding.group);
+        match module.types[var.ty].inner {
+            wgpu::naga::TypeInner::Image {
+                class: wgpu::naga::ImageClass::Storage { .. },
+                ..
+            } => storage_textures += 1,
+            wgpu::naga::TypeInner::Image { .. } => sampled_textures += 1,
+            wgpu::naga::TypeInner::Sampler { .. } => samplers += 1,
+            _ => {}
+        }
+    }
+    assert!(
+        max_group < 4,
+        "WebGPU maxBindGroups is 4; highest group index was {max_group}"
+    );
+    assert!(
+        sampled_textures <= 16,
+        "model.wgsl sampled texture count {sampled_textures} exceeds WebGPU limit 16"
+    );
+    assert!(
+        samplers <= 16,
+        "model.wgsl sampler count {samplers} exceeds WebGPU limit 16"
+    );
+    // Module contains projected_material (fs_decal_material_lighting only) + tile_matrix_texture
+    // + refraction_color + refraction_depth = 4 total; fs_refract statically uses only 3 (<= 4).
+    assert!(
+        storage_textures <= 4,
+        "model.wgsl storage texture count {storage_textures} exceeds WebGPU limit 4"
+    );
+
+    let fs_refract = module
+        .entry_points
+        .iter()
+        .find(|ep| ep.name == "fs_refract")
+        .expect("fs_refract entry point must exist in model.wgsl");
+    assert_eq!(fs_refract.stage, wgpu::naga::ShaderStage::Fragment);
+
+    let vs_main = module
+        .entry_points
+        .iter()
+        .find(|ep| ep.name == "vs_main")
+        .expect("vs_main entry point must exist");
+    if let Some(res) = &vs_main.function.result
+        && let wgpu::naga::TypeInner::Struct { members, .. } = &module.types[res.ty].inner
+    {
+        let location_count = members
+            .iter()
+            .filter(|m| matches!(m.binding, Some(wgpu::naga::Binding::Location { .. })))
+            .count();
+        assert!(
+            location_count <= 15,
+            "inter-stage location count {location_count} exceeds WebGPU limit 15"
+        );
+    }
+
+    let depth_wgsl = include_str!(concat!(env!("OUT_DIR"), "/refraction_depth.wgsl"));
+    let depth_module =
+        wgpu::naga::front::wgsl::parse_str(depth_wgsl).expect("parse refraction_depth.wgsl");
+    for expected in ["vs_main", "fs_depth_1x", "fs_depth_4x"] {
+        assert!(
+            depth_module.entry_points.iter().any(|ep| ep.name == expected),
+            "refraction_depth.wgsl missing entry point {expected}"
+        );
+    }
+}
+
+#[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
+mod gpu_tests {
+    use super::*;
+    use crate::assets::model::{WaterColorMode, WaterOptics};
+    use crate::render::{
+        MaterialAlphaMode, MaterialRenderMode, ModelBounds, ModelData, ModelMaterial, ModelMesh,
+        ModelTexture, ModelTextureKind, ModelVertex,
+        model::tests::test_texture,
+        test_support,
+    };
+
+    fn strict_webgpu_context(msaa_samples: u32) -> anyhow::Result<ModelRenderContext> {
+        test_support::require_gpu_test_opt_in().map_err(anyhow::Error::msg)?;
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+        let mut limits = ModelRenderContext::required_limits(adapter.limits());
+        limits.max_sampled_textures_per_shader_stage = 16;
+        limits.max_samplers_per_shader_stage = 16;
+        assert!(limits.max_storage_textures_per_shader_stage <= 4);
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_limits: limits,
+            ..Default::default()
+        }))?;
+        Ok(ModelRenderContext::new_with_msaa(
+            device,
+            queue,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            msaa_samples,
+        ))
+    }
+
+    fn quad_mesh(
+        positions: [[f32; 3]; 4],
+        normal: [f32; 3],
+        uvs: [[f32; 2]; 4],
+        material_slot: usize,
+        category: &str,
+    ) -> ModelMesh {
+        let bitangent = if normal[1].abs() > 0.9 {
+            [0.0, 0.0, 1.0, 1.0]
+        } else {
+            [0.0, 1.0, 0.0, 1.0]
+        };
+        let vertices = (0..4)
+            .map(|i| ModelVertex {
+                position: positions[i],
+                blend_weights: None,
+                blend_indices: None,
+                normal,
+                uv0: uvs[i],
+                uv1: [0.0, 0.0],
+                uv2: [0.0, 0.0],
+                uv3: [0.0, 0.0],
+                texcoord2: None,
+                texcoord5: None,
+                bitangent,
+                normal1: None,
+                bitangent1: None,
+                color: [1.0, 1.0, 1.0, 1.0],
+                color1: None,
+                flow0: None,
+                flow1: None,
+            })
+            .collect();
+        ModelMesh {
+            lod: Default::default(),
+            path: format!("test/{category}.mdl"),
+            part_index: 0,
+            mesh_category: Some(category.to_owned()),
+            submesh: None,
+            shape_influences: Vec::new(),
+            shape_targets: Vec::new(),
+            material_index: material_slot as u16,
+            material_slot,
+            material_name: category.to_owned(),
+            color: [1.0, 1.0, 1.0],
+            bone_table: None,
+            vertices,
+            indices: vec![0, 1, 2, 0, 2, 3],
+        }
+    }
+
+    fn flat_material(shpk: &str, color: [f32; 3]) -> ModelMaterial {
+        let mut mat = fallback_material();
+        mat.path = Some(format!("test/{shpk}.mtrl"));
+        mat.shader_package_name = Some(shpk.to_owned());
+        mat.diffuse_color = color;
+        mat.opacity = 1.0;
+        mat.alpha_mode = MaterialAlphaMode::Opaque;
+        mat.render_mode = MaterialRenderMode::Opaque;
+        mat
+    }
+
+    fn make_texture(width: u16, height: u16, rgba: Vec<u8>, kind: ModelTextureKind) -> ModelTexture {
+        let mut tex = test_texture(kind);
+        tex.width = width;
+        tex.height = height;
+        tex.array_layer_height = height;
+        tex.rgba = rgba;
+        tex
+    }
+
+    fn solid_texture(rgba: [u8; 4], kind: ModelTextureKind) -> ModelTexture {
+        make_texture(4, 4, rgba.repeat(16), kind)
+    }
+
+    fn split_red_blue_texture() -> ModelTexture {
+        let w = 64u16;
+        let h = 64u16;
+        let mut rgba = Vec::with_capacity(usize::from(w) * usize::from(h) * 4);
+        for _y in 0..h {
+            for x in 0..w {
+                if x < w / 2 {
+                    rgba.extend_from_slice(&[240, 20, 20, 255]);
+                } else {
+                    rgba.extend_from_slice(&[20, 20, 240, 255]);
+                }
+            }
+        }
+        make_texture(w, h, rgba, ModelTextureKind::BaseColor)
+    }
+
+    fn checker_texture() -> ModelTexture {
+        let w = 64u16;
+        let h = 64u16;
+        let mut rgba = Vec::with_capacity(usize::from(w) * usize::from(h) * 4);
+        for y in 0..h {
+            for x in 0..w {
+                let dark = ((x / 8) + (y / 8)) % 2 == 0;
+                let c = if dark {
+                    [230, 50, 30, 255]
+                } else {
+                    [30, 220, 230, 255]
+                };
+                rgba.extend_from_slice(&c);
+            }
+        }
+        make_texture(w, h, rgba, ModelTextureKind::BaseColor)
+    }
+
+    fn wavy_normal_texture() -> ModelTexture {
+        let w = 64u16;
+        let h = 64u16;
+        let mut rgba = Vec::with_capacity(usize::from(w) * usize::from(h) * 4);
+        for y in 0..h {
+            for x in 0..w {
+                let u = f32::from(x) / f32::from(w) * std::f32::consts::TAU;
+                let v = f32::from(y) / f32::from(h) * std::f32::consts::TAU;
+                let nx = (u * 2.0).sin() * 0.45 + 0.5;
+                let ny = (v * 2.0).cos() * 0.45 + 0.5;
+                rgba.extend_from_slice(&[
+                    (nx.clamp(0.0, 1.0) * 255.0) as u8,
+                    (ny.clamp(0.0, 1.0) * 255.0) as u8,
+                    255,
+                    255,
+                ]);
+            }
+        }
+        make_texture(w, h, rgba, ModelTextureKind::WaterWave)
+    }
+
+    fn render_rgba(
+        ctx: &mut ModelRenderContext,
+        instances: &[&ModelInstance],
+        size: [u32; 2],
+        yaw: f32,
+        pitch: f32,
+        zoom: f32,
+        options: ModelRenderOptions,
+    ) -> anyhow::Result<Vec<u8>> {
+        let target = test_support::create_target_texture(
+            ctx.device(),
+            size[0],
+            size[1],
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        );
+        let view = target.create_view(&Default::default());
+        let depth = test_support::create_depth_texture(
+            ctx.device(),
+            size[0],
+            size[1],
+            ctx.msaa_samples(),
+        )
+        .create_view(&Default::default());
+        ctx.render_scene(
+            instances,
+            &view,
+            &depth,
+            size,
+            yaw,
+            pitch,
+            zoom,
+            [0.0, 0.0],
+            options,
+            None,
+            &[],
+            &[],
+        );
+        test_support::read_texture_rgba(ctx, &target, size[0], size[1])
+            .map_err(|e| anyhow::anyhow!(e))
+    }
+
+    fn build_glass_scene(ior: f32, thickness: f32) -> ModelData {
+        let mut backdrop_mat = flat_material("bg.shpk", [1.0, 1.0, 1.0]);
+        backdrop_mat.base_color_texture = Some(0);
+
+        let mut glass_mat = fallback_material();
+        glass_mat.path = Some("test/glass.mtrl".to_owned());
+        glass_mat.shader_package_name = Some("characterglass.shpk".to_owned());
+        glass_mat.diffuse_color = [0.95, 0.98, 1.0];
+        glass_mat.opacity = 0.15;
+        glass_mat.transparency = 0.15;
+        glass_mat.alpha_mode = MaterialAlphaMode::Glass;
+        glass_mat.render_mode = MaterialRenderMode::Glass;
+        glass_mat.glass_ior = ior;
+        glass_mat.glass_thickness_max = thickness;
+        glass_mat.normal_texture = Some(1);
+        glass_mat.apply_vertex_color = false;
+
+        // Bright green foreground pillar standing in front of the glass on the right side.
+        let fg_mat = flat_material("bg.shpk", [0.02, 1.0, 0.02]);
+
+        let backdrop = quad_mesh(
+            [
+                [-1.0, -1.0, -0.4],
+                [1.0, -1.0, -0.4],
+                [1.0, 1.0, -0.4],
+                [-1.0, 1.0, -0.4],
+            ],
+            [0.0, 0.0, 1.0],
+            [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+            0,
+            "normal",
+        );
+        // Angled glass pane centered over the red/blue seam.
+        let n = glam::Vec3::new(0.6, 0.0, 0.8).normalize().to_array();
+        let glass = quad_mesh(
+            [
+                [-0.55, -0.55, 0.0],
+                [0.55, -0.55, 0.0],
+                [0.55, 0.55, 0.0],
+                [-0.55, 0.55, 0.0],
+            ],
+            n,
+            [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+            1,
+            "glass",
+        );
+        // Foreground green occluder at z = +0.25 just to the right of center.
+        let fg_bar = quad_mesh(
+            [
+                [0.25, -0.6, 0.25],
+                [0.55, -0.6, 0.25],
+                [0.55, 0.6, 0.25],
+                [0.25, 0.6, 0.25],
+            ],
+            [0.0, 0.0, 1.0],
+            [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+            2,
+            "normal",
+        );
+
+        ModelData {
+            meshes: vec![backdrop, glass, fg_bar],
+            materials: vec![backdrop_mat, glass_mat, fg_mat],
+            textures: vec![
+                split_red_blue_texture(),
+                solid_texture([128, 128, 255, 255], ModelTextureKind::Normal),
+            ],
+            bounds: ModelBounds::default(),
+        }
+    }
+
+    fn build_water_scene(normal_scale: f32) -> ModelData {
+        let mut bed_mat = flat_material("bg.shpk", [1.0, 1.0, 1.0]);
+        bed_mat.base_color_texture = Some(0);
+
+        let mut water_mat = fallback_material();
+        water_mat.path = Some("test/water.mtrl".to_owned());
+        water_mat.shader_package_name = Some("water.shpk".to_owned());
+        water_mat.diffuse_color = [1.0, 1.0, 1.0];
+        water_mat.opacity = 1.0;
+        water_mat.transparency = 1.0;
+        water_mat.normal_scale = normal_scale;
+        water_mat.alpha_mode = MaterialAlphaMode::Blend;
+        water_mat.render_mode = MaterialRenderMode::Transparent;
+        water_mat.water_deep_color = [0.02, 0.08, 0.12, 1.0];
+        water_mat.water_refraction_color = [0.65, 0.85, 0.95, 1.0];
+        water_mat.water_wave_texture = Some(1);
+        water_mat.water_optics = Some(WaterOptics {
+            color_mode: WaterColorMode::Depth,
+            depth_rate: 0.4,
+            reflection_power: 0.15,
+            shore_rate: 3.0,
+            sea_wave_scale: 0.5,
+            wave_time: [0.25, 0.15],
+            ..WaterOptics::package_default(false)
+        });
+
+        // Bright magenta foreground pillar rising above the water.
+        let pillar_mat = flat_material("bg.shpk", [1.0, 0.02, 1.0]);
+
+        let bed = quad_mesh(
+            [
+                [-1.0, -0.35, -1.0],
+                [1.0, -0.35, -1.0],
+                [1.0, -0.35, 1.0],
+                [-1.0, -0.35, 1.0],
+            ],
+            [0.0, 1.0, 0.0],
+            [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            0,
+            "normal",
+        );
+        let water = quad_mesh(
+            [
+                [-0.95, 0.0, -0.95],
+                [0.95, 0.0, -0.95],
+                [0.95, 0.0, 0.95],
+                [-0.95, 0.0, 0.95],
+            ],
+            [0.0, 1.0, 0.0],
+            [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            1,
+            "normal",
+        );
+        let pillar = quad_mesh(
+            [
+                [0.35, -0.35, 0.15],
+                [0.65, -0.35, 0.15],
+                [0.65, 0.45, 0.15],
+                [0.35, 0.45, 0.15],
+            ],
+            [0.0, 0.0, 1.0],
+            [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            2,
+            "normal",
+        );
+
+        ModelData {
+            meshes: vec![bed, water, pillar],
+            materials: vec![bed_mat, water_mat, pillar_mat],
+            textures: vec![checker_texture(), wavy_normal_texture()],
+            bounds: ModelBounds::default(),
+        }
+    }
+
+    #[test]
+    #[ignore = "requires native GPU and XIV_ALLOW_GPU_TESTS=1"]
+    fn screen_refraction_zero_overhead_for_non_refractive_scenes() -> anyhow::Result<()> {
+        for msaa in [1, 4] {
+            let mut ctx = strict_webgpu_context(msaa)?;
+            let opaque_model = ModelData {
+                meshes: vec![quad_mesh(
+                    [
+                        [-0.5, -0.5, 0.0],
+                        [0.5, -0.5, 0.0],
+                        [0.5, 0.5, 0.0],
+                        [-0.5, 0.5, 0.0],
+                    ],
+                    [0.0, 0.0, 1.0],
+                    [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+                    0,
+                    "normal",
+                )],
+                materials: vec![flat_material("bg.shpk", [0.8, 0.3, 0.2])],
+                textures: Vec::new(),
+                bounds: ModelBounds::default(),
+            };
+            let opaque = ctx.create_model(&opaque_model, PreparedModelOptions::default());
+            let _ = render_rgba(
+                &mut ctx,
+                &[&opaque],
+                [96, 96],
+                0.0,
+                0.0,
+                2.5,
+                ModelRenderOptions::default(),
+            )?;
+            assert_eq!(
+                ctx.refraction_capture_count(),
+                0,
+                "MSAA {msaa}: opaque scene must not trigger refraction capture"
+            );
+            assert_eq!(
+                ctx.refraction_viewport(),
+                None,
+                "MSAA {msaa}: refraction pass must stay unallocated without refracting meshes"
+            );
+
+            // Render one refracting glass scene -> exactly 1 capture.
+            let glass_model = build_glass_scene(1.5, 0.08);
+            let glass = ctx.create_model(&glass_model, PreparedModelOptions::default());
+            let _ = render_rgba(
+                &mut ctx,
+                &[&glass],
+                [96, 96],
+                0.0,
+                0.0,
+                2.5,
+                ModelRenderOptions::default(),
+            )?;
+            assert_eq!(ctx.refraction_capture_count(), 1);
+            assert_eq!(ctx.refraction_viewport(), Some([96, 96]));
+
+            // Subsequent opaque-only frame must not execute another capture.
+            let _ = render_rgba(
+                &mut ctx,
+                &[&opaque],
+                [96, 96],
+                0.0,
+                0.0,
+                2.5,
+                ModelRenderOptions::default(),
+            )?;
+            assert_eq!(
+                ctx.refraction_capture_count(),
+                1,
+                "MSAA {msaa}: subsequent opaque frame must skip refraction capture"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires native GPU and XIV_ALLOW_GPU_TESTS=1"]
+    fn screen_refraction_glass_distorts_background_and_rejects_foreground_in_1x_and_4x_msaa()
+    -> anyhow::Result<()> {
+        for msaa in [1, 4] {
+            let mut ctx = strict_webgpu_context(msaa)?;
+            let neutral = ctx.create_model(
+                &build_glass_scene(1.0, 0.08),
+                PreparedModelOptions::default(),
+            );
+            let refractive = ctx.create_model(
+                &build_glass_scene(1.5, 0.08),
+                PreparedModelOptions::default(),
+            );
+            let opts = ModelRenderOptions::default();
+            let img_neutral = render_rgba(&mut ctx, &[&neutral], [128, 128], 0.0, 0.0, 2.2, opts)?;
+            let img_refract =
+                render_rgba(&mut ctx, &[&refractive], [128, 128], 0.0, 0.0, 2.2, opts)?;
+
+            // Refracted IOR=1.5 shifts the red/blue backdrop seam across the center glass strip.
+            let mut shifted_seam_pixels = 0usize;
+            for y in 44..84 {
+                for x in 56..72 {
+                    let idx = (y * 128 + x) * 4;
+                    let dr = img_neutral[idx].abs_diff(img_refract[idx]);
+                    let db = img_neutral[idx + 2].abs_diff(img_refract[idx + 2]);
+                    if dr > 20 || db > 20 {
+                        shifted_seam_pixels += 1;
+                    }
+                }
+            }
+            assert!(
+                shifted_seam_pixels > 80,
+                "MSAA {msaa}: expected significant glass refraction shift across seam, got {shifted_seam_pixels}"
+            );
+
+            // Pixels on the glass immediately to the left of the foreground green bar must not
+            // bleed bright green from the foreground bar (depth anti-bleeding check).
+            let mut green_bleed_pixels = 0usize;
+            for y in 48..80 {
+                for x in 68..76 {
+                    let idx = (y * 128 + x) * 4;
+                    let r = img_refract[idx] as i32;
+                    let g = img_refract[idx + 1] as i32;
+                    let b = img_refract[idx + 2] as i32;
+                    if g > r + 40 && g > b + 40 {
+                        green_bleed_pixels += 1;
+                    }
+                }
+            }
+            assert_eq!(
+                green_bleed_pixels, 0,
+                "MSAA {msaa}: foreground green bar leaked into glass refraction ({green_bleed_pixels} px)"
+            );
+
+            // Verify multi-size resize stability with odd & even dimensions.
+            for dims in [[193, 111], [96, 144], [128, 128]] {
+                let resized =
+                    render_rgba(&mut ctx, &[&refractive], dims, 0.0, 0.0, 2.2, opts)?;
+                assert_eq!(resized.len(), (dims[0] * dims[1] * 4) as usize);
+                assert_eq!(ctx.refraction_viewport(), Some(dims));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires native GPU and XIV_ALLOW_GPU_TESTS=1"]
+    fn screen_refraction_water_ripples_underwater_backdrop_and_handles_resize_in_1x_and_4x_msaa()
+    -> anyhow::Result<()> {
+        for msaa in [1, 4] {
+            let mut ctx = strict_webgpu_context(msaa)?;
+            let calm = ctx.create_model(&build_water_scene(0.0), PreparedModelOptions::default());
+            let wavy = ctx.create_model(&build_water_scene(2.0), PreparedModelOptions::default());
+
+            let opts_t0 = ModelRenderOptions {
+                uv_scroll_time: 0.0,
+                ..Default::default()
+            };
+            let opts_t1 = ModelRenderOptions {
+                uv_scroll_time: 1.5,
+                ..Default::default()
+            };
+
+            let img_calm = render_rgba(&mut ctx, &[&calm], [128, 128], 0.3, 0.85, 2.2, opts_t0)?;
+            let img_wavy_t0 =
+                render_rgba(&mut ctx, &[&wavy], [128, 128], 0.3, 0.85, 2.2, opts_t0)?;
+            let img_wavy_t1 =
+                render_rgba(&mut ctx, &[&wavy], [128, 128], 0.3, 0.85, 2.2, opts_t1)?;
+
+            let diff = |a: &[u8], b: &[u8]| -> usize {
+                a.chunks_exact(4)
+                    .zip(b.chunks_exact(4))
+                    .filter(|(pa, pb)| {
+                        pa[0].abs_diff(pb[0]) > 4
+                            || pa[1].abs_diff(pb[1]) > 4
+                            || pa[2].abs_diff(pb[2]) > 4
+                    })
+                    .count()
+            };
+            let calm_vs_wavy = diff(&img_calm, &img_wavy_t0);
+            let time_delta = diff(&img_wavy_t0, &img_wavy_t1);
+            assert!(
+                calm_vs_wavy > 300,
+                "MSAA {msaa}: wavy water refraction must distort submerged checker (changed={calm_vs_wavy})"
+            );
+            assert!(
+                time_delta > 200,
+                "MSAA {msaa}: animated water clock must shift refracted underwater pattern (changed={time_delta})"
+            );
+
+            // Resize & visibility buffer reallocation (enabling shadows + SSAO mid-session).
+            let opts_vis = ModelRenderOptions {
+                shadows_enabled: true,
+                ssao_enabled: true,
+                uv_scroll_time: 1.5,
+                ..Default::default()
+            };
+            for dims in [[177, 105], [64, 64]] {
+                let frame = render_rgba(&mut ctx, &[&wavy], dims, 0.3, 0.85, 2.2, opts_vis)?;
+                assert_eq!(frame.len(), (dims[0] * dims[1] * 4) as usize);
+                assert_eq!(ctx.refraction_viewport(), Some(dims));
+            }
+        }
+        Ok(())
+    }
+}

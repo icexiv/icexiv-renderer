@@ -35,6 +35,10 @@ const COMPILED_WGSL_SHADERS: &[(&str, &str)] = &[
         include_str!(concat!(env!("OUT_DIR"), "/postprocess.wgsl")),
     ),
     (
+        "refraction_depth.wgsl",
+        include_str!(concat!(env!("OUT_DIR"), "/refraction_depth.wgsl")),
+    ),
+    (
         "ssao.wgsl",
         include_str!(concat!(env!("OUT_DIR"), "/ssao.wgsl")),
     ),

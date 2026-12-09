@@ -217,6 +217,8 @@ struct SurfaceState {
     lightshaft: vec4<f32>,
     alpha: f32,
     ring_emission: vec3<f32>,
+    water_foam: f32,
+    water_surface_alpha: f32,
 };
 
 // river.shpk VS1 + PS6: COLOR0 weights G/R/B from three independently
@@ -404,6 +406,8 @@ fn resolve_surface_state(
         pass_flags.is_crest_fallback,
     );
     out.alpha = select(surface_alpha, out.lightshaft.a, pass_flags.is_lightshaft);
+    out.water_foam = foam;
+    out.water_surface_alpha = surface_alpha;
     if material.feature_params.y > 0.5 {
         out.alpha *= max(water_coverage, foam);
     }

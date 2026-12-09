@@ -548,6 +548,7 @@ pub(super) fn prepare(
         ctx.light_cameras = SceneLightCameras::default();
         ctx.point_shadow_pass = None;
         ctx.material_decals = None;
+        ctx.refraction = None;
     }
     if ctx.visibility.is_none() {
         ctx.visibility = Some(VisibilityPass::new(ctx));

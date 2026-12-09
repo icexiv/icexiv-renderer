@@ -169,12 +169,30 @@ fn character_cloth_lighting(base: vec3<f32>, normal: vec3<f32>, normal_view: f32
     return ClothLighting(cloth, sphere_tint);
 }
 
+struct SurfaceShadingResult {
+    output: FragmentOutput,
+    pre_glass_rgb: vec3<f32>,
+    direct_specular: vec3<f32>,
+    emissive_layer: vec3<f32>,
+    reflected: vec3<f32>,
+    normal: vec3<f32>,
+    view: vec3<f32>,
+    normal_view: f32,
+    surface_base: vec3<f32>,
+    surface_alpha: f32,
+    water_deep_lit: vec3<f32>,
+    water_foam_lit: vec3<f32>,
+    water_foam: f32,
+    water_surface_alpha: f32,
+    world_active: bool,
+};
+
 fn resolve_surface_output(
     surface: SurfaceState,
     input: VertexOutput,
     dissolve_state: vec2<f32>,
     extra: ExtraProperties,
-) -> FragmentOutput {
+) -> SurfaceShadingResult {
     let normal = normalize(surface.normal);
     let light = normalize(camera.light_dir.xyz);
     let view = resolve_view_direction(input.world_position);
@@ -318,8 +336,8 @@ fn resolve_surface_output(
         * specular_mask;
     let rim = select(1., 0., world_active) * pow(1.0 - normal_view, 2.0) * PREVIEW_RIM_SCALE;
     let rim_tint = mix(vec3<f32>(0.48, 0.58, 0.72), surface.base, metalness * 0.70);
-    let effector_lights = diffuse_weight * surface.base
-        * effector_irradiance(camera, normal, input.world_position, model_point_visibility(camera, input.world_position, normal)) / 3.14159265;
+    let effector_irrad = effector_irradiance(camera, normal, input.world_position, model_point_visibility(camera, input.world_position, normal)) / 3.14159265;
+    let effector_lights = diffuse_weight * surface.base * effector_irrad;
     // Character Final scales ambient visibility by 0.85 * g_SSAOMask.
     let ao_weight = clamp(material.surface_params.x, 0.0, 1.0);
     let ambient_visibility = mix(1.0, camera.particle_tone.w * camera.particle_tone.w * screen_visibility(input.clip_position), 0.85 * ao_weight);
@@ -382,6 +400,22 @@ fn resolve_surface_output(
         source_emissive * color_table_emissive_scale,
     );
     let color_layers = dissolve_color(dissolve_state, aura.main, aura.emissive);
+    let pre_glass_rgb = color_layers.main + color_layers.emissive;
+    let scaled_direct_specular = select(
+        vec3<f32>(0.0),
+        direct_specular * camera.viewport.z * key_visibility,
+        lighting_enabled,
+    );
+    let water_diffuse_irradiance = diffuse_weight * (
+        (diffuse_term * PREVIEW_DIRECT_DIFFUSE_SCALE / 3.14159265) * key_color * camera.viewport.z * key_visibility
+        + ambient * ambient_scale * cloth.tint * ambient_visibility * camera.viewport.w
+        + effector_irrad
+    );
+    let water_deep_rgb = max(material.water_deep_color.rgb, vec3<f32>(0.0));
+    let water_foam_rgb = max(material.water_whitecap_color.rgb, vec3<f32>(0.0));
+    let water_deep_lit = select(water_deep_rgb, water_deep_rgb * water_diffuse_irradiance, lighting_enabled);
+    let water_foam_lit = select(water_foam_rgb, water_foam_rgb * water_diffuse_irradiance, lighting_enabled);
+
     out.color = vec4<f32>(color_layers.main + color_layers.emissive, surface.alpha);
     if material.feature_params.y > 0.5 {
         let reflection_weight = clamp(material.water_optics.z, 0., 1.)
@@ -416,7 +450,23 @@ fn resolve_surface_output(
         let ratio = max(glare.r, max(glare.g, glare.b)) / peak_scene;
         out.glare_delta = vec4<f32>(out.color.rgb * (ratio - 1.0), out.color.a);
     }
-    return out;
+    return SurfaceShadingResult(
+        out,
+        pre_glass_rgb,
+        scaled_direct_specular,
+        color_layers.emissive + unscaled_emissive + surface.ring_emission,
+        reflected,
+        normal,
+        view,
+        normal_view,
+        surface.base,
+        surface.alpha,
+        water_deep_lit,
+        water_foam_lit,
+        surface.water_foam,
+        surface.water_surface_alpha,
+        world_active,
+    );
 }
 
 fn resolve_emissive(

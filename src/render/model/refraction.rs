@@ -1,0 +1,336 @@
+//! On-demand screen-space background grab-frame pass for `characterglass.shpk`
+//! and `water.shpk` / `river.shpk` refraction.
+//!
+//! Snapshots the resolved HDR scene color (`Rgba16Float`) and a conservative
+//! single-sample depth map (`R32Float`, minimum sample under 4x MSAA) right
+//! after Opaque + Cutout (+ VerticalFog) and before Glass / Transparent draws.
+//! Both snapshots are bound as read-only storage textures in Group 0 so the
+//! fragment stage stays strictly within WebGPU's 16 sampled-texture and 16
+//! sampler limits.
+use super::*;
+
+pub(super) fn uses_screen_refraction(batch: &DrawBatch, options: ModelRenderOptions) -> bool {
+    options.debug_mode == ModelDebugMode::Final
+        && batch.draw_role.renders_in_main_pass()
+        && batch.index_count > 0
+        && batch.pass().sorts_back_to_front()
+        && matches!(
+            batch.prepared_material.shader_family,
+            MaterialShaderFamily::CharacterGlass | MaterialShaderFamily::Water
+        )
+        && !(batch.pass() == PreparedRenderPass::Glass
+            && batch.uses_additive_glass_pipeline(options.glass_blend_mode))
+}
+
+fn create_snapshot_targets(
+    device: &wgpu::Device,
+    viewport: [u32; 2],
+) -> (wgpu::Texture, wgpu::TextureView, wgpu::TextureView) {
+    let size = wgpu::Extent3d {
+        width: viewport[0],
+        height: viewport[1],
+        depth_or_array_layers: 1,
+    };
+    let color_texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("screen refraction color snapshot"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: POST_FORMAT,
+        usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::STORAGE_BINDING,
+        view_formats: &[],
+    });
+    let color_view = color_texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let depth_texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("screen refraction depth snapshot"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R32Float,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::STORAGE_BINDING,
+        view_formats: &[],
+    });
+    let depth_view = depth_texture.create_view(&wgpu::TextureViewDescriptor::default());
+    (color_texture, color_view, depth_view)
+}
+
+fn create_camera_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    camera_buffer: &wgpu::Buffer,
+    visibility_buffer: &wgpu::Buffer,
+    color_view: &wgpu::TextureView,
+    depth_view: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("screen refraction camera"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: camera_buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: visibility_buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(color_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(depth_view),
+            },
+        ],
+    })
+}
+
+pub(super) struct RefractionPass {
+    pub(super) viewport: [u32; 2],
+    color_texture: wgpu::Texture,
+    depth_view: wgpu::TextureView,
+    camera_layout: wgpu::BindGroupLayout,
+    pub(super) camera_bind_group: wgpu::BindGroup,
+    depth_input_layout: wgpu::BindGroupLayout,
+    depth_input_binding: u32,
+    depth_resolve_pipeline: wgpu::RenderPipeline,
+    transparent: [SurfacePipeline; 2],
+    dither_transparent: [SurfacePipeline; 2],
+    glass: [SurfacePipeline; 2],
+}
+
+impl RefractionPass {
+    pub(super) fn new(context: &ModelRenderContext, viewport: [u32; 2]) -> Self {
+        let device = &context.device;
+        let samples = context.msaa_samples;
+        let multisampled = samples > 1;
+        let depth_input_binding = u32::from(multisampled);
+
+        let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("screen refraction camera layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                visibility::layout_entry(),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::ReadOnly,
+                        format: POST_FORMAT,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::ReadOnly,
+                        format: wgpu::TextureFormat::R32Float,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        let (color_texture, color_view, depth_view) = create_snapshot_targets(device, viewport);
+        let camera_bind_group = create_camera_bind_group(
+            device,
+            &camera_layout,
+            &context.camera_buffer,
+            &context.visibility_buffer,
+            &color_view,
+            &depth_view,
+        );
+
+        let depth_input_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("screen refraction depth source layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: depth_input_binding,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled,
+                },
+                count: None,
+            }],
+        });
+        let depth_resolve_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("screen refraction depth resolve layout"),
+            bind_group_layouts: &[Some(&depth_input_layout)],
+            immediate_size: 0,
+        });
+        let depth_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("screen refraction depth resolve shader"),
+            source: wgpu::ShaderSource::Wgsl(
+                include_str!(concat!(env!("OUT_DIR"), "/refraction_depth.wgsl")).into(),
+            ),
+        });
+        let depth_resolve_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("screen refraction depth resolve"),
+                layout: Some(&depth_resolve_layout),
+                vertex: wgpu::VertexState {
+                    module: &depth_shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &depth_shader,
+                    entry_point: Some(if multisampled {
+                        "fs_depth_4x"
+                    } else {
+                        "fs_depth_1x"
+                    }),
+                    targets: &[Some(wgpu::TextureFormat::R32Float.into())],
+                    compilation_options: Default::default(),
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+
+        let model_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("model screen refraction shader"),
+            source: wgpu::ShaderSource::Wgsl(dissolve::model_shader(device).into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("model screen refraction pipeline layout"),
+            bind_group_layouts: &[
+                Some(&camera_layout),
+                Some(&context.material_bind_group_layout),
+                Some(&context.joint_bind_group_layout),
+                Some(&context.surface_overlay_bind_group_layout),
+            ],
+            immediate_size: 0,
+        });
+        let make_pair = |blend, label| {
+            [false, true].map(|cull| {
+                create_model_pipeline_with_fragment_entry(
+                    device,
+                    &model_shader,
+                    &pipeline_layout,
+                    label,
+                    blend,
+                    "fs_refract",
+                    cull,
+                    samples,
+                )
+            })
+        };
+        let transparent = make_pair(ModelPipelineBlend::Alpha, "model transparent refraction");
+        let dither_transparent = make_pair(
+            ModelPipelineBlend::DitherAlpha,
+            "model dither transparent refraction",
+        );
+        let glass = make_pair(ModelPipelineBlend::Alpha, "model glass refraction");
+
+        Self {
+            viewport,
+            color_texture,
+            depth_view,
+            camera_layout,
+            camera_bind_group,
+            depth_input_layout,
+            depth_input_binding,
+            depth_resolve_pipeline,
+            transparent,
+            dither_transparent,
+            glass,
+        }
+    }
+
+    pub(super) fn resize(
+        &mut self,
+        device: &wgpu::Device,
+        camera_buffer: &wgpu::Buffer,
+        visibility_buffer: &wgpu::Buffer,
+        viewport: [u32; 2],
+    ) {
+        if self.viewport == viewport {
+            return;
+        }
+        let (color_texture, color_view, depth_view) = create_snapshot_targets(device, viewport);
+        self.camera_bind_group = create_camera_bind_group(
+            device,
+            &self.camera_layout,
+            camera_buffer,
+            visibility_buffer,
+            &color_view,
+            &depth_view,
+        );
+        self.color_texture = color_texture;
+        self.depth_view = depth_view;
+        self.viewport = viewport;
+    }
+
+    pub(super) fn capture(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        scene_texture: &wgpu::Texture,
+        depth_view: &wgpu::TextureView,
+    ) {
+        encoder.copy_texture_to_texture(
+            scene_texture.as_image_copy(),
+            self.color_texture.as_image_copy(),
+            self.color_texture.size(),
+        );
+        let depth_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("screen refraction depth source"),
+            layout: &self.depth_input_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: self.depth_input_binding,
+                resource: wgpu::BindingResource::TextureView(depth_view),
+            }],
+        });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("screen refraction depth resolve"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &self.depth_view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.depth_resolve_pipeline);
+        pass.set_bind_group(0, &depth_bind_group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    pub(super) fn pipeline_for(&self, batch: &DrawBatch, dithered: bool) -> &SurfacePipeline {
+        let culled = usize::from(!batch.render_backfaces());
+        if dithered {
+            &self.dither_transparent[culled]
+        } else if batch.pass() == PreparedRenderPass::Glass {
+            &self.glass[culled]
+        } else {
+            &self.transparent[culled]
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "refraction/tests.rs"]
+mod tests;
