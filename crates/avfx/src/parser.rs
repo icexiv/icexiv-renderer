@@ -1911,7 +1911,7 @@ pub struct AvfxBinderProperties {
     pub position: AvfxCurve3Axis,
 }
 
-/// Binder `Data` curves named by VFXEditor; only restricted static motion is sampled.
+/// Authored Binder motion curves, including random amplitudes for the shared client reader.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AvfxBinderData {
@@ -2288,7 +2288,19 @@ impl AvfxFile {
                 "Efct" => {
                     let index = file.effectors.len();
                     let effector = parse_effector(&node);
-                    if !effector.data_payload.is_empty() {
+                    if matches!(effector.raw_effector_type, 1 | 6 | 9) {
+                        if let Some(data) = node.child("Data") {
+                            for field in data.children() {
+                                let handled = match effector.raw_effector_type {
+                                    1 => matches!(field.name(), "Amb" | "Col" | "Pow" | "PowR" | "Rot"),
+                                    _ => matches!(field.name(), "Att" | "AttR" | "RdO" | "RdOR" | "RdI" | "RdIR" | "Rot" | "Pos"),
+                                };
+                                if !handled {
+                                    warnings.push(format!("Efct[{index}].Data: unhandled field {}", field.name()));
+                                }
+                            }
+                        }
+                    } else if !effector.data_payload.is_empty() {
                         warnings.push(format!(
                             "Efct[{index}].Data: effector data is retained but not sampled"
                         ));
@@ -5713,13 +5725,6 @@ fn parse_binder(node: &AvfxNodeView) -> AvfxBinder {
 }
 
 impl AvfxBinder {
-    pub(crate) fn supports_camera_position_connection(&self) -> bool {
-        [&self.properties_start, &self.properties_goal]
-            .into_iter()
-            .flatten()
-            .all(|p| p.position.axis_connect & 15 <= 9 && p.position.axis_connect_random & 15 <= 9)
-    }
-
     pub(crate) fn supports_camera_distance_curves(&self, has_rng: bool) -> bool {
         let Some(data) = &self.data else {
             return false;
@@ -5757,39 +5762,28 @@ fn warn_unsupported_binder(
             binder.vfx_scale_bias
         ));
     }
-    if matches!(binder.binder_type, 1 | 4) {
-        let kind = if binder.binder_type == 4 {
-            "LinearAdjust"
-        } else {
-            "Linear"
-        };
-        warnings.push(format!(
-            "Bind[{index}]: {kind} binder has limited local matrix preview support; external targets and full curve motion remain incomplete"
-        ));
-    } else if binder.binder_type == 3 {
-        if !binder.supports_camera_position_connection()
-            || !binder.supports_camera_distance_curves(false)
-        {
+    if binder.binder_type == 3 {
+        if !binder.supports_camera_distance_curves(true) {
             warnings.push(format!("Bind[{index}]: Camera binder needs compatible distance curves and random inputs, or explicit distance samples"));
         } else if root_ags {
             warnings.push(format!(
                 "Bind[{index}]: Camera binder uses the live view and bAGS host or query sources"
             ));
         }
-    } else if binder.binder_type != 0 {
+    } else if binder.binder_type > 4 {
         warnings.push(format!(
             "Bind[{index}]: BnVr={} binder type is parsed but unsupported",
             binder.binder_type
         ));
     }
-    if binder
-        .data
-        .as_ref()
-        .is_some_and(|data| !data.source.raw_payload.is_empty())
-    {
-        warnings.push(format!(
-            "Bind[{index}].Data: full binder motion is retained but not sampled"
-        ));
+    if let Some(data) = &binder.data {
+        for child in (AvfxChildIter { bytes: &data.source.raw_payload, offset: 0 }) {
+            if !matches!((binder.binder_type, child.name()),
+                (0, "SpS" | "SpSR") | (1 | 2 | 4, "COF" | "COFR") | (3, "Dst" | "DstR"))
+            {
+                warnings.push(format!("Bind[{index}].Data: unhandled field {}", child.name()));
+            }
+        }
     }
     let mut fields = Vec::new();
     if binder.following_target_orientation {
@@ -5818,13 +5812,13 @@ fn warn_unsupported_binder(
     }
     if !fields.is_empty() {
         warnings.push(format!(
-            "Bind[{index}]: {} binder transform options have incomplete runtime support",
+            "Bind[{index}]: {} binder transform options depend on available host inputs",
             fields.join(", ")
         ));
     }
     if binder.rotation_type != 0 {
         warnings.push(format!(
-            "Bind[{index}]: RoTp={} binder rotation type is parsed but unsupported",
+            "Bind[{index}]: RoTp={} binder rotation requires a compatible mode and camera input",
             binder.rotation_type
         ));
     }
@@ -5875,7 +5869,7 @@ fn warn_unsupported_binder(
                 .is_some_and(|curve| !curve.keys.is_empty())
         {
             warnings.push(format!(
-                "Bind[{index}].{name}.Pos: binder position animation is parsed but unsupported"
+                "Bind[{index}].{name}.Pos: binder position animation requires a compatible staged reader"
             ));
         }
     }
@@ -8780,12 +8774,12 @@ mod tests {
                 .any(|warning| warning.contains("Bind[0].Data"))
         );
         assert!(
-            file.warnings
+            !file.warnings
                 .iter()
                 .any(|warning| warning.contains("Bind[1].Data"))
         );
         assert!(
-            file.warnings
+            !file.warnings
                 .iter()
                 .any(|warning| warning.contains("Bind[2].Data"))
         );
@@ -8834,6 +8828,7 @@ mod tests {
             i32_block("Dupe", 2),
         ];
         let quake_data = vec![
+            i32_block("Xtra", 1),
             curve("Att", vec![key_bytes(0, 1, 0.0, 0.0, 0.5)], 0),
             curve("RdOR", vec![key_bytes(0, 1, 0.0, 0.0, 8.0)], 0),
             curve3(
@@ -8918,8 +8913,9 @@ mod tests {
                 .iter()
                 .filter(|warning| warning.contains(".Data: effector data"))
                 .count(),
-            3
+            1
         );
+        assert_eq!(file.warnings.iter().filter(|w| w.ends_with("unhandled field Xtra")).count(), 2);
     }
 
     #[test]

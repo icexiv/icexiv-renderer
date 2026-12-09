@@ -1,0 +1,183 @@
+{
+  "counts": {
+    "Camera connection [(0, 0)] Dst keys=0 DstR keys=0 RanT=0": 168,
+    "Camera connection [(0, 0)] Dst keys=1 DstR keys=0 RanT=0": 1122,
+    "Camera connection [(0, 0)] Dst keys=2 DstR keys=0 RanT=0": 1,
+    "Camera connection [(0, 0)] Dst keys=4 DstR keys=0 RanT=0": 1,
+    "Camera connection [] Dst keys=0 DstR keys=0 RanT=0": 415,
+    "Camera connection [] Dst keys=1 DstR keys=0 RanT=0": 2683,
+    "Camera connection [] Dst keys=1 DstR keys=1 RanT=0": 1,
+    "Camera connection [] Dst keys=1 DstR keys=1 RanT=2": 4,
+    "Camera connection [] Dst keys=2 DstR keys=0 RanT=0": 23,
+    "Camera connection [] Dst keys=3 DstR keys=0 RanT=0": 1,
+    "Camera connection [] Dst keys=4 DstR keys=0 RanT=0": 1,
+    "ModelSkin FrsT=3 RBDT=10": 2,
+    "documents": 57743,
+    "effector 1": 533,
+    "effector 6": 2677,
+    "effector 9": 1169,
+    "linear 1 Data ": 267,
+    "linear 1 Data COF": 3030,
+    "linear 1 Data COFR": 2,
+    "linear 4 Data ": 8,
+    "linear 4 Data COF": 176,
+    "particle 0": 42,
+    "particle 9": 12
+  },
+  "first_examples": {
+    "Camera connection [(0, 0)] Dst keys=0 DstR keys=0 RanT=0": [
+      "ex4/020405.win32.index",
+      0,
+      829585536,
+      "9fd3a912c3a87bdf",
+      0
+    ],
+    "Camera connection [(0, 0)] Dst keys=1 DstR keys=0 RanT=0": [
+      "ex1/020102.win32.index",
+      0,
+      66045696,
+      "024cbd71dc472bc5",
+      0
+    ],
+    "Camera connection [(0, 0)] Dst keys=2 DstR keys=0 RanT=0": [
+      "ffxiv/080000.win32.index",
+      0,
+      404191872,
+      "20fc47effeee280e",
+      0
+    ],
+    "Camera connection [(0, 0)] Dst keys=4 DstR keys=0 RanT=0": [
+      "ffxiv/080000.win32.index",
+      0,
+      1391137024,
+      "20fc47efaed15353",
+      0
+    ],
+    "Camera connection [] Dst keys=0 DstR keys=0 RanT=0": [
+      "ex1/020103.win32.index",
+      0,
+      128512,
+      "b0602a8ae2253a0d",
+      0
+    ],
+    "Camera connection [] Dst keys=1 DstR keys=0 RanT=0": [
+      "ex1/020102.win32.index",
+      0,
+      265550464,
+      "024cbd7185936107",
+      0
+    ],
+    "Camera connection [] Dst keys=1 DstR keys=1 RanT=0": [
+      "ffxiv/020000.win32.index",
+      1,
+      1241290496,
+      "efe8e57164c3ddf6",
+      0
+    ],
+    "Camera connection [] Dst keys=1 DstR keys=1 RanT=2": [
+      "ex3/020301.win32.index",
+      0,
+      135751680,
+      "a24d2c7c53dfe58c",
+      0
+    ],
+    "Camera connection [] Dst keys=2 DstR keys=0 RanT=0": [
+      "ex3/020301.win32.index",
+      1,
+      1116246912,
+      "a24d2c7c5b06cc3b",
+      0
+    ],
+    "Camera connection [] Dst keys=3 DstR keys=0 RanT=0": [
+      "ffxiv/080000.win32.index",
+      0,
+      1310300672,
+      "9b45fe6f86590cb2",
+      2
+    ],
+    "Camera connection [] Dst keys=4 DstR keys=0 RanT=0": [
+      "ffxiv/080000.win32.index",
+      0,
+      1492396032,
+      "dc9009be70b3f35e",
+      0
+    ],
+    "ModelSkin FrsT=3 RBDT=10": [
+      "ffxiv/080000.win32.index",
+      0,
+      2919630592,
+      "43c35456e7dff5b5",
+      0
+    ],
+    "effector 1": [
+      "ex1/020103.win32.index",
+      0,
+      653036032,
+      "b0602a8ac7acd6bd",
+      0
+    ],
+    "effector 6": [
+      "ex3/020301.win32.index",
+      0,
+      135785088,
+      "a24d2c7c26f3abdb",
+      0
+    ],
+    "effector 9": [
+      "ex1/020101.win32.index",
+      0,
+      547788416,
+      "5b36166a1a7b01a1",
+      0
+    ],
+    "linear 1 Data ": [
+      "ffxiv/080000.win32.index",
+      0,
+      130043136,
+      "0c0dd7848a712fec",
+      0
+    ],
+    "linear 1 Data COF": [
+      "ffxiv/040000.win32.index",
+      0,
+      2497017344,
+      "0ddd12a1aa219b58",
+      7
+    ],
+    "linear 1 Data COFR": [
+      "ffxiv/080000.win32.index",
+      0,
+      2749971840,
+      "966720c6f523ed21",
+      4
+    ],
+    "linear 4 Data ": [
+      "ffxiv/080000.win32.index",
+      0,
+      2377054464,
+      "fc84e133205a57a7",
+      0
+    ],
+    "linear 4 Data COF": [
+      "ffxiv/080000.win32.index",
+      0,
+      34091136,
+      "85038ce8b3f96a3b",
+      0
+    ],
+    "particle 0": [
+      "ex1/020105.win32.index",
+      0,
+      221907968,
+      "afa3612e025bdf65",
+      2
+    ],
+    "particle 9": [
+      "ex4/020405.win32.index",
+      0,
+      1111475584,
+      "9fd3a912bf47b48b",
+      11
+    ]
+  }
+}

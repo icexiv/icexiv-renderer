@@ -120,3 +120,66 @@ impl Source {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires XIV_GAME_DIR Win32 retail data"]
+    fn retail_parameter_caches_and_recipient_channels_match_client_bits() {
+        let file = crate::retail_tests::file("ffxiv/080000.win32.dat0", 1542955008);
+        let golden: serde_json::Value =
+            serde_json::from_str(include_str!("fixtures/parameter-retail.json")).unwrap();
+        for case in golden.as_array().unwrap() {
+            let idx = case["idx"].as_u64().unwrap() as usize;
+            let p = &file.particles[idx];
+            assert_eq!(p.particle_type, Some(crate::ParticleType::Parameter));
+            let rng = VfxClientRandomCell::new(VfxClientRandomState::from_words([
+                123456789, 362436069, 521288629, 88675123,
+            ]));
+            let env = VfxClientColorCurveEnvironment::new(
+                VfxClientColorCurveDefaults {
+                    empty_random_type: 0,
+                    empty_rgba: [1.; 4],
+                },
+                &rng,
+            );
+            let (source, _) = Source::new(p, Some(&env), 0, 7).unwrap();
+            let first: Vec<_> = source
+                .vectors
+                .iter()
+                .flat_map(|vector| vector.first_percentages())
+                .chain(source.color.first_percentages())
+                .collect();
+            assert_eq!(serde_json::json!(first), case["first"]);
+            assert_eq!(serde_json::json!(rng.get().words()), case["rand"]);
+            for step in case["steps"].as_array().unwrap() {
+                let age = step["age"].as_f64().unwrap() as f32;
+                let values = source.evaluate(p, [age; 2]);
+                assert_eq!(
+                    serde_json::json!(values.xyz.map(|v| v.map(f32::to_bits))),
+                    step["xyz"]
+                );
+                assert_eq!(
+                    serde_json::json!(values.color.map(f32::to_bits)),
+                    step["col"]
+                );
+                for (channel, input) in [[2., 3., 4.], [0.25, 0.5, 0.75], [10., 11., 12.]]
+                    .into_iter()
+                    .enumerate()
+                {
+                    assert_eq!(
+                        serde_json::json!(values.apply_xyz(channel, input).map(f32::to_bits)),
+                        step["changed"][channel]
+                    );
+                }
+                assert_eq!(
+                    serde_json::json!(values.apply_color([0.2, 0.4, 0.6, 0.8]).map(f32::to_bits)),
+                    step["changed"][3]
+                );
+                assert_eq!(serde_json::json!(rng.get().words()), step["rand"]);
+            }
+        }
+    }
+}

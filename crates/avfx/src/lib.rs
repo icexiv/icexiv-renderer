@@ -5,3 +5,6 @@ pub(crate) mod tex;
 
 pub use parser::*;
 pub use sim::*;
+
+#[cfg(test)]
+mod retail_tests;

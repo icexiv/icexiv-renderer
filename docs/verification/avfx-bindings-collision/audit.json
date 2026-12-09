@@ -1,0 +1,106 @@
+{
+  "changed_reasons": 0,
+  "first_input": {
+    "Camera": {
+      "after": 12,
+      "before": 12,
+      "files": 4165
+    },
+    "ModelSkin FrsT=3 RBDT=10": {
+      "after": 2,
+      "before": 2,
+      "files": 2
+    },
+    "Point": {
+      "after": 424,
+      "before": 424,
+      "files": 44276
+    },
+    "PrLk": {
+      "after": 0,
+      "before": 0,
+      "files": 54
+    },
+    "all": {
+      "after": 503,
+      "before": 503,
+      "files": 57743
+    },
+    "collision": {
+      "after": 0,
+      "before": 0,
+      "files": 88
+    },
+    "effector 1": {
+      "after": 7,
+      "before": 7,
+      "files": 533
+    },
+    "effector 6": {
+      "after": 22,
+      "before": 22,
+      "files": 2493
+    },
+    "effector 9": {
+      "after": 3,
+      "before": 3,
+      "files": 1151
+    },
+    "linear 1": {
+      "after": 12,
+      "before": 12,
+      "files": 2269
+    },
+    "linear 4": {
+      "after": 0,
+      "before": 0,
+      "files": 167
+    },
+    "particle 0": {
+      "after": 0,
+      "before": 0,
+      "files": 31
+    },
+    "particle 9": {
+      "after": 0,
+      "before": 0,
+      "files": 10
+    }
+  },
+  "reasons": {
+    "after": {
+      "staged Dissolve requires a compatible model surface target": 115,
+      "staged ModelSkin requires a compatible model surface target": 351,
+      "staged Smpl model direction (SIDT=5) requires an emission normal or retained slot normal": 13,
+      "staged Smpl model position (SIPT=1) requires an emission vertex or retained slot position": 24
+    },
+    "before": {
+      "staged Dissolve requires a compatible model surface target": 115,
+      "staged ModelSkin requires a compatible model surface target": 351,
+      "staged Smpl model direction (SIDT=5) requires an emission normal or retained slot normal": 13,
+      "staged Smpl model position (SIPT=1) requires an emission vertex or retained slot position": 24
+    }
+  },
+  "sample_31_ticks": {
+    "after": {
+      "errors": 0,
+      "fallbacks": 2,
+      "files": 23,
+      "meshes": 3287,
+      "nonfinite_packets": 0,
+      "obsolete_motion_warnings": 0,
+      "quads": 20756,
+      "warnings": 208
+    },
+    "before": {
+      "errors": 0,
+      "fallbacks": 2,
+      "files": 23,
+      "meshes": 3287,
+      "nonfinite_packets": 0,
+      "obsolete_motion_warnings": 46,
+      "quads": 20756,
+      "warnings": 259
+    }
+  }
+}

@@ -47,13 +47,32 @@
           "status": "partial",
           "parity": "assembly-verified",
           "summary": "直接生成的粒子与子发射器共享参数缓存；延迟出生由参数对象下的 helper 回调原发射器。",
-          "gap": "PrLk 与即时结束派生、或与多次延迟结束派生组合时仍回退；原包未检出这两类已启用组合。",
+          "gap": "已启用的 PrLk 在原包有 54 份；和 CrTm=2 同时启用为零份。即时结束与多次延迟结束派生的参数对象分配和释放顺序仍需核对。",
           "details": "ItPr 与 ItEm 延迟回调都向目标工厂传入空链接。结束时带延迟且数量不超过一的条目跳过工厂与参数分配。",
           "verification": ["源码核对", "单元测试"],
           "code": [
             "crates/avfx/src/sim/trace.rs",
             "crates/avfx/src/sim/parameter_link.rs"
-          ]
+          ],
+          "tests": [
+            "staged_parameter_link_shares_animated_scale_position_and_alpha_across_a_batch",
+            "retail_linked_child_emitters_resolve_at_the_authored_or_delayed_frame"
+          ],
+          "contracts": [
+            {
+              "name": "原包子发射器按立即或延迟帧创建",
+              "status": "pass",
+              "test": "retail_linked_child_emitters_resolve_at_the_authored_or_delayed_frame"
+            },
+            {
+              "name": "结束派生组合中的参数对象生命周期",
+              "status": "unverified"
+            }
+          ],
+          "knownIssues": [
+            {"id": "end-parameter-lifetime", "status": "open", "summary": "CrTm=2 时的即时工厂和多次延迟回调仍缺少参数对象生命周期证据。"}
+          ],
+          "doc": "../verification/avfx-bindings-collision/README"
         },
         {
           "id": "avfx.textures_shading",
@@ -76,14 +95,31 @@
           "status": "partial",
           "parity": "runtime-only",
           "summary": "支持按运动线段查询 PCB 与场景三角形，执行销毁、反射及吸附响应。",
-          "gap": "对出生空更新会积分运动的粒子，尚未逐步保留预推进中的命中与反射状态。",
-          "details": "Quad 和 Windmill 的出生空更新仅推进时钟，首个普通数值更新按原先保存的位置查询。实档 Quad 搭配受控预推进在首帧命中家具 PCB。",
+          "gap": "碰撞查询需要宿主提供场景射线或 PCB。原包未检出已启用的运动预推进碰撞组合，该组合用确定性控制样本覆盖。",
+          "details": "粒子出生的每个非空运动子步都会更新射线起点，立即应用销毁、吸附或反射速度。Quad 与 Windmill 保留空更新。",
           "verification": ["源码核对", "单元测试", "CPU 装配"],
           "code": [
             "crates/avfx/src/sim/trace.rs",
             "crates/avfx/src/sim/playback.rs",
             "src/scene/timeline/ground.rs"
-          ]
+          ],
+          "coverage": "88 份 AVFX 含碰撞定义，6 份原包与家具 PCB 联测",
+          "tests": [
+            "prewarm_reflection_changes_the_next_birth_substep_and_replays",
+            "retail_particles_query_furniture_collision_during_staged_updates",
+            "swept_particle_collisions_retire_or_snap_at_the_native_segment_hit"
+          ],
+          "contracts": [
+            {
+              "name": "出生子步的反射参与下一次积分，重放可复现",
+              "status": "pass",
+              "test": "prewarm_reflection_changes_the_next_birth_substep_and_replays"
+            }
+          ],
+          "knownIssues": [
+            {"id": "birth-reflection", "status": "fixed", "summary": "出生运动子步已保留命中点和反射速度。"}
+          ],
+          "doc": "../verification/avfx-bindings-collision/README"
         }
       ]
     },
@@ -325,15 +361,32 @@
           "id": "avfx.ptcl.polygon",
           "name": "Polygon 多边形面片",
           "status": "supported",
-          "parity": "runtime-only",
+          "parity": "assembly-verified",
           "summary": "完整支持程序化正多边形面片几何生成与纹理渲染",
-          "details": "已解析并求值多边形边数曲线（Polygon.Cnt）与缩放曲线，构建平面多边形并送入统一 VFX 渲染通道。",
+          "details": "原包八边形在五个年龄均产生 24 个顶点。客户端夹具按位对照 Polygon 与 Disc 的构造、属性、纹理及几何读取。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
-          "coverage": "原包出现 10 次",
+          "coverage": "10 份原包，12 个定义",
           "code": [
             "crates/avfx/src/sim/polygon.rs",
             "src/render/model/vfx.rs"
-          ]
+          ],
+          "tests": [
+            "retail_octagon_emits_twenty_four_vertices_at_each_age",
+            "disc_polygon_properties_geometry_and_textures_match_original_capture"
+          ],
+          "contracts": [
+            {
+              "name": "原包八边形每个年龄输出八个三角形",
+              "status": "pass",
+              "test": "retail_octagon_emits_twenty_four_vertices_at_each_age"
+            },
+            {
+              "name": "客户端几何与属性缓存对齐",
+              "status": "pass",
+              "test": "disc_polygon_properties_geometry_and_textures_match_original_capture"
+            }
+          ],
+          "doc": "../verification/avfx-bindings-collision/README"
         },
         {
           "id": "avfx.ptcl.decal",
@@ -373,15 +426,27 @@
           "status": "partial",
           "parity": "visual-verified",
           "summary": "已实现三平面投影、颜色曲线与角色/武器宿主表面的 Aura 叠加渲染",
-          "gap": "极少数使用 FrsT=3 特殊朝向基的 ModelSkin 粒子仍会触发回退，且依赖宿主提供兼容表面绑定",
-          "details": "用于发光武器附魔、角色周身气场与 Buff 表面流光。",
+          "gap": "Aura 仍依赖宿主准备兼容的蒙皮表面、槽位及纹理。",
+          "details": "两份 FrsT 低两位为 3 的原包定义均选用 RBDT=10。现有基向量变换和归一化在这两份资源上可直接绘制，逐帧开关表面资源可隔离 Aura。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
           "coverage": "原包出现 455 次",
           "code": [
             "crates/avfx/src/sim/model_skin_target.rs",
             "crates/avfx/src/sim/model_skin_curves.rs",
             "shaders/aura.wesl"
-          ]
+          ],
+          "tests": [
+            "retail_modelskin_fresnel_three_draws_both_authored_body_auras",
+            "model_skin_fresnel_mode_three_normalizes_nonuniform_and_collapsed_axes"
+          ],
+          "contracts": [
+            {
+              "name": "两个原包模式 3 定义均在绑定角色上改变像素",
+              "status": "pass",
+              "test": "retail_modelskin_fresnel_three_draws_both_authored_body_auras"
+            }
+          ],
+          "doc": "../verification/avfx-bindings-collision/README"
         },
         {
           "id": "avfx.ptcl.dissolve",
@@ -402,14 +467,26 @@
           "id": "avfx.ptcl.parameter",
           "name": "Parameter 辅助控制粒子（无几何）",
           "status": "supported",
-          "parity": "runtime-only",
+          "parity": "assembly-verified",
           "summary": "支持不产生渲染几何的参数容器粒子，用于驱动曲线状态与子发射器",
-          "details": "在仿真层完整维护其寿命、变换与参数链接，不提交多余绘制批次。",
+          "details": "从原包读取四个 Parameter 定义，对照客户端构造后的 RNG、七个年龄的三组 XYZ 与 RGBA 缓存，以及链接接收方读出的逐位结果。",
           "verification": ["源码核对", "单元测试"],
-          "coverage": "原包出现 31 次",
+          "coverage": "31 份原包，42 个定义",
           "code": [
             "crates/avfx/src/sim/playback.rs"
-          ]
+          ],
+          "tests": [
+            "retail_parameter_caches_and_recipient_channels_match_client_bits",
+            "staged_parameter_link_shares_animated_scale_position_and_alpha_across_a_batch"
+          ],
+          "contracts": [
+            {
+              "name": "Parameter 缓存、接收方与随机状态按位匹配客户端",
+              "status": "pass",
+              "test": "retail_parameter_caches_and_recipient_channels_match_client_bits"
+            }
+          ],
+          "doc": "../verification/avfx-bindings-collision/README"
         }
       ]
     },
@@ -423,8 +500,8 @@
           "status": "partial",
           "parity": "visual-verified",
           "summary": "支持施术者、目标、ElementId、贴地与伤害圈定位，支持随目标旋转、缩放、位置偏移及弹簧。",
-          "gap": "Character 监听器的 BPID=0 命名骨骼仍缺少按名宿主查询。固定挂点路径中的复合绑定与非恒定弹簧仍需动态宿主。",
-          "details": "固定 ElementId 的常量 Point 也按 bFTO 旋转属性与发射器偏移，支持循环和回放。Point 忽略 Linear 专用 bStG 与 Camera 专用屏幕缩放标志。",
+          "gap": "依赖目标宿主的地面、伤害圈或骨架数据；角色按名查询已接入常驻施术者，外部目标列表仅有数值 ElementId 和对象快照。",
+          "details": "Character 的 BPID 低字节为零时按骨名读取当前姿态；父骨为空的固定 MDL 挂点也可作为矩阵提供者，驱动 Timeline 与 Item 的复合 Point 和 SpS 曲线。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
           "coverage": "原包出现 44,276 次",
           "code": [
@@ -432,52 +509,112 @@
             "crates/avfx/src/sim/playback.rs",
             "crates/avfx/src/sim/binder.rs",
             "src/scene/damage_circle.rs"
-          ]
+          ],
+          "tests": [
+            "named_character_point_reads_the_posed_bone_without_its_element_offset",
+            "retail_point_spring_drives_a_fixed_element_at_both_factory_levels",
+            "fixed_elements_drive_compound_point_binders_with_an_animated_spring"
+          ],
+          "contracts": [
+            {
+              "name": "骨名查询不叠加同编号 MDL 挂点的局部偏移",
+              "status": "pass",
+              "test": "named_character_point_reads_the_posed_bone_without_its_element_offset"
+            },
+            {
+              "name": "固定挂点可在两层工厂中求值原包双键弹簧",
+              "status": "pass",
+              "test": "retail_point_spring_drives_a_fixed_element_at_both_factory_levels"
+            }
+          ],
+          "knownIssues": [
+            {"id": "external-character-bone", "status": "open", "summary": "外部目标对象的快照缺少命名骨骼。"}
+          ],
+          "doc": "../verification/avfx-bindings-collision/README"
         },
         {
           "id": "avfx.bind.camera",
           "name": "Camera 相机绑定",
           "status": "partial",
-          "parity": "runtime-only",
+          "parity": "assembly-verified",
           "summary": "支持跟随实时相机视点、距离曲线及 bAGS 辅助矩阵计算",
-          "gap": "复杂随机距离曲线输入与非标准连接模式仍存在限制",
-          "details": "用于屏幕前置特效、镜头雨雪光晕与全屏覆层粒子。",
+          "gap": "需要宿主提供完整视图与屏幕高度，启用的 bAGS 分支还需要相应查询输入。",
+          "details": "国服 4,420 个 Camera 定义中 5 个含 DstR，覆盖 RanT 0 和 2。Common 构造照常初始化端点的随机状态，Camera 的标量距离读取不查 ACT/ACTR。非标准连接值和多键 Always 振幅由控制组覆盖。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
-          "coverage": "原包出现 4,165 次",
+          "coverage": "4,165 份原包，4,420 个定义",
           "code": [
             "crates/avfx/src/sim/camera_binder.rs"
-          ]
+          ],
+          "tests": [
+            "retail_camera_random_distance_preserves_rng_across_unused_connection_modes",
+            "camera_factories_retain_distance_first_and_share_the_original_scalar_dispatch"
+          ],
+          "contracts": [
+            {
+              "name": "原包 Dst/DstR 与控制连接模式保留距离和 RNG 序列",
+              "status": "pass",
+              "test": "retail_camera_random_distance_preserves_rng_across_unused_connection_modes"
+            }
+          ],
+          "doc": "../verification/avfx-bindings-collision/README"
         },
         {
           "id": "avfx.bind.linear",
           "name": "Linear 双端线性飞行绑定",
           "status": "partial",
-          "parity": "runtime-only",
+          "parity": "assembly-verified",
           "summary": "已实现起止点本地矩阵插值、方向目标查询与 COF 惯性因子",
-          "gap": "跨实体的动态外部目标追踪与完整 Data 运动曲线仍在补全",
-          "details": "用于投射物、火球、箭矢等从施法者飞向目标的直线弹道特效。",
+          "gap": "外部实体的列表顺序、坐标系和当前姿态由宿主提供；失去目标后沿用最近一次成功查询。",
+          "details": "3,299 个原包定义的 Data 为空、仅 COF 或仅 COFR。空因子走零值，随机振幅沿用客户端读取次序。跨实体目标按原始序号更新至 CoUF 截止。",
           "verification": ["源码核对", "单元测试"],
-          "coverage": "原包出现 2,269 次",
+          "coverage": "2,269 份原包，3,299 个定义",
           "code": [
             "crates/avfx/src/sim/binder.rs",
             "crates/avfx/src/sim/point_factory.rs",
             "src/scene/timeline/directional_goal.rs"
-          ]
+          ],
+          "tests": [
+            "retail_linear_endpoints_follow_external_objects_until_the_authored_deadline",
+            "linear_without_factor_reads_start_random_twice_like_the_native_update",
+            "retail_stone_follows_the_posed_target_like_native_directional_queries"
+          ],
+          "contracts": [
+            {
+              "name": "独立施术者与动态目标沿用原包查询截止帧",
+              "status": "pass",
+              "test": "retail_linear_endpoints_follow_external_objects_until_the_authored_deadline"
+            }
+          ],
+          "doc": "../verification/avfx-bindings-collision/README"
         },
         {
           "id": "avfx.bind.linear_adjust",
           "name": "LinearAdjust 自适应线性绑定",
           "status": "partial",
-          "parity": "runtime-only",
+          "parity": "assembly-verified",
           "summary": "支持双端全局方向计算与 COF 惯性系数插值",
-          "gap": "与 Linear 类似，动态外部目标联动及部分完整 motion 字段尚未全量覆盖",
-          "details": "常用于需自动拉伸/对齐两端距离的光束与连线类技能。",
-          "verification": ["源码核对", "单元测试"],
-          "coverage": "原包出现 167 次",
+          "gap": "需要外部目标的实时姿态与列表序号；投射物脱离宿主后缺失的目标无法重新解析。",
+          "details": "184 个自适应定义的 Data 为空或仅 COF。跟踪保留起点高度，CoUF=0 的目标缓存停留在出生帧；挂载宿主可在同一时间戳替换目标并刷新一次。",
+          "verification": ["源码核对", "单元测试", "GPU 渲染"],
+          "coverage": "167 份原包，184 个定义",
           "code": [
             "crates/avfx/src/sim/binder.rs",
             "crates/avfx/src/sim/point_factory.rs"
-          ]
+          ],
+          "tests": [
+            "retail_linear_endpoints_follow_external_objects_until_the_authored_deadline",
+            "mounted_retail_linear_adjust_tracks_a_replaced_target_at_the_same_timestamp",
+            "retail_linear_adjust_target_motion_moves_the_drawn_marker_across_the_frame",
+            "linear_repeated_start_property_reader_and_horizontal_subtype_are_separate"
+          ],
+          "contracts": [
+            {
+              "name": "已挂载的原包 LinearAdjust 跟随当前外部目标",
+              "status": "pass",
+              "test": "mounted_retail_linear_adjust_tracks_a_replaced_target_at_the_same_timestamp"
+            }
+          ],
+          "doc": "../verification/avfx-bindings-collision/README"
         },
         {
           "id": "avfx.bind.spline",
@@ -518,15 +655,30 @@
           "id": "avfx.efct.dir_light",
           "name": "DirectionalLight 动态平行光与环境光偏移",
           "status": "supported",
-          "parity": "runtime-only",
+          "parity": "visual-verified",
           "summary": "完整支持特效方向光、强度曲线与环境光色调实时注入",
-          "details": "常用于大型技能/LB 瞬间的全场压暗或闪光染色。",
+          "details": "将原包平行光算子单独作用于角色，在七个时刻与关闭算子时的同机位图比较，同时核对光照路由和恢复后的基准图。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
           "coverage": "原包出现 533 次",
           "code": [
             "crates/avfx/src/sim/effector.rs",
             "shaders/camera.wesl"
-          ]
+          ],
+          "tests": [
+            "retail_directional_light_and_both_quakes_change_the_character_frame",
+            "owner_basis_places_point_light_and_orients_directional_light"
+          ],
+          "contracts": [
+            {
+              "name": "原包平行光在角色 RGB 图像上产生可重复变化",
+              "status": "pass",
+              "test": "retail_directional_light_and_both_quakes_change_the_character_frame"
+            }
+          ],
+          "knownIssues": [
+            {"id": "light-data-diagnostic", "status": "fixed", "summary": "已采样的光照字段曾被诊断为未采样。"}
+          ],
+          "doc": "../verification/avfx-bindings-collision/README"
         },
         {
           "id": "avfx.efct.radial_blur",
@@ -620,15 +772,30 @@
           "id": "avfx.efct.quake",
           "name": "CameraQuake 镜头震动（含两种变体）",
           "status": "supported",
-          "parity": "runtime-only",
+          "parity": "visual-verified",
           "summary": "完整支持位置/旋转震动曲线、随机振幅与内外半径距离衰减",
-          "details": "涵盖原包编号 6 与编号 9 两类镜头震动效果器，直接叠加至渲染相机矩阵。",
+          "details": "从原包各取类型 6 和 9 的算子，分别驱动同一角色场景的相机。逐时刻读取移动后的图像，并对照关闭算子的同帧基准。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
-          "coverage": "原包出现 3,644 次（type 6: 2,493 / type 9: 1,151）",
+          "coverage": "类型 6 为 2,493 份、2,677 个定义；类型 9 为 1,151 份、1,169 个定义",
           "code": [
             "crates/avfx/src/sim/effector.rs",
             "src/render/model/scene_effects.rs"
-          ]
+          ],
+          "tests": [
+            "retail_directional_light_and_both_quakes_change_the_character_frame",
+            "effector_data_decodes_type_specific_fields_and_retains_payload"
+          ],
+          "contracts": [
+            {
+              "name": "两种原包震动均能改变角色场景的相机画面",
+              "status": "pass",
+              "test": "retail_directional_light_and_both_quakes_change_the_character_frame"
+            }
+          ],
+          "knownIssues": [
+            {"id": "quake-data-diagnostic", "status": "fixed", "summary": "已采样的震动字段曾被诊断为未采样。"}
+          ],
+          "doc": "../verification/avfx-bindings-collision/README"
         }
       ]
     }

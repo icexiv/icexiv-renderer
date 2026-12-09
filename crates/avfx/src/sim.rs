@@ -453,6 +453,7 @@ pub struct VfxRuntime {
     bind_points: Vec<crate::parser::VfxBindPoint>,
     /// Explicit target provider; None keeps static preview admission.
     binder_targets: Option<Vec<VfxBinderTargetSnapshot>>,
+    character_bones: Option<std::collections::HashMap<String, VfxBinderMatrix>>,
     /// Independent resolved Character object source (BTPT=0).
     binder_object: Option<VfxBinderObjectSnapshot>,
     /// Ordered host target objects, independent of the caster's providers.
@@ -788,7 +789,7 @@ fn local_dual_binder_curves_mode(
     let goal = binder.properties_goal.as_ref()?;
     let data = binder.data.as_ref()?;
     let factor = data.carry_over_factor.as_ref();
-    if factor.is_none() && !client_random {
+    if binder.binder_type == 2 && factor.is_none() && !client_random {
         return None;
     }
     let plain_curve = |curve: &AvfxCurve| {
@@ -1296,7 +1297,7 @@ struct RootTransformHistory<'a> {
     samples: &'a [RootTransformSample],
     sample_frame: f32,
     current_base: EmitterBase,
-    runtime: &'a VfxRuntime,
+    file: &'a AvfxFile,
     path: &'a [trace::EmitterSnapshot],
     direction: [f32; 3],
     seed: u64,
@@ -1404,8 +1405,8 @@ impl SpawnContext<'_> {
                 for snapshot in &mut path {
                     snapshot.input_update = sample.input_update;
                 }
-                if let Some(animation) = playback::staged_emitter_animation(
-                    history.runtime,
+                if let Some(animation) = playback::staged_emitter_animation_from_file(
+                    history.file,
                     history.current_base,
                     history.samples,
                     history.direction,
@@ -1456,6 +1457,7 @@ impl VfxRuntime {
             file: file.clone(),
             bind_points: bind_points.to_vec(),
             binder_targets: None,
+            character_bones: None,
             binder_object: None,
             binder_target_objects: None,
             binder_listener: None,
@@ -1811,6 +1813,25 @@ impl VfxRuntime {
         Ok(self)
     }
 
+    /// Install the resident caster's posed bones in the same space as its ElementIds.
+    /// An empty provider reports a failed query for each requested bone.
+    pub fn set_character_bones(
+        &mut self,
+        bones: std::collections::HashMap<String, VfxBinderMatrix>,
+    ) -> Result<(), String> {
+        if bones.values().any(|m| {
+            !m.basis
+                .into_iter()
+                .flatten()
+                .chain(m.position)
+                .all(f32::is_finite)
+        }) {
+            return Err("Character bone matrix must be finite".into());
+        }
+        self.character_bones = Some(bones);
+        Ok(())
+    }
+
     /// Convert pre-computed bone world * ElementId local matrices into an explicit
     /// target provider. Preserve all affine columns, including mirrored/sheared axes.
     pub fn bind_point_matrix_targets(
@@ -1865,15 +1886,16 @@ impl VfxRuntime {
         Ok(self)
     }
 
-    fn particle_collision_world(&self) -> Option<&dyn VfxGroundRaycast> {
+    fn particle_collision_world(&self) -> Option<&std::sync::Arc<dyn VfxGroundRaycast>> {
         match self.binder_listener.as_ref()? {
-            VfxBinderListener::Action { collision, .. } => Some(collision.as_ref()),
+            VfxBinderListener::Action { collision, .. } => Some(collision),
             VfxBinderListener::Character => None,
         }
     }
 
     fn has_resolved_binder_sources(&self) -> bool {
-        self.binder_targets.is_some()
+        self.character_bones.is_some()
+            || self.binder_targets.is_some()
             || self.binder_object.is_some()
             || self.binder_target_objects.is_some()
             || self.camera_binder.is_some()
@@ -1948,13 +1970,15 @@ impl VfxRuntime {
         }
     }
 
-    fn supports_element_name(&self, point: &crate::parser::AvfxBinderProperties) -> bool {
+    fn supports_element_name(&self, point: &crate::parser::AvfxBinderProperties, caster: bool) -> bool {
         // C012 uses the numeric selector for every Element query. The resident
         // Character listener consults the bone name only when BPID's byte is zero.
         matches!(point.binder_name.as_str(), "" | "null")
             || match self.binder_listener {
                 Some(VfxBinderListener::Action { .. }) => true,
-                Some(VfxBinderListener::Character) => point.bind_point_id as u8 != 0,
+                Some(VfxBinderListener::Character) => {
+                    point.bind_point_id as u8 != 0 || (caster && self.character_bones.is_some())
+                }
                 None => false,
             }
     }
@@ -1979,7 +2003,7 @@ impl VfxRuntime {
                 1 => self.binder_listener.is_some(),
                 2 => self.supports_damage_circle(point.bind_point_type as u8 & 3 == 1, point.bct),
                 3 => {
-                    self.supports_element_name(point)
+                    self.supports_element_name(point, point.bind_point_type as u8 & 3 == 0)
                         && (self.binder_listener.is_some() || point.bct as u8 & 3 == 0)
                 }
                 _ => false,
@@ -2018,6 +2042,10 @@ impl VfxRuntime {
                     if let Some(l @ VfxBinderListener::Action { .. }) = listener {
                         l.element(id, point.bct, object, elements)
                             .or_else(|| object.map(|o| l.apply_command(o.matrix())))?
+                    } else if matches!(listener, Some(VfxBinderListener::Character))
+                        && id as u8 == 0 && !matches!(point.binder_name.as_str(), "" | "null") {
+                        if target_index >= 0 { return None; }
+                        *self.character_bones.as_ref()?.get(&point.binder_name)?
                     } else { binder_listener::find_element(elements, id)? }
                 }
                 _ => return None,
@@ -2292,7 +2320,7 @@ impl VfxRuntime {
             2 => self.supports_damage_circle(false, point.bct),
             3 => {
                 self.binder_targets.is_some()
-                    && self.supports_element_name(point)
+                    && self.supports_element_name(point, true)
                     && (point.bct as u8 & 3 == 0 || self.binder_listener.is_some())
                     && !point.ring_enabled
             }
@@ -2360,9 +2388,6 @@ impl VfxRuntime {
     fn supports_camera_distance(&self, index: usize, input: &VfxCameraBinderSnapshot) -> bool {
         let binder = &self.file.binders[index];
         let has_rng = self.client_binder_curves.is_some() && self.client_binder_random.is_some();
-        if has_rng && !binder.supports_camera_position_connection() {
-            return false;
-        }
         if input
             .samples
             .iter()
@@ -2383,8 +2408,7 @@ impl VfxRuntime {
                 .into_iter()
                 .flatten()
             {
-                VfxClientVectorCurveState::construct(&point.position, empty_mode, rng)
-                    .expect("validated Camera position connection modes");
+                VfxClientVectorCurveState::construct_first(&point.position, empty_mode, rng, false);
             }
             let mode = binder
                 .data

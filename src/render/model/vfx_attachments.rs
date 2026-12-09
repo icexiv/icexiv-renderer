@@ -11,7 +11,7 @@ use super::vfx::{VfxParticleStyle, vfx_clip_fade};
 use wgpu::util::DeviceExt;
 use crate::assets::{
     AvfxParticle, AvfxParticleData, ModelSkeleton, SkeletonPose, VfxAuraTextureArrayRgba,
-    VfxBindPoint, VfxBinderCameraSnapshot, VfxBinderTargetSnapshot, VfxCameraViewSnapshot,
+    VfxBindPoint, VfxBinderCameraSnapshot, VfxBinderTargetObjectSnapshot, VfxBinderTargetSnapshot, VfxCameraViewSnapshot,
     VfxClientBinderCurveDefaults, VfxClientColorCurveDefaults, VfxClientModelSkinCurveDefaults,
     VfxClientRandomState, VfxClientTrigMode, VfxDrawModel, VfxMeshInstance,
     VfxModelSkinCameraFacing, VfxModelSkinCharacterTargets, VfxModelSkinCreationOrder,
@@ -818,6 +818,13 @@ impl WeaponVfxParticles {
         self.samples.set_attachment_pose(model_path, pose)
     }
 
+    /// Supply external objects in the mounted Document's coordinate space.
+    pub fn set_attachment_targets(
+        &mut self, model_path: &str, targets: &[VfxBinderTargetObjectSnapshot],
+    ) -> Result<(), String> {
+        self.samples.set_attachment_targets(model_path, targets)
+    }
+
     /// Attach an external target Timeline to this MDL's Document. Trigger
     /// numbers are one based; no implicit Time/Prepare or GPU update occurs.
     /// The next advancing preview timestamp processes the target. Restarting
@@ -1167,6 +1174,7 @@ struct AttachmentRuntime {
     model_path: String,
     bind_points: Vec<VfxBindPoint>,
     skeleton: Option<ModelSkeleton>,
+    named_bones: Vec<(String, usize)>,
     targets: Option<Vec<VfxBinderTargetSnapshot>>,
     camera: Option<VfxBinderCameraSnapshot>,
     camera_view: Option<VfxCameraViewSnapshot>,
@@ -1182,6 +1190,42 @@ struct AttachmentRuntime {
     model_base: usize,
     model_count: usize,
     particle_base: usize,
+}
+
+/// Named Character selectors read the posed bone directly, without the MDL ElementId offset.
+fn fixed_element_targets(
+    points: &[VfxBindPoint],
+) -> Result<Vec<crate::assets::VfxBinderTargetSnapshot>, String> {
+    let matrices = points
+        .iter()
+        .map(VfxBindPoint::local_matrix)
+        .collect::<Vec<_>>();
+    VfxRuntime::bind_point_matrix_targets(points, &matrices)
+}
+
+fn named_bone_pose(
+    names: &[(String, usize)],
+    skeleton: &ModelSkeleton,
+    pose: &SkeletonPose,
+    world: glam::Mat4,
+) -> HashMap<String, crate::assets::VfxBinderMatrix> {
+    if names.is_empty() {
+        return HashMap::new();
+    }
+    let matrices = crate::assets::skeleton::world_matrices(skeleton, pose);
+    names
+        .iter()
+        .filter_map(|(name, index)| {
+            let m = world * glam::Mat4::from_cols_array(matrices.get(*index)?);
+            Some((
+                name.clone(),
+                crate::assets::VfxBinderMatrix {
+                    basis: [m.x_axis, m.y_axis, m.z_axis].map(|v| v.truncate().to_array()),
+                    position: m.w_axis.truncate().to_array(),
+                },
+            ))
+        })
+        .collect()
 }
 
 impl AttachmentRuntime {
@@ -1291,7 +1335,7 @@ impl WeaponVfxPlayback {
             if attachment.object_source {
                 attachment.instance = Some(object);
             }
-            if let Some(skeleton) = &attachment.skeleton {
+            let local_targets = if let Some(skeleton) = &attachment.skeleton {
                 let rest;
                 let pose = match pose.filter(|p| p.bone_count() == skeleton.bone_count()) {
                     Some(pose) => pose,
@@ -1300,7 +1344,16 @@ impl WeaponVfxPlayback {
                         &rest
                     }
                 };
-                let mut targets = crate::assets::bind_point_pose_targets(&attachment.bind_points, skeleton, pose)?;
+                if !attachment.named_bones.is_empty() {
+                    attachment.playback.set_character_bones(named_bone_pose(&attachment.named_bones, skeleton, pose, world))?;
+                }
+                Some(crate::assets::bind_point_pose_targets(&attachment.bind_points, skeleton, pose)?)
+            } else if attachment.targets.is_some() {
+                Some(fixed_element_targets(&attachment.bind_points)?)
+            } else {
+                None
+            };
+            if let Some(mut targets) = local_targets {
                 for target in &mut targets {
                     target.matrix.position = world.transform_point3(target.matrix.position.into()).into();
                     for axis in &mut target.matrix.basis {
@@ -1585,15 +1638,22 @@ impl WeaponVfxPlayback {
                 let model_skin_indexes = if dynamic_targets { attachment.data.file.particles.iter().enumerate()
                     .filter_map(|(i, p)| matches!(p.data, AvfxParticleData::ModelSkin(_) | AvfxParticleData::Dissolve(_)).then_some(i))
                     .collect::<Vec<_>>() } else { aura_resource_indexes.keys().copied().collect() };
-                let (targets, target_error) = match &attachment.data.skeleton {
-                    Some(skeleton) => match attachment
+                let file = &attachment.data.file;
+                let points = &attachment.data.bind_points;
+                let fixed_elements = !points.is_empty()
+                    && points.iter().all(|p| p.parent_bone.as_deref().unwrap_or("").is_empty())
+                    && file.binders.iter().flat_map(|b| [&b.properties_start, &b.properties_goal])
+                        .flatten().any(|p| p.bind_target_point_type == 3);
+                let resolved = match &attachment.data.skeleton {
+                    Some(skeleton) => Some(attachment
                         .data
-                        .binder_targets_for_pose(&SkeletonPose::rest_pose(skeleton))
-                    {
-                        Ok(targets) => (Some(targets), None),
-                        Err(error) => (Some(Vec::new()), Some(error)),
-                    },
-                    None => (None, None),
+                        .binder_targets_for_pose(&SkeletonPose::rest_pose(skeleton))),
+                    None if fixed_elements => Some(fixed_element_targets(points)),
+                    None => None,
+                };
+                let (targets, mut target_error) = match resolved.transpose() {
+                    Ok(targets) => (targets, None),
+                    Err(error) => (Some(Vec::new()), Some(error)),
                 };
                 let model_offset = offset(&attachment.model_path);
                 let camera_view = camera_view.map(|view| local_camera_view(view, model_offset));
@@ -1603,7 +1663,6 @@ impl WeaponVfxPlayback {
                 // Explicit preview baseline: current EXE initial image has
                 // empty RanT=0, RGBA=1, XYZ random fallback=0. These are not a
                 // capture of runtime-mutated globals or complete client RNG.
-                let file = &attachment.data.file;
                 let materials = ParticleMaterials::prepare(file);
                 let mut source = VfxRuntime::with_bind_points(file, &attachment.data.bind_points)
                     .with_binder_listener(crate::assets::VfxBinderListener::Character)
@@ -1615,6 +1674,23 @@ impl WeaponVfxPlayback {
                         empty_random_type: 0,
                         empty_rgba: [1.0; 4],
                     });
+                let mut named_bones = Vec::new();
+                if let Some(skeleton) = &attachment.data.skeleton {
+                    for point in file.binders.iter().flat_map(|binder| [&binder.properties_start, &binder.properties_goal]).flatten() {
+                        if point.bind_target_point_type == 3 && point.bind_point_id as u8 == 0
+                            && !matches!(point.binder_name.as_str(), "" | "null")
+                            && let Some(index) = skeleton.bone_index(&point.binder_name)
+                            && !named_bones.iter().any(|(_, i)| *i == index)
+                        {
+                            named_bones.push((point.binder_name.clone(), index));
+                        }
+                    }
+                    let pose = SkeletonPose::rest_pose(skeleton);
+                    let bones = named_bone_pose(&named_bones, skeleton, &pose, glam::Mat4::IDENTITY);
+                    if let Err(error) = source.set_character_bones(bones) {
+                        target_error = Some(error);
+                    }
+                }
                 if attachment
                     .data
                     .file
@@ -1694,6 +1770,7 @@ impl WeaponVfxPlayback {
                     materials,
                     model_path: attachment.model_path.clone(),
                     bind_points: attachment.data.bind_points.clone(),
+                    named_bones,
                     skeleton: attachment.data.skeleton.clone(),
                     targets,
                     camera,
@@ -1909,6 +1986,15 @@ impl WeaponVfxPlayback {
         Ok(())
     }
 
+    /// Publish the ordered target list before sampling the owner's next input.
+    pub fn set_attachment_targets(
+        &mut self, model_path: &str, targets: &[VfxBinderTargetObjectSnapshot],
+    ) -> Result<(), String> {
+        let attachment = self.attachments.iter_mut().find(|a| a.model_path == model_path)
+            .ok_or("VFX model attachment not found")?;
+        attachment.playback.set_binder_target_objects(targets)
+    }
+
     pub fn set_attachment_pose(&mut self, path: &str, pose: &SkeletonPose) -> Result<(), String> {
         let attachment = self
             .attachments
@@ -1920,6 +2006,9 @@ impl WeaponVfxPlayback {
             .as_ref()
             .ok_or("VFX owner skeleton unavailable")?;
         let targets = crate::assets::bind_point_pose_targets(&attachment.bind_points, skeleton, pose)?;
+        if !attachment.named_bones.is_empty() {
+            attachment.playback.set_character_bones(named_bone_pose(&attachment.named_bones, skeleton, pose, glam::Mat4::IDENTITY))?;
+        }
         attachment.targets = Some(targets);
         attachment.target_error = None;
         Ok(())
@@ -4625,7 +4714,7 @@ mod tests {
     }
 
     #[test]
-    fn resident_camera_distinguishes_failed_fit_ground_and_unresolved_named_queries() {
+    fn resident_camera_keeps_children_after_failed_ground_and_named_bone_queries() {
         let mut mounts = complete_camera_mounts();
         for (i, mount) in mounts.attachments.iter_mut().enumerate() {
             mount.data.file.global.ags_enabled = true;
@@ -4643,11 +4732,11 @@ mod tests {
             &mounts, &[], None, Some(complete_preview_view(1280)), |_| None,
         );
         assert_eq!(samples.attachments[0].playback.fallback_reason(), None);
-        assert!(samples.attachments[1].playback.fallback_reason().is_some());
+        assert_eq!(samples.attachments[1].playback.fallback_reason(), None);
         samples.set_camera_view(complete_preview_view(5120), |_| None).unwrap();
         samples.sample(0.125, 8, |_| Some([0.0; 3]));
         assert_eq!(samples.attachments[0].playback.fallback_reason(), None);
-        assert!(samples.attachments[1].playback.fallback_reason().is_some());
+        assert_eq!(samples.attachments[1].playback.fallback_reason(), None);
         assert!(samples.attachments.iter().all(|attachment| attachment.target_error.is_none()));
         let mut quads = Vec::new();
         let mut meshes = Vec::new();
@@ -4895,6 +4984,244 @@ mod tests {
     #[test]
     fn mounted_linear_scheduler_empty_targets_create_no_caster_particles() {
         check_mounted_linear_empty_targets(true);
+    }
+
+    #[test]
+    fn fixed_elements_drive_compound_point_binders_with_an_animated_spring() {
+        let mut mounts = posed_mounts();
+        mounts.attachments.truncate(1);
+        let mount = &mut mounts.attachments[0];
+        mount.data.skeleton = None;
+        mount.data.bind_points[0].parent_bone = None;
+        let file = &mut mount.data.file;
+        let spring = file.binders[0]
+            .data
+            .as_mut()
+            .unwrap()
+            .spring_strength
+            .as_mut()
+            .unwrap();
+        spring.keys.push(AvfxCurveKey {
+            time: 8,
+            z: 0.25,
+            ..spring.keys[0]
+        });
+        file.timelines[0].binder_index = 0;
+        let mut playback = WeaponVfxPlayback::new(&mounts);
+        for time in [0., 0.1, 0.3] {
+            playback.sample(time, 8, |_| Some([0.; 3]));
+            assert_eq!(playback.attachments[0].playback.fallback_reason(), None);
+            assert_eq!(playback.quads.len(), 1);
+            assert!((playback.quads[0].position[0] - 0.75).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires XIV_GAME_DIR Win32 retail data"]
+    fn retail_point_spring_drives_a_fixed_element_at_both_factory_levels() {
+        use crate::assets::{resource::Platform, sqpack::read_entry};
+        let game = std::path::PathBuf::from(std::env::var_os("XIV_GAME_DIR").unwrap());
+        let mut dat = std::fs::File::open(game.join("sqpack/ffxiv/080000.win32.dat0")).unwrap();
+        let file =
+            AvfxFile::parse(&read_entry(Platform::Win32, &mut dat, 1850982912).unwrap()).unwrap();
+        let binder = file.binders[0].clone();
+        assert_eq!(binder.bind_point_id, 30);
+        assert_eq!(
+            binder
+                .data
+                .as_ref()
+                .unwrap()
+                .spring_strength
+                .as_ref()
+                .unwrap()
+                .keys
+                .len(),
+            2
+        );
+        let mut mounts = posed_mounts();
+        mounts.attachments.truncate(1);
+        let mount = &mut mounts.attachments[0];
+        mount.data.skeleton = None;
+        mount.data.bind_points[0].id = 30;
+        mount.data.bind_points[0].parent_bone = None;
+        mount.data.file.binders[0] = binder;
+        mount.data.file.timelines[0].binder_index = 0;
+        let mut playback = WeaponVfxPlayback::new(&mounts);
+        for tick in [0, 1, 8] {
+            playback.sample(tick as f32 / 30., 8, |_| Some([0.; 3]));
+            assert_eq!(playback.attachments[0].playback.fallback_reason(), None);
+            assert_eq!(playback.quads.len(), 1);
+            assert!((playback.quads[0].position[0] - 0.75).abs() < 1e-5);
+        }
+    }
+
+    #[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
+    #[test]
+    fn retail_linear_adjust_target_motion_moves_the_drawn_marker_across_the_frame() {
+        use crate::render::test_support;
+        test_support::require_gpu_test_opt_in().unwrap();
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let (device, queue) = pollster::block_on(async {
+            let gpu = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+            let adapter = gpu.request_adapter(&Default::default()).await.unwrap();
+            adapter
+                .request_device(&wgpu::DeviceDescriptor {
+                    required_limits: ModelRenderContext::required_limits(adapter.limits()),
+                    ..Default::default()
+                })
+                .await
+                .unwrap()
+        });
+        let target = test_support::create_target_texture(&device, 96, 96, format);
+        let depth = test_support::create_depth_texture(&device, 96, 96, 1);
+        let color = target.create_view(&Default::default());
+        let depth = depth.create_view(&Default::default());
+        let mut ctx = ModelRenderContext::new_with_msaa(device, queue, format, 1);
+        let mut mounts = retail_linear_adjust_mount();
+        let point = &mut mounts.attachments[0].data.file.particles[0];
+        point.texture_color1 = None;
+        point.texture_color2 = None;
+        point.texture_color3 = None;
+        point.texture_distortion = None;
+        point.texture_palette = None;
+        point.scale.x = Some(constant(0.22));
+        point.scale.y = Some(constant(0.22));
+        let mut playback = WeaponVfxPlayback::new(&mounts);
+        let mut particles = ctx.create_vfx_particles(&[], &[]);
+        ctx.render_scene_with_vfx_batches(
+            &[],
+            &color,
+            &depth,
+            [96; 2],
+            0.,
+            0.,
+            2.,
+            [0.; 2],
+            Default::default(),
+            &[],
+            &[],
+            &[],
+        );
+        let background = test_support::read_texture_rgba(&ctx, &target, 96, 96).unwrap();
+        let mut centers = Vec::new();
+        for (frame, x) in [-0.5, 0., 0.5].into_iter().enumerate() {
+            let object = VfxBinderTargetObjectSnapshot {
+                object: Some(VfxBinderObjectSnapshot {
+                    position: [x, 0., 0.],
+                    ..VfxBinderObjectSnapshot::IDENTITY
+                }),
+                targets: vec![],
+                vfx_scale: 1.,
+            };
+            playback
+                .set_attachment_targets("main.mdl", &[object])
+                .unwrap();
+            playback.sample(frame as f32 / 30., 8, |_| Some([0.; 3]));
+            assert_eq!(playback.quads[0].position, [x, 0., 0.]);
+            particles.update(&ctx, &playback.quads);
+            ctx.render_scene_with_vfx_batches(
+                &[],
+                &color,
+                &depth,
+                [96; 2],
+                0.,
+                0.,
+                2.,
+                [0.; 2],
+                Default::default(),
+                &[&particles],
+                &[],
+                &[],
+            );
+            let pixels = test_support::read_texture_rgba(&ctx, &target, 96, 96).unwrap();
+            let xs: Vec<_> = pixels
+                .chunks_exact(4)
+                .zip(background.chunks_exact(4))
+                .enumerate()
+                .filter(|(_, (on, off))| on[..3] != off[..3])
+                .map(|(i, _)| i % 96)
+                .collect();
+            assert!(xs.len() > 20, "frame {frame}: {} covered pixels", xs.len());
+            centers.push(xs.iter().sum::<usize>() as f32 / xs.len() as f32);
+            if let Some(dir) = std::env::var_os("XIV_AVFX_CAPTURE") {
+                image::save_buffer(
+                    std::path::Path::new(&dir).join(format!("flight-{frame}.png")),
+                    &pixels,
+                    96,
+                    96,
+                    image::ColorType::Rgba8,
+                )
+                .unwrap();
+            }
+        }
+        eprintln!("flight marker x centroids {centers:?}");
+        let displacement = centers[2] - centers[0];
+        assert!(displacement.abs() > 16.);
+        assert!(((centers[1] - centers[0]) / displacement - 0.5).abs() < 0.05);
+    }
+
+    fn retail_linear_adjust_mount() -> WeaponVfxAttachments {
+        use crate::assets::{resource::Platform, sqpack::read_entry};
+        let game = std::path::PathBuf::from(std::env::var_os("XIV_GAME_DIR").unwrap());
+        let mut dat = std::fs::File::open(game.join("sqpack/ffxiv/080000.win32.dat0")).unwrap();
+        let file =
+            AvfxFile::parse(&read_entry(Platform::Win32, &mut dat, 2916727552).unwrap()).unwrap();
+        let mut mounts = posed_mounts();
+        mounts.attachments.truncate(1);
+        mounts.attachments[0].data.file.binders[0] = file.binders[0].clone();
+        mounts.attachments[0].data.file.emitters[0].position = Default::default();
+        mounts
+    }
+
+    #[test]
+    #[ignore = "requires XIV_GAME_DIR Win32 retail data"]
+    fn mounted_retail_linear_adjust_tracks_a_replaced_target_at_the_same_timestamp() {
+        let mounts = retail_linear_adjust_mount();
+        let mut playback = WeaponVfxPlayback::new(&mounts);
+        for (time, x) in [(0., 2.), (0.1, 4.), (0.1, 7.), (0.1, 7.)] {
+            let target = VfxBinderTargetObjectSnapshot {
+                object: Some(VfxBinderObjectSnapshot {
+                    position: [x, 0., 0.],
+                    ..VfxBinderObjectSnapshot::IDENTITY
+                }),
+                targets: Vec::new(),
+                vfx_scale: 1.,
+            };
+            playback
+                .set_attachment_targets("main.mdl", &[target])
+                .unwrap();
+            playback.sample(time, 8, |_| Some([0.; 3]));
+            assert_eq!(playback.attachments[0].playback.fallback_reason(), None);
+            assert_eq!(playback.quads.len(), 1);
+            assert_eq!(playback.quads[0].position, [x, 0., 0.]);
+        }
+    }
+
+    #[test]
+    fn named_character_point_reads_the_posed_bone_without_its_element_offset() {
+        let mut mounts = posed_mounts();
+        let binder = &mut mounts.attachments[0].data.file.binders[0];
+        binder.bind_point_id = 0;
+        let point = binder.properties_start.as_mut().unwrap();
+        point.bind_point_id = 0;
+        point.binder_name = "root".into();
+        let mut samples = WeaponVfxPlayback::new(&mounts);
+        assert!(samples.fallback_reasons().is_empty());
+        samples.sample(0., 8, |_| Some([0.; 3]));
+        assert_eq!(samples.quads[0].position, [3., 0., 0.]);
+        let skeleton = mounts.attachments[0].data.skeleton.as_ref().unwrap();
+        let mut pose = SkeletonPose::rest_pose(skeleton);
+        pose.set_transform(
+            0,
+            BoneTransform {
+                translation: [7., 8., 9.],
+                ..BoneTransform::IDENTITY
+            },
+        )
+        .unwrap();
+        samples.set_attachment_pose("main.mdl", &pose).unwrap();
+        samples.sample(0.125, 8, |_| Some([0.; 3]));
+        assert_eq!(samples.quads[0].position, [7.5, 8., 9.]);
     }
 
     #[test]
