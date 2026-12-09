@@ -783,12 +783,12 @@
       "name": "材质与着色器",
       "summary": "覆盖原包全部 23 种具名 SHPK 材质族的分派实现，以及 PBR、染色查表与高级着色特性",
       "counts": {
-        "supported": 14,
-        "partial": 14,
+        "supported": 15,
+        "partial": 13,
         "missing": 0,
         "investigate": 1,
         "total": 29,
-        "supportedRate": 48.3
+        "supportedRate": 51.7
       },
       "groups": [
         {
@@ -807,8 +807,8 @@
               "id": "material.shpk.character",
               "name": "角色主材质（character / characterlegacy / characterinc）",
               "status": "supported",
-              "summary": "完整支持 7.0 PBR 与 6.x Legacy 装备/武器着色、ColorTable 查表、法线/金属度/粗糙度与材质切换",
-              "details": "覆盖装备与武器的绝大多数材质，含 Legacy DXBC 实证的光泽度-粗糙度换算（exp2(-Gloss/15)）与高光反射率映射。",
+              "summary": "完整支持 7.0 PBR 与 6.x Legacy 装备/武器着色、ColorTable 查表、法线 +B 方向校准、骨骼副切线蒙皮与材质切换",
+              "details": "逐族对照国服原包 22 份 SHPK 汇编核实法线 +B 方向与副切线蒙皮约定，覆盖 Legacy DXBC 光泽度-粗糙度换算（exp2(-Gloss/15)）、高光反射率映射及 7.0 RNM / Legacy swapc Tile 法线混合，已在迷你阿尔菲诺 #10074、e6050 与 7.0 装备 e6220 上完成修前/修后 RTX 同机位实证。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -818,10 +818,12 @@
               ],
               "code": [
                 "src/assets/loaders/material.rs",
+                "shaders/skinning.wesl",
                 "shaders/surface.wesl",
                 "shaders/shading.wesl"
               ],
-              "coverage": "原包 38,675 份材质（Legacy 31,633 / 7.0 7,029 / Inc 13）"
+              "coverage": "原包 38,675 份材质（Legacy 31,633 / 7.0 7,029 / Inc 13）",
+              "doc": "../verification/tangent-normal-arrays/"
             },
             {
               "id": "material.shpk.skin",
@@ -1146,48 +1148,55 @@
           "id": "material.features",
           "name": "材质通用渲染特性",
           "counts": {
-            "supported": 9,
-            "partial": 2,
+            "supported": 10,
+            "partial": 1,
             "missing": 0,
             "investigate": 1,
             "total": 12,
-            "supportedRate": 75.0
+            "supportedRate": 83.3
           },
           "items": [
             {
               "id": "material.feat.pbr",
               "name": "法线贴图、高光 / 粗糙度 / 金属度与各向异性 GGX",
               "status": "supported",
-              "summary": "完整支持切线空间法线解码、Mask/Multi 通道提取、GGX 与各向异性高光分布",
-              "details": "统一支撑 7.0 现代 PBR 与 6.x 高光-光泽度转换，并根据切线/副法线框架驱动金属拉丝与丝绸等各向异性高光。",
+              "summary": "完整支持按原包 SHPK 汇编校准的 +B 切线空间法线解码、骨骼蒙皮副切线 TBN、Mask/Multi 通道提取与各向异性 GGX",
+              "details": "统一支撑 7.0 现代 PBR 与 6.x 高光-光泽度转换；全 20 个法线贴图 SHPK 族均已按 DXBC 汇编校准为沿 +B 合成法线，并在大角度转骨与镜像 UV（handedness ±1）下通过 GPU 数值回归。",
               "verification": [
                 "源码核对",
                 "单元测试",
                 "GPU 渲染"
               ],
               "code": [
+                "shaders/skinning.wesl",
                 "shaders/surface.wesl",
                 "shaders/lighting.wesl",
-                "shaders/shading.wesl"
-              ]
+                "shaders/shading.wesl",
+                "src/render/model/options.rs"
+              ],
+              "doc": "../verification/tangent-normal-arrays/"
             },
             {
               "id": "material.feat.colortable_arrays",
               "name": "ColorTable 查表与 7.0 Tile / Detail 纹理数组",
-              "status": "partial",
-              "summary": "已支持 16/32 行 ColorTable 采样、Tile Normal/ORB 与 Detail 纹理数组及 mip 偏置",
-              "details": "支持根据 Index 贴图查找材质行参数，并采样 Dawntrail 新增的平铺法线/材质数组提升布料皮革微表面细节。",
+              "status": "supported",
+              "summary": "完整支持 16/32 行 ColorTable 查表、Tile Normal/ORB 与 BG Detail 纹理数组、mip 偏置及 Multi / AlphaMulti2 / AlphaMulti3 混合",
+              "details": "按原包 character/characterlegacy/bg/bguvscroll DXBC 汇编校对：修复 16 行 Legacy ColorTable 的 f16 tile_index 与 tile_matrix 通道序，实现现代 RNM 与 Legacy swapc Tile 法线混合、ORB 漫反射/W3C 柔光粗糙度/高光调制、BG Detail RNM 法线与 0xF769298E 蓝通道色染（0–50 m 距离衰减），以及 AlphaMulti2/3 双层混合，已在 7.0 装备 e6220 与室内家具 m0072/m0105 上完成 RTX GPU 对照。",
               "verification": [
                 "源码核对",
                 "单元测试",
+                "CPU 装配",
                 "GPU 渲染"
               ],
               "code": [
                 "shaders/color_table.wesl",
                 "shaders/arrays.wesl",
-                "src/assets/loaders/texture.rs"
+                "shaders/surface.wesl",
+                "src/assets/loaders/texture.rs",
+                "src/assets/loaders/material.rs",
+                "src/assets/loaders/mesh.rs"
               ],
-              "gap": "部分 Multi 多层贴图混合模式与 Detail 细节叠加公式仍在与实机细节校对中"
+              "doc": "../verification/tangent-normal-arrays/"
             },
             {
               "id": "material.feat.alpha_cull",

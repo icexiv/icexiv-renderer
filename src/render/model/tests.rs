@@ -1399,10 +1399,10 @@ fn model_shader_composes_colortable_lighting_fields_independently() {
         "let uses_legacy_colortable = material.properties.x > 0.5 && material.family_params.x > 0.5;",
         "let roughness = clamp(roughness_source, 0.06, 1.0);",
         "let specular_strength = max(surface.properties.w, 0.0);",
-        "let colortable_specular_mask = select(1.0, clamp(surface.mask.r, 0.0, 1.0), uses_colortable_specular_mask)",
+        "let colortable_specular_mask = select(1.0, clamp(surface.mask.r, 0.0, 1.0), uses_colortable_specular_mask) * surface.tile_specular_scale;",
         "let specular_weight = specular_strength * colortable_specular_mask;",
         "let uses_legacy_multimaterial = uses_legacy_colortable && uses_colortable_specular_mask;",
-        "let preview_f0_specular_weight = select(0.08 * select(specular_weight, 1.0, uses_legacy_colortable), colortable_specular_mask, uses_legacy_multimaterial)",
+        "let preview_f0_specular_weight = select(0.08 * select(specular_weight, surface.tile_specular_scale, uses_legacy_colortable), colortable_specular_mask, uses_legacy_multimaterial)",
         "let uses_colortable_specular_mask = material.properties.x > 0.5 && legacy_specular_mode < 0.5;",
         "surface.material_specular * preview_f0_specular_weight",
         "let specular_mask = clamp(resolve_specular_mask_factor(surface.mask.r), 0.0, 1.35);",
@@ -1637,7 +1637,8 @@ fn model_shader_does_not_invent_generic_multi_diffuse_mask_blending() {
         "generic Final must not invent a mask-R formula for g_MultiDiffuseColor"
     );
     assert!(
-        shader.contains("samples.secondary_base.rgb * material.shader_multi_diffuse_color.rgb"),
+        shader.contains("let secondary_diffuse = samples.secondary_base.rgb * detail_array.secondary_tint;")
+            && shader.contains("secondary_diffuse * material.shader_multi_diffuse_color.rgb"),
         "verified BG secondary-base mix must retain g_MultiDiffuseColor"
     );
 }
@@ -1658,7 +1659,7 @@ fn model_shader_preserves_verified_water_deep_color_as_linear_hdr() {
 }
 
 #[test]
-fn model_shader_keeps_unverified_detail_composition_out_of_final() {
+fn model_shader_applies_verified_bg_detail_composition_in_final() {
     let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
     let surface = shader
         .split_once("fn resolve_surface_state")
@@ -1672,12 +1673,12 @@ fn model_shader_keeps_unverified_detail_composition_out_of_final() {
         .expect("normal resolution section");
 
     assert!(
-        !surface.contains("detail_array")
-            && !surface.contains("detail_color")
-            && !normal.contains("detail_array")
-            && !shader.contains("fn resolve_detail_tint")
-            && !shader.contains("fn resolve_single_detail_tint"),
-        "unverified BG detail tint/normal composition must not affect Final"
+        surface.contains("detail_array.primary_tint")
+            && surface.contains("detail_array.secondary_tint")
+            && normal.contains("blend_rnm_normal(scaled_primary, detail_array.primary_normal)")
+            && normal.contains("blend_rnm_normal(scaled_secondary, detail_array.secondary_normal)")
+            && shader.contains("detail_color_strength"),
+        "Final surface/normal path must use retail bg.shpk PS972/974/976 RNM + detail color tint"
     );
     for empirical_constant in ["* 0.22", "* 0.14", "0.32", "0.073", "* 0.65"] {
         assert!(
@@ -5333,6 +5334,572 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
     });
     device.poll(wgpu::PollType::wait_indefinitely())?;
     assert_eq!(rx.recv()??, bytemuck::cast_slice::<[u8; 4], u8>(&expected));
+    Ok(())
+}
+
+#[test]
+fn model_render_options_default_normal_y_sign_is_positive() {
+    let default = ModelRenderOptions::default();
+    assert_eq!(
+        default.normal_y_sign, 1.0,
+        "all 20 normal-mapping retail SHPK families compose tangent-space normals along +B"
+    );
+    assert_eq!(
+        ModelRenderOptions {
+            normal_y_sign: -1.0,
+            ..default
+        }
+        .normalized()
+        .normal_y_sign,
+        -1.0
+    );
+    assert_eq!(
+        ModelRenderOptions {
+            normal_y_sign: 0.0,
+            ..default
+        }
+        .normalized()
+        .normal_y_sign,
+        1.0
+    );
+}
+
+#[test]
+fn model_shader_skins_bitangent_and_uses_retail_tile_and_multi_formulas() {
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    for required in [
+        "skinned_bitangent += w * (linear * bitangent);",
+        "out.bitangent = skinned_bitangent;",
+        "if joint_data.count > 0u",
+        "bitangent = skinned.bitangent;",
+        "out.bitangent = vec4<f32>(safe_world_bitangent, input.bitangent.w);",
+        "fn blend_rnm_normal",
+        "fn blend_legacy_tile_normal",
+        "fn soft_light_roughness",
+        "surface.tile_specular_scale",
+        "if material.bg_alpha_multi.z > 2.5",
+        "else if material.bg_alpha_multi.z > 1.5",
+        "sampled.y * scale * camera.options.y",
+        "tangent_normal.y * camera.options.y",
+    ] {
+        assert!(
+            shader.contains(required),
+            "compiled model.wgsl must include retail DXBC-verified fragment: {required}"
+        );
+    }
+}
+
+#[test]
+fn material_detail_color_strength_and_bguvscroll_uv_scales_preserve_values() {
+    let mut material = fallback_material();
+    assert_eq!(material_detail_color_strength(&material), [0.3; 4]);
+
+    material.detail_color_strength = [0.6, f32::NAN, 0.25, f32::INFINITY];
+    assert_eq!(
+        material_detail_color_strength(&material),
+        [0.6, 0.3, 0.25, 0.3]
+    );
+
+    material.shader_package_name = Some("bguvscroll.shpk".to_string());
+    material.color_uv_scale = [2.0, 3.0, 4.0, 5.0];
+    material.normal_uv_scale = [1.5, 2.5, 3.5, 4.5];
+    material.specular_uv_scale = [0.5, 1.0, 1.5, 2.0];
+    material.value_mode = MaterialValueMode::AlphaMulti3;
+    let prepared = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
+    assert_eq!(
+        material_uv_scales(&material, prepared),
+        (
+            [2.0, 3.0, 4.0, 5.0],
+            [1.5, 2.5, 3.5, 4.5],
+            [0.5, 1.0, 1.5, 2.0]
+        )
+    );
+    assert_eq!(material_detail_params(&material, prepared)[2], 1.0);
+}
+
+#[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "requires a native GPU adapter"]
+fn gpu_bitangent_skinning_rotates_tangent_normal_under_large_bone_rotation() -> anyhow::Result<()> {
+    use crate::render::{ModelBounds, test_support};
+    test_support::require_gpu_test_opt_in().map_err(anyhow::Error::msg)?;
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: ModelRenderContext::required_limits(adapter.limits()),
+        ..Default::default()
+    }))?;
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let side = 64u32;
+    let target = test_support::create_target_texture(&device, side, side, format)
+        .create_view(&Default::default());
+    let depth = test_support::create_depth_texture(&device, side, side, 1)
+        .create_view(&Default::default());
+
+    // Normal map encodes pure +Y slope: rg = (128, 224) -> xy ~= (0.0039, +0.7569), z ~= +0.6535.
+    let mut normal_tex = test_texture(ModelTextureKind::Normal);
+    normal_tex.width = 1;
+    normal_tex.height = 1;
+    normal_tex.rgba = vec![128, 224, 255, 255];
+
+    let mut material = fallback_material();
+    material.shader_package_name = Some("characterlegacy.shpk".to_string());
+    material.normal_texture = Some(0);
+
+    let mut mesh = test_mesh("skinned_quad", 0.0);
+    mesh.bone_table = Some(crate::assets::ModelBoneTable {
+        index: 0,
+        bone_count: 1,
+        bone_indices: vec![0],
+        bone_names: vec![Some("n_root".to_string())],
+    });
+    mesh.vertices = [[-0.8, -0.8], [0.8, -0.8], [0.8, 0.8], [-0.8, 0.8]]
+        .map(|[x, y]| {
+            let mut v = test_vertex([x, y, 0.0]);
+            v.normal = [0.0, 0.0, 1.0];
+            v.bitangent = [0.0, 1.0, 0.0, 1.0];
+            v.blend_indices = Some(crate::assets::ModelBlendIndices {
+                count: 1,
+                values: [0; 8],
+            });
+            v.blend_weights = Some(crate::assets::ModelBlendWeights {
+                count: 1,
+                values: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            });
+            v
+        })
+        .to_vec();
+    mesh.indices = vec![0, 1, 2, 0, 2, 3];
+
+    let model = crate::render::ModelData {
+        bounds: ModelBounds {
+            min: [-1.0, -1.0, -0.1],
+            max: [1.0, 1.0, 0.1],
+            center: [0.0; 3],
+            radius: 1.5,
+        },
+        materials: vec![material],
+        textures: vec![normal_tex],
+        meshes: vec![mesh],
+    };
+    let skeleton = skinned_test_skeleton();
+    let mut renderer = ModelRenderer::new_with_skeleton_and_prepared_options(
+        device.clone(),
+        queue.clone(),
+        format,
+        &model,
+        PreparedModelOptions::default(),
+        Some(&skeleton),
+    );
+    let options = ModelRenderOptions {
+        debug_mode: ModelDebugMode::Normal,
+        bloom: false,
+        ..Default::default()
+    };
+
+    let sample_center_normal = |renderer: &mut ModelRenderer, mat: glam::Mat4| -> anyhow::Result<glam::Vec3> {
+        renderer.update_joint_matrices(&[mat.to_cols_array()]);
+        renderer.render_to(&target, &depth, [side, side], 0.0, 0.0, 2.2, [0.0; 2], options, None);
+        let hdr = test_support::read_texture_rgba16f(
+            renderer.context(),
+            renderer.hdr_scene_texture().unwrap(),
+            side,
+            side,
+        )?;
+        let px = hdr[(side as usize / 2) * side as usize + (side as usize / 2)];
+        Ok(glam::Vec3::new(px[0] * 2.0 - 1.0, px[1] * 2.0 - 1.0, px[2] * 2.0 - 1.0).normalize())
+    };
+
+    let n_rest = sample_center_normal(&mut renderer, glam::Mat4::IDENTITY)?;
+    assert!(
+        n_rest.y > 0.65 && n_rest.x.abs() < 0.05 && n_rest.z > 0.55,
+        "rest tangent normal must tilt along +B (+Y), got {n_rest:?}"
+    );
+
+    // 90° Z rotation keeps geometric N=[0,0,1] unchanged while rotating B=[0,1,0] -> [-1,0,0].
+    let rot90 = glam::Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2);
+    let n_rot90 = sample_center_normal(&mut renderer, rot90)?;
+    let expected90 = (rot90.transform_vector3(n_rest)).normalize();
+    assert!(
+        (n_rot90 - expected90).length() < 0.03,
+        "90° Z bone rotation must rotate skinned bitangent TBN: got {n_rot90:?}, expected {expected90:?}"
+    );
+
+    // 120° Z rotation (large angle) must match exact analytical rotation too.
+    let rot120 = glam::Mat4::from_rotation_z(120.0_f32.to_radians());
+    let n_rot120 = sample_center_normal(&mut renderer, rot120)?;
+    let expected120 = (rot120.transform_vector3(n_rest)).normalize();
+    assert!(
+        (n_rot120 - expected120).length() < 0.03,
+        "120° Z bone rotation must rotate skinned bitangent TBN: got {n_rot120:?}, expected {expected120:?}"
+    );
+    Ok(())
+}
+
+#[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "requires a native GPU adapter"]
+fn gpu_mirrored_uv_handedness_preserves_symmetric_normals_static_and_skinned() -> anyhow::Result<()> {
+    use crate::render::{ModelBounds, test_support};
+    test_support::require_gpu_test_opt_in().map_err(anyhow::Error::msg)?;
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: ModelRenderContext::required_limits(adapter.limits()),
+        ..Default::default()
+    }))?;
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let side = 64u32;
+    let target = test_support::create_target_texture(&device, side, side, format)
+        .create_view(&Default::default());
+    let depth = test_support::create_depth_texture(&device, side, side, 1)
+        .create_view(&Default::default());
+
+    // Normal map tilts toward both +T (+X) and +B (+Y).
+    let mut normal_tex = test_texture(ModelTextureKind::Normal);
+    normal_tex.width = 1;
+    normal_tex.height = 1;
+    normal_tex.rgba = vec![216, 200, 255, 255];
+
+    let mut material = fallback_material();
+    material.shader_package_name = Some("character.shpk".to_string());
+    material.normal_texture = Some(0);
+
+    let quad = |x0: f32, x1: f32, handedness: f32, skinned: bool| {
+        let mut mesh = test_mesh("half", 0.0);
+        if skinned {
+            mesh.bone_table = Some(crate::assets::ModelBoneTable {
+                index: 0,
+                bone_count: 1,
+                bone_indices: vec![0],
+                bone_names: vec![Some("n_root".to_string())],
+            });
+        }
+        mesh.vertices = [[x0, -0.8], [x1, -0.8], [x1, 0.8], [x0, 0.8]]
+            .map(|[x, y]| {
+                let mut v = test_vertex([x, y, 0.0]);
+                v.normal = [0.0, 0.0, 1.0];
+                v.bitangent = [0.0, 1.0, 0.0, handedness];
+                if skinned {
+                    v.blend_indices = Some(crate::assets::ModelBlendIndices {
+                        count: 1,
+                        values: [0; 8],
+                    });
+                    v.blend_weights = Some(crate::assets::ModelBlendWeights {
+                        count: 1,
+                        values: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    });
+                }
+                v
+            })
+            .to_vec();
+        mesh.indices = vec![0, 1, 2, 0, 2, 3];
+        mesh
+    };
+
+    let options = ModelRenderOptions {
+        debug_mode: ModelDebugMode::Normal,
+        bloom: false,
+        ..Default::default()
+    };
+
+    // Static mirrored halves: left (+1 handedness) and right (-1 handedness).
+    let static_model = crate::render::ModelData {
+        bounds: ModelBounds {
+            min: [-1.0, -1.0, -0.1],
+            max: [1.0, 1.0, 0.1],
+            center: [0.0; 3],
+            radius: 1.5,
+        },
+        materials: vec![material.clone()],
+        textures: vec![normal_tex.clone()],
+        meshes: vec![quad(-0.9, -0.05, 1.0, false), quad(0.05, 0.9, -1.0, false)],
+    };
+    let mut static_renderer =
+        ModelRenderer::new(device.clone(), queue.clone(), format, &static_model);
+    static_renderer.render_to(&target, &depth, [side, side], 0.0, 0.0, 2.4, [0.0; 2], options, None);
+    let hdr = test_support::read_texture_rgba16f(
+        static_renderer.context(),
+        static_renderer.hdr_scene_texture().unwrap(),
+        side,
+        side,
+    )?;
+    let read_n = |hdr: &[[f32; 4]], x: usize, y: usize| {
+        let px = hdr[y * side as usize + x];
+        glam::Vec3::new(px[0] * 2.0 - 1.0, px[1] * 2.0 - 1.0, px[2] * 2.0 - 1.0).normalize()
+    };
+    let left_static = read_n(&hdr, 20, 32);
+    let right_static = read_n(&hdr, 44, 32);
+    assert!(
+        left_static.x > 0.5 && right_static.x < -0.5 && (left_static.x + right_static.x).abs() < 0.03,
+        "mirrored handedness must flip tangent X symmetrically: left={left_static:?} right={right_static:?}"
+    );
+    assert!(
+        left_static.y > 0.45 && (left_static.y - right_static.y).abs() < 0.03,
+        "mirrored handedness must keep +B (+Y) identical on both halves: left={left_static:?} right={right_static:?}"
+    );
+
+    // Skinned mirrored halves under 90° Z bone rotation: left sits at bottom (x=32,y=44), right at top (x=32,y=20).
+    let skinned_model = crate::render::ModelData {
+        bounds: static_model.bounds,
+        materials: vec![material],
+        textures: vec![normal_tex],
+        meshes: vec![quad(-0.9, -0.05, 1.0, true), quad(0.05, 0.9, -1.0, true)],
+    };
+    let skeleton = skinned_test_skeleton();
+    let mut skinned_renderer = ModelRenderer::new_with_skeleton_and_prepared_options(
+        device.clone(),
+        queue.clone(),
+        format,
+        &skinned_model,
+        PreparedModelOptions::default(),
+        Some(&skeleton),
+    );
+    let rot90 = glam::Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2);
+    skinned_renderer.update_joint_matrices(&[rot90.to_cols_array()]);
+    skinned_renderer.render_to(&target, &depth, [side, side], 0.0, 0.0, 2.4, [0.0; 2], options, None);
+    let hdr_rot = test_support::read_texture_rgba16f(
+        skinned_renderer.context(),
+        skinned_renderer.hdr_scene_texture().unwrap(),
+        side,
+        side,
+    )?;
+    // Under +90° Z rotation: (-x, y) maps to (0, -x) so left quad (x<0) moves to y<0 (screen bottom),
+    // right quad (x>0) moves to y>0 (screen top).
+    let left_rot = read_n(&hdr_rot, 32, 44);
+    let right_rot = read_n(&hdr_rot, 32, 20);
+    let expected_left_rot = rot90.transform_vector3(left_static).normalize();
+    let expected_right_rot = rot90.transform_vector3(right_static).normalize();
+    assert!(
+        (left_rot - expected_left_rot).length() < 0.03
+            && (right_rot - expected_right_rot).length() < 0.03,
+        "90° Z skinned mirrored halves must preserve exact rotated normals: left={left_rot:?} (exp {expected_left_rot:?}), right={right_rot:?} (exp {expected_right_rot:?})"
+    );
+    Ok(())
+}
+
+#[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "requires a native GPU adapter"]
+fn gpu_tile_rnm_orb_and_bg_detail_composition_affect_final_render() -> anyhow::Result<()> {
+    use crate::render::{ModelBounds, test_support};
+    test_support::require_gpu_test_opt_in().map_err(anyhow::Error::msg)?;
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: ModelRenderContext::required_limits(adapter.limits()),
+        ..Default::default()
+    }))?;
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let side = 64u32;
+    let target = test_support::create_target_texture(&device, side, side, format)
+        .create_view(&Default::default());
+    let depth = test_support::create_depth_texture(&device, side, side, 1)
+        .create_view(&Default::default());
+
+    let make_quad = || {
+        let mut mesh = test_mesh("detail_quad", 0.0);
+        mesh.vertices = [[-0.8, -0.8], [0.8, -0.8], [0.8, 0.8], [-0.8, 0.8]]
+            .map(|[x, y]| {
+                let mut v = test_vertex([x, y, 0.0]);
+                v.normal = [0.0, 0.0, 1.0];
+                v.bitangent = [0.0, 1.0, 0.0, 1.0];
+                v.uv0 = [(x + 0.8) / 1.6, (y + 0.8) / 1.6];
+                v.uv1 = v.uv0;
+                v
+            })
+            .to_vec();
+        mesh.indices = vec![0, 1, 2, 0, 2, 3];
+        mesh
+    };
+    let bounds = ModelBounds {
+        min: [-1.0, -1.0, -0.1],
+        max: [1.0, 1.0, 0.1],
+        center: [0.0; 3],
+        radius: 1.5,
+    };
+    let render_center = |model: &crate::render::ModelData, mode: ModelDebugMode| -> anyhow::Result<[f32; 4]> {
+        let mut renderer = ModelRenderer::new(device.clone(), queue.clone(), format, model);
+        let options = ModelRenderOptions {
+            debug_mode: mode,
+            bloom: false,
+            ..Default::default()
+        };
+        renderer.render_to(&target, &depth, [side, side], 0.0, 0.0, 2.2, [0.0; 2], options, None);
+        let hdr = test_support::read_texture_rgba16f(
+            renderer.context(),
+            renderer.hdr_scene_texture().unwrap(),
+            side,
+            side,
+        )?;
+        Ok(hdr[(side as usize / 2) * side as usize + (side as usize / 2)])
+    };
+
+    // 1. BG Detail Normal (RNM) + Detail Color tint (blue channel mask * detail_color_strength * detail_color).
+    let mut base_tex = test_texture(ModelTextureKind::BaseColor);
+    base_tex.width = 4;
+    base_tex.height = 4;
+    base_tex.rgba = vec![220u8; 4 * 4 * 4];
+    let mut flat_normal = test_texture(ModelTextureKind::Normal);
+    flat_normal.width = 4;
+    flat_normal.height = 4;
+    flat_normal.rgba = [128u8, 128, 255, 255].repeat(16);
+
+    // 2-layer detail array (layer 0 neutral, layer 1 strong +X/+Y detail normal + blue=1.0 mask).
+    let mut detail_diff = test_texture(ModelTextureKind::DetailDiffuseArray);
+    detail_diff.width = 2;
+    detail_diff.height = 4;
+    detail_diff.array_size = 2;
+    detail_diff.array_layer_height = 2;
+    detail_diff.rgba = [0u8, 0, 0, 255]
+        .repeat(4)
+        .into_iter()
+        .chain([0u8, 0, 255, 255].repeat(4))
+        .collect();
+    let mut detail_norm = test_texture(ModelTextureKind::DetailNormalArray);
+    detail_norm.width = 2;
+    detail_norm.height = 4;
+    detail_norm.array_size = 2;
+    detail_norm.array_layer_height = 2;
+    detail_norm.rgba = [128u8, 128, 255, 255]
+        .repeat(4)
+        .into_iter()
+        .chain([230u8, 220, 255, 255].repeat(4))
+        .collect();
+
+    let mut bg_mat = fallback_material();
+    bg_mat.shader_package_name = Some("bg.shpk".to_string());
+    bg_mat.base_color_texture = Some(0);
+    bg_mat.normal_texture = Some(1);
+    bg_mat.texture_arrays.detail_diffuse = Some(2);
+    bg_mat.texture_arrays.detail_normal = Some(3);
+    bg_mat.detail_id = 0.0;
+    bg_mat.detail_color = [0.2, 0.2, 0.2, 1.0];
+    bg_mat.detail_color_strength = [1.0; 4];
+    bg_mat.detail_normal_scale = 1.0;
+
+    let bg_off = crate::render::ModelData {
+        bounds,
+        materials: vec![bg_mat.clone()],
+        textures: vec![base_tex.clone(), flat_normal.clone(), detail_diff.clone(), detail_norm.clone()],
+        meshes: vec![make_quad()],
+    };
+    let n_off = render_center(&bg_off, ModelDebugMode::Normal)?;
+    let c_off = render_center(&bg_off, ModelDebugMode::BaseColor)?;
+
+    bg_mat.detail_id = 1.0;
+    let bg_on = crate::render::ModelData {
+        bounds,
+        materials: vec![bg_mat],
+        textures: vec![base_tex, flat_normal, detail_diff, detail_norm],
+        meshes: vec![make_quad()],
+    };
+    let n_on = render_center(&bg_on, ModelDebugMode::Normal)?;
+    let c_on = render_center(&bg_on, ModelDebugMode::BaseColor)?;
+    assert!(
+        (n_on[0] - n_off[0]).abs() > 0.25 && (n_on[1] - n_off[1]).abs() > 0.20,
+        "BG detail normal RNM must perturb normal when detail_id != 0: off={n_off:?} on={n_on:?}"
+    );
+    assert!(
+        c_on[0] < c_off[0] * 0.4,
+        "BG detail color blue-channel tint must darken base color when detail_id != 0: off={c_off:?} on={c_on:?}"
+    );
+
+    // 2. bguvscroll AlphaMulti2 blends Map0 and Map1 by secondary normal alpha.
+    let mut map0 = test_texture(ModelTextureKind::BaseColor);
+    map0.width = 1;
+    map0.height = 1;
+    map0.rgba = vec![255, 0, 0, 255];
+    let mut map1 = test_texture(ModelTextureKind::SecondaryBaseColor);
+    map1.width = 1;
+    map1.height = 1;
+    map1.rgba = vec![0, 0, 255, 255];
+    let mut sec_norm = test_texture(ModelTextureKind::SecondaryNormal);
+    sec_norm.width = 1;
+    sec_norm.height = 1;
+    sec_norm.rgba = vec![128, 128, 255, 255]; // alpha = 1.0 -> full Map1 (blue)
+
+    let mut scroll_mat = fallback_material();
+    scroll_mat.shader_package_name = Some("bguvscroll.shpk".to_string());
+    scroll_mat.value_mode = MaterialValueMode::AlphaMulti2;
+    scroll_mat.base_color_texture = Some(0);
+    scroll_mat.secondary_base_color_texture = Some(1);
+    scroll_mat.secondary_normal_texture = Some(2);
+
+    let scroll_model = crate::render::ModelData {
+        bounds,
+        materials: vec![scroll_mat],
+        textures: vec![map0, map1, sec_norm],
+        meshes: vec![make_quad()],
+    };
+    let scroll_base = render_center(&scroll_model, ModelDebugMode::BaseColor)?;
+    assert!(
+        scroll_base[2] > 0.8 && scroll_base[0] < 0.1,
+        "bguvscroll AlphaMulti2 with secondary_normal.a = 1 must select Map1 (blue), got {scroll_base:?}"
+    );
+
+    // 3. Modern character.shpk Tile Normal (RNM) + Tile ORB (diffuse .b + roughness Soft Light .g).
+    let mut tile_norm = test_texture(ModelTextureKind::TileNormalArray);
+    tile_norm.width = 2;
+    tile_norm.height = 4;
+    tile_norm.array_size = 2;
+    tile_norm.array_layer_height = 2;
+    tile_norm.rgba = [128u8, 128, 255, 255]
+        .repeat(4)
+        .into_iter()
+        .chain([230u8, 210, 255, 255].repeat(4))
+        .collect();
+    let mut tile_orb = test_texture(ModelTextureKind::TileOrbArray);
+    tile_orb.width = 2;
+    tile_orb.height = 4;
+    tile_orb.array_size = 2;
+    tile_orb.array_layer_height = 2;
+    tile_orb.rgba = [255u8, 128, 255, 255]
+        .repeat(4)
+        .into_iter()
+        .chain([255u8, 220, 128, 128].repeat(4)) // g=0.86 (increases roughness via Soft Light), b=0.5 (darkens diffuse), a=0.5
+        .collect();
+
+    let mut char_mat = fallback_material();
+    char_mat.shader_package_name = Some("character.shpk".to_string());
+    char_mat.roughness = 0.5;
+    char_mat.texture_arrays.tile_normal = Some(0);
+    char_mat.texture_arrays.tile_orb = Some(1);
+    char_mat.tile_index = 1.0;
+    char_mat.tile_alpha = 0.0;
+
+    let tile_off = crate::render::ModelData {
+        bounds,
+        materials: vec![char_mat.clone()],
+        textures: vec![tile_norm.clone(), tile_orb.clone()],
+        meshes: vec![make_quad()],
+    };
+    let tn_off = render_center(&tile_off, ModelDebugMode::Normal)?;
+    let tp_off = render_center(&tile_off, ModelDebugMode::MaterialProperties)?;
+    let tc_off = render_center(&tile_off, ModelDebugMode::BaseColor)?;
+
+    char_mat.tile_alpha = 1.0;
+    let tile_on = crate::render::ModelData {
+        bounds,
+        materials: vec![char_mat],
+        textures: vec![tile_norm, tile_orb],
+        meshes: vec![make_quad()],
+    };
+    let tn_on = render_center(&tile_on, ModelDebugMode::Normal)?;
+    let tp_on = render_center(&tile_on, ModelDebugMode::MaterialProperties)?;
+    let tc_on = render_center(&tile_on, ModelDebugMode::BaseColor)?;
+    assert!(
+        (tn_on[0] - tn_off[0]).abs() > 0.25 && (tn_on[1] - tn_off[1]).abs() > 0.20,
+        "Tile normal RNM must perturb character normal: off={tn_off:?} on={tn_on:?}"
+    );
+    assert!(
+        tp_on[1] > tp_off[1] + 0.12,
+        "Tile ORB.g Soft Light must increase roughness when orb.g > 0.5: off={tp_off:?} on={tp_on:?}"
+    );
+    assert!(
+        tc_on[0] < tc_off[0] * 0.65,
+        "Tile ORB.b must modulate diffuse base color: off={tc_off:?} on={tc_on:?}"
+    );
     Ok(())
 }
 

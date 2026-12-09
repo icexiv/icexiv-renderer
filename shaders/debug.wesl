@@ -70,7 +70,7 @@ fn debug_fragment_output(
     } else if mode < 20.5 {
         color = tile_array.normal * 0.5 + vec3<f32>(0.5);
     } else if mode < 21.5 {
-        color = tile_array.orb;
+        color = tile_array.orb.rgb;
     } else if mode < 22.5 {
         color = detail_array.diffuse;
     } else if mode < 23.5 {

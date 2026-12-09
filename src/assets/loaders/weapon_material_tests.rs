@@ -1077,7 +1077,7 @@ fn legacy_color_table_rows_use_meddle_strength_names() {
     assert_eq!(rows[0].metalness, 0.0);
     assert_eq!(rows[0].anisotropy, 0.0);
     assert_eq!(rows[0].tile_alpha, 1.0);
-    assert_eq!(rows[0].tile_index, f32::from(row.tile_set));
+    assert_eq!(rows[0].tile_index, 16.0);
     assert_eq!(rows[0].sheen_rate, 0.0);
     assert_eq!(rows[0].sheen_tint, 0.0);
     assert_eq!(rows[0].sheen_aperture, 0.0);
@@ -1087,9 +1087,9 @@ fn legacy_color_table_rows_use_meddle_strength_names() {
         rows[0].tile_matrix,
         [
             row.material_repeat_x,
-            row.material_repeat_y,
             row.material_skew[0],
             row.material_skew[1],
+            row.material_repeat_y,
         ]
     );
 }
@@ -1105,14 +1105,14 @@ fn legacy_color_table_debug_uses_meddle_tile_matrix_order() {
     let debug = material_color_table_debug(Some(&color_table)).expect("debug");
 
     assert_eq!(debug.kind, "Legacy");
-    assert_eq!(debug.rows[0].tile_index, Some(f32::from(row.tile_set)));
+    assert_eq!(debug.rows[0].tile_index, Some(16.0));
     assert_eq!(
         debug.rows[0].tile_matrix,
         Some([
             row.material_repeat_x,
-            row.material_repeat_y,
             row.material_skew[0],
             row.material_skew[1],
+            row.material_repeat_y,
         ])
     );
     assert_eq!(
@@ -3741,7 +3741,7 @@ fn test_legacy_color_table_row() -> LegacyColorTableRow {
         specular_color: [0.4, 0.5, 0.6],
         gloss_strength: 0.31,
         emissive_color: [0.7, 0.8, 0.9],
-        tile_set: 7,
+        tile_set: 0x3400, // binary16 0.25 -> tile index 16.0 (* 64)
         material_repeat_x: 1.25,
         material_skew: [0.25, 0.5],
         material_repeat_y: 1.5,

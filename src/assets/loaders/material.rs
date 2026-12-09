@@ -174,6 +174,7 @@ pub(super) const G_DETAIL_NORMAL_UV_SCALE: u32 = 0x025A_9BEE;
 pub(super) const G_MULTI_DETAIL_ID: u32 = 0xAC15_6136;
 
 pub(super) const G_DETAIL_COLOR: u32 = 0xDD93_D839;
+pub(super) const G_DETAIL_COLOR_STRENGTH: u32 = 0xF769_298E;
 
 pub(super) const G_MULTI_DETAIL_COLOR: u32 = 0x11FD_4221;
 
@@ -508,6 +509,7 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
     let multi_detail_id = composed_material_multi_detail_id(&semantics);
     let detail_color = composed_material_detail_color(&semantics);
     let multi_detail_color = composed_material_multi_detail_color(&semantics);
+    let detail_color_strength = composed_material_detail_color_strength(&semantics);
     let shader_diffuse_color = composed_material_shader_diffuse_color(&semantics);
     let shader_multi_diffuse_color = composed_material_shader_multi_diffuse_color(&semantics);
     let shader_emissive_color = composed_material_shader_emissive_color(&semantics);
@@ -640,6 +642,7 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
         multi_detail_id,
         detail_color,
         multi_detail_color,
+        detail_color_strength,
         shader_diffuse_color,
         shader_multi_diffuse_color,
         shader_emissive_color,
@@ -1746,6 +1749,12 @@ pub(super) fn composed_material_multi_detail_color(
     semantics: &ComposedMaterialSemantics,
 ) -> [f32; 4] {
     composed_material_finite_vec4_constant(semantics, G_MULTI_DETAIL_COLOR, [0.5, 0.5, 0.5, 1.0])
+}
+
+pub(super) fn composed_material_detail_color_strength(
+    semantics: &ComposedMaterialSemantics,
+) -> [f32; 4] {
+    composed_material_finite_vec4_constant(semantics, G_DETAIL_COLOR_STRENGTH, [0.3; 4])
 }
 
 fn composed_vertex_color_emissive(

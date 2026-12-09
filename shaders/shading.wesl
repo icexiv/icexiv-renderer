@@ -205,7 +205,7 @@ fn resolve_surface_output(
         1.0,
         clamp(surface.mask.r, 0.0, 1.0),
         uses_colortable_specular_mask,
-    );
+    ) * surface.tile_specular_scale;
     let specular_weight = specular_strength * colortable_specular_mask;
     // Installed Legacy Final shaders do not use raw SpecularStrength as a
     // GGX/F0 scalar. Legacy MultiMaterial ColorTable rows encode Specular-Gloss
@@ -214,7 +214,7 @@ fn resolve_surface_output(
     // `0.08` base (`spec = [1,1,1]`).
     let uses_legacy_multimaterial = uses_legacy_colortable && uses_colortable_specular_mask;
     let preview_f0_specular_weight = select(
-        0.08 * select(specular_weight, 1.0, uses_legacy_colortable),
+        0.08 * select(specular_weight, surface.tile_specular_scale, uses_legacy_colortable),
         colortable_specular_mask,
         uses_legacy_multimaterial,
     );

@@ -34,17 +34,20 @@ fn scene_normal(n:vec3<f32>) -> vec3<f32> {
 }
 
 /// GPU 蒙皮：skinned_pos = Σ w·J·pos。MDL 原始权重是 u8/255 量化值，和只在
-/// 量化误差范围内≈1，这里按 Σw 归一兜底。法线用 mat3(J)——骨骼无缩放时是
-/// 精确的；FFXIV 骨骼为刚体（rest 含 uniform scale 时已并入 world 计算），
-/// 非均匀缩放骨骼下只是近似（注释声明，不做逆转置）。
+/// 量化误差范围内≈1，这里按 Σw 归一兜底。法线与副切线用 mat3(J)——与原包
+/// character/characterlegacy VS18 汇编一致，骨骼无缩放时是精确的；FFXIV 骨骼
+/// 为刚体（rest 含 uniform scale 时已并入 world 计算），非均匀缩放骨骼下只是
+/// 近似（不做逆转置）。
 struct SkinnedPosition {
     position: vec4<f32>,
     normal: vec3<f32>,
+    bitangent: vec3<f32>,
 };
 
 fn skin_vertex(
     position: vec4<f32>,
     normal: vec3<f32>,
+    bitangent: vec3<f32>,
     joints: vec2<u32>,
     weights0: vec4<f32>,
     weights1: vec4<f32>,
@@ -74,17 +77,21 @@ fn skin_vertex(
     let inv_weight_sum = 1.0 / max(weight_sum, 0.000001);
     var skinned = vec4<f32>(0.0);
     var skinned_normal = vec3<f32>(0.0);
+    var skinned_bitangent = vec3<f32>(0.0);
     for (var slot = 0u; slot < 8u; slot++) {
         let index = joint_indices[slot];
         if index < joint_data.count {
             let joint = joint_data.matrices[index];
+            let linear = mat3x3<f32>(joint[0].xyz, joint[1].xyz, joint[2].xyz);
             let w = weights[slot] * inv_weight_sum;
             skinned += w * (joint * position);
-            skinned_normal += w * (mat3x3<f32>(joint[0].xyz, joint[1].xyz, joint[2].xyz) * normal);
+            skinned_normal += w * (linear * normal);
+            skinned_bitangent += w * (linear * bitangent);
         }
     }
     var out: SkinnedPosition;
     out.position = skinned;
     out.normal = skinned_normal;
+    out.bitangent = skinned_bitangent;
     return out;
 }

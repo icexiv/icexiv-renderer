@@ -328,17 +328,21 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         ],
         glass_optics: material_glass_optics(material, prepared_material.shader_family),
         movement_shaft: material_movement_and_shaft(material, prepared_material.shader_family),
+        detail_color_strength: material_detail_color_strength(material),
         fog_color: fog.color,
         fog_params: [fog.density, fog_range[0], fog_range[1], fog_flags as f32],
-        bg_alpha_multi: material.bg_surface.map_or([0.; 4], |bg| {
-            let [threshold, normal_blend, _, strength] = bg.alpha_multi_param;
-            [
-                threshold,
-                normal_blend,
-                f32::from(material.value_mode == MaterialValueMode::AlphaMulti),
-                strength,
-            ]
-        }),
+        bg_alpha_multi: {
+            let [threshold, normal_blend, _, strength] = material
+                .bg_surface
+                .map_or([0.; 4], |bg| bg.alpha_multi_param);
+            let mode = match material.value_mode {
+                MaterialValueMode::AlphaMulti if material.bg_surface.is_some() => 1.0,
+                MaterialValueMode::AlphaMulti2 => 2.0,
+                MaterialValueMode::AlphaMulti3 => 3.0,
+                _ => 0.0,
+            };
+            [threshold, normal_blend, mode, strength]
+        },
         bg_specular_glare,
         multi_specular_vertex_mode,
         crystal_params: if cube.is_some() {
@@ -1354,4 +1358,5 @@ pub(crate) struct MaterialUniform {
     pub(crate) cloth_params: [f32; 4],
     pub(crate) glass_optics: [f32; 4],
     pub(crate) movement_shaft: [f32; 4],
+    pub(crate) detail_color_strength: [f32; 4],
 }
