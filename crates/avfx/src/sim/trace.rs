@@ -133,6 +133,7 @@ impl VfxRuntime {
             operations: 1_000_000,
             record_events: true,
             simulate_motion: false,
+            collision_world: None,
             retained: 1,
             instance_limit: 100_001,
         };
@@ -185,6 +186,7 @@ struct Context<'a> {
     operations: usize,
     record_events: bool,
     simulate_motion: bool,
+    collision_world: Option<std::sync::Arc<dyn super::VfxGroundRaycast>>,
     retained: usize,
     instance_limit: usize,
     root_constructor_cache: bool,
@@ -1427,6 +1429,23 @@ impl Node {
         self.numeric.alpha = self.color[3];
     }
 
+    fn apply_collision(&mut self, frame: super::playback::ParticleCollisionFrame) {
+        use super::playback::ParticleContact;
+        match frame.contact {
+            ParticleContact::Miss => {}
+            ParticleContact::Retire => self.mark_dead(),
+            ParticleContact::Snap => self.gravity_offset = 0.0,
+            ParticleContact::Reflect(normal) => {
+                self.gravity_offset = 0.0;
+                self.client_injection
+                    .as_ref()
+                    .expect("validated reflection owns particle motion")
+                    .reflect(normal);
+            }
+        }
+        self.collision = Some(frame);
+    }
+
     fn mark_dead(&mut self) {
         self.dead = true;
         self.common_flags = (self.common_flags & 0xc0ff_ffff) | 0x40000;
@@ -1591,6 +1610,15 @@ impl Node {
                     self.update_emitter_motion(context)?;
                     self.update_world_delta(context)?;
                     self.update_injection(context)?;
+                    if prewarm_properties && matches!(context.file.particles[self.definition].collision_mode(), 0..=2)
+                        && let (Some(world), Some(root)) = (context.collision_world.clone(), context.particle_birth_root.clone())
+                    {
+                        context.charge(self.ancestor_path.len())?;
+                        let view = particle_view(self, &self.ancestor_path, false);
+                        if let Some(frame) = root.prewarm_contact(context.file, world.as_ref(), view) {
+                            self.apply_collision(frame);
+                        }
+                    }
                 }
                 if null_update && self.kind == VfxTraceTarget::Particle {
                     let definition = &context.file.particles[self.definition];
@@ -2218,6 +2246,7 @@ pub(super) struct CommonNodeSnapshot {
 /// views are collected recursively so admitted child emitters can contribute
 /// their own particles.
 pub(super) struct Instances {
+    collision_world: Option<std::sync::Arc<dyn super::VfxGroundRaycast>>,
     pub(super) model_surface_definitions: std::sync::Arc<HashSet<usize>>,
     roots: Vec<RootSlot>,
     update: usize,
@@ -2500,6 +2529,7 @@ impl Instances {
             operations: OPERATION_LIMIT,
             record_events: false,
             simulate_motion: true,
+            collision_world: self.collision_world.clone(),
             retained: self.retained,
             instance_limit: STAGED_INSTANCE_LIMIT,
         }
@@ -2543,6 +2573,7 @@ impl Instances {
             roots,
             previous,
             Vec::new(),
+            None,
             model_surface_definitions,
             color_environment,
             model_skin_host,
@@ -2555,12 +2586,14 @@ impl Instances {
         roots: &[RootInitialization],
         previous: Option<&Self>,
         births: Vec<super::playback::ParticleBirthRoot>,
+        collision_world: Option<std::sync::Arc<dyn super::VfxGroundRaycast>>,
         model_surface_definitions: std::sync::Arc<HashSet<usize>>,
         color_environment: Option<super::color_curves::VfxClientColorCurveEnvironment>,
         model_skin_host: Option<super::model_skin_target::TargetEnvironment>,
         model_skin_creation_order: Option<super::model_skin_target::CreationOrderEnvironment>,
     ) -> Result<Self, String> {
         let mut state = Self {
+            collision_world,
             model_surface_definitions,
             roots: Vec::new(),
             update: previous.map_or(0, |value| value.update),
@@ -2904,20 +2937,7 @@ impl Instances {
             frames: &mut std::collections::HashMap<u64, super::playback::ParticleCollisionFrame>,
         ) {
             if let Some(frame) = frames.remove(&node.id) {
-                use super::playback::ParticleContact;
-                match frame.contact {
-                    ParticleContact::Miss => {}
-                    ParticleContact::Retire => node.mark_dead(),
-                    ParticleContact::Snap => node.gravity_offset = 0.0,
-                    ParticleContact::Reflect(normal) => {
-                        node.gravity_offset = 0.0;
-                        node.client_injection
-                            .as_ref()
-                            .expect("validated reflection owns particle motion")
-                            .reflect(normal);
-                    }
-                }
-                node.collision = Some(frame);
+                node.apply_collision(frame);
             }
             for child in &mut node.children {
                 apply(child, frames);
@@ -2995,6 +3015,69 @@ impl Instances {
     }
 }
 
+fn particle_view(child: &Node, path: &[EmitterSnapshot], include_history: bool) -> ParticleView {
+    let parent = path.last().expect("a particle has an emitter parent");
+    let source = child.source.expect("particle source must be retained");
+    ParticleView {
+        parameter_values: child
+            .parameter_link
+            .as_ref()
+            .map(|link| *link.lock().expect("PrLk cache poisoned")),
+        detached_parent: child.detached_parent.as_deref().copied(),
+        client_particle: child.client_particle,
+        client_particle_xyz: child.client_particle.map(|state| state.cache),
+        client_injection: child.client_injection.clone(),
+        client_model_skin: child.client_model_skin.map(|state| state.cache),
+        client_model_skin_uv: child
+            .client_model_skin_uv
+            .as_ref()
+            .map(|states| states.iter().map(|state| state.cache).collect()),
+        model_skin_creation_serial: child.model_skin_creation_serial,
+        model_skin_numeric_revision: child
+            .model_skin_target
+            .map(|_| child.model_skin_numeric_revision),
+        model_skin_numeric_color: child.model_skin_numeric_color,
+        model_skin_numeric_targets: child.model_skin_numeric_targets,
+        model_skin_selector: child.model_skin_target.map(|t| t.selector),
+        color: child.color,
+        parent_color: match child.color_parent_mode {
+            1 => Some(child.initial_parent_color),
+            2 | 8 => Some(parent.color),
+            _ => None,
+        },
+        birth_path: child.birth_path.clone(),
+        id: child.id,
+        definition: child.definition,
+        emitter_definition: parent.definition,
+        emitter_id: parent.id,
+        emitter_curve_age: parent.curve_age,
+        emitter_curve_total_age: parent.curve_total_age,
+        emitter_gravity_offset: parent.gravity_offset,
+        item_index: source.index,
+        curve_age: child.curve_age,
+        curve_total_age: child.curve_total_age,
+        render_curve_age: child.render_curve_age,
+        render_curve_total_age: child.render_curve_total_age,
+        age: child.age,
+        total_age: child.total_age,
+        input_delta: child.input_delta,
+        powder_prewarm: if include_history {
+            child.powder_prewarm.clone()
+        } else {
+            Vec::new()
+        },
+        parent_curve_age: child.parent_curve_age,
+        parent_curve_total_age: child.parent_curve_total_age,
+        parent_gravity_offset: child.parent_gravity_offset,
+        gravity_offset: child.gravity_offset,
+        injection_ordinal: child.injection_ordinal,
+        collision: child.collision,
+        birth_draws: child.birth_draws,
+        shape_ordinal: child.shape_ordinal,
+        emitter_path: path.to_vec(),
+    }
+}
+
 fn collect_particles(
     node: &Node,
     input_update: usize,
@@ -3007,61 +3090,7 @@ fn collect_particles(
     }
     for child in &node.children {
         if child.kind == VfxTraceTarget::Particle && !child.dead {
-            let source = child.source.expect("particle source must be retained");
-            views.push(ParticleView {
-                parameter_values: child
-                    .parameter_link
-                    .as_ref()
-                    .map(|link| *link.lock().expect("PrLk cache poisoned")),
-                detached_parent: child.detached_parent.as_deref().copied(),
-                client_particle: child.client_particle,
-                client_particle_xyz: child.client_particle.map(|state| state.cache),
-                client_injection: child.client_injection.clone(),
-                client_model_skin: child.client_model_skin.map(|state| state.cache),
-                client_model_skin_uv: child
-                    .client_model_skin_uv
-                    .as_ref()
-                    .map(|states| states.iter().map(|state| state.cache).collect()),
-                model_skin_creation_serial: child.model_skin_creation_serial,
-                model_skin_numeric_revision: child
-                    .model_skin_target
-                    .map(|_| child.model_skin_numeric_revision),
-                model_skin_numeric_color: child.model_skin_numeric_color,
-                model_skin_numeric_targets: child.model_skin_numeric_targets,
-                model_skin_selector: child.model_skin_target.map(|t| t.selector),
-                color: child.color,
-                parent_color: match child.color_parent_mode {
-                    1 => Some(child.initial_parent_color),
-                    2 | 8 => Some(node.color),
-                    _ => None,
-                },
-                birth_path: child.birth_path.clone(),
-                id: child.id,
-                definition: child.definition,
-                emitter_definition: node.definition,
-                emitter_id: node.id,
-                emitter_curve_age: node.curve_age,
-                emitter_curve_total_age: node.curve_total_age,
-                emitter_gravity_offset: node.gravity_offset,
-                item_index: source.index,
-                curve_age: child.curve_age,
-                curve_total_age: child.curve_total_age,
-                render_curve_age: child.render_curve_age,
-                render_curve_total_age: child.render_curve_total_age,
-                age: child.age,
-                total_age: child.total_age,
-                input_delta: child.input_delta,
-                powder_prewarm: child.powder_prewarm.clone(),
-                parent_curve_age: child.parent_curve_age,
-                parent_curve_total_age: child.parent_curve_total_age,
-                parent_gravity_offset: child.parent_gravity_offset,
-                gravity_offset: child.gravity_offset,
-                injection_ordinal: child.injection_ordinal,
-                collision: child.collision,
-                birth_draws: child.birth_draws,
-                shape_ordinal: child.shape_ordinal,
-                emitter_path: path.clone(),
-            });
+            views.push(particle_view(child, path, true));
         }
         // A finished emitter can retain live particle tails until they retire.
         if child.kind == VfxTraceTarget::Emitter {
@@ -3242,22 +3271,8 @@ fn validate_inner(
                 {
                     return Err(format!("{location}: unsupported staged particle type"));
                 }
-                let collision = particle.collision_mode();
-                if matches!(collision, 0..=2) {
-                    if !particle_collision_world {
-                        return Err(format!("{location}: particle collision requires a scene raycast"));
-                    }
-                    // Quad and Windmill have an empty +e8 callback. Their first
-                    // collision segment starts at the normal numeric pass.
-                    if item.start_frame_null_update
-                        && item.start_frame > 0
-                        && !matches!(
-                            particle.particle_type,
-                            Some(crate::parser::ParticleType::Quad | crate::parser::ParticleType::Windmill)
-                        )
-                    {
-                        return Err(format!("{location}: unsupported particle collision prewarm"));
-                    }
+                if matches!(particle.collision_mode(), 0..=2) && !particle_collision_world {
+                    return Err(format!("{location}: particle collision requires a scene raycast"));
                 }
                 Some(particle.life)
             } else {

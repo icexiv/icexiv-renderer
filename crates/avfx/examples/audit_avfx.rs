@@ -1,5 +1,6 @@
 //! Audit CPU playback against a fixed action host for one second at 30 Hz.
 //! Read (u64 id, u32 size, AVFX bytes) records in little endian from stdin.
+//! Pass --admission-only to check construction and the first zero-time input.
 //! Emit one JSON line per input, in order. Type arrays preserve definition indices.
 
 use icexiv_avfx::*;
@@ -217,6 +218,7 @@ fn audit(data: &[u8], row: &mut Record) -> Result<(), String> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let admission_only = std::env::args().nth(1).as_deref() == Some("--admission-only");
     let mut input = io::stdin().lock();
     let mut output = io::BufWriter::new(io::stdout().lock());
     while !input.fill_buf()?.is_empty() {
@@ -237,7 +239,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             id,
             ..Default::default()
         };
-        match catch_unwind(AssertUnwindSafe(|| audit(&data, &mut row))) {
+        let inspect = || {
+            if admission_only {
+                let file = AvfxFile::parse(&data).map_err(|error| error.to_string())?;
+                let mut playback = VfxPlayback::new(fixed_host(&file)?);
+                playback.advance(0.)?;
+                row.first_fallback = playback.fallback_reason().map(str::to_owned);
+                Ok(())
+            } else {
+                audit(&data, &mut row)
+            }
+        };
+        match catch_unwind(AssertUnwindSafe(inspect)) {
             Ok(Ok(())) => {}
             Ok(Err(error)) => row.audit_error = Some(error),
             Err(panic) => {
@@ -251,7 +264,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
         }
-        serde_json::to_writer(&mut output, &row)?;
+        if admission_only {
+            serde_json::to_writer(&mut output, &(id, row.first_fallback, row.audit_error))?;
+        } else {
+            serde_json::to_writer(&mut output, &row)?;
+        }
         output.write_all(b"\n")?;
         output.flush()?;
     }

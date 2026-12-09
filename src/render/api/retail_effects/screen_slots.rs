@@ -233,3 +233,6 @@ fn retail_screen_slots_resolve_overlapping_documents() -> Result<()> {
     ensure!(render(&[&near_top, &batch])? == render(&[&batch])?);
     Ok(())
 }
+
+#[path = "bindings_collision.rs"]
+mod bindings_collision;

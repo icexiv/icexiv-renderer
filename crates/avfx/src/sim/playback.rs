@@ -221,7 +221,7 @@ pub struct VfxPlayback {
     clock: FrameworkClock,
     seconds: f64,
     has_input: bool,
-    model_skin_input_pending: bool,
+    host_input_pending: bool,
     continuous_polylines: RefCell<polyline::SubmittedHistory>,
 }
 
@@ -237,6 +237,34 @@ impl VfxPlayback {
         self.runtime.weapon_trail_current = current;
         self.runtime.weapon_trail_targets.clear();
         self.runtime.weapon_trail_targets.extend_from_slice(targets);
+    }
+
+    /// Replace the named caster pose before the next input without advancing time.
+    pub fn set_character_bones(
+        &mut self,
+        bones: HashMap<String, VfxBinderMatrix>,
+    ) -> Result<(), String> {
+        self.runtime.set_character_bones(bones)
+    }
+
+    /// Stage an ordered list from the host for the next preview input. Retained
+    /// binders keep their target ordinals. A changed list requests one Prepare.
+    pub fn set_binder_target_objects(
+        &mut self,
+        objects: &[super::VfxBinderTargetObjectSnapshot],
+    ) -> Result<(), String> {
+        VfxRuntime::validate_binder_target_objects(objects)?;
+        let current = self
+            .runtime
+            .binder_target_objects
+            .as_mut()
+            .ok_or("Binder target object updates require an explicit initial provider")?;
+        if current.as_slice() != objects {
+            current.clear();
+            current.extend_from_slice(objects);
+            self.host_input_pending = true;
+        }
+        Ok(())
     }
 
     /// Replace posed BPTP=2 inputs before the next Binder query.
@@ -573,7 +601,7 @@ pub(super) fn staged_emitter_animation<'a>(
     )
 }
 
-fn staged_emitter_animation_from_file<'a>(
+pub(super) fn staged_emitter_animation_from_file<'a>(
     file: &'a AvfxFile,
     root_base: EmitterBase,
     history: &[RootTransformSample],
@@ -831,7 +859,7 @@ impl VfxPlayback {
             clock: FrameworkClock::default(),
             seconds: 0.0,
             has_input: false,
-            model_skin_input_pending: false,
+            host_input_pending: false,
             continuous_polylines: Default::default(),
         };
         playback.reset();
@@ -870,7 +898,7 @@ impl VfxPlayback {
         self.clock = FrameworkClock::default();
         self.seconds = 0.0;
         self.has_input = false;
-        self.model_skin_input_pending = false;
+        self.host_input_pending = false;
         match StagedPlayback::new(&self.runtime, &self.model_skin_targets) {
             Ok(state) => {
                 self.state = Some(state);
@@ -1175,7 +1203,7 @@ impl VfxPlayback {
             .model_skin_host
             .as_ref()
             .ok_or("ModelSkin target updates require an explicit initial host")?;
-        self.model_skin_input_pending |= host.set_input(input);
+        self.host_input_pending |= host.set_input(input);
         Ok(())
     }
 
@@ -1187,7 +1215,7 @@ impl VfxPlayback {
     ) -> Result<(), String> {
         let host = self.runtime.model_skin_host.as_ref()
             .ok_or("ModelSkin target list requires an explicit initial host")?;
-        self.model_skin_input_pending |= host.set_list(current, targets)?;
+        self.host_input_pending |= host.set_list(current, targets)?;
         Ok(())
     }
 
@@ -1196,7 +1224,7 @@ impl VfxPlayback {
     /// of the entire file; a partially advanced tree is never rendered.
     pub fn advance(&mut self, seconds: f32) -> Result<(), String> {
         let frames = self.clock.advance(seconds)?;
-        self.model_skin_input_pending = false;
+        self.host_input_pending = false;
         self.seconds += f64::from(seconds);
         self.has_input = true;
         if let Some(state) = &mut self.state {
@@ -1421,7 +1449,7 @@ impl VfxPlayback {
         if target < self.seconds {
             self.reset();
         }
-        if target > self.seconds || !self.has_input || self.model_skin_input_pending {
+        if target > self.seconds || !self.has_input || self.host_input_pending {
             if let Err(reason) = self.advance((target - self.seconds) as f32) {
                 self.fallback(reason);
             }
@@ -1632,7 +1660,7 @@ impl VfxPlayback {
             return Err("preview timestamp must be finite and nonnegative".into());
         }
         self.validate_preview_binder_inputs(targets, object, camera, camera_binder.as_ref())?;
-        let prepare_same_time = prepare_same_time || self.model_skin_input_pending;
+        let prepare_same_time = prepare_same_time || self.host_input_pending;
         let target = f64::from(seconds);
         if target == self.seconds && self.has_input && !prepare_same_time {
             return Ok(());
@@ -4382,7 +4410,222 @@ pub(super) struct ParticleBirth {
     pub path: std::sync::Arc<[trace::EmitterSnapshot]>,
 }
 
+fn visit_staged_particle<T>(
+    file: &AvfxFile,
+    base: EmitterBase,
+    history: &[RootTransformSample],
+    direction: [f32; 3],
+    seed: u64,
+    revised_color: [f32; 3],
+    elapsed_frames: f32,
+    particle: trace::ParticleView,
+    visit: impl FnOnce(&SpawnContext<'_>, &AvfxEmitterItem, &AvfxParticle, &trace::ParticleView) -> T,
+) -> Option<T> {
+    let clock = InstanceClock::new(-1.0, 1.0, 0, 0);
+    let definition = &file.particles[particle.definition];
+    let particle_emitter = &file.emitters[particle.emitter_definition];
+    let owner_seed = if particle.emitter_path.len() == 1 {
+        seed
+    } else {
+        particle.emitter_id
+    };
+    let owner_animation = staged_emitter_animation_from_file(
+        file,
+        base,
+        history,
+        direction,
+        seed,
+        &particle.emitter_path,
+    )?;
+    let owner_clock = owner_animation.clock;
+    let owner_ages = CurveAges {
+        local: particle.emitter_curve_age,
+        total: particle.emitter_curve_total_age,
+    };
+    let owner_components = EmitterComponents {
+        emitter: particle_emitter,
+        emitter_index: particle.emitter_definition,
+        instance_seed: owner_seed,
+        clock: owner_clock,
+        parent: owner_animation.parent_components,
+        parameter_values: owner_animation.parameter_values,
+        creation_angle: owner_animation.creation_angle,
+    };
+    let owner_now = owner_animation.at_with_gravity_at(
+        particle.emitter_curve_age,
+        owner_ages,
+        Some(particle.emitter_gravity_offset),
+    );
+    let item = &particle_emitter.particle_items[particle.item_index];
+    let parent_birth_ages = CurveAges {
+        local: particle.parent_curve_age,
+        total: particle.parent_curve_total_age,
+    };
+    let birth_animation = staged_emitter_animation_from_file(
+        file,
+        base,
+        history,
+        direction,
+        seed,
+        &particle.birth_path,
+    )?;
+    let birth = birth_animation.at_with_gravity_at(
+        particle.parent_curve_age,
+        parent_birth_ages,
+        Some(particle.parent_gravity_offset),
+    );
+    let world = birth.world();
+    let parent_coord = coordinate_mode(item.parent_influence_coord);
+    let inherited = match parent_coord {
+        0 => ParentComponents::None,
+        3 => ParentComponents::Initial(
+            EmitterComponents {
+                emitter: particle_emitter,
+                emitter_index: particle.emitter_definition,
+                instance_seed: owner_seed,
+                clock: birth_animation.clock,
+                parent: birth_animation.parent_components,
+                parameter_values: birth_animation.parameter_values,
+                creation_angle: birth_animation.creation_angle,
+            }
+            .at_ages(particle.parent_curve_age, parent_birth_ages),
+        ),
+        2 | 8 => ParentComponents::Initial(
+            owner_components.at_ages(particle.emitter_curve_age, owner_ages),
+        ),
+        _ => {
+            let value = owner_components.at_ages(particle.emitter_curve_age, owner_ages);
+            ParentComponents::Initial(Components {
+                scale: if item.influence_coord_scale {
+                    value.scale
+                } else {
+                    [1.0; 3]
+                },
+                rotation: if item.influence_coord_rot {
+                    value.rotation
+                } else {
+                    [0.0; 3]
+                },
+            })
+        }
+    };
+    let parent_color = particle
+        .parent_color
+        .map_or(ParentColor::None, ParentColor::Initial);
+    let (motion, shape_binding) = staged_injection(
+        &birth_animation,
+        item,
+        &particle,
+        world,
+        owner_animation.direction,
+        owner_seed,
+        &file.models,
+    )?;
+
+    let ctx = SpawnContext {
+        collision_position: particle
+            .collision
+            .and_then(ParticleCollisionFrame::hit_position),
+        cached_textures: None,
+        cached_xyz: particle.client_particle_xyz,
+        client_injection: particle
+            .client_injection
+            .as_ref()
+            .map(|cache| cache.displacement(motion.stored_velocity())),
+        cached_color: Some(particle.color),
+        parameter_values: particle.parameter_values,
+        age: particle.curve_age,
+        total_age: particle.curve_total_age,
+        clock,
+        gravity_offset: Some(particle.gravity_offset),
+        motion,
+        shape_binding,
+        emitter: birth,
+        emitter_now: owner_now,
+        detached_parent: particle.detached_parent,
+        binder_base: owner_animation.binder_base,
+        emitter_animation: &owner_animation,
+        root_transform_history: Some(RootTransformHistory {
+            samples: history,
+            sample_frame: elapsed_frames - (particle.age - particle.curve_age),
+            current_base: base,
+            file,
+            path: &particle.emitter_path,
+            direction,
+            seed,
+        }),
+        spawn_loop_age: particle.parent_curve_age,
+        parent_color,
+        revised_color,
+        parent_components: inherited,
+        creation_angle: item
+            .by_injection_angle
+            .map(|angle| angle * f32::from(particle.injection_ordinal)),
+        seed: SplitMix64::seeded(owner_seed, particle.item_index as u64, particle.id, 0x5054)
+            .next_u64(),
+        create_index: particle.id,
+    };
+    Some(visit(&ctx, item, definition, &particle))
+}
+
+fn swept_contact(
+    world: &dyn super::VfxGroundRaycast,
+    ctx: &SpawnContext<'_>,
+    item: &AvfxEmitterItem,
+    particle: &AvfxParticle,
+    view: &trace::ParticleView,
+) -> ParticleCollisionFrame {
+    let response = particle.collision_mode();
+    let mut current = *ctx;
+    current.collision_position = None;
+    let (parent, drift) = super::influence_transform(item, &current);
+    let target = super::particle_position(&current, particle, current.age, parent.linear, drift);
+    // 0x14215cd30 selects a transformed birth point for RBDT 3/7.
+    // The other modes start with the common constructor's zero vector.
+    let start = view.collision.map_or_else(
+        || {
+            if matches!(particle.rotation_direction_base as i8, 3 | 7) {
+                current.motion.birth_position(current.emitter.world())
+            } else {
+                [0.0; 3]
+            }
+        },
+        |frame| frame.previous,
+    );
+    let delta = std::array::from_fn::<_, 3, _>(|i| target[i] - start[i]);
+    let length = (delta[1] * delta[1] + delta[0] * delta[0] + delta[2] * delta[2]).sqrt();
+    let hit = (length > 0.001)
+        .then(|| world.hit_segment(start, target))
+        .flatten();
+    let (previous, contact) = match (response, hit) {
+        (0, Some(_)) => (target, ParticleContact::Retire),
+        (1, Some(hit)) => (hit.position, ParticleContact::Reflect(hit.normal)),
+        (2, Some(hit)) => (hit.position, ParticleContact::Snap),
+        _ => (target, ParticleContact::Miss),
+    };
+    ParticleCollisionFrame { previous, contact }
+}
+
 impl ParticleBirthRoot {
+    pub(super) fn prewarm_contact(
+        &self,
+        file: &AvfxFile,
+        world: &dyn super::VfxGroundRaycast,
+        particle: trace::ParticleView,
+    ) -> Option<ParticleCollisionFrame> {
+        visit_staged_particle(
+            file,
+            self.base,
+            &self.history,
+            self.direction,
+            self.seed,
+            [1.; 3],
+            self.history.last().map_or(0., |sample| sample.frame),
+            particle,
+            |ctx, item, definition, view| swept_contact(world, ctx, item, definition, view),
+        )
+    }
+
     pub(super) fn emitter_injection(
         &self,
         file: &AvfxFile,
@@ -5231,7 +5474,11 @@ fn binder_fallback_reason(runtime: &VfxRuntime, binder: &AvfxBinder, factory: &s
         let Some(point) = point else { continue };
         match runtime.binder_listener {
             Some(VfxBinderListener::Character)
-                if point.bind_target_point_type == 3 && !runtime.supports_element_name(point) =>
+                if point.bind_target_point_type == 3
+                    && !runtime.supports_element_name(
+                        point,
+                        binder.binder_type == 3 || point.bind_point_type as u8 & 3 == 0,
+                    ) =>
             {
                 return format!(
                     "staged playback: unsupported {factory} Binder: {end} requires Character bone {:?} by name",
@@ -6021,6 +6268,7 @@ impl StagedPlayback {
                     .iter()
                     .map(|root| root.particle_birth_root())
                     .collect(),
+                runtime.particle_collision_world().cloned(),
                 model_skin_targets.clone(),
                 runtime.color_curve_environment()?,
                 runtime.model_skin_host.as_ref().map(|host| host.share()),
@@ -6053,7 +6301,7 @@ impl StagedPlayback {
         let mut operations = trace::OPERATION_LIMIT;
         state.dispatch_due_events(runtime, &mut operations)?;
         state.sync_model_number_states(runtime);
-        state.sync_particle_collisions(runtime, false);
+        state.sync_particle_collisions(runtime, true);
         state.sync_powder_states(runtime)?;
         state.observe_model_skin(runtime);
         Ok(state)
@@ -6961,169 +7209,21 @@ impl StagedPlayback {
     fn visit_particles(
         &self,
         runtime: &VfxRuntime,
-        mut visit: impl FnMut(&SpawnContext<'_>, &AvfxEmitterItem, &AvfxParticle, trace::ParticleView),
+        mut visit: impl FnMut(&SpawnContext<'_>, &AvfxEmitterItem, &AvfxParticle, &trace::ParticleView),
     ) {
         for (index, root) in self.roots.iter().enumerate() {
-            let clock = InstanceClock::new(-1.0, 1.0, 0, 0);
             for particle in self.instances.particles(index) {
-                let definition = &runtime.file.particles[particle.definition];
-                let particle_emitter = &runtime.file.emitters[particle.emitter_definition];
-                let owner_seed = if Some(particle.emitter_id) == self.instances.root_id(index) {
-                    root.seed
-                } else {
-                    particle.emitter_id
-                };
-                let Some(owner_animation) = staged_emitter_animation(
-                    runtime,
+                visit_staged_particle(
+                    &runtime.file,
                     root.base,
                     &root.history,
                     root.direction,
                     root.seed,
-                    &particle.emitter_path,
-                ) else {
-                    continue;
-                };
-                let owner_clock = owner_animation.clock;
-                let owner_ages = CurveAges {
-                    local: particle.emitter_curve_age,
-                    total: particle.emitter_curve_total_age,
-                };
-                let owner_components = EmitterComponents {
-                    emitter: particle_emitter,
-                    emitter_index: particle.emitter_definition,
-                    instance_seed: owner_seed,
-                    clock: owner_clock,
-                    parent: owner_animation.parent_components,
-                    parameter_values: owner_animation.parameter_values,
-                    creation_angle: owner_animation.creation_angle,
-                };
-                let owner_now = owner_animation.at_with_gravity_at(
-                    particle.emitter_curve_age,
-                    owner_ages,
-                    Some(particle.emitter_gravity_offset),
+                    runtime.revised_color(),
+                    self.elapsed_frames,
+                    particle,
+                    &mut visit,
                 );
-                let item = &particle_emitter.particle_items[particle.item_index];
-                let parent_birth_ages = CurveAges {
-                    local: particle.parent_curve_age,
-                    total: particle.parent_curve_total_age,
-                };
-                let Some(birth_animation) = staged_emitter_animation(
-                    runtime,
-                    root.base,
-                    &root.history,
-                    root.direction,
-                    root.seed,
-                    &particle.birth_path,
-                ) else {
-                    continue;
-                };
-                let birth = birth_animation.at_with_gravity_at(
-                    particle.parent_curve_age,
-                    parent_birth_ages,
-                    Some(particle.parent_gravity_offset),
-                );
-                let world = birth.world();
-                let parent_coord = coordinate_mode(item.parent_influence_coord);
-                let inherited = match parent_coord {
-                    0 => ParentComponents::None,
-                    3 => ParentComponents::Initial(
-                        EmitterComponents {
-                            emitter: particle_emitter,
-                            emitter_index: particle.emitter_definition,
-                            instance_seed: owner_seed,
-                            clock: birth_animation.clock,
-                            parent: birth_animation.parent_components,
-                            parameter_values: birth_animation.parameter_values,
-                            creation_angle: birth_animation.creation_angle,
-                        }
-                        .at_ages(particle.parent_curve_age, parent_birth_ages),
-                    ),
-                    2 | 8 => ParentComponents::Initial(
-                        owner_components.at_ages(particle.emitter_curve_age, owner_ages),
-                    ),
-                    _ => {
-                        let value =
-                            owner_components.at_ages(particle.emitter_curve_age, owner_ages);
-                        ParentComponents::Initial(Components {
-                            scale: if item.influence_coord_scale {
-                                value.scale
-                            } else {
-                                [1.0; 3]
-                            },
-                            rotation: if item.influence_coord_rot {
-                                value.rotation
-                            } else {
-                                [0.0; 3]
-                            },
-                        })
-                    }
-                };
-                let parent_color = particle
-                    .parent_color
-                    .map_or(ParentColor::None, ParentColor::Initial);
-                let Some((motion, shape_binding)) = staged_injection(
-                    &birth_animation,
-                    item,
-                    &particle,
-                    world,
-                    owner_animation.direction,
-                    owner_seed,
-                    &runtime.file.models,
-                ) else {
-                    continue;
-                };
-                let history_path = particle.emitter_path.clone();
-                let ctx = SpawnContext {
-                    collision_position: particle
-                        .collision
-                        .and_then(ParticleCollisionFrame::hit_position),
-                    cached_textures: None,
-                    cached_xyz: particle.client_particle_xyz,
-                    client_injection: particle
-                        .client_injection
-                        .as_ref()
-                        .map(|cache| cache.displacement(motion.stored_velocity())),
-                    cached_color: Some(particle.color),
-                    parameter_values: particle.parameter_values,
-                    age: particle.curve_age,
-                    total_age: particle.curve_total_age,
-                    clock,
-                    gravity_offset: Some(particle.gravity_offset),
-                    motion,
-                    shape_binding,
-                    emitter: birth,
-                    emitter_now: owner_now,
-                    detached_parent: particle.detached_parent,
-                    binder_base: owner_animation.binder_base,
-                    emitter_animation: &owner_animation,
-                    root_transform_history: Some({
-                        RootTransformHistory {
-                            samples: &root.history,
-                            sample_frame: self.elapsed_frames - (particle.age - particle.curve_age),
-                            current_base: root.base,
-                            runtime,
-                            path: &history_path,
-                            direction: root.direction,
-                            seed: root.seed,
-                        }
-                    }),
-                    spawn_loop_age: particle.parent_curve_age,
-                    parent_color,
-                    revised_color: runtime.revised_color(),
-                    parent_components: inherited,
-                    creation_angle: item
-                        .by_injection_angle
-                        .map(|angle| angle * f32::from(particle.injection_ordinal)),
-                    seed: SplitMix64::seeded(
-                        owner_seed,
-                        particle.item_index as u64,
-                        particle.id,
-                        0x5054,
-                    )
-                    .next_u64(),
-                    create_index: particle.id,
-                };
-                visit(&ctx, item, definition, particle);
             }
         }
     }
@@ -7141,35 +7241,10 @@ impl StagedPlayback {
             if !matches!(response, 0..=2) || newborns_only && view.collision.is_some() {
                 return;
             }
-            let mut current = *ctx;
-            current.collision_position = None;
-            let (parent, drift) = super::influence_transform(item, &current);
-            let target =
-                super::particle_position(&current, particle, current.age, parent.linear, drift);
-            // 0x14215cd30 selects a transformed birth point for RBDT 3/7.
-            // The other modes start with the common constructor's zero vector.
-            let start = view.collision.map_or_else(
-                || {
-                    if matches!(particle.rotation_direction_base as i8, 3 | 7) {
-                        current.motion.birth_position(current.emitter.world())
-                    } else {
-                        [0.0; 3]
-                    }
-                },
-                |frame| frame.previous,
+            frames.insert(
+                view.id,
+                swept_contact(world.as_ref(), ctx, item, particle, view),
             );
-            let delta = std::array::from_fn::<_, 3, _>(|i| target[i] - start[i]);
-            let length = (delta[1] * delta[1] + delta[0] * delta[0] + delta[2] * delta[2]).sqrt();
-            let hit = (length > 0.001)
-                .then(|| world.hit_segment(start, target))
-                .flatten();
-            let (previous, contact) = match (response, hit) {
-                (0, Some(_)) => (target, ParticleContact::Retire),
-                (1, Some(hit)) => (hit.position, ParticleContact::Reflect(hit.normal)),
-                (2, Some(hit)) => (hit.position, ParticleContact::Snap),
-                _ => (target, ParticleContact::Miss),
-            };
-            frames.insert(view.id, ParticleCollisionFrame { previous, contact });
         });
         if !frames.is_empty() {
             self.instances.apply_particle_collisions(frames);
@@ -7672,7 +7747,7 @@ impl StagedPlayback {
                         samples: &root.history,
                         sample_frame: self.elapsed_frames - (particle.age - particle.curve_age),
                         current_base: root.base,
-                        runtime,
+                        file: &runtime.file,
                         path: &history_path,
                         direction: root.direction,
                         seed: root.seed,
@@ -10061,7 +10136,7 @@ mod tests {
             .unwrap();
         assert!(!value.update_to(f32::NAN));
         assert!(
-            value.model_skin_input_pending,
+            value.host_input_pending,
             "invalid time must not consume the queued input"
         );
         assert!(value.update_to(0.125));
@@ -17626,6 +17701,125 @@ mod tests {
                     .with_mut(|rng| rng.words()),
                 [137866584, 395339113, 1301295572, 1728310821]
             );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires XIV_GAME_DIR Win32 retail data"]
+    fn retail_camera_random_distance_preserves_rng_across_unused_connection_modes() {
+        use super::super::{VfxClientBinderCurveDefaults, VfxClientRandomState, VfxClientTrigMode};
+        for (dat, offset, main, amplitude, mode) in [
+            ("ffxiv/020000.win32.dat1", 1241290496, -80., 5., 0),
+            ("ex3/020301.win32.dat0", 135751680, -15., 10., 2),
+        ] {
+            let file = crate::retail_tests::file(dat, offset);
+            let data = file.binders[0].data.as_ref().unwrap();
+            assert_eq!(data.distance.as_ref().unwrap().keys[0].z, main);
+            let random = data.distance_random.as_ref().unwrap();
+            assert_eq!((random.keys[0].z, random.random_type), (amplitude, mode));
+            let sample = |file: &AvfxFile| {
+                let rt = VfxRuntime::new(file)
+                    .with_client_binder_random_state(
+                        VfxClientRandomState::from_words([123456789, 362436069, 521288629, 88675123]),
+                        VfxClientTrigMode::Sse2,
+                    )
+                    .with_client_binder_curve_defaults(VfxClientBinderCurveDefaults {
+                        empty_scalar_random_type: 0,
+                        vector_random_fallback: [0.; 3],
+                    })
+                    .with_binder_object_snapshot(super::super::VfxBinderObjectSnapshot::IDENTITY)
+                    .unwrap()
+                    .with_preview_camera_view(preview_camera_view_fixture())
+                    .unwrap();
+                let (_, first) = rt.camera_binder_construction(0, 0., false).unwrap();
+                let values = [0., 1., 8., 16., 16.]
+                    .map(|age| rt.camera_binder_distance(0, age, age, first).unwrap());
+                let words = rt
+                    .client_binder_random
+                    .as_ref()
+                    .unwrap()
+                    .0
+                    .with_mut(|rng| rng.words());
+                (values, words)
+            };
+            let (retail, _) = sample(&file);
+            assert!(retail.iter().all(|value| (value - main).abs() <= amplitude));
+            // No retail Camera stores ACT/ACTR above nine. Hold XYZ First and the
+            // authored Dst fixed while exercising an animated Always amplitude.
+            let mut file = file;
+            let b = &mut file.binders[0];
+            b.properties_start = Some(Default::default());
+            b.data.as_mut().unwrap().distance_random = Some(AvfxCurve {
+                random_type: 4,
+                ..curve(&[(0, amplitude), (16, amplitude * 2.)])
+            });
+            let expected = sample(&file);
+            assert_ne!(expected.0[3], expected.0[4]);
+            for connection in 10..=15 {
+                let position = &mut file.binders[0].properties_start.as_mut().unwrap().position;
+                position.axis_connect = connection;
+                position.axis_connect_random = 25 - connection;
+                assert_eq!(sample(&file), expected);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires XIV_GAME_DIR Win32 retail data"]
+    fn retail_linear_endpoints_follow_external_objects_until_the_authored_deadline() {
+        use super::super::{VfxClientBinderCurveDefaults, VfxClientRandomState, VfxClientTrigMode};
+        for (offset, slot, kind, element, follows) in [
+            (130043136, 0, 1, 16, true),
+            (2749971840, 4, 1, 30, true),
+            (2377054464, 0, 4, 29, false),
+            (264099328, 0, 1, 5, true),
+            (2916727552, 0, 4, 30, true),
+        ] {
+            let retail = crate::retail_tests::file("ffxiv/080000.win32.dat0", offset);
+            let mut file = linear_item_file(0, 1, 0);
+            file.binders[0] = retail.binders[slot].clone();
+            assert_eq!(file.binders[0].binder_type, kind);
+            let source = |x| {
+                let mut target = target_object_source(x);
+                target.targets[0].id = element;
+                target
+            };
+            let caster = source(2.);
+            let rt = VfxRuntime::new(&file)
+                .with_client_binder_random_state(
+                    VfxClientRandomState::from_words([123456789, 362436069, 521288629, 88675123]),
+                    VfxClientTrigMode::Sse2,
+                )
+                .with_client_binder_curve_defaults(VfxClientBinderCurveDefaults {
+                    empty_scalar_random_type: 0,
+                    vector_random_fallback: [0.; 3],
+                })
+                .with_binder_object_snapshot(caster.object.unwrap())
+                .unwrap()
+                .with_binder_target_snapshot(&caster.targets)
+                .unwrap()
+                .with_binder_target_objects(&[source(4.)])
+                .unwrap()
+                .with_preview_camera_view(preview_camera_view_fixture())
+                .unwrap();
+            let mut playback = VfxPlayback::new(rt);
+            assert_eq!(playback.fallback_reason(), None);
+            step(&mut playback, 0.);
+            for x in [4., 8., 13., 19.] {
+                playback
+                    .advance_with_binder_target_objects(1. / 30., &[source(x)])
+                    .unwrap();
+                let root = &playback.state.as_ref().unwrap().roots[0];
+                let state = root.linear_binder.as_ref().unwrap().instance.state;
+                assert_eq!(state.targets[0].position[0], 2.);
+                assert_eq!(state.targets[1].position[0], if follows { x } else { 4. });
+                if offset == 2916727552 {
+                    // The retail COF is exactly one with zero property offsets.
+                    assert_eq!(root.base.position, [x, 0., 0.]);
+                }
+                assert!(root.base.position.iter().all(|v| v.is_finite()));
+                assert!(!quads(&playback).is_empty());
+            }
         }
     }
 
@@ -32906,6 +33100,54 @@ mod tests {
                 value.reset();
             }
         }
+    }
+
+    #[test]
+    fn prewarm_reflection_changes_the_next_birth_substep_and_replays() {
+        #[derive(Debug, Default)]
+        struct Wall(std::sync::Mutex<Vec<([f32; 3], [f32; 3])>>);
+        impl crate::VfxGroundRaycast for Wall {
+            fn hit_segment(&self, start: [f32; 3], end: [f32; 3]) -> Option<crate::VfxGroundHit> {
+                self.0.lock().unwrap().push((start, end));
+                let z = 0.075;
+                (start[2] < z && z <= end[2]).then(|| crate::VfxGroundHit {
+                    position: [0., 0., z],
+                    normal: [0., 0., -1.],
+                    fraction: (z - start[2]) / (end[2] - start[2]),
+                })
+            }
+        }
+        let mut file = fixture();
+        file.emitters[0].create_interval = curve(&[(0, 1000.)]);
+        file.emitters[0].position = Default::default();
+        file.emitters[0].emitter_type = Some(EmitterType::ConeModel);
+        file.emitters[0].data = Some(AvfxEmitterData::ConeModel(particle_oracle_cone()));
+        let item = &mut file.emitters[0].particle_items[0];
+        item.start_frame = 3;
+        item.start_frame_null_update = true;
+        file.particles[0].particle_type = Some(ParticleType::Disc);
+        file.particles[0].collision_type = 1;
+        let wall = std::sync::Arc::new(Wall::default());
+        let runtime = client_color_runtime(&file)
+            .with_client_particle_constructor()
+            .with_binder_listener(crate::VfxBinderListener::Action {
+                command_matrix: crate::VfxBinderMatrix::IDENTITY,
+                caster_point: -1,
+                target_points: vec![],
+                collision: wall.clone(),
+            })
+            .unwrap();
+        let mut player = VfxPlayback::new(runtime);
+        assert_eq!(player.fallback_reason(), None);
+        let first = wall.0.lock().unwrap().clone();
+        assert_eq!(first.len(), 3, "{first:?}");
+        assert_eq!(first[1].0, [0., 0., 0.075]);
+        assert!(first[1].1[2] < first[1].0[2]);
+        assert_eq!(first[2].0, first[1].1);
+        assert!(first[2].1[2] < first[2].0[2]);
+        wall.0.lock().unwrap().clear();
+        player.reset();
+        assert_eq!(*wall.0.lock().unwrap(), first);
     }
 
     #[test]

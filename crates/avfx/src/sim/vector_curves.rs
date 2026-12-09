@@ -325,9 +325,8 @@ impl VfxClientVectorCurveState {
         if curve.axis_connect & 15 > 9 || curve.axis_connect_random & 15 > 9 {
             return None;
         }
-        let curves = [&curve.random_x, &curve.random_y, &curve.random_z];
         let random_present = if compiled {
-            curves
+            [&curve.random_x, &curve.random_y, &curve.random_z]
                 .iter()
                 .any(|c| c.as_ref().is_some_and(|c| !c.keys.is_empty()))
         } else {
@@ -337,14 +336,25 @@ impl VfxClientVectorCurveState {
             header: (curve.axis_connect & 15) << 1
                 | (curve.axis_connect_random & 15) << 5
                 | u32::from(random_present),
-            random: curves.map(|c| {
-                VfxClientScalarCurveState::construct(
-                    c.as_ref()
-                        .filter(|c| compiled || !c.keys.is_empty())
-                        .map_or(empty_random_type, |c| c.random_type),
-                    random,
-                )
-            }),
+            random: Self::construct_first(curve, empty_random_type, random, compiled),
+        })
+    }
+
+    // Camera's Common constructor initializes these three scalar bytes but never
+    // dispatches an XYZ reader. ACT/ACTR index only the subsequent read.
+    pub(super) fn construct_first(
+        curve: &AvfxCurve3Axis,
+        empty_random_type: u32,
+        random: &mut VfxClientRandomState,
+        compiled: bool,
+    ) -> [VfxClientScalarCurveState; 3] {
+        [&curve.random_x, &curve.random_y, &curve.random_z].map(|c| {
+            VfxClientScalarCurveState::construct(
+                c.as_ref()
+                    .filter(|c| compiled || !c.keys.is_empty())
+                    .map_or(empty_random_type, |c| c.random_type),
+                random,
+            )
         })
     }
 

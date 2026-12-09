@@ -103,6 +103,18 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires XIV_GAME_DIR Win32 retail data"]
+    fn retail_octagon_emits_twenty_four_vertices_at_each_age() {
+        let file = crate::retail_tests::file("ex4/020405.win32.dat0", 1111475584);
+        let particle = &file.particles[11];
+        assert_eq!(particle.particle_type, Some(ParticleType::Polygon));
+        for age in [0., 1., 15., 30., 60.] {
+            let packet = sample(particle, age, 0, 1.).unwrap();
+            assert_eq!((packet.count, packet.vertex_count()), (8, 24));
+        }
+    }
+
+    #[test]
     fn count_uses_client_truncation_and_stream_limit() {
         for (value, expected) in [
             (2.999, None),
