@@ -319,11 +319,15 @@ impl SceneViewportEngine {
                 let id = world.id(&entity)?;
                 let e = world.scene.entity(id).unwrap();
                 let mut animations = Vec::new();
-                if let Some((action, age)) = world.scene.action(id).zip(world.scene.action_age(id)) {
+                let mut layout = Vec::new();
+                let active = world.scene.action(id).zip(world.scene.action_age(id));
+                let facing = active.and_then(|(action, age)| action.facing_progress(age));
+                if let Some((action, age)) = active {
+                    action.visit_layout_cues(age, |cue| layout.push(cue));
                     action.visit_weapon_animations(age, |event| animations.push(event));
                 }
                 return Ok(
-                    json!({"weaponAnimations":animations,"world":e.world_transform.to_cols_array(),"visible":e.visible,"time":e.clock,"actionTime":world.scene.action_age(id),"actionId":world.actions.get(&id).and_then(|meta|meta.id.as_ref()),"finished":world.scene.action_finished(id)}),
+                    json!({"weaponAnimations":animations,"facingProgress":facing,"layoutCommands":layout,"world":e.world_transform.to_cols_array(),"visible":e.visible,"time":e.clock,"actionTime":world.scene.action_age(id),"actionId":world.actions.get(&id).and_then(|meta|meta.id.as_ref()),"finished":world.scene.action_finished(id)}),
                 );
             }
             Command::EntityWorld { entity, bone } => {

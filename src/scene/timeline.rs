@@ -1036,6 +1036,39 @@ impl ActionPlayer {
             t
         }
     }
+    /// Layout history up to the requested time in the current enclosing scope,
+    /// in dispatch order including ties. Hosts reconcile occurrence IDs when
+    /// advancing, and rebuild their layout state from this snapshot on seeks.
+    pub fn visit_layout_cues(&self, seconds: f64, visit: impl FnMut(visual::LayoutCue)) {
+        if !self.visuals_ended {
+            self.visuals.visit_layout(self.visual_time(seconds), visit);
+        }
+    }
+
+    /// Normalized C178 controller progress at absolute action time.
+    pub fn facing_progress(&self, seconds: f64) -> Option<f32> {
+        if self.visuals_ended {
+            return None;
+        }
+        self.visuals.facing_progress(self.visual_time(seconds))
+    }
+
+    /// Evaluate C178 with the host movement controller's start heading and
+    /// signed turn in radians. A TMB only stores progress, never either angle.
+    pub fn facing_radians(&self, seconds: f64, start: f32, turn: f32) -> Option<f32> {
+        let progress = self.facing_progress(seconds)?;
+        let angle = start + turn * progress;
+        if !angle.is_finite() {
+            return None;
+        }
+        let angle = angle.rem_euclid(std::f32::consts::TAU);
+        Some(if angle > std::f32::consts::PI {
+            angle - std::f32::consts::TAU
+        } else {
+            angle
+        })
+    }
+
     pub(crate) fn visual_displacement(&self, t: f64) -> f32 {
         if self.visuals_ended {
             0.

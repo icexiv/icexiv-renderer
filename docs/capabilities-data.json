@@ -42,24 +42,24 @@
     "实机对照"
   ],
   "counts": {
-    "supported": 98,
-    "partial": 30,
+    "supported": 97,
+    "partial": 32,
     "missing": 3,
-    "investigate": 2,
+    "investigate": 1,
     "total": 133,
-    "supportedRate": 73.7
+    "supportedRate": 72.9
   },
   "parityCounts": {
-    "assembly-verified": 47,
-    "visual-verified": 59,
-    "runtime-only": 27,
+    "assembly-verified": 48,
+    "visual-verified": 62,
+    "runtime-only": 23,
     "total": 133
   },
   "supportedParityCounts": {
     "assembly-verified": 42,
-    "visual-verified": 42,
-    "runtime-only": 14,
-    "total": 98
+    "visual-verified": 44,
+    "runtime-only": 11,
+    "total": 97
   },
   "modules": [
     {
@@ -2109,24 +2109,24 @@
       "name": "动画与时间线（PAP / TMB）",
       "summary": "骨骼动画采样、多轨表情混合、TMB 动作时间线调度与过场事件解析",
       "counts": {
-        "supported": 8,
-        "partial": 3,
+        "supported": 7,
+        "partial": 5,
         "missing": 2,
-        "investigate": 1,
+        "investigate": 0,
         "total": 14,
-        "supportedRate": 57.1
+        "supportedRate": 50.0
       },
       "parityCounts": {
-        "assembly-verified": 1,
-        "visual-verified": 6,
-        "runtime-only": 7,
+        "assembly-verified": 2,
+        "visual-verified": 9,
+        "runtime-only": 3,
         "total": 14
       },
       "supportedParityCounts": {
         "assembly-verified": 1,
-        "visual-verified": 4,
-        "runtime-only": 3,
-        "total": 8
+        "visual-verified": 6,
+        "runtime-only": 0,
+        "total": 7
       },
       "groups": [
         {
@@ -2142,14 +2142,14 @@
           },
           "parityCounts": {
             "assembly-verified": 0,
-            "visual-verified": 3,
-            "runtime-only": 1,
+            "visual-verified": 4,
+            "runtime-only": 0,
             "total": 4
           },
           "supportedParityCounts": {
             "assembly-verified": 0,
-            "visual-verified": 2,
-            "runtime-only": 1,
+            "visual-verified": 3,
+            "runtime-only": 0,
             "total": 3
           },
           "items": [
@@ -2175,9 +2175,9 @@
               "id": "anim.pose_blend",
               "name": "骨骼姿势混合与叠加层（Additive / Blend）",
               "status": "supported",
-              "parity": "runtime-only",
-              "summary": "支持双姿势平滑插值与叠加动画层合成，兼容上下半身及表情层叠",
-              "details": "通过 PapPose::with_additive 与 blend_current 在骨骼空间执行 TRS 混合与叠加，稳定支持动作过渡与局部动作叠放。",
+              "parity": "visual-verified",
+              "summary": "叠加 PAP 增量姿势，并在两组局部姿势间插值。",
+              "details": "c0101 常驻 idle 与正面受击叠加层在第 2、5、8 帧分别比较基础姿势、完整加法层和 50% 混合，固定右手握点的世界矩阵平移值并比较蒙皮画面。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -2186,7 +2186,20 @@
               ],
               "code": [
                 "src/animation.rs",
-                "src/scene/runtime/motion.rs"
+                "src/scene/runtime/motion.rs",
+                "tests/anim_tmb_parity.rs",
+                "docs/verification/anim-tmb-parity/README.md"
+              ],
+              "doc": "../verification/anim-tmb-parity/",
+              "contracts": [
+                {
+                  "name": "实包 SKLB/PAP 三帧握点矩阵与三种姿势画面对照",
+                  "status": "pass",
+                  "test": "retail_idle_additive_and_body_blend_frames"
+                }
+              ],
+              "tests": [
+                "retail_idle_additive_and_body_blend_frames"
               ]
             },
             {
@@ -2195,7 +2208,7 @@
               "status": "partial",
               "parity": "visual-verified",
               "summary": "同线表情按重叠时长交接，口型独立叠加；从原包动作组读取常规中性姿态过渡帧数",
-              "details": "以中性姿态进入和退出连续窗口时平滑调权；284、626、5743 的 PAP 骨矩阵与 5748 三轨窗口已复验，倒拖按绝对时间重算。",
+              "details": "5748 的 smile、blush、短口型共用原包脸部骨架。原顺序与逆序导入在六帧逐像素相同；移出口型后的对照在 152、155、158、160 帧与三轨结果不同，151、161 帧相同。284、626、5743 另有骨矩阵对照。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -2206,10 +2219,39 @@
                 "src/scene/actor/face.rs",
                 "src/scene/actor/partial.rs",
                 "tools/action/pack_action.rs",
-                "docs/verification/anim-deform-polish/README.md"
+                "docs/verification/anim-deform-polish/README.md",
+                "tests/anim_tmb_parity.rs",
+                "docs/verification/anim-tmb-parity/README.md"
               ],
               "gap": "特殊组间过渡、退出曲线及跨线优先级尚无客户端逐帧控制器录制",
-              "doc": "../verification/facial-overlap/"
+              "doc": "../verification/anim-tmb-parity/",
+              "contracts": [
+                {
+                  "name": "5748 三轨乱序、口型淡出与倒拖的逐帧 GPU 对照",
+                  "status": "pass",
+                  "test": "retail_lipstick_line_priority_and_release_frames"
+                },
+                {
+                  "name": "内含窗口的退出与同线交接",
+                  "status": "pass",
+                  "test": "nested_control_returns_to_parent_and_ordered_handoff_keeps_its_clock"
+                },
+                {
+                  "name": "特殊动作组的控制器进入、退出及跨线顺序仍需实机逐帧录制。",
+                  "status": "gap"
+                }
+              ],
+              "tests": [
+                "retail_lipstick_line_priority_and_release_frames",
+                "nested_control_returns_to_parent_and_ordered_handoff_keeps_its_clock"
+              ],
+              "knownIssues": [
+                {
+                  "id": "facial-live-controls",
+                  "summary": "特殊动作组的控制器进入、退出及跨线顺序仍需实机逐帧录制。",
+                  "status": "open"
+                }
+              ]
             },
             {
               "id": "anim.partial_rig",
@@ -2235,24 +2277,24 @@
           "id": "animation.timeline",
           "name": "TMB 时间线与命令调度",
           "counts": {
-            "supported": 5,
-            "partial": 2,
+            "supported": 4,
+            "partial": 4,
             "missing": 1,
-            "investigate": 1,
+            "investigate": 0,
             "total": 9,
-            "supportedRate": 55.6
+            "supportedRate": 44.4
           },
           "parityCounts": {
-            "assembly-verified": 1,
-            "visual-verified": 3,
-            "runtime-only": 5,
+            "assembly-verified": 2,
+            "visual-verified": 5,
+            "runtime-only": 2,
             "total": 9
           },
           "supportedParityCounts": {
             "assembly-verified": 1,
-            "visual-verified": 2,
-            "runtime-only": 2,
-            "total": 5
+            "visual-verified": 3,
+            "runtime-only": 0,
+            "total": 4
           },
           "items": [
             {
@@ -2281,20 +2323,40 @@
               "id": "anim.tmb_anim_sub",
               "name": "动作片段与子时间线展开（C002 / C009 / C010）",
               "status": "supported",
-              "parity": "runtime-only",
+              "parity": "visual-verified",
               "summary": "支持 C002 嵌套子时间线递归展开及 C009/C010 身体与面部动作窗口调度",
-              "details": "准确计算动作片段起止时间窗口并与场景动作时钟联动，支撑技能连段和复合情感动作播放。",
+              "details": "Stone 的 C002 展开为两条 C012，子轨在 [2,32) 生效。父 C010 在 [1,46) 调度命名 PAP；同帧关闭特效可分辨身体和子特效。另核对独立 C009 原包命令的片段名与时长。",
               "verification": [
                 "源码核对",
                 "单元测试",
-                "CPU 装配"
+                "CPU 装配",
+                "GPU 渲染"
               ],
               "code": [
                 "src/scene/timeline.rs",
                 "src/scene/actor/face.rs",
-                "tools/action/import_action.rs"
+                "tools/action/import_action.rs",
+                "tests/anim_tmb_parity.rs",
+                "docs/verification/anim-tmb-parity/README.md"
               ],
-              "coverage": "原包 C010 17,773 份 / C002 1,120 份"
+              "coverage": "原包 C010 17,773 份 / C002 1,120 份",
+              "doc": "../verification/anim-tmb-parity/",
+              "contracts": [
+                {
+                  "name": "从原包递归导出的命令、曲线与固定清单一致",
+                  "status": "pass",
+                  "test": "retail_import_matches_timeline_frame_fixtures"
+                },
+                {
+                  "name": "Stone 子轨顺序、30 Hz 边界、身体 PAP 与双手特效画面",
+                  "status": "pass",
+                  "test": "retail_stone_child_commands_and_clip_clock"
+                }
+              ],
+              "tests": [
+                "retail_import_matches_timeline_frame_fixtures",
+                "retail_stone_child_commands_and_clip_clock"
+              ]
             },
             {
               "id": "anim.tmb_vfx",
@@ -2326,21 +2388,54 @@
             {
               "id": "anim.tmb_prop_weapon",
               "name": "武器显隐切换与情感道具窗口（C043 / C198）",
-              "status": "supported",
-              "parity": "runtime-only",
-              "summary": "支持 C043 武器显隐状态及 C198 情感动作 3D 道具的挂载时间窗口计算",
-              "details": "供情感动作和技能在特定帧显示/隐藏武器或召唤临时手持道具。",
+              "status": "partial",
+              "parity": "visual-verified",
+              "summary": "C198 和 C043 类型 8 的挂件按原包命令在指定窗口出现、关闭和倒拖复位。",
+              "details": "在同一 c0101 右手挂点比较 decifer_start 的 w1916 [10,34) 与 rol025 的 w0694 [1,86)。每个窗口两端分别比对可见性及完整 RGBA。",
               "verification": [
                 "源码核对",
                 "单元测试",
-                "CPU 装配"
+                "CPU 装配",
+                "GPU 渲染"
               ],
               "code": [
                 "src/scene/timeline.rs",
                 "src/scene/prop.rs",
-                "tools/action/import_action.rs"
+                "tools/action/import_action.rs",
+                "src/assets/formats/tmb.rs",
+                "tests/anim_tmb_parity.rs",
+                "docs/verification/anim-tmb-parity/README.md"
               ],
-              "coverage": "原包 C043 158 份 / C198 32 份"
+              "gap": "现有挂件窗口覆盖已解码的类型；普通武器的其他 C043 状态与宿主挂点还需对照。",
+              "coverage": "原包 C043 158 份 / C198 32 份",
+              "doc": "../verification/anim-tmb-parity/",
+              "contracts": [
+                {
+                  "name": "C198、C043 类型 8 的开闭边界与道具像素",
+                  "status": "pass",
+                  "test": "retail_prop_windows_hide_and_restore_meshes"
+                },
+                {
+                  "name": "类型 8 布局与长度检查",
+                  "status": "pass",
+                  "test": "c043_type8_payload_decodes_loop_prop_window"
+                },
+                {
+                  "name": "C043 其他类型的武器状态切换以及各挂点的实机选择未覆盖。",
+                  "status": "gap"
+                }
+              ],
+              "tests": [
+                "retail_prop_windows_hide_and_restore_meshes",
+                "c043_type8_payload_decodes_loop_prop_window"
+              ],
+              "knownIssues": [
+                {
+                  "id": "c043-other-types",
+                  "summary": "C043 其他类型的武器状态切换以及各挂点的实机选择未覆盖。",
+                  "status": "open"
+                }
+              ]
             },
             {
               "id": "anim.cutscene_c049",
@@ -2405,7 +2500,7 @@
               "status": "partial",
               "parity": "visual-verified",
               "summary": "演员和挂件按动作曲线前进或后退；武器部件按名称独立显隐，宿主可读取指定目标的子动画。",
-              "details": "C117 / C177 采样 TMFC 时间、数值和切线，C202 分别应用开始和结束隐藏位。m0049、后跳与 m0899 部件切换均有 RTX Vulkan 帧对照；KillShot 可向宿主派发目标 0 的动画 17 和本地播放时间。",
+              "details": "C177 单通道 TMFC 送入宿主平面位移控制器；两者均在客户端将 TMFC 采样钳入 [0,1]，含原值达 20 的 C117。C202 的开始和结束隐藏位独立。C031 可区分主武器或宠物、副手及两个召唤槽，同目标新动画接管，倒拖恢复前一条。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -2418,27 +2513,119 @@
                 "src/scene/runtime/action.rs",
                 "docs/verification/tmb-visual-commands/README.md",
                 "src/scene/runtime.rs",
-                "src/render/model/context.rs"
+                "src/render/model/context.rs",
+                "tests/timeline.rs",
+                "docs/verification/anim-tmb-parity/README.md"
               ],
               "gap": "前后移动的实际距离还需与客户端标定；C031 需要宿主提供对应武器或召唤物及其动画。",
               "coverage": "原包 C117 1,177 份 / C031 495 份 / C202 275 份 / C177 103 份 TMLB",
-              "doc": "../verification/tmb-visual-commands/"
+              "doc": "../verification/anim-tmb-parity/",
+              "contracts": [
+                {
+                  "name": "C117 实包异常端点的进度钳位",
+                  "status": "pass",
+                  "test": "retail_c117_clamps_progress_before_applying_host_travel"
+                },
+                {
+                  "name": "位移及 C202 部件起止状态",
+                  "status": "pass",
+                  "test": "movement_parts_and_host_animation_are_absolute"
+                },
+                {
+                  "name": "C031 四种目标、更换及倒拖",
+                  "status": "pass",
+                  "test": "c031_replacement_resolves_each_host_attachment_independently"
+                },
+                {
+                  "name": "位移还需要宿主路径长度及起止坐标，C031 需宿主提供武器或召唤物及其 PAP。",
+                  "status": "gap"
+                }
+              ],
+              "tests": [
+                "retail_c117_clamps_progress_before_applying_host_travel",
+                "movement_parts_and_host_animation_are_absolute",
+                "c031_replacement_resolves_each_host_attachment_independently"
+              ],
+              "knownIssues": [
+                {
+                  "id": "actor-host-travel",
+                  "summary": "位移还需要宿主路径长度及起止坐标，C031 需宿主提供武器或召唤物及其 PAP。",
+                  "status": "open"
+                }
+              ]
             },
             {
               "id": "anim.tmb_unknown_cmds",
-              "name": "12 个无名低频 TMB 命令",
-              "status": "investigate",
-              "parity": "runtime-only",
-              "summary": "全包 64 类 TMB 命令分流后仅剩 12 个无可靠命名的低频命令，其中仅 C178 超过 10 份",
-              "details": "高频视觉命令已拆为独立待实现项；C124 可选中、C131 移动打断、纯音频与 C120 手柄震动等非视觉交互命令已移出视觉覆盖范围。剩余 12 个无名低频命令以 C178 为后续首要核对目标。",
+              "name": "低频 TMB 的朝向、布局、音频与控制命令",
+              "status": "partial",
+              "parity": "assembly-verified",
+              "summary": "12 种紧凑命令已结构化。C178 用 TMFC 控制角色转向进度，六种布局命令能从时间线派发给宿主。",
+              "details": "208 份 C178 均引用单通道 TMFC；客户端把进度乘以宿主角差并加起始朝向。C018 为布局 TRS，C056/057 启停布局声音，C058/059 启动及触发布局 VFX，C083/084 查询及停止共享组，C104 控制布局权重和激活，C194 通知客户端 QTE 界面，C215 在窗口内覆盖角色模型查询。",
               "verification": [
-                "源码核对"
+                "源码核对",
+                "单元测试",
+                "CPU 装配",
+                "GPU 渲染"
               ],
               "code": [
-                "src/scene/timeline.rs"
+                "src/scene/timeline.rs",
+                "src/assets/formats/tmb.rs",
+                "tools/action/visual_commands.rs",
+                "src/scene/timeline/visual.rs",
+                "tests/tmb_command_layouts.rs",
+                "docs/verification/anim-tmb-parity/README.md"
               ],
-              "gap": "C178（208 份，含时长与曲线号）的作用对象与量纲尚未逆向明确，其余 11 个极低频命令各不超过 6 份",
-              "coverage": "12 个无名命令：C178 208 份，其余 11 项均 ≤ 6 份"
+              "gap": "C021、C215 的最终效果与额外一份扩展 C056 未确认；布局世界及音频宿主尚未接入。",
+              "coverage": "59 个索引、1,803,008 条记录、24,344 份独立 TMLB；C178 共 208 份，其余每种紧凑布局 2 至 6 份，扩展封套另含 1 份 C056。",
+              "doc": "../verification/anim-tmb-parity/",
+              "contracts": [
+                {
+                  "name": "12 种紧凑载荷的原包字段与截断拒绝",
+                  "status": "pass",
+                  "test": "retail_rare_payloads_decode_typed_fields_and_reject_truncation"
+                },
+                {
+                  "name": "布局命令按演员时间和同帧顺序派发",
+                  "status": "pass",
+                  "test": "retail_layout_cues_follow_actor_time_and_rewind"
+                },
+                {
+                  "name": "C178 插值、倒拖与角度归一化",
+                  "status": "pass",
+                  "test": "retail_facing_curve_interpolates_host_heading_and_rewinds"
+                },
+                {
+                  "name": "C178 宿主朝向的 RTX 多帧对照",
+                  "status": "pass",
+                  "test": "retail_facing_progress_turns_host_actor"
+                },
+                {
+                  "name": "布局实例解析、共享组等待和原生音频依赖场景宿主；扩展封套的 C056 载荷单列。",
+                  "status": "gap"
+                },
+                {
+                  "name": "C021 的消费方式与 C215 模型查询的最终用途仍待确认。",
+                  "status": "gap"
+                }
+              ],
+              "tests": [
+                "retail_rare_payloads_decode_typed_fields_and_reject_truncation",
+                "retail_layout_cues_follow_actor_time_and_rewind",
+                "retail_facing_curve_interpolates_host_heading_and_rewinds",
+                "retail_facing_progress_turns_host_actor"
+              ],
+              "knownIssues": [
+                {
+                  "id": "layout-world-host",
+                  "summary": "布局实例解析、共享组等待和原生音频依赖场景宿主；扩展封套的 C056 载荷单列。",
+                  "status": "open"
+                },
+                {
+                  "id": "rare-downstream",
+                  "summary": "C021 的消费方式与 C215 模型查询的最终用途仍待确认。",
+                  "status": "open"
+                }
+              ]
             }
           ]
         },

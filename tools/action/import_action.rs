@@ -19,27 +19,9 @@ use std::{
 use tmb::{ResourceKind, Timeline, TimelineLimits};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
+#[path = "../../src/assets/formats/tmb.rs"]
+mod rare_commands;
 mod visual_commands;
-
-fn c043_prop_fields(payload: &[u8]) -> Option<(u16, i16, i32, u16, u16, u16)> {
-    if payload.len() != 24 {
-        return None;
-    }
-    let word = |o: usize| u32::from_le_bytes(payload[o..o + 4].try_into().unwrap());
-    if word(12) != 8 {
-        return None;
-    }
-    let model_word = word(16);
-    let variant_word = word(20);
-    Some((
-        u16::from_le_bytes(payload[0..2].try_into().unwrap()),
-        i16::from_le_bytes(payload[2..4].try_into().unwrap()),
-        word(4) as i32,
-        (model_word & 0xffff) as u16,
-        (model_word >> 16) as u16,
-        (variant_word & 0xffff) as u16,
-    ))
-}
 
 fn walk(
     read: &mut impl FnMut(&str) -> Result<Vec<u8>>,
@@ -128,40 +110,18 @@ fn walk_timeline(
             calls.pop();
             continue;
         }
-        if entry.tag == *b"C043" {
-            // Type 8 is the PAP-local held-prop command. It uses the same
-            // packed model/variant words as C198 but has no slot/ATCH bytes.
-            if let Some((id, start, duration, model_id, body_id, variant_id)) =
-                c043_prop_fields(entry.payload)
-            {
-                if model_id != 0 && body_id != 0 {
-                    calls.push(link(id, start, duration)?);
-                    let packed =
-                        ((variant_id as u64) << 32) | ((body_id as u64) << 16) | (model_id as u64);
-                    props.push(json!({"chain":calls,"modelMain":packed.to_string(),"modelId":model_id,"bodyId":body_id,"variantId":variant_id,
-                        "summonId":0,"atchState":0,"source":"c043","commandType":8}));
-                    calls.pop();
+        if let Some(prop) = rare_commands::decode_prop(entry.tag, entry.payload) {
+            if prop.model != 0 && prop.body != 0 {
+                calls.push(link(prop.id, prop.start, prop.duration)?);
+                let packed = u64::from(prop.variant) << 32 | u64::from(prop.body) << 16 | u64::from(prop.model);
+                let mut record = json!({"chain":calls, "modelMain":packed.to_string(),
+                    "modelId":prop.model, "bodyId":prop.body, "variantId":prop.variant,
+                    "summonId":prop.summon_id, "atchState":prop.attach_state});
+                if entry.tag == *b"C043" {
+                    record["source"] = json!("c043");
+                    record["commandType"] = json!(8);
                 }
-            }
-            continue;
-        }
-        if entry.tag == *b"C198" && entry.payload.len() == 32 {
-            let word = |o: usize| u32::from_le_bytes(entry.payload[o..o + 4].try_into().unwrap());
-            let id = (word(0) & 0xffff) as u16;
-            let start = (word(0) >> 16) as i16;
-            let duration = word(4) as i32;
-            let slot = word(20) & 0xff;
-            let model_word = word(24);
-            let variant_word = word(28);
-            let model_id = (model_word & 0xffff) as u16;
-            let body_id = (model_word >> 16) as u16;
-            let variant_id = (variant_word & 0xffff) as u16;
-            if model_id != 0 && body_id != 0 {
-                calls.push(link(id, start, duration)?);
-                let packed =
-                    ((variant_id as u64) << 32) | ((body_id as u64) << 16) | (model_id as u64);
-                props.push(json!({"chain":calls,"modelMain":packed.to_string(),"modelId":model_id,"bodyId":body_id,"variantId":variant_id,
-                    "summonId":slot,"atchState":entry.payload[21]}));
+                props.push(record);
                 calls.pop();
             }
             continue;
@@ -228,20 +188,81 @@ fn walk_timeline(
 mod tests {
     use super::*;
 
+    #[cfg(feature = "pack")]
+    #[test]
+    fn retail_import_matches_timeline_frame_fixtures() -> Result<()> {
+        let Some(dir) = std::env::var_os("XIV_GAME_DIR") else {
+            return Ok(());
+        };
+        let root = Path::new(&dir).join("sqpack");
+        let rt = tokio::runtime::Builder::new_current_thread().build()?;
+        let sq = icexiv_data::sqpack::SqPack::new(
+            rt.block_on(icexiv_data::sqpack::local::Local::new(root))?,
+        );
+        for (path, fixture) in [
+            (
+                "chara/action/mon_sp/m0403/mon_sp048.tmb",
+                include_str!("../../tests/fixtures/tmb/facing.json"),
+            ),
+            (
+                "chara/action/magic/cnj_white/stone.tmb",
+                include_str!("../../tests/fixtures/tmb/stone.json"),
+            ),
+        ] {
+            let mut clips = Some(Vec::new());
+            let mut effects = Vec::new();
+            let mut visuals = Vec::new();
+            walk(
+                &mut |name| Ok(rt.block_on(sq.read(name))?),
+                path,
+                &mut vec![],
+                &mut vec![],
+                &mut effects,
+                &mut clips,
+                &mut vec![],
+                &mut vec![],
+                &mut visuals,
+                &mut 1024,
+            )?;
+            let expected: Value = serde_json::from_str(fixture)?;
+            if expected["kind"] == "facing" {
+                let actual = visuals.iter().find(|v| v["kind"] == "facing").unwrap();
+                assert_eq!(actual["chain"], expected["chain"]);
+                assert_eq!(actual["curveId"], expected["curveId"]);
+                assert_eq!(
+                    serde_json::from_value::<Vec<[f32; 5]>>(actual["keys"].clone())?,
+                    serde_json::from_value::<Vec<[f32; 5]>>(expected["keys"].clone())?
+                );
+            } else {
+                assert_eq!(json!({"effects":effects,"clips":clips}), expected);
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn c043_type8_payload_decodes_loop_prop_window() {
         let payload = [
-            0x1d, 0x00, 0x00, 0x00, 0x3c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x08, 0x00, 0x00, 0x00, 0xad, 0x26, 0x29, 0x00, 0x01, 0x00, 0x00, 0x00,
+            0x1d, 0x00, 0x00, 0x00, 0x3c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x00,
+            0x00, 0x00, 0xad, 0x26, 0x29, 0x00, 0x01, 0x00, 0x00, 0x00,
         ];
+        let decode = |p: &[u8]| rare_commands::decode_prop(*b"C043", p);
+        let prop = decode(&payload).unwrap();
         assert_eq!(
-            c043_prop_fields(&payload),
-            Some((29, 0, 60, 9901, 41, 1))
+            (
+                prop.id,
+                prop.start,
+                prop.duration,
+                prop.model,
+                prop.body,
+                prop.variant
+            ),
+            (29, 0, 60, 9901, 41, 1)
         );
-        assert_eq!(c043_prop_fields(&payload[..20]), None);
+        assert!(decode(&payload[..20]).is_none());
         let mut other_type = payload;
         other_type[12] = 7;
-        assert_eq!(c043_prop_fields(&other_type), None);
+        assert!(decode(&other_type).is_none());
     }
 }
 

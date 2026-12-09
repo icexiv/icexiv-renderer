@@ -75,6 +75,40 @@ pub(super) fn decode(t: &Timeline<'_>, i: usize) -> Result<Option<Value>> {
     let e = &t.entries[i];
     let p = e.payload;
     Ok(Some(match &e.tag {
+        b"C018" | b"C058" | b"C059" | b"C083" | b"C084" | b"C104" | b"C178" => {
+            use super::rare_commands::{Operation, decode_command};
+            let command = decode_command(e.tag, p)?.ok_or("missing visual command")?;
+            let layout = match command.operation {
+                Operation::LayoutTransform {
+                    translation,
+                    rotation,
+                    scale,
+                } => {
+                    json!({"command":"transform","translation":translation,"rotation":rotation,"scale":scale})
+                }
+                Operation::LayoutEffectStart { time, mode, .. } => {
+                    json!({"command":"effectStart","time":time,"mode":mode})
+                }
+                Operation::LayoutEffectTrigger { trigger } => {
+                    json!({"command":"effectTrigger","trigger":trigger})
+                }
+                Operation::GroupTimeline {
+                    wait_for_completion,
+                    selector,
+                    ..
+                } => {
+                    json!({"command":"groupTimeline","waitForCompletion":wait_for_completion,"selector":selector})
+                }
+                Operation::LayoutControl { flags } => json!({"command":"control","flags":flags}),
+                Operation::FacingProgress { curve_id, .. } => {
+                    return Ok(Some(
+                        json!({"kind":"facing","curveId":curve_id,"keys":curve(t,curve_id)?}),
+                    ));
+                }
+                _ => return Err("unexpected TMB layout operation".into()),
+            };
+            json!({"kind":"layout","bindingWord":command.binding_word,"layout":layout})
+        }
         b"C094" => {
             let offset = word(p, 20)?;
             let mut mask = 15;
