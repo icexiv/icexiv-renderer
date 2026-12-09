@@ -366,7 +366,7 @@ pub struct ModelSubmeshInfo {
     pub index: usize,
     pub table_index: usize,
     pub attribute_index_mask: u32,
-    /// Enabled local attribute bits from this model component's IMC entry.
+    /// 10-bit IMC variant mask (`A..=J` -> bits `0..=9`) from this model component's IMC entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imc_attribute_mask: Option<u16>,
     pub attribute_index_mask_hex: String,
@@ -377,13 +377,33 @@ pub struct ModelSubmeshInfo {
 
 impl ModelSubmeshInfo {
     /// MDL names are stored only for the set bits, in ascending bit order.
-    pub(crate) fn attribute_bit(&self, name: &str) -> u32 {
+    pub fn attribute_entries(&self) -> impl Iterator<Item = (u32, &str)> {
         (0..u32::BITS)
             .map(|bit| 1u32 << bit)
             .filter(|bit| self.attribute_index_mask & bit != 0)
-            .zip(&self.attribute_names)
-            .find_map(|(bit, candidate)| (candidate == name).then_some(bit))
-            .unwrap_or(0)
+            .zip(self.attribute_names.iter().map(String::as_str))
+    }
+
+    /// Project a 10-bit IMC variant mask (`A..=J` -> bits `0..=9`) onto this
+    /// submesh's MDL-local `attribute_index_mask` space by attribute name.
+    /// Non-variant attributes (`atr_lod`, `atr_ude`, `atr_hij`, `atr_arm`, etc.)
+    /// remain enabled so IMC never hides them.
+    pub fn imc_enabled_attribute_mask(&self, imc_mask: u16) -> u32 {
+        let mut enabled = self.attribute_index_mask;
+        for (local_bit, name) in self.attribute_entries() {
+            if !crate::assets::imc::is_attribute_enabled_by_imc(name, Some(imc_mask)) {
+                enabled &= !local_bit;
+            }
+        }
+        enabled
+    }
+
+    /// Whether every IMC variant attribute required by this submesh is enabled
+    /// by `imc_mask` (non-variant attributes are unaffected; `None` keeps all).
+    pub fn is_visible_for_imc(&self, imc_mask: Option<u16>) -> bool {
+        imc_mask.is_none_or(|mask| {
+            self.attribute_index_mask & !self.imc_enabled_attribute_mask(mask) == 0
+        })
     }
 }
 
@@ -2112,8 +2132,16 @@ pub fn prepare_model_for_render_with_options<M: ModelRenderData + ?Sized>(
             .map(|(mesh_index, mesh)| {
                 let draw_role = mesh_draw_role_for_category(mesh.mesh_category.as_deref());
                 let visibility = if has_attribute_submeshes {
-                    let imc_mask = mesh.submesh.as_ref().and_then(|submesh| submesh.imc_attribute_mask);
-                    let enabled = options.enabled_attribute_mask.or(imc_mask.map(u32::from)).unwrap_or(0);
+                    let enabled = options
+                        .enabled_attribute_mask
+                        .or_else(|| {
+                            mesh.submesh.as_ref().and_then(|submesh| {
+                                submesh
+                                    .imc_attribute_mask
+                                    .map(|mask| submesh.imc_enabled_attribute_mask(mask))
+                            })
+                        })
+                        .unwrap_or(0);
                     let mut visibility = prepared_mesh_visibility(
                         mesh.submesh.as_ref(),
                         options.enabled_attribute_names.as_deref(),
@@ -6439,6 +6467,52 @@ mod color_table_bake_tests {
             PreparedModelOptions::default().with_enabled_attribute_mask(0x0000_0005),
         );
         assert!(prepared.meshes[0].renders_in_main_pass);
+    }
+
+    #[test]
+    fn prepared_model_maps_imc_variant_bits_by_attribute_name_not_local_index() {
+        // Mirrors weapon #148 (w0401b0004 v4, IMC 0x3F9: bit0=1 atr_bv_a, bit1=0 atr_bv_b, bit2=0 atr_bv_c)
+        // where MDL local bits are [0: atr_lod, 1: atr_bv_b, 2: atr_bv_a, 3: atr_bv_c].
+        let make_mesh = |mask: u32, names: &[&str]| {
+            let mut m = test_model_mesh(None, 0);
+            m.submesh = Some(ModelSubmeshInfo {
+                imc_attribute_mask: Some(0x3F9),
+                attribute_index_mask: mask,
+                attribute_index_mask_hex: format!("0x{mask:08X}"),
+                attribute_names: names.iter().map(|n| (*n).to_string()).collect(),
+                ..test_model_submesh_info()
+            });
+            m
+        };
+        let model = crate::assets::ModelData {
+            bounds: crate::assets::ModelBounds::default(),
+            materials: vec![test_material()],
+            textures: Vec::new(),
+            meshes: vec![
+                make_mesh(0b0001, &["atr_lod"]),
+                make_mesh(0b0010, &["atr_bv_b"]),
+                make_mesh(0b0100, &["atr_bv_a"]),
+                make_mesh(0b1000, &["atr_bv_c"]),
+                make_mesh(0b0101, &["atr_lod", "atr_bv_a"]),
+            ],
+        };
+
+        let prepared = prepare_model_for_render(&model);
+        let visible: Vec<bool> = prepared
+            .meshes
+            .iter()
+            .map(|m| m.visibility.submesh_attributes_visible)
+            .collect();
+        assert_eq!(visible, vec![true, false, true, false, true]);
+        assert_eq!(prepared.meshes[1].visibility.missing_attribute_mask, 0b0010);
+        assert_eq!(prepared.meshes[3].visibility.missing_attribute_mask, 0b1000);
+
+        // Inspector all-open override (`u32::MAX`) keeps every submesh visible.
+        let inspector = prepare_model_for_render_with_options(
+            &model,
+            PreparedModelOptions::default().with_enabled_attribute_mask(u32::MAX),
+        );
+        assert!(inspector.meshes.iter().all(|m| m.renders_in_main_pass));
     }
 
     #[test]

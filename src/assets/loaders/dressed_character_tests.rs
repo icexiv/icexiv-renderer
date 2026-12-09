@@ -144,20 +144,21 @@ fn visibility_removes_bare_limbs_for_glv_and_sho() {
 fn visibility_gear_imc_mask_is_mdl_local_and_name_collision_safe() {
     use EquipmentParameterEntry as E;
     // 身体与装备的 attribute 名冲突（atr_ude 两边都有）：身体侧按 EQP 名
-    // 集合丢弃，装备侧按 IMC 位（MDL 本地表序）裁剪，同名不受影响。
+    // 集合丢弃，装备侧按 IMC 变体名映射（bit 0 -> atr_gv_a，bit 1 -> atr_gv_b）裁剪，
+    // 非变体属性 atr_ude 不受 IMC 误杀。
     let mut meshes = vec![
         mesh(TOP_SKIN, SKIN_MAT, 0x1, &["atr_ude"]),
         mesh(
             "chara/equipment/e0908/model/c1301e0908_glv.mdl#part-0-submesh-0",
             "mt_c1301e0908_glv_a.mtrl",
-            0x1,
-            &["atr_ude"],
+            0x3,
+            &["atr_ude", "atr_gv_a"],
         ),
         mesh(
             "chara/equipment/e0908/model/c1301e0908_glv.mdl#part-0-submesh-1",
             "mt_c1301e0908_glv_a.mtrl",
-            0x2,
-            &["atr_ude", "atr_lpd"],
+            0x5,
+            &["atr_ude", "atr_gv_b"],
         ),
     ];
     let pieces = [piece(5, 1, 3, Some(0b001), 1 << E::HAND_HIDE_FOREARM)];
@@ -1470,4 +1471,335 @@ fn probe_smallclothes_bare_limb_race_fallback_eqdp() {
             pick(0, "sho"),
         );
     }
+}
+
+#[test]
+fn visibility_e0672_variant_and_glove_occlusion_rules() {
+    use EquipmentParameterEntry as E;
+    // Mirrors c0101e0672_top.mdl local attribute order:
+    // bit0=atr_lod, bit1=atr_tv_a, bit2=atr_ude, bit3=atr_tv_b, bit4=atr_hij
+    let e0672_meshes = || {
+        vec![
+            mesh("e0672_top#base", "mt_e0672_top_a.mtrl", 0, &[]),
+            mesh("e0672_top#waist_lod", "mt_e0672_top_a.mtrl", 0x01, &["atr_lod"]),
+            mesh("e0672_top#sleeve_a", "mt_e0672_top_a.mtrl", 0x02, &["atr_tv_a"]),
+            mesh("e0672_top#sleeve_a_ude", "mt_e0672_top_a.mtrl", 0x06, &["atr_tv_a", "atr_ude"]),
+            mesh("e0672_top#trim_b", "mt_e0672_top_a.mtrl", 0x08, &["atr_tv_b"]),
+            mesh("e0672_top#skin_hij", "mt_c0101b0001_a.mtrl", 0x10, &["atr_hij"]),
+            mesh("e0672_top#skin_ude", "mt_c0101b0001_a.mtrl", 0x04, &["atr_ude"]),
+            mesh("e0672_top#skin_ude_b", "mt_c0101b0001_a.mtrl", 0x0C, &["atr_ude", "atr_tv_b"]),
+        ]
+    };
+
+    // Subset 2 (#30690, IMC 0x3FE = hide atr_tv_a, show atr_tv_b), no gloves:
+    let mut meshes = e0672_meshes();
+    let pieces = [piece(4, 0, meshes.len(), Some(0x3FE), 1 << E::BODY_SHOW_HAND)];
+    apply_dressed_visibility(&mut meshes, 0, &pieces, &customize(6));
+    assert_eq!(
+        kept_paths(&meshes),
+        [
+            "e0672_top#base",
+            "e0672_top#waist_lod",
+            "e0672_top#trim_b",
+            "e0672_top#skin_hij",
+            "e0672_top#skin_ude",
+            "e0672_top#skin_ude_b",
+        ]
+    );
+
+    // Subset 2 (#30690) + short glove (HAND_HIDE_ELBOW only, forearm=0): keeps atr_ude & atr_hij.
+    let mut meshes = e0672_meshes();
+    let n = meshes.len();
+    let pieces = [
+        piece(4, 0, n, Some(0x3FE), 1 << E::BODY_SHOW_HAND),
+        piece(5, n, n, None, 1 << E::HAND_HIDE_ELBOW),
+    ];
+    apply_dressed_visibility(&mut meshes, 0, &pieces, &customize(6));
+    assert_eq!(meshes.len(), 6);
+
+    // Subset 2 (#30690) + mid glove (HAND_HIDE_FOREARM only): hides atr_ude, keeps atr_hij.
+    let mut meshes = e0672_meshes();
+    let n = meshes.len();
+    let pieces = [
+        piece(4, 0, n, Some(0x3FE), 1 << E::BODY_SHOW_HAND),
+        piece(5, n, n, None, 1 << E::HAND_HIDE_FOREARM),
+    ];
+    let hidden = apply_dressed_visibility(&mut meshes, 0, &pieces, &customize(6));
+    assert_eq!(
+        kept_paths(&meshes),
+        ["e0672_top#base", "e0672_top#waist_lod", "e0672_top#trim_b", "e0672_top#skin_hij"]
+    );
+    assert!(hidden.contains(&"top-gear:atr_ude".to_string()));
+
+    // Subset 2 (#30690) + long glove (HAND_HIDE_ELBOW + HAND_HIDE_FOREARM): hides atr_ude & atr_hij.
+    let mut meshes = e0672_meshes();
+    let n = meshes.len();
+    let pieces = [
+        piece(4, 0, n, Some(0x3FE), 1 << E::BODY_SHOW_HAND),
+        piece(5, n, n, None, (1 << E::HAND_HIDE_ELBOW) | (1 << E::HAND_HIDE_FOREARM)),
+    ];
+    let hidden = apply_dressed_visibility(&mut meshes, 0, &pieces, &customize(6));
+    assert_eq!(
+        kept_paths(&meshes),
+        ["e0672_top#base", "e0672_top#waist_lod", "e0672_top#trim_b"]
+    );
+    assert!(hidden.contains(&"top-gear:atr_ude".to_string()));
+    assert!(hidden.contains(&"top-gear:atr_hij".to_string()));
+
+    // Subset 1 (#30685, IMC 0x3FD = show atr_tv_a, hide atr_tv_b), no gloves:
+    let mut meshes = e0672_meshes();
+    let pieces = [piece(4, 0, meshes.len(), Some(0x3FD), 1 << E::BODY_SHOW_HAND)];
+    apply_dressed_visibility(&mut meshes, 0, &pieces, &customize(6));
+    assert_eq!(
+        kept_paths(&meshes),
+        [
+            "e0672_top#base",
+            "e0672_top#waist_lod",
+            "e0672_top#sleeve_a",
+            "e0672_top#sleeve_a_ude",
+            "e0672_top#skin_hij",
+            "e0672_top#skin_ude",
+        ]
+    );
+}
+
+#[test]
+#[ignore = "requires XIV_GAME_DIR with retail FFXIV SqPack"]
+fn retail_30690_standalone_and_dressed_imc_and_glove_occlusion() {
+    let game_dir = std::env::var("XIV_GAME_DIR").unwrap_or_else(|_| {
+        format!("{}/LinuxGames/ffxiv/game", std::env::var("HOME").unwrap())
+    });
+    let mut game = crate::assets::SqPackResource::from_existing(&game_dir);
+
+    let has_attr = |meshes: &[ModelMesh], needle_path: &str, attr: &str| {
+        meshes.iter().any(|m| {
+            m.lod.level == 0
+                && m.path.contains(needle_path)
+                && m.submesh
+                    .as_ref()
+                    .is_some_and(|s| s.attribute_names.iter().any(|n| n == attr))
+        })
+    };
+
+    // 1. Standalone #30690 (subset 2, c0101 & c0201) vs #30685 (subset 1, c0101):
+    for (item_id, model_main, race_id, expect_tv_a, expect_tv_b) in [
+        (30690u32, "131744", 101u16, false, true),
+        (30690, "131744", 201, false, true),
+        (30685, "66208", 101, true, false),
+    ] {
+        let spec = crate::scene::standalone::StandaloneSpec::Equipment {
+            model_main: model_main.into(),
+            model_sub: None,
+            equip_slot_category: 4,
+            race_id,
+            stain_ids: [0, 0],
+            item_id,
+        };
+        let bundle = crate::scene::EntityBundle::load_standalone(&mut game, &spec, None).unwrap();
+        assert!(has_attr(&bundle.model.meshes, "e0672_top", "atr_lod"), "item #{item_id} c{race_id:04} must keep atr_lod waist/belt");
+        assert_eq!(has_attr(&bundle.model.meshes, "e0672_top", "atr_tv_a"), expect_tv_a, "item #{item_id} c{race_id:04} atr_tv_a");
+        assert_eq!(has_attr(&bundle.model.meshes, "e0672_top", "atr_tv_b"), expect_tv_b, "item #{item_id} c{race_id:04} atr_tv_b");
+    }
+
+    // 2. Dressed #30690 on Au Ra M (6-0) & Au Ra F (6-1), plus short vs long glove occlusion,
+    //    plus non-variant garment e0908 regression check.
+    let top_30690 = DressedEquipmentPiece {
+        item_id: 30690,
+        item_name: "寄叶五三式强袭军装".into(),
+        model_main: 131744,
+        model_sub: 0,
+        equip_slot_category: 4,
+        stain_ids: [0, 0],
+    };
+    let short_glv = DressedEquipmentPiece {
+        item_id: 30691,
+        item_name: "寄叶五三式强袭手套".into(),
+        model_main: 197279,
+        model_sub: 0,
+        equip_slot_category: 5,
+        stain_ids: [0, 0],
+    };
+    let long_glv = DressedEquipmentPiece {
+        item_id: 10182,
+        item_name: "e0160长手套".into(),
+        model_main: 65696,
+        model_sub: 0,
+        equip_slot_category: 5,
+        stain_ids: [0, 0],
+    };
+    for gender in [0u8, 1] {
+        let cust = CharacterCustomize { race: 6, gender, tribe: 11, age: 1, head: 1, hair: 1, height: 50, ..Default::default() };
+        let req = DressedCharacterLoadRequest::new(cust, "aura-30690").with_equipment(vec![top_30690.clone()]);
+        let (data, _) = load_dressed_character_with_skeleton_from_resource(&mut game, &req).unwrap();
+        assert!(has_attr(&data.model.meshes, "e0672_top", "atr_lod"));
+        assert!(!has_attr(&data.model.meshes, "e0672_top", "atr_tv_a"));
+        assert!(has_attr(&data.model.meshes, "e0672_top", "atr_tv_b"));
+        assert!(has_attr(&data.model.meshes, "e0672_top", "atr_ude"));
+        assert!(has_attr(&data.model.meshes, "e0672_top", "atr_hij"));
+    }
+
+    let aura_m = CharacterCustomize { race: 6, gender: 0, tribe: 11, age: 1, head: 1, hair: 1, height: 50, ..Default::default() };
+    let (with_short, _) = load_dressed_character_with_skeleton_from_resource(
+        &mut game,
+        &DressedCharacterLoadRequest::new(aura_m, "short-glv").with_equipment(vec![top_30690.clone(), short_glv]),
+    ).unwrap();
+    assert!(has_attr(&with_short.model.meshes, "e0672_top", "atr_ude"));
+    assert!(has_attr(&with_short.model.meshes, "e0672_top", "atr_hij"));
+
+    let (with_long, _) = load_dressed_character_with_skeleton_from_resource(
+        &mut game,
+        &DressedCharacterLoadRequest::new(aura_m, "long-glv").with_equipment(vec![top_30690, long_glv]),
+    ).unwrap();
+    assert!(has_attr(&with_long.model.meshes, "e0672_top", "atr_lod"));
+    assert!(!has_attr(&with_long.model.meshes, "e0672_top", "atr_ude"));
+    assert!(!has_attr(&with_long.model.meshes, "e0672_top", "atr_hij"));
+
+    // Non-variant garment (e0908 top, IMC 0x3FF): loads cleanly without losing any submesh.
+    let no_var = DressedEquipmentPiece {
+        item_id: 908,
+        item_name: "e0908".into(),
+        model_main: 908 | (1 << 16),
+        model_sub: 0,
+        equip_slot_category: 4,
+        stain_ids: [0, 0],
+    };
+    let (plain, _) = load_dressed_character_with_skeleton_from_resource(
+        &mut game,
+        &DressedCharacterLoadRequest::new(aura_m, "e0908").with_equipment(vec![no_var]),
+    ).unwrap();
+    assert!(plain.model.meshes.iter().any(|m| m.path.contains("e0908_top")));
+}
+
+#[test]
+#[ignore = "requires XIV_GAME_DIR with retail FFXIV SqPack; scans all equipment and weapon items"]
+fn retail_audit_imc_variant_mapping_across_all_items() {
+    use crate::assets::Resource;
+    use icexiv_data::{
+        excel::{Exd, Exh, Language, Value},
+        imc::Imc,
+        mdl::Mdl,
+    };
+    let field_u64 = |v: Value<'_>| -> Option<u64> {
+        match v {
+            Value::UInt8(x) => Some(x as u64),
+            Value::UInt16(x) => Some(x as u64),
+            Value::UInt32(x) => Some(x as u64),
+            Value::UInt64(x) => Some(x),
+            Value::Int8(x) => Some(x as u64),
+            Value::Int16(x) => Some(x as u64),
+            Value::Int32(x) => Some(x as u64),
+            Value::Int64(x) => Some(x as u64),
+            _ => None,
+        }
+    };
+    let game_dir = std::env::var("XIV_GAME_DIR").unwrap_or_else(|_| {
+        format!("{}/LinuxGames/ffxiv/game", std::env::var("HOME").unwrap())
+    });
+    let mut game = crate::assets::SqPackResource::from_existing(&game_dir);
+    let exh_bytes = game.read("exd/item.exh").expect("read exd/item.exh");
+    let exh = Exh::parse(&exh_bytes).expect("parse exd/item.exh");
+    let lang = if exh.languages().contains(&Language::ChineseSimplified) {
+        Language::ChineseSimplified
+    } else {
+        exh.languages()[0]
+    };
+
+    let mut mdl_cache: HashMap<String, Option<Vec<String>>> = HashMap::new();
+    let mut imc_cache: HashMap<String, Option<Vec<u8>>> = HashMap::new();
+    let mut equip_affected = 0usize;
+    let mut weapon_affected = 0usize;
+    let mut unknown_variant_attrs = HashSet::new();
+
+    for page_path in exh.page_paths("Item", lang).expect("item page paths") {
+        let Ok(page_bytes) = game.read(&page_path) else { continue };
+        let exd = Exd::parse(&page_bytes, &exh).expect("parse item exd");
+        for row in exd.rows() {
+            let slot_cat = row.field(17).ok().and_then(field_u64).unwrap_or(0) as u32;
+            let main_raw = row.field(47).ok().and_then(field_u64).unwrap_or(0);
+            let sub_raw = row.field(48).ok().and_then(field_u64).unwrap_or(0);
+            if main_raw == 0 { continue; }
+            if let Some(slot) = crate::assets::equipment_slot_info(slot_cat) {
+                let model = crate::assets::PackedEquipmentModelId::from_raw(main_raw);
+                if model.set_id == 0 { continue; }
+                let part = crate::assets::imc_slot_offset(slot.abbreviation).unwrap() as u8;
+                let imc_path = crate::assets::equipment_imc_path(model.set_id, slot.is_accessory);
+                let imc_bytes = imc_cache
+                    .entry(imc_path.clone())
+                    .or_insert_with(|| game.read(&imc_path).ok());
+                let imc_mask = imc_bytes
+                    .as_deref()
+                    .and_then(|b| Imc::parse(b).ok()?.entry(model.variant_id, part).ok())
+                    .map(|e| e.raw_mask & 0x3FF);
+                let mut affected = false;
+                for race in [101u16, 201] {
+                    let prefix = if slot.is_accessory { "accessory/a" } else { "equipment/e" };
+                    let tag = if slot.is_accessory { 'a' } else { 'e' };
+                    let path = format!("chara/{prefix}{:04}/model/c{race:04}{tag}{:04}_{}.mdl", model.set_id, model.set_id, slot.abbreviation);
+                    let attrs = mdl_cache.entry(path.clone()).or_insert_with(|| {
+                        game.read(&path).ok().and_then(|b| {
+                            let mdl = Mdl::parse(&b).ok()?;
+                            Some((0..mdl.attribute_count()).filter_map(|i| mdl.attribute(i).ok().map(|s| String::from_utf8_lossy(s).into_owned())).collect())
+                        })
+                    });
+                    let Some(attrs) = attrs.as_ref() else { continue };
+                    for name in attrs {
+                        if name.starts_with("atr_") && name.len() == 8 && &name.as_bytes()[5..7] == b"v_" && crate::assets::imc_variant_attribute_bit(name).is_none() {
+                            unknown_variant_attrs.insert(name.clone());
+                        }
+                    }
+                    if let Some(mask) = imc_mask && mask != 0x3FF {
+                        for (bit, name) in attrs.iter().enumerate() {
+                            let old = (u32::from(mask) & (1u32 << bit)) != 0;
+                            let new = crate::assets::is_attribute_enabled_by_imc(name, Some(mask));
+                            if old != new {
+                                affected = true;
+                            }
+                        }
+                    }
+                }
+                if affected {
+                    equip_affected += 1;
+                }
+            } else if crate::assets::is_weapon_equip_slot_category(slot_cat) {
+                let mut affected = false;
+                for raw in [main_raw, sub_raw] {
+                    if raw == 0 { continue; }
+                    let w = PackedModelId::from_raw(raw);
+                    if w.model_id == 0 || w.body_id == 0 { continue; }
+                    let path = format!("chara/weapon/w{:04}/obj/body/b{:04}/model/w{:04}b{:04}.mdl", w.model_id, w.body_id, w.model_id, w.body_id);
+                    let imc_path = crate::assets::weapon_imc_path(w.model_id, w.body_id);
+                    let attrs = mdl_cache.entry(path.clone()).or_insert_with(|| {
+                        game.read(&path).ok().and_then(|b| {
+                            let mdl = Mdl::parse(&b).ok()?;
+                            Some((0..mdl.attribute_count()).filter_map(|i| mdl.attribute(i).ok().map(|s| String::from_utf8_lossy(s).into_owned())).collect())
+                        })
+                    });
+                    let Some(attrs) = attrs.as_ref() else { continue };
+                    let imc_bytes = imc_cache
+                        .entry(imc_path.clone())
+                        .or_insert_with(|| game.read(&imc_path).ok());
+                    let imc_mask = imc_bytes
+                        .as_deref()
+                        .and_then(|b| Imc::parse(b).ok()?.entry(w.variant_id, 0).ok())
+                        .map(|e| e.raw_mask & 0x3FF);
+                    if let Some(mask) = imc_mask && mask != 0x3FF {
+                        for (bit, name) in attrs.iter().enumerate() {
+                            let old = (u32::from(mask) & (1u32 << bit)) != 0;
+                            let new = crate::assets::is_attribute_enabled_by_imc(name, Some(mask));
+                            if old != new {
+                                affected = true;
+                            }
+                        }
+                    }
+                }
+                if affected {
+                    weapon_affected += 1;
+                }
+            }
+        }
+    }
+    eprintln!("retail IMC audit: equip_affected={equip_affected} weapon_affected={weapon_affected}");
+    assert!(unknown_variant_attrs.is_empty(), "unrecognized variant attributes: {unknown_variant_attrs:?}");
+    assert!(equip_affected > 1500, "expected >1500 retail equipment items affected by old bug, got {equip_affected}");
+    assert!(weapon_affected > 800, "expected >800 retail weapon items affected by old bug, got {weapon_affected}");
 }

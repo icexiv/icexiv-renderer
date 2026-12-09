@@ -172,15 +172,16 @@ fn concealment_plan_without_equipment_hides_nothing() {
 
 #[test]
 fn concealment_plan_maps_imc_variant_bits_to_enabled_names() {
-    // IMC 位 0 关、位 1 开：atr_arm 隐藏、atr_knk 启用。
+    // IMC 0x3FE (bit 0 = 0 -> atr_tv_a 隐藏, bit 1 = 1 -> atr_tv_b 启用)：
+    // MDL 本地序把非变体位 atr_lod 放在 bit 0、atr_tv_b 放在 bit 1、atr_tv_a 放在 bit 2。
     let piece = piece(
         4,
         0,
-        Some(0b10),
+        Some(0x3FE),
         vec![mesh_with_attributes(
-            "chara/equipment/d0001e0004/top.mdl",
+            "chara/equipment/e0672/model/c0201e0672_top.mdl",
             "a0001",
-            &["atr_arm", "atr_knk"],
+            &["atr_lod", "atr_tv_b", "atr_tv_a", "atr_ude"],
         )],
     );
 
@@ -192,7 +193,14 @@ fn concealment_plan_maps_imc_variant_bits_to_enabled_names() {
 
     assert_eq!(
         plan.piece_enabled_attributes,
-        vec![((4, 4), vec!["atr_knk".to_string()])]
+        vec![(
+            (4, 4),
+            vec![
+                "atr_lod".to_string(),
+                "atr_tv_b".to_string(),
+                "atr_ude".to_string(),
+            ]
+        )]
     );
 }
 
