@@ -237,6 +237,8 @@ struct SurfaceState {
     ring_emission: vec3<f32>,
     stocking_blend: f32,
     occlusion_mult: vec3<f32>,
+    water_foam: f32,
+    water_surface_alpha: f32,
 };
 
 // Reoriented Normal Mapping (RNM), verified against character.shpk PS1 and bg.shpk PS972/974/976.
@@ -500,6 +502,8 @@ fn resolve_surface_state(
         pass_flags.is_crest_fallback,
     );
     out.alpha = select(surface_alpha, out.lightshaft.a, pass_flags.is_lightshaft);
+    out.water_foam = foam;
+    out.water_surface_alpha = surface_alpha;
     if material.feature_params.y > 0.5 {
         out.alpha *= max(water_coverage, foam);
     }

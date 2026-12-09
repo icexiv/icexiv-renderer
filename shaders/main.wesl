@@ -1,10 +1,11 @@
 import package::alpha::{game_dither_threshold, ordered_dither_threshold, resolve_material_alpha};
-import package::arrays::{resolve_detail_array, resolve_tile_array};
+import package::arrays::{neutral_detail_array, resolve_detail_array, resolve_tile_array};
 import package::world_environment::weather_sky;
 import package::bindings::{FragmentOutput, VertexInput, VertexOutput, base_color_sampler, base_color_texture, camera, material, normal_sampler, normal_texture, tile_properties_texture, tile_sampler};
 import package::color_table::{sample_color_table_base};
 import package::dissolve::dissolve_at;
 import package::debug::{debug_fragment_output};
+import package::refraction::apply_screen_refraction;
 import package::shading::{resolve_lightshaft_color, resolve_surface_output};
 import package::skinning::{joint_data, plate_position, skin_vertex, scene_normal};
 import package::surface::{resolve_color_table_blend, resolve_extra_properties, resolve_surface_pass_flags, resolve_surface_samples, resolve_surface_state, resolve_texture_mip_bias, resolve_uv};
@@ -209,6 +210,58 @@ fn fs_decal_material_lighting(input: VertexOutput, @builtin(sample_index) sample
     return shade_material(input, false, projected);
 }
 
+@fragment
+fn fs_refract(input: VertexOutput) -> FragmentOutput {
+    apply_actor_coverage(input);
+    let dissolve_state = dissolve_at(input);
+    let pass_flags = resolve_surface_pass_flags();
+    let blend_normal_uv = resolve_uv(input, material.uv_sources0.y, material.uv_scroll_masks0.y);
+    let blend_normal = textureSampleBias(
+        normal_texture,
+        normal_sampler,
+        blend_normal_uv,
+        resolve_texture_mip_bias(),
+    );
+    let color_table_blend = resolve_color_table_blend(input, blend_normal).weight;
+    let extra = resolve_extra_properties(input, color_table_blend);
+    let tile_array = resolve_tile_array(input, extra);
+    let samples = resolve_surface_samples(input, color_table_blend);
+    let surface = resolve_surface_state(
+        input,
+        pass_flags,
+        samples,
+        tile_array,
+        neutral_detail_array(),
+        extra,
+    );
+    if pass_flags.is_crest_fallback {
+        discard;
+    }
+    if pass_flags.is_mask && surface.alpha < material.render.w {
+        if material.family_params.w > 0.5 {
+            if surface.alpha <= ordered_dither_threshold(input.clip_position.xy) {
+                discard;
+            }
+        } else {
+            discard;
+        }
+    }
+    if pass_flags.uses_alpha && surface.alpha < 0.01 && material.movement_shaft.w < 0.0 && material.glass_optics.z < 0.5 && material.feature_params.y < 0.5 {
+        discard;
+    }
+    var shaded = resolve_surface_output(surface, input, dissolve_state, extra);
+    let mod_rgb = input.modulation.rgb;
+    shaded.pre_glass_rgb *= mod_rgb;
+    shaded.direct_specular *= mod_rgb;
+    shaded.emissive_layer *= mod_rgb;
+    shaded.reflected *= mod_rgb;
+    shaded.water_deep_lit *= mod_rgb;
+    shaded.water_foam_lit *= mod_rgb;
+    shaded.output.color = vec4<f32>(shaded.output.color.rgb * mod_rgb, shaded.output.color.a);
+    shaded.output.glare_delta = vec4<f32>(shaded.output.glare_delta.rgb * mod_rgb, shaded.output.glare_delta.a);
+    return apply_screen_refraction(shaded, input);
+}
+
 fn shade_material(input: VertexOutput, seed_decal: bool, projected: vec4<f32>) -> FragmentOutput {
     apply_actor_coverage(input);
     let dissolve_state = dissolve_at(input);
@@ -282,7 +335,7 @@ fn shade_material(input: VertexOutput, seed_decal: bool, projected: vec4<f32>) -
         out.color = surface.lightshaft * vec4<f32>(input.modulation.rgb, 1.0);
         return out;
     }
-    let lit = resolve_surface_output(surface, input, dissolve_state, extra);
+    let lit = resolve_surface_output(surface, input, dissolve_state, extra).output;
     return FragmentOutput(
         vec4<f32>(lit.color.rgb * input.modulation.rgb, lit.color.a),
         vec4<f32>(lit.glare_delta.rgb * input.modulation.rgb, lit.glare_delta.a),

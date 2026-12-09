@@ -145,7 +145,7 @@ fn tile_array_layer(tile_index: f32, layer_count: f32) -> f32 {
     return clamp(floor(max(tile_index, 0.0)), 0.0, layer_count - 1.0);
 }
 
-fn resolve_detail_array(input: VertexOutput) -> DetailArraySample {
+fn neutral_detail_array() -> DetailArraySample {
     var out: DetailArraySample;
     out.diffuse = vec3<f32>(0.5);
     out.normal = vec3<f32>(0.0, 0.0, 1.0);
@@ -155,6 +155,11 @@ fn resolve_detail_array(input: VertexOutput) -> DetailArraySample {
     out.secondary_tint = vec3<f32>(1.0);
     out.has_primary = 0.0;
     out.has_secondary = 0.0;
+    return out;
+}
+
+fn resolve_detail_array(input: VertexOutput) -> DetailArraySample {
+    var out = neutral_detail_array();
     if material.array_params.w <= 0.5 {
         return out;
     }

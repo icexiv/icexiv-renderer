@@ -22,6 +22,10 @@ mod visibility;
 mod vertical_fog;
 use vertical_fog::VerticalFogPass;
 
+#[path = "refraction.rs"]
+mod refraction;
+use refraction::RefractionPass;
+
 #[path = "water_decal.rs"]
 mod water_decal;
 use water_decal::{WaterDecalReceiver, receives_water_decals};
@@ -625,6 +629,8 @@ pub struct ModelRenderContext {
     grade: Option<grading::GradePass>,
     temporal: lens::TemporalSequence,
     vertical_fog: Option<VerticalFogPass>,
+    refraction: Option<RefractionPass>,
+    refraction_captures: u64,
     water_receiver: Option<WaterDecalReceiver>,
     material_decals: Option<MaterialDecalPass>,
     vfx_decal_shader: Option<wgpu::ShaderModule>,
@@ -1035,8 +1041,9 @@ impl ModelRenderContext {
         // two storage bindings in VFX group 1, plus decal instances in group 2.
         // Model fallback additionally combines colorset, sphere, shadow and dissolve storage.
         limits.max_storage_buffers_per_shader_stage = 4;
-        // The model tile matrix and the decal material resolve both use textureLoad.
-        limits.max_storage_textures_per_shader_stage = 2;
+        // The model tile matrix plus the two read-only screen-refraction snapshot textures
+        // (HDR color + depth) use textureLoad without consuming sampled-texture slots.
+        limits.max_storage_textures_per_shader_stage = 3;
         let largest_binding = JOINT_STORAGE_BUFFER_SIZE
             .max((Self::VFX_PARTICLE_CAPACITY * std::mem::size_of::<GpuVfxMeshInstance>()) as u64)
             .max(
@@ -2172,6 +2179,8 @@ impl ModelRenderContext {
             custom_lut: None,
             temporal: Default::default(),
             vertical_fog: None,
+            refraction: None,
+            refraction_captures: 0,
             water_receiver: None,
             material_decals: None,
             vfx_decal_shader: None,
@@ -2988,6 +2997,27 @@ impl ModelRenderContext {
         }
         let viewport = [viewport[0].max(1), viewport[1].max(1)];
         self.ensure_post_process_targets(viewport);
+        let has_refraction = options.debug_mode == ModelDebugMode::Final
+            && sorted_transparent.draws.iter().any(|draw| {
+                instances
+                    .get(draw.instance_index)
+                    .filter(|instance| instance.surfaces_visible)
+                    .and_then(|instance| instance.asset.draw_batches.get(draw.batch_index))
+                    .is_some_and(|batch| refraction::uses_screen_refraction(batch, options))
+            });
+        if has_refraction {
+            if let Some(refraction) = &mut self.refraction {
+                refraction.resize(
+                    &self.device,
+                    &self.camera_buffer,
+                    &self.visibility_buffer,
+                    viewport,
+                );
+            } else {
+                self.refraction = Some(RefractionPass::new(self, viewport));
+            }
+            self.refraction_captures += 1;
+        }
         if has_water_decals {
             if let Some(receiver) = &mut self.water_receiver {
                 receiver.resize(&self.device, viewport, self.msaa_samples);
@@ -3193,13 +3223,18 @@ impl ModelRenderContext {
             self.water_receiver.as_ref().unwrap().draw(&mut encoder, &self.camera_bind_group, instances, &lods);
         }
 
+        let refraction_pass = self.refraction.as_ref().filter(|_| has_refraction);
         {
             let (scene_target, scene_resolve_target) = post.scene_color_target();
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("weapon scene render pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: scene_target,
-                    resolve_target: if has_fog || (has_segmented_vfx && !has_screen_copy) {
+                    resolve_target: if has_fog {
+                        None
+                    } else if has_refraction {
+                        scene_resolve_target
+                    } else if has_segmented_vfx && !has_screen_copy {
                         None
                     } else {
                         scene_resolve_target
@@ -3308,26 +3343,28 @@ impl ModelRenderContext {
                     );
                 }
 
-                render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
-                for batch in instance.batches_for_lod(&lods[index])
-                    .filter(|batch| {
-                        options.dither_depth_prepass && batch.uses_dither_depth_prepass()
-                    })
-                {
-                    let pipeline = if batch.render_backfaces() {
-                        &self.dither_depth_pipeline
-                    } else {
-                        &self.dither_depth_culled_pipeline
-                    };
-                    pipeline.draw(
-                        &mut render_pass,
-                        (index, instance),
-                        batch,
-                        None,
-                        auras,
-                        dissolves,
-                        &mut self.surface_draws,
-                    );
+                if !has_refraction {
+                    render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                    for batch in instance.batches_for_lod(&lods[index])
+                        .filter(|batch| {
+                            options.dither_depth_prepass && batch.uses_dither_depth_prepass()
+                        })
+                    {
+                        let pipeline = if batch.render_backfaces() {
+                            &self.dither_depth_pipeline
+                        } else {
+                            &self.dither_depth_culled_pipeline
+                        };
+                        pipeline.draw(
+                            &mut render_pass,
+                            (index, instance),
+                            batch,
+                            None,
+                            auras,
+                            dissolves,
+                            &mut self.surface_draws,
+                        );
+                    }
                 }
             }
 
@@ -3344,7 +3381,9 @@ impl ModelRenderContext {
                 fog_pass.set_bind_group(0, &self.camera_bind_group, &[]);
                 fog.draw_meshes(&mut fog_pass, Some(depth), instances, &lods, &mut self.surface_draws);
                 drop(fog_pass);
-                let resolve = if has_segmented_vfx && !has_screen_copy {
+                let resolve = if has_refraction {
+                    scene_resolve_target
+                } else if has_segmented_vfx && !has_screen_copy {
                     None
                 } else {
                     scene_resolve_target
@@ -3361,9 +3400,62 @@ impl ModelRenderContext {
                 fog.draw_meshes(&mut render_pass, None, instances, &lods, &mut self.surface_draws);
             }
 
+            if let Some(refraction) = refraction_pass {
+                drop(render_pass);
+                refraction.capture(&self.device, &mut encoder, &post.scene_texture, depth_view);
+                let translucent_resolve = if has_segmented_vfx && !has_screen_copy {
+                    None
+                } else {
+                    scene_resolve_target
+                };
+                render_pass = postprocess::load_scene_pass(
+                    &mut encoder,
+                    scene_target,
+                    translucent_resolve,
+                    depth_view,
+                    false,
+                    Some(post.glare_attachment(wgpu::LoadOp::Load)),
+                );
+                render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                if options.dither_depth_prepass {
+                    for (index, &instance) in instances.iter().enumerate() {
+                        if !instance.surfaces_visible
+                            || instance.asset.index_buffer.size() == 0
+                            || instance.asset.vertex_buffer.size() == 0
+                        {
+                            continue;
+                        }
+                        render_pass.set_vertex_buffer(0, instance.asset.vertex_buffer.slice(..));
+                        render_pass.set_index_buffer(
+                            instance.asset.index_buffer.slice(..),
+                            wgpu::IndexFormat::Uint32,
+                        );
+                        for batch in instance.batches_for_lod(&lods[index]).filter(|batch| {
+                            batch.uses_dither_depth_prepass()
+                        }) {
+                            let pipeline = if batch.render_backfaces() {
+                                &self.dither_depth_pipeline
+                            } else {
+                                &self.dither_depth_culled_pipeline
+                            };
+                            pipeline.draw(
+                                &mut render_pass,
+                                (index, instance),
+                                batch,
+                                None,
+                                auras,
+                                dissolves,
+                                &mut self.surface_draws,
+                            );
+                        }
+                    }
+                }
+            }
+
             // 跨实例透明段：按全局深度序绘制，实例切换时换绑顶点/索引/joint。
             let mut bound_instance: Option<usize> = None;
             let mut bound_transparent = false;
+            let mut bound_refraction_group = false;
             for draw in &sorted_transparent.draws {
                 let Some(instance) = instances.get(draw.instance_index) else {
                     continue;
@@ -3388,7 +3480,19 @@ impl ModelRenderContext {
                     bound_transparent = true;
                 }
                 let dithered = options.dither_depth_prepass && batch.uses_dither_depth_prepass();
-                let pipeline = if batch.pass() == PreparedRenderPass::Glass {
+                let refract = refraction_pass
+                    .filter(|_| refraction::uses_screen_refraction(batch, options));
+                if refract.is_some() != bound_refraction_group {
+                    render_pass.set_bind_group(
+                        0,
+                        refract.map_or(&self.camera_bind_group, |r| &r.camera_bind_group),
+                        &[],
+                    );
+                    bound_refraction_group = refract.is_some();
+                }
+                let pipeline = if let Some(refraction) = refract {
+                    refraction.pipeline_for(batch, dithered)
+                } else if batch.pass() == PreparedRenderPass::Glass {
                     if batch.uses_additive_glass_pipeline(options.glass_blend_mode) {
                         if batch.render_backfaces() {
                             &self.additive_pipeline
@@ -3435,6 +3539,9 @@ impl ModelRenderContext {
                     dissolves,
                     &mut self.surface_draws,
                 );
+            }
+            if bound_refraction_group {
+                render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
             }
 
             for (index, &instance) in instances.iter().enumerate() {
@@ -3907,6 +4014,16 @@ impl ModelRenderContext {
     #[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
     pub(crate) fn hdr_scene_texture(&self) -> Option<&wgpu::Texture> {
         self.post_process.as_ref().map(|post| &post.scene_texture)
+    }
+
+    #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+    pub(crate) fn refraction_capture_count(&self) -> u64 {
+        self.refraction_captures
+    }
+
+    #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+    pub(crate) fn refraction_viewport(&self) -> Option<[u32; 2]> {
+        self.refraction.as_ref().map(|pass| pass.viewport)
     }
 }
 

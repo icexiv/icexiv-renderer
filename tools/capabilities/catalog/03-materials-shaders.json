@@ -70,18 +70,20 @@
         {
           "id": "material.shpk.characterglass",
           "name": "角色玻璃材质（characterglass.shpk）",
-          "status": "partial",
-          "summary": "角色玻璃按折射率和厚度近似透射吸收，正面保留透明度，斜视时增强菲涅尔反射",
-          "gap": "镜片能透光，但镜片后的场景图像还不会随折射扭曲。",
-          "details": "眼镜片、水晶配饰与透明面罩可正常透明绘制并保留高光反射，但无法折射背后场景像素。",
+          "status": "supported",
+          "summary": "完整支持基于屏幕空间抓帧背景的折射扭曲、按折射率与厚度的 Beer-Lambert 透射吸收、深度防穿帮及菲涅尔反射",
+          "details": "按原包 g_GlassIOR 与 g_GlassThicknessMax 执行 Snell 折射并深度感知双线性采样抓帧背景，结合高光、丝绒/球面图与斜视菲涅尔反射，兼容 1×/4× MSAA、视口 resize 及 WebGPU 16 纹理槽约束，已在多副眼镜与角色头部上完成原包 GPU 对照。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
           "coverage": "原包 722 份材质",
           "code": [
+            "src/render/model/refraction.rs",
             "src/render/model/material/params.rs",
+            "shaders/refraction.wesl",
+            "shaders/refraction_depth.wesl",
             "shaders/main.wesl",
             "shaders/shading.wesl"
           ],
-          "doc": "../verification/material-features/"
+          "doc": "../verification/screen-refraction/"
         },
         {
           "id": "material.shpk.charactertransparency",
@@ -223,19 +225,22 @@
           "id": "material.shpk.water",
           "name": "水体与河流材质（water.shpk / river.shpk）",
           "status": "partial",
-          "summary": "支持距离与两种水深取色、深浅吸收、岸边透明、环境菲涅尔反射、滚动波纹、岸边与河流白浪",
-          "gap": "水深来自同模型静态河床或材质回退，缺跨实体实时水深、场景物体镜像与抓帧背景折射扭曲",
-          "details": "按原包键值选择视线光程或叠加垂向水深；双波法线与河流白浪随材质时钟流动，保留水面贴花。庭院小溪及两种显式水深模式已用 RTX 对照。",
+          "summary": "支持距离与两种水深取色、跨实体实时场景水深、抓帧背景动态波纹折射与前景深度防穿帮、深浅吸收、岸边透明、环境菲涅尔反射及岸边/河流白浪",
+          "gap": "反射来自天气天空与摄影棚环境，暂缺周围场景物体的实时平面镜像与水下焦散投影",
+          "details": "按原包键值选择视线光程或叠加垂向水深，优先读取抓帧场景深度并按水体折射率（0.75）随双波法线偏移采样水下背景，前景露出水面的石柱与岸边由深度掩码防穿帮；庭院小溪与 r2d2 建筑水池已在 1×/4× MSAA 下完成原包 RTX 同机位对照。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
           "coverage": "原包 1,112 份材质（water 739 / river 373）",
           "code": [
             "src/assets/loaders/material.rs",
+            "src/render/model/refraction.rs",
             "src/render/model/water_depth.rs",
+            "shaders/refraction.wesl",
+            "shaders/refraction_depth.wesl",
             "shaders/surface.wesl",
             "shaders/shading.wesl",
             "src/render/model/water_decal.rs"
           ],
-          "doc": "../verification/skin-water-shaders/"
+          "doc": "../verification/screen-refraction/"
         },
         {
           "id": "material.shpk.crystal",
