@@ -1,0 +1,436 @@
+use super::*;
+use crate::assets::{
+    SqPackResource,
+    loaders::{EquipmentModelLoadRequest, load_equipment_model_from_resource},
+};
+use crate::render::{ModelData, test_support as gpu};
+use crate::scene::world_environment::WorldEnvironment;
+use anyhow::Result;
+
+const SIDE: u32 = 192;
+
+struct Capture {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    target: wgpu::Texture,
+    depth: wgpu::TextureView,
+}
+
+impl Capture {
+    fn new() -> Result<Self> {
+        gpu::require_gpu_test_opt_in().map_err(anyhow::Error::msg)?;
+        let adapter =
+            pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
+        eprintln!("GPU {:?}", adapter.get_info().name);
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_limits: ModelRenderContext::required_limits(adapter.limits()),
+                ..Default::default()
+            }))?;
+        let target =
+            gpu::create_target_texture(&device, SIDE, SIDE, wgpu::TextureFormat::Rgba8UnormSrgb);
+        let depth =
+            gpu::create_depth_texture(&device, SIDE, SIDE, 1).create_view(&Default::default());
+        Ok(Self {
+            device,
+            queue,
+            target,
+            depth,
+        })
+    }
+    fn renderer(&self, model: &impl ModelRenderData) -> ModelRenderer {
+        ModelRenderer::new(
+            self.device.clone(),
+            self.queue.clone(),
+            self.target.format(),
+            model,
+        )
+    }
+    fn render(
+        &self,
+        renderer: &mut ModelRenderer,
+        yaw: f32,
+        options: ModelRenderOptions,
+        name: &str,
+    ) -> Result<Vec<u8>> {
+        renderer.render_to(
+            &self.target.create_view(&Default::default()),
+            &self.depth,
+            [SIDE; 2],
+            yaw,
+            0.,
+            2.8,
+            [0.; 2],
+            options,
+            None,
+        );
+        self.read(renderer.context(), name)
+    }
+    fn read(&self, ctx: &ModelRenderContext, name: &str) -> Result<Vec<u8>> {
+        let rgba = gpu::read_texture_rgba(ctx, &self.target, SIDE, SIDE)?;
+        if let Some(dir) = std::env::var_os("XIV_PIPELINE_IMAGES") {
+            image::save_buffer(
+                std::path::Path::new(&dir).join(format!("{name}.png")),
+                &rgba,
+                SIDE,
+                SIDE,
+                image::ColorType::Rgba8,
+            )?;
+        }
+        Ok(rgba)
+    }
+}
+
+fn changed(a: &[u8], b: &[u8]) -> usize {
+    a.chunks_exact(4)
+        .zip(b.chunks_exact(4))
+        .filter(|(a, b)| a[..3] != b[..3])
+        .count()
+}
+
+fn layers() -> ModelData {
+    let mut model = ModelData {
+        bounds: Default::default(),
+        meshes: vec![],
+        materials: vec![],
+        textures: vec![],
+    };
+    for (slot, (z, color)) in [
+        (0., [0., 1., 0.]),
+        (0.2, [1., 0., 0.]),
+        (-0.2, [0., 0., 1.]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut mesh = crate::render::model::tests::test_mesh("normal", 0.);
+        mesh.material_slot = slot;
+        mesh.material_index = slot as u16;
+        for v in &mut mesh.vertices {
+            v.position[2] = z;
+            v.normal = [0., 0., 1.];
+        }
+        let mut mat = fallback_material();
+        mat.render_mode = MaterialRenderMode::Transparent;
+        mat.alpha_mode = MaterialAlphaMode::Blend;
+        mat.render_backfaces = true;
+        mat.slot = slot;
+        mat.opacity = 0.5;
+        mat.emissive_color = color;
+        model.materials.push(mat);
+        model.meshes.push(mesh);
+    }
+    model
+}
+
+#[test]
+fn gpu_transparent_layers_reverse_with_view_and_retail_gauze() -> Result<()> {
+    let capture = Capture::new()?;
+    let mut game = SqPackResource::from_existing(std::env::var("XIV_GAME_DIR")?);
+    let equipment = load_equipment_model_from_resource(
+        &mut game,
+        &EquipmentModelLoadRequest {
+            item_id: 0,
+            item_name: "gauze".into(),
+            model_main: 6242 | (1 << 16),
+            model_sub: 0,
+            equip_slot_category: 4,
+            race_id: 101,
+            stain_ids: [0; 2],
+        },
+    )?;
+    assert!(
+        equipment
+            .materials
+            .iter()
+            .any(|m| m.shader_package_name.as_deref() == Some("charactertransparency.shpk"))
+    );
+    for (label, mut renderer) in [
+        ("layers", capture.renderer(&layers())),
+        ("gauze", capture.renderer(&equipment)),
+    ] {
+        let mut sorted = Vec::new();
+        for (view, yaw) in [("front", 0.), ("back", std::f32::consts::PI)] {
+            sorted.push(capture.render(
+                &mut renderer,
+                yaw,
+                Default::default(),
+                &format!("{label}-{view}-sorted"),
+            )?);
+        }
+        // Feed identical depths to the stable production queue, giving a submission-order control.
+        for batch in &mut Arc::get_mut(&mut renderer.instance.asset)
+            .unwrap()
+            .draw_batches
+        {
+            for t in &mut batch.transparent_triangles {
+                t.center = [0.; 3];
+            }
+        }
+        for ((view, yaw), pixels) in [("front", 0.), ("back", std::f32::consts::PI)]
+            .into_iter()
+            .zip(sorted)
+        {
+            let control = capture.render(
+                &mut renderer,
+                yaw,
+                Default::default(),
+                &format!("{label}-{view}-submission"),
+            )?;
+            let diff = changed(&pixels, &control);
+            eprintln!("{label} {view} changed {diff}");
+            assert!(diff > 10);
+            if label == "layers" {
+                // This patch lies inside all three triangles in both camera poses.
+                // Alpha-over must weight the near layer most and the far layer least.
+                for y in 120..130 {
+                    for x in 91..101 {
+                        let i = 4 * (y * SIDE as usize + x);
+                        let (r, g, b) = (pixels[i], pixels[i + 1], pixels[i + 2]);
+                        assert!(if view == "front" { r > g && g > b } else { b > g && g > r });
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn gpu_shirogane_second_fog_and_sunward_scatter() -> Result<()> {
+    let mut game = SqPackResource::from_existing(std::env::var("XIV_GAME_DIR")?);
+    let weather = WorldEnvironment::from_lvb(
+        &mut game,
+        "bg/ffxiv/est_e1/hou/e1h1/level/e1h1.lvb",
+        0,
+        0,
+        4,
+    )?
+    .sample(61200.)?;
+    let fog = weather.height_fog.unwrap();
+    assert_eq!(
+        (
+            fog.second_density_percent,
+            fog.second_height_delta,
+            fog.second_height_falloff
+        ),
+        (0.8, 10., 5.)
+    );
+    assert!(fog.directional_color.max_element() > 0.);
+    let mut model = layers();
+    model.meshes.truncate(1);
+    model.materials = vec![fallback_material()];
+    model.materials[0].render_backfaces = true;
+    for v in &mut model.meshes[0].vertices {
+        v.position = [
+            0.,
+            (v.position[1] - 0.5) * 100.,
+            (v.position[0] - 0.5) * 100.,
+        ];
+    }
+    let capture = Capture::new()?;
+    let mut renderer = capture.renderer(&model);
+    for (view, yaw) in [
+        ("sunward", std::f32::consts::FRAC_PI_2),
+        ("away", -std::f32::consts::FRAC_PI_2),
+    ] {
+        let mut frames = Vec::new();
+        for mode in ["primary", "second", "scatter"] {
+            let mut sample = weather;
+            let f = sample.height_fog.as_mut().unwrap();
+            if mode == "primary" {
+                f.second_density_percent = 0.;
+            }
+            if mode != "scatter" {
+                f.directional_color = glam::Vec3::ZERO;
+            }
+            frames.push(capture.render(
+                &mut renderer,
+                yaw,
+                ModelRenderOptions {
+                    weather: Some(sample),
+                    ..Default::default()
+                },
+                &format!("fog-{view}-{mode}"),
+            )?);
+        }
+        let second = changed(&frames[0], &frames[1]);
+        let scatter = changed(&frames[1], &frames[2]);
+        eprintln!("fog {view} second {second} scatter {scatter}");
+        assert!(second > 100);
+        if view == "sunward" {
+            assert!(scatter > 100);
+        } else {
+            assert_eq!(scatter, 0);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn gpu_declarative_two_entity_updates_and_three_clocks() -> Result<()> {
+    use crate::prelude::*;
+    let mut game = SqPackResource::from_existing(std::env::var("XIV_GAME_DIR")?);
+    let mut doc = SceneDocument::default();
+    let scroll = EntityAssetSpec::Chara {
+        model_id: 153,
+        base_id: 4,
+        variant_id: Some(1),
+        chara_kind: Some("monster".into()),
+        is_demihuman: None,
+        model: None,
+        animation: None,
+    };
+    let weapon = EntityAssetSpec::Weapon {
+        model_main: (5004u64 | (8 << 16) | (4 << 32)).to_string(),
+        model_sub: None,
+        stain_ids: None,
+        item_id: None,
+        model: None,
+        resident: true,
+        animation: None,
+    };
+    for (name, x, asset) in [("scroll", -1., scroll), ("weapon", 1., weapon)] {
+        doc.entities.push(SceneEntityDoc {
+            id: name.into(),
+            transform: Some(glam::Mat4::from_translation(glam::Vec3::X * x).to_cols_array()),
+            asset: Some(asset),
+            variants: None,
+            motion: None,
+        });
+    }
+    let mut scene = Scene::new();
+    let mut assets = Assets::new();
+    let mut ids = std::collections::HashMap::new();
+    for instance in compile_scene_document(&doc, None)?.instances {
+        let bundle = EntityBundle::load(&mut game, &instance.asset, None)?;
+        let id = scene.spawn(
+            &mut assets,
+            EntitySpec {
+                name: Some(instance.id.clone()),
+                transform: glam::Mat4::from_cols_array(&instance.transform.unwrap()),
+                ..Default::default()
+            },
+            bundle,
+        )?;
+        ids.insert(instance.id, id);
+    }
+    assert!(
+        scene
+            .resident_mounts(ids["weapon"])
+            .is_some_and(|m| !m.attachments.is_empty())
+    );
+    let capture = Capture::new()?;
+    let mut renderer = Renderer::new(
+        capture.device.clone(),
+        capture.queue.clone(),
+        capture.target.format(),
+        Default::default(),
+    )?;
+    let frame = RenderFrame {
+        camera: Camera {
+            zoom: 2.8,
+            ..Default::default()
+        },
+        viewport: [SIDE; 2],
+        ..Default::default()
+    };
+    let mut render = |scene: &Scene, name, effects| -> Result<Vec<u8>> {
+        let mut frame = frame;
+        frame.options.vfx_enabled = effects;
+        renderer.render(
+            &capture.target.create_view(&Default::default()),
+            scene,
+            &assets,
+            frame,
+        )?;
+        capture.read(renderer.context(), name)
+    };
+    scene.advance(&assets, 0.)?;
+    let initial = render(&scene, "graph-initial", false)?;
+    doc.entities[1].transform =
+        Some(glam::Mat4::from_translation(glam::vec3(0.5, 1., 0.)).to_cols_array());
+    for instance in compile_scene_document(&doc, None)?.instances {
+        scene.set_transform(
+            ids[&instance.id],
+            glam::Mat4::from_cols_array(&instance.transform.unwrap()),
+        )?;
+    }
+    scene.advance(&assets, 0.)?;
+    let moved = render(&scene, "graph-updated", false)?;
+    scene.advance_with_effects(&assets, 1. / 120., false)?;
+    assert_eq!((scene.clock().host_tick, scene.clock().tick), (0, 0));
+    assert_eq!(scene.clock().material_seconds, 1. / 120.);
+    for _ in 0..5 {
+        scene.advance_with_effects(&assets, 0.1, false)?;
+    }
+    assert_eq!((scene.clock().host_tick, scene.clock().tick), (30, 0));
+    let material = render(&scene, "graph-material", false)?;
+    scene.step_ticks(&assets, 30)?;
+    assert_eq!((scene.clock().host_tick, scene.clock().tick), (60, 30));
+    let base = render(&scene, "graph-tick30-no-vfx", false)?;
+    let vfx = render(&scene, "graph-tick30-vfx", true)?;
+    let diffs = [
+        changed(&initial, &moved),
+        changed(&moved, &material),
+        changed(&base, &vfx),
+    ];
+    eprintln!("graph update, material-only playback, resident effects pixels: {diffs:?}");
+    assert!(diffs.iter().all(|n| *n > 10));
+    Ok(())
+}
+
+#[test]
+fn retail_volume_lut_matches_cpu_lattice_in_compose_pass() -> Result<()> {
+    use crate::prelude::*;
+    let capture = Capture::new()?;
+    let mut assets = Assets::new();
+    let mut scene = Scene::new();
+    scene.add_entity(EntitySpec {
+        model: assets.insert_model(layers()),
+        ..Default::default()
+    })?;
+    scene.advance(&assets, 0.)?;
+    let target = capture.target.create_view(&Default::default());
+    let mut renderer = Renderer::new(
+        capture.device.clone(),
+        capture.queue.clone(),
+        capture.target.format(),
+        Default::default(),
+    )?;
+    let frame = RenderFrame {
+        viewport: [SIDE; 2],
+        camera: Camera {
+            zoom: 2.8,
+            ..Default::default()
+        },
+        options: ModelRenderOptions {
+            color_grade_strength: 1.,
+            ..Default::default()
+        },
+    };
+    let draw = |renderer: &mut Renderer, name| -> Result<Vec<u8>> {
+        renderer.render(&target, &scene, &assets, frame)?;
+        capture.read(renderer.context(), name)
+    };
+    let base = draw(&mut renderer, "lut-off")?;
+    let mut game = SqPackResource::from_existing(std::env::var("XIV_GAME_DIR")?);
+    let path = "common/graphics/texture/-output_lut_p.tex";
+    pollster::block_on(renderer.load_color_lut(&SyncResource::new(&mut game), path))?;
+    let from_tex = draw(&mut renderer, "lut-volume")?;
+    let bytes = game.read(path)?;
+    assert_eq!(bytes.len(), 80 + 16 * 16 * 16 * 4);
+    let rgb = bytes[80..]
+        .chunks_exact(4)
+        .map(|p| [p[2], p[1], p[0]])
+        .collect();
+    renderer.set_color_lut(Some(ColorLut::new(16, rgb)?));
+    let cpu = draw(&mut renderer, "lut-cpu")?;
+    assert!(from_tex == cpu);
+    eprintln!(
+        "retail compose LUT changed {} pixels",
+        changed(&base, &from_tex)
+    );
+    assert!(changed(&base, &from_tex) > 10);
+    Ok(())
+}

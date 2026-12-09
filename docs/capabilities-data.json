@@ -42,24 +42,24 @@
     "实机对照"
   ],
   "counts": {
-    "supported": 98,
-    "partial": 31,
+    "supported": 100,
+    "partial": 29,
     "missing": 3,
     "investigate": 1,
     "total": 133,
-    "supportedRate": 73.7
+    "supportedRate": 75.2
   },
   "parityCounts": {
     "assembly-verified": 47,
-    "visual-verified": 60,
-    "runtime-only": 26,
+    "visual-verified": 63,
+    "runtime-only": 23,
     "total": 133
   },
   "supportedParityCounts": {
     "assembly-verified": 42,
-    "visual-verified": 42,
-    "runtime-only": 14,
-    "total": 98
+    "visual-verified": 46,
+    "runtime-only": 12,
+    "total": 100
   },
   "modules": [
     {
@@ -67,12 +67,12 @@
       "name": "资源格式解析",
       "summary": "icexiv-data 格式库与渲染器内置读取器对 FFXIV 二进制资源的解析覆盖",
       "counts": {
-        "supported": 12,
-        "partial": 3,
+        "supported": 13,
+        "partial": 2,
         "missing": 0,
         "investigate": 0,
         "total": 15,
-        "supportedRate": 80.0
+        "supportedRate": 86.7
       },
       "parityCounts": {
         "assembly-verified": 12,
@@ -82,9 +82,9 @@
       },
       "supportedParityCounts": {
         "assembly-verified": 11,
-        "visual-verified": 0,
+        "visual-verified": 1,
         "runtime-only": 1,
-        "total": 12
+        "total": 13
       },
       "groups": [
         {
@@ -154,12 +154,12 @@
           "id": "data.visual",
           "name": "几何、骨架、贴图与材质格式",
           "counts": {
-            "supported": 6,
-            "partial": 1,
+            "supported": 7,
+            "partial": 0,
             "missing": 0,
             "investigate": 0,
             "total": 7,
-            "supportedRate": 85.7
+            "supportedRate": 100.0
           },
           "parityCounts": {
             "assembly-verified": 6,
@@ -169,9 +169,9 @@
           },
           "supportedParityCounts": {
             "assembly-verified": 6,
-            "visual-verified": 0,
+            "visual-verified": 1,
             "runtime-only": 0,
-            "total": 6
+            "total": 7
           },
           "items": [
             {
@@ -238,10 +238,10 @@
             {
               "id": "data.tex_layouts",
               "name": "TEX 纹理维度布局（2D / Array / Cube / Volume）",
-              "status": "partial",
+              "status": "supported",
               "parity": "visual-verified",
-              "summary": "支持 2D、2D 数组与 Cube 立方体环境贴图上传，尚未消费 3D Volume 纹理",
-              "details": "2D 贴图、Dawntrail Tile/Detail 2D 数组以及 6 面多级 Mip Cube 环境贴图均已接通 GPU 管线；原包中的 Volume 3D 纹理（多用于查表/体积特效）尚无 GPU 消费路径。",
+              "summary": "支持 2D、2D 数组、Cube 和有完整 mip 数据的 3D Volume。",
+              "details": "Volume 专用加载入口返回可筛选的 D3 RGBA8 视图。逐切片解码 BC、逐级缩小三维尺寸。国服焦散体纹理 32 张不同切片和天空 Volume 六级 mip 全量采样与文件像素一致。原包立方 Volume LUT 可直接绑定至调色合成通道。此入口输出 RGBA8。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -250,11 +250,46 @@
               "code": [
                 "icexiv-data/src/tex/mod.rs",
                 "src/assets/formats/tex.rs",
+                "src/assets/loaders/texture.rs",
+                "src/render/model/grading.rs",
                 "src/render/model/material/textures.rs"
               ],
-              "gap": "icexiv-data 已支持全部 4 种布局解码，但渲染器适配层尚未接入 Volume 3D 纹理采样",
               "coverage": "原包 2D 402,715 / Cube 2,500 / Volume 482 / 2DArray 9",
-              "doc": "../verification/model-cube/"
+              "doc": "../verification/pipeline-sort-fog-tex3d/",
+              "contracts": [
+                {
+                  "name": "Volume LUT 在实际合成通道与 CPU 参考逐像素一致",
+                  "status": "pass",
+                  "test": "retail_volume_lut_matches_cpu_lattice_in_compose_pass"
+                },
+                {
+                  "name": "原包 Volume 逐 texel 采样",
+                  "status": "pass",
+                  "test": "retail_volume_all_texels_and_mips_sample_exactly"
+                },
+                {
+                  "name": "BC 子块 mip 与切片边界",
+                  "status": "pass",
+                  "test": "bc_volume_subblock_mips_preserve_slice_boundaries"
+                },
+                {
+                  "name": "Cube 六面与 mip",
+                  "status": "pass",
+                  "test": "crystal_cube_tex_faces_mips_and_reflected_views"
+                },
+                {
+                  "name": "数组逐层解码",
+                  "status": "pass",
+                  "test": "bgra_array_layers_decode_distinctly"
+                }
+              ],
+              "tests": [
+                "retail_volume_all_texels_and_mips_sample_exactly",
+                "retail_volume_lut_matches_cpu_lattice_in_compose_pass",
+                "bc_volume_subblock_mips_preserve_slice_boundaries",
+                "crystal_cube_tex_faces_mips_and_reflected_views",
+                "bgra_array_layers_decode_distinctly"
+              ]
             },
             {
               "id": "data.mtrl",
@@ -3504,24 +3539,24 @@
       "name": "场景、光照与后处理",
       "summary": "光照模型、实时阴影、雾效、透明渲染排序、多实例场景图及后处理管线",
       "counts": {
-        "supported": 8,
-        "partial": 3,
+        "supported": 9,
+        "partial": 2,
         "missing": 0,
         "investigate": 0,
         "total": 11,
-        "supportedRate": 72.7
+        "supportedRate": 81.8
       },
       "parityCounts": {
         "assembly-verified": 0,
-        "visual-verified": 8,
-        "runtime-only": 3,
+        "visual-verified": 11,
+        "runtime-only": 0,
         "total": 11
       },
       "supportedParityCounts": {
         "assembly-verified": 0,
-        "visual-verified": 6,
-        "runtime-only": 2,
-        "total": 8
+        "visual-verified": 9,
+        "runtime-only": 0,
+        "total": 9
       },
       "groups": [
         {
@@ -3537,14 +3572,14 @@
           },
           "parityCounts": {
             "assembly-verified": 0,
-            "visual-verified": 3,
-            "runtime-only": 1,
+            "visual-verified": 4,
+            "runtime-only": 0,
             "total": 4
           },
           "supportedParityCounts": {
             "assembly-verified": 0,
-            "visual-verified": 2,
-            "runtime-only": 1,
+            "visual-verified": 3,
+            "runtime-only": 0,
             "total": 3
           },
           "items": [
@@ -3590,9 +3625,9 @@
               "id": "pipe.point_shadow",
               "name": "AVFX 动态点光源阴影贴图",
               "status": "supported",
-              "parity": "runtime-only",
-              "summary": "支持最多 2 盏 AVFX 动态点光源为不透明与 ShadowOnly 网格生成实时阴影",
-              "details": "独立 PointShadowPass 渲染点光深度图并在主着色器中计算阴影可见度。",
+              "parity": "visual-verified",
+              "summary": "最多两盏 AVFX 动态点光对地图与角色分类投影并接收实时阴影。",
+              "details": "用原包技能特效的角色阴影标志、同帧点光和合成接收面测量 HDR 遮挡与相邻像素边缘对比。按投影深度斜率补偿四点过滤的采样范围，消除投影体表面的自阴影条纹。换成地图投影体后，图像与禁用阴影逐像素一致。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -3600,7 +3635,26 @@
               ],
               "code": [
                 "src/render/model/point_shadow.rs",
-                "shaders/point_shadow.wesl"
+                "shaders/point_shadow.wesl",
+                "shaders/main.wesl"
+              ],
+              "doc": "../verification/pipeline-sort-fog-tex3d/",
+              "contracts": [
+                {
+                  "name": "原包角色投影、边缘对比和地图负对照",
+                  "status": "pass",
+                  "test": "retail_point_light_character_shadow_changes_receiver_hdr"
+                }
+              ],
+              "tests": [
+                "retail_point_light_character_shadow_changes_receiver_hdr"
+              ],
+              "knownIssues": [
+                {
+                  "id": "point-shadow-self-acne",
+                  "summary": "投影深度斜率造成的自阴影条纹已修复，GPU 检查投影体内部与接收面边缘。",
+                  "status": "fixed"
+                }
               ]
             },
             {
@@ -3630,72 +3684,113 @@
           "id": "pipeline.scene_transparency",
           "name": "雾效、透明排序与场景图",
           "counts": {
-            "supported": 1,
-            "partial": 2,
+            "supported": 2,
+            "partial": 1,
             "missing": 0,
             "investigate": 0,
             "total": 3,
-            "supportedRate": 33.3
+            "supportedRate": 66.7
           },
           "parityCounts": {
             "assembly-verified": 0,
-            "visual-verified": 1,
-            "runtime-only": 2,
+            "visual-verified": 3,
+            "runtime-only": 0,
             "total": 3
           },
           "supportedParityCounts": {
             "assembly-verified": 0,
-            "visual-verified": 0,
-            "runtime-only": 1,
-            "total": 1
+            "visual-verified": 2,
+            "runtime-only": 0,
+            "total": 2
           },
           "items": [
             {
               "id": "pipe.fog",
               "name": "雾效（VerticalFog 深度雾与粒子全局雾）",
-              "status": "partial",
+              "status": "supported",
               "parity": "visual-verified",
-              "summary": "支持 VerticalFog 双遍深度雾、AVFX 全局雾和 ENVB 主层高度雾。",
-              "details": "天气主层按游戏时间更新雾色、起始距离、密度、高度和衰减，作用于模型表面与开启全局雾的粒子及投影贴花。另有白银乡远景雾开关 GPU 对照。",
+              "summary": "支持局部 VerticalFog、AVFX 全局雾与 ENVB 双层高度雾、沿主光的幂次前向散射。",
+              "details": "轨 13 两层共享基础颜色和起雾距离，第二层使用相对密度、高度偏移和独立高度衰减。散射有独立颜色、强度、起始距离和指数。白银乡天气 4 的双视角 GPU 对照分别隔离两项贡献。雾段使用中点近似。",
               "verification": [
                 "源码核对",
                 "单元测试",
                 "GPU 渲染"
               ],
               "code": [
-                "src/render/model/vertical_fog.rs",
+                "src/scene/world_environment.rs",
+                "src/render/model/material/uniforms.rs",
+                "shaders/world_environment.wesl",
                 "shaders/vertical_fog.wesl",
-                "shaders/vfx.wesl",
-                "shaders/world_environment.wesl"
+                "shaders/vfx.wesl"
               ],
-              "gap": "尚缺 ENVB 第二层雾与沿主光方向的散射。",
-              "doc": "../verification/model-vertical-fog/"
+              "doc": "../verification/pipeline-sort-fog-tex3d/",
+              "contracts": [
+                {
+                  "name": "二层与散射关键帧插值",
+                  "status": "pass",
+                  "test": "fog_interpolates_second_layer_and_directional_keys"
+                },
+                {
+                  "name": "原包天气双向散射与二层雾",
+                  "status": "pass",
+                  "test": "gpu_shirogane_second_fog_and_sunward_scatter"
+                }
+              ],
+              "tests": [
+                "fog_interpolates_second_layer_and_directional_keys",
+                "gpu_shirogane_second_fog_and_sunward_scatter"
+              ]
             },
             {
               "id": "pipe.transparency_sort",
               "name": "透明通道分层与特效排序",
               "status": "partial",
-              "parity": "runtime-only",
-              "summary": "已按 Opaque → Cutout → Glass → Transparent → VerticalFog → VFX 分通道绘制，并对 VFX Document 按客户端规则排序",
-              "details": "透明通道关闭深度写入并按标准 Alpha 混合，VFX Document 组内遵循客户端排序键。",
+              "parity": "visual-verified",
+              "summary": "可见 LOD 的半透明与玻璃三角形跨实例按相机视向稳定地由远及近提交。",
+              "details": "每个三角形计算一次实例变换后的中心深度，相同深度保留提交次序，相邻同批次段合并。沿用 Multiply、玻璃与水的抓帧折射，以及 VFX Document 顺序。合成三层与 e6242 纱衣均已正反面验证。",
               "verification": [
                 "源码核对",
                 "单元测试",
                 "GPU 渲染"
               ],
               "code": [
+                "src/render/model/instance.rs",
                 "src/render/model/context.rs",
                 "src/render/model/pipelines.rs"
               ],
-              "gap": "普通半透明模型网格之间未做逐批次/逐三角形深度排序，复杂多层透明叠放可能出现穿插"
+              "gap": "绑定姿态中心未随蒙皮逐帧更新；真正相交的面仍可能穿插。",
+              "doc": "../verification/pipeline-sort-fog-tex3d/",
+              "contracts": [
+                {
+                  "name": "实例变换与等深稳定性",
+                  "status": "pass",
+                  "test": "transformed_transparency_depth_preserves_source_order_on_ties"
+                },
+                {
+                  "name": "双视角三层与原包纱衣验证",
+                  "status": "pass",
+                  "test": "gpu_transparent_layers_reverse_with_view_and_retail_gauze"
+                }
+              ],
+              "tests": [
+                "transformed_transparency_depth_preserves_source_order_on_ties",
+                "gpu_transparent_layers_reverse_with_view_and_retail_gauze"
+              ],
+              "knownIssues": [
+                {
+                  "id": "bind-pose-depth",
+                  "summary": "深度使用绑定姿态中心，骨骼大幅变形时可能排序失准。",
+                  "status": "open"
+                }
+              ]
             },
             {
               "id": "pipe.scene_graph",
               "name": "多实例场景图、声明式协议与三时钟同步",
               "status": "supported",
-              "parity": "runtime-only",
-              "summary": "支持 SceneDocument 声明式场景编译、父子骨骼挂载（骑乘/手持）与场景/动作/特效三时钟解耦",
-              "details": "统一 Native 与 Web 的场景图编译器与运行时，支持自由相机、轨道相机及多实例同帧独立控制。",
+              "parity": "visual-verified",
+              "summary": "支持声明式多实例图、挂载与材质秒表、宿主及特效时钟。",
+              "details": "多实例编译后更新位置，材质滚动依连续秒表推进，宿主按固定步长推进，禁用特效时模拟 tick 冻结。两件原包资产同帧对照覆盖图更新、材质滚动与恢复步进后的武器常驻特效。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -3705,10 +3800,26 @@
               "code": [
                 "src/scene/runtime.rs",
                 "src/scene/protocol.rs",
-                "src/scene/clock.rs"
+                "src/scene/clock.rs",
+                "src/render/api.rs"
+              ],
+              "doc": "../verification/pipeline-sort-fog-tex3d/",
+              "contracts": [
+                {
+                  "name": "声明式双实体与三时钟像素对照",
+                  "status": "pass",
+                  "test": "gpu_declarative_two_entity_updates_and_three_clocks"
+                },
+                {
+                  "name": "半步累计",
+                  "status": "pass",
+                  "test": "remainder_accumulates_without_consuming_early_steps"
+                }
               ],
               "tests": [
-                "new_host_can_load_compile_and_advance_scene_using_only_prelude"
+                "new_host_can_load_compile_and_advance_scene_using_only_prelude",
+                "gpu_declarative_two_entity_updates_and_three_clocks",
+                "remainder_accumulates_without_consuming_early_steps"
               ]
             }
           ]

@@ -69,11 +69,14 @@ fn with_compositor<T>(
             limits.max_sampled_textures_per_shader_stage = 16;
             limits.max_samplers_per_shader_stage = 16;
         }
-        TextureBudget::IndependentDissolve => ensure!(
-            limits.max_sampled_textures_per_shader_stage >= 18
-                && limits.max_samplers_per_shader_stage >= 17,
-            "the reference requires a GPU with at least 18 sampled textures and 17 samplers"
-        ),
+        TextureBudget::IndependentDissolve => {
+            // This native-only reference opts into the independent texture bindings.
+            ensure!(adapter.limits().max_sampled_textures_per_shader_stage >= 18
+                && adapter.limits().max_samplers_per_shader_stage >= 17,
+                "the reference requires a GPU with at least 18 sampled textures and 17 samplers");
+            limits.max_sampled_textures_per_shader_stage = 18;
+            limits.max_samplers_per_shader_stage = 17;
+        }
     }
     let (dev, queue) = pollster::block_on(adapter.request_device(&w::DeviceDescriptor {
         required_limits: limits,

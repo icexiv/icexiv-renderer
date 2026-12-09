@@ -972,3 +972,105 @@ fn decode_and_push_shared_texture_array(
     push_loaded_path(loaded_paths, path.to_string());
     Ok(index)
 }
+
+/// Load every authored volume mip as filterable RGBA8. Decoding BC by surface
+/// keeps small mip and Z-slice block padding out of the WebGPU row stride and
+/// works on devices without sliced-3D BC support.
+pub async fn load_volume_texture(
+    resource: &impl AsyncResource,
+    path: &str,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+) -> anyhow::Result<wgpu::TextureView> {
+    use anyhow::{Context, ensure};
+
+    let bytes = resource.read(path).await?;
+    let tex = parse_volume(&bytes).with_context(|| format!("invalid volume TEX {path}"))?;
+    let size = wgpu::Extent3d {
+        width: tex.width().into(),
+        height: tex.height().into(),
+        depth_or_array_layers: tex.depth().into(),
+    };
+    let limit = device.limits().max_texture_dimension_3d;
+    ensure!(
+        size.width.max(size.height).max(size.depth_or_array_layers) <= limit,
+        "volume exceeds GPU dimension limit"
+    );
+    let decoded_bytes: u64 = tex
+        .mips()
+        .map(|m| u64::from(m.width()) * u64::from(m.height()) * u64::from(m.depth()) * 4)
+        .sum();
+    ensure!(
+        decoded_bytes <= 256 * 1024 * 1024,
+        "volume exceeds upload budget"
+    );
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(path),
+        size,
+        mip_level_count: tex.mip_count() as u32,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D3,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    for (level, mip) in tex.mips().enumerate() {
+        let rgba = mip.decode_rgba8(decoded_bytes as usize)?;
+        let extent = size.mip_level_size(level as u32, wgpu::TextureDimension::D3);
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                mip_level: level as u32,
+                ..texture.as_image_copy()
+            },
+            &rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * extent.width),
+                rows_per_image: Some(extent.height),
+            },
+            extent,
+        );
+    }
+    Ok(texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D3),
+        ..Default::default()
+    }))
+}
+
+#[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+#[path = "volume_tests.rs"]
+mod volume_tests;
+
+fn parse_volume(bytes: &[u8]) -> anyhow::Result<icexiv_data::tex::Tex<'_>> {
+    use icexiv_data::tex::{Layout, Tex};
+    let tex = Tex::parse(bytes).or_else(|_| Tex::parse_packed_volume(bytes))?;
+    anyhow::ensure!(tex.layout() == Layout::Volume, "expected a volume TEX");
+    Ok(tex)
+}
+
+#[cfg(test)]
+#[test]
+fn bc_volume_subblock_mips_preserve_slice_boundaries() {
+    let mut bytes = vec![0u8; 80];
+    bytes[..4].copy_from_slice(&0x0100_0000u32.to_le_bytes());
+    bytes[4..8].copy_from_slice(&0x3420u32.to_le_bytes());
+    for offset in [8, 10, 12] {
+        bytes[offset..offset + 2].copy_from_slice(&2u16.to_le_bytes());
+    }
+    bytes[14] = 2;
+    bytes[28..32].copy_from_slice(&80u32.to_le_bytes());
+    bytes[32..36].copy_from_slice(&96u32.to_le_bytes());
+    for endpoint in [0xf800u16, 0x07e0, 0x001f] {
+        bytes.extend(endpoint.to_le_bytes());
+        bytes.extend([0; 6]);
+    }
+    let volume = parse_volume(&bytes).unwrap();
+    let base = volume.mip(0).unwrap().decode_rgba8(32).unwrap();
+    assert_eq!(&base[..16], [255, 0, 0, 255].repeat(4));
+    assert_eq!(&base[16..], [0, 255, 0, 255].repeat(4));
+    assert_eq!(
+        volume.mip(1).unwrap().decode_rgba8(4).unwrap(),
+        [0, 0, 255, 255]
+    );
+    assert!(parse_volume(&bytes[..103]).is_err());
+}

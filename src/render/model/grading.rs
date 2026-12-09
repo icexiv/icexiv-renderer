@@ -5,9 +5,12 @@ use std::sync::Arc;
 
 /// Display-linear RGB cube with red varying fastest, then green, then blue.
 #[derive(Debug)]
-pub struct ColorLut {
-    side: u32,
-    rgb: Vec<[u8; 3]>,
+pub struct ColorLut(Lattice);
+
+#[derive(Debug)]
+enum Lattice {
+    Pixels { side: u32, rgb: Vec<[u8; 3]> },
+    Volume(wgpu::TextureView),
 }
 
 impl ColorLut {
@@ -16,7 +19,18 @@ impl ColorLut {
             (2..=64).contains(&side) && rgb.len() == side.pow(3) as usize,
             "expected a 2..64 cubical RGB lattice"
         );
-        Ok(Self { side, rgb })
+        Ok(Self(Lattice::Pixels { side, rgb }))
+    }
+
+    pub(crate) fn volume(view: wgpu::TextureView) -> anyhow::Result<Self> {
+        let tex = view.texture();
+        anyhow::ensure!(
+            tex.width() >= 2
+                && tex.width() == tex.height()
+                && tex.width() == tex.depth_or_array_layers(),
+            "expected a cubic Volume TEX color lattice"
+        );
+        Ok(Self(Lattice::Volume(view)))
     }
 
     fn weather(gain: Vec3, saturation: f32, gamma: f32) -> Self {
@@ -32,7 +46,7 @@ impl ColorLut {
                 graded.to_array().map(|v| (v * 255.).round() as u8)
             })
             .collect();
-        Self { side: N, rgb }
+        Self(Lattice::Pixels { side: N, rgb })
     }
 }
 
@@ -45,7 +59,7 @@ enum Source {
 pub(super) struct GradePass {
     pipeline: SurfacePipeline,
     layout: wgpu::BindGroupLayout,
-    bound: Option<(Source, wgpu::BindGroup, wgpu::Texture)>,
+    bound: Option<(Source, wgpu::BindGroup, Option<wgpu::Texture>)>,
 }
 
 impl GradePass {
@@ -116,13 +130,24 @@ impl GradePass {
             generated = ColorLut::weather(gain, sat, gamma);
             (Source::Weather(gain, sat, gamma), &generated)
         };
-        let n = lut.side;
+        let (n, rgb) = match &lut.0 {
+            Lattice::Volume(view) => {
+                self.bound = Some((source, self.bind_view(device, view), None));
+                return;
+            }
+            Lattice::Pixels { side, rgb } => (*side, rgb),
+        };
         let size = wgpu::Extent3d {
             width: n,
             height: n,
             depth_or_array_layers: n,
         };
-        if self.bound.as_ref().is_none_or(|(_, _, t)| t.width() != n) {
+        if self
+            .bound
+            .as_ref()
+            .and_then(|(_, _, t)| t.as_ref())
+            .is_none_or(|t| t.width() != n)
+        {
             let tex = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("color grading cube"),
                 size,
@@ -133,23 +158,14 @@ impl GradePass {
                 view_formats: &[],
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             });
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("color grading cube"),
-                layout: &self.layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(
-                        &tex.create_view(&Default::default()),
-                    ),
-                }],
-            });
-            self.bound = Some((source.clone(), group, tex));
+            let group = self.bind_view(device, &tex.create_view(&Default::default()));
+            self.bound = Some((source.clone(), group, Some(tex)));
         }
         let (key, _, tex) = self.bound.as_mut().unwrap();
         *key = source;
-        let rgba: Vec<_> = lut.rgb.iter().map(|&[r, g, b]| [r, g, b, 255]).collect();
+        let rgba: Vec<_> = rgb.iter().map(|&[r, g, b]| [r, g, b, 255]).collect();
         queue.write_texture(
-            tex.as_image_copy(),
+            tex.as_ref().unwrap().as_image_copy(),
             bytemuck::cast_slice(&rgba),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
@@ -158,6 +174,16 @@ impl GradePass {
             },
             size,
         );
+    }
+    fn bind_view(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("color grading cube"),
+            layout: &self.layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(view),
+            }],
+        })
     }
     pub(super) fn bind(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_pipeline(&self.pipeline.gpu);
@@ -173,9 +199,12 @@ mod tests {
         assert!(ColorLut::new(0, vec![]).is_err());
         assert!(ColorLut::new(4, vec![[0; 3]; 8]).is_err());
         let cube = ColorLut::weather(Vec3::ONE, 1., 1.);
-        let n = cube.side as usize;
-        assert_eq!(cube.rgb[n - 1], [255, 0, 0]);
-        assert_eq!(cube.rgb[(n - 1) * n], [0, 255, 0]);
-        assert_eq!(cube.rgb[(n - 1) * n * n], [0, 0, 255]);
+        let Lattice::Pixels { side, rgb } = cube.0 else {
+            unreachable!()
+        };
+        let n = side as usize;
+        assert_eq!(rgb[n - 1], [255, 0, 0]);
+        assert_eq!(rgb[(n - 1) * n], [0, 255, 0]);
+        assert_eq!(rgb[(n - 1) * n * n], [0, 0, 255]);
     }
 }

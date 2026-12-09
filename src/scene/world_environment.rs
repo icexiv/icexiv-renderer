@@ -35,7 +35,7 @@ pub struct WeatherLighting {
     pub height_fog: Option<WeatherFog>,
 }
 
-/// Primary world fog layer in the same coordinate system as the scene.
+/// ENVB track 13 world fog in the same coordinate system as the scene.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WeatherFog {
     pub color: Vec3,
@@ -43,6 +43,40 @@ pub struct WeatherFog {
     pub height: f32,
     pub height_falloff: f32,
     pub start_distance: f32,
+    pub second_density_percent: f32,
+    pub second_height_delta: f32,
+    pub second_height_falloff: f32,
+    pub directional_color: Vec3,
+    pub directional_start_distance: f32,
+    pub directional_exponent: f32,
+}
+
+impl WeatherFog {
+    fn interpolate(a: HeightFog, b: HeightFog, w: f32) -> Self {
+        Self {
+            second_density_percent: mix(a.second_density_percent, b.second_density_percent, w)
+                .max(0.),
+            second_height_delta: mix(a.second_height_delta, b.second_height_delta, w),
+            second_height_falloff: mix(a.second_height_falloff, b.second_height_falloff, w).max(0.),
+            directional_color: (radiance(a.directional_color) * a.directional_intensity.max(0.))
+                .lerp(
+                    radiance(b.directional_color) * b.directional_intensity.max(0.),
+                    w,
+                ),
+            directional_start_distance: mix(
+                a.directional_start_distance,
+                b.directional_start_distance,
+                w,
+            )
+            .max(0.),
+            directional_exponent: mix(a.directional_exponent, b.directional_exponent, w).max(0.),
+            color: radiance(a.color).lerp(radiance(b.color), w),
+            density: mix(a.density, b.density, w).max(0.),
+            height: mix(a.height, b.height, w),
+            height_falloff: mix(a.height_falloff, b.height_falloff, w).max(0.),
+            start_distance: mix(a.start_distance, b.start_distance, w).max(0.),
+        }
+    }
 }
 
 struct Keys<T> {
@@ -244,13 +278,7 @@ impl WorldEnvironment {
         if let Some(fog) = &self.fog {
             let (a, b, w) = fog.span(self.cycle, seconds);
             if a.update_height_fog {
-                sample.height_fog = Some(WeatherFog {
-                    color: radiance(a.color).lerp(radiance(b.color), w),
-                    density: mix(a.density, b.density, w).max(0.),
-                    height: mix(a.height, b.height, w),
-                    height_falloff: mix(a.height_falloff, b.height_falloff, w).max(0.),
-                    start_distance: mix(a.start_distance, b.start_distance, w).max(0.),
-                });
+                sample.height_fog = Some(WeatherFog::interpolate(a, b, w));
             }
         }
         Ok(sample)
@@ -268,6 +296,25 @@ fn radiance(c: ColorIntensity) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fog_interpolates_second_layer_and_directional_keys() {
+        let white = ColorIntensity { rgba: [255; 4], intensity: 1. };
+        let a = HeightFog {
+            seconds: 0., color: white, density: 0.5, height: -10., height_falloff: 1.,
+            start_distance: 12., second_density_percent: 0.8, second_height_delta: 10.,
+            second_height_falloff: 5., directional_color: white, directional_intensity: 2.,
+            directional_start_distance: 20., directional_exponent: 1., update_height_fog: true,
+        };
+        let b = HeightFog { second_density_percent: 0., second_height_delta: -10.,
+            second_height_falloff: 1., directional_intensity: 0., directional_start_distance: 40.,
+            directional_exponent: 9., ..a };
+        let mid = WeatherFog::interpolate(a, b, 0.5);
+        assert_eq!(mid.second_density_percent, 0.4);
+        assert_eq!((mid.second_height_delta, mid.second_height_falloff), (0., 3.));
+        assert_eq!((mid.directional_start_distance, mid.directional_exponent), (30., 5.));
+        assert_eq!(mid.directional_color, Vec3::ONE);
+    }
 
     #[test]
     fn cyclic_weather_samples_key_and_ambient_across_midnight() {
