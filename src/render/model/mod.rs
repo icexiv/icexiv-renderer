@@ -35,6 +35,8 @@ mod vfx_attachments;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wgsl_audit;
 
 pub use context::{
     BatchInspection, FrameAttachments, ModelInstance, ModelRenderContext, ModelRenderer, SurfaceDraw, VfxDissolveResource,

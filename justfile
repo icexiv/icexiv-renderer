@@ -6,6 +6,10 @@ build:
 	wasm-bindgen --target web --out-dir pkg target/wasm32-unknown-unknown/release/icexiv_renderer.wasm
 	cp web/icexiv-viewport.js web/icexiv-viewport.d.ts web/scene-protocol.d.ts web/scene-recipes.js web/icexiv-controls.js web/icexiv-timeline.js web/effect-worker.js pkg/
 
+# Validate all compiled OUT_DIR/*.wgsl modules against real Chromium WebGPU (Dawn/Tint).
+check-webgpu-wgsl *args:
+	node scripts/check-webgpu-wgsl.mjs {{args}}
+
 # Generate web/lab/index.json without serving it.
 lab-index: _check
 	python3 tools/render_lab.py

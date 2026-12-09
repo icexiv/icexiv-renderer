@@ -1,4 +1,64 @@
 use crate::assets::avfx::{AvfxEffector, AvfxFile, AvfxParticleData, ParticleType};
+use std::collections::VecDeque;
+
+/// Fixed head slots retained permanently so root-cause initialization errors
+/// (such as shader compilation failures) are never evicted by per-frame noise.
+pub(super) const INITIAL_RETAINED_ENTRIES: usize = 16;
+/// Sliding tail slots retained for the most recent subsequent errors.
+pub(super) const RECENT_RING_ENTRIES: usize = 48;
+
+/// Bounded diagnostic error buffer that permanently keeps the earliest errors
+/// (`INITIAL_RETAINED_ENTRIES`) and stores subsequent errors in a sliding ring
+/// (`RECENT_RING_ENTRIES`) while tracking how many middle entries were omitted.
+#[derive(Debug, Default)]
+pub(super) struct DiagnosticErrorLog {
+    initial: Vec<String>,
+    recent: VecDeque<String>,
+    omitted: usize,
+}
+
+#[allow(dead_code)] // Used by the wasm32 web runtime and native unit tests.
+impl DiagnosticErrorLog {
+    pub(super) const fn new() -> Self {
+        Self {
+            initial: Vec::new(),
+            recent: VecDeque::new(),
+            omitted: 0,
+        }
+    }
+
+    pub(super) fn push(&mut self, msg: String) {
+        if self.initial.len() < INITIAL_RETAINED_ENTRIES {
+            self.initial.push(msg);
+            return;
+        }
+        if self.recent.len() >= RECENT_RING_ENTRIES {
+            self.recent.pop_front();
+            self.omitted = self.omitted.saturating_add(1);
+        }
+        self.recent.push_back(msg);
+    }
+
+    pub(super) fn omitted_count(&self) -> usize {
+        self.omitted
+    }
+
+    pub(super) fn snapshot(&self) -> Vec<String> {
+        let extra = usize::from(self.omitted > 0);
+        let mut out = Vec::with_capacity(self.initial.len() + extra + self.recent.len());
+        out.extend(self.initial.iter().cloned());
+        if self.omitted > 0 {
+            out.push(format!(
+                "... ({} omitted; retained first {} and latest {}) ...",
+                self.omitted,
+                self.initial.len(),
+                self.recent.len()
+            ));
+        }
+        out.extend(self.recent.iter().cloned());
+        out
+    }
+}
 
 /// Drop conservative parser warnings for features connected by the scene renderer.
 pub(super) fn retain_scene_gaps(file: &mut AvfxFile) {
@@ -186,4 +246,61 @@ fn binder_motion_is_sampled(file: &AvfxFile, warning: &str) -> bool {
             .all(|name| known.contains(&name.as_str()))
         && data.source.curve3s.is_empty()
         && data.source.color_curves.is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DiagnosticErrorLog, INITIAL_RETAINED_ENTRIES, RECENT_RING_ENTRIES};
+
+    #[test]
+    fn retains_all_entries_within_capacity_without_omission_marker() {
+        let mut log = DiagnosticErrorLog::new();
+        let cap = INITIAL_RETAINED_ENTRIES + RECENT_RING_ENTRIES;
+        for i in 0..cap {
+            log.push(format!("err-{i}"));
+        }
+        let entries = log.snapshot();
+        assert_eq!(log.omitted_count(), 0);
+        assert_eq!(entries.len(), cap);
+        assert_eq!(entries[0], "err-0");
+        assert_eq!(entries[cap - 1], format!("err-{}", cap - 1));
+    }
+
+    #[test]
+    fn preserves_initial_root_cause_errors_after_over_100_subsequent_errors() {
+        let mut log = DiagnosticErrorLog::new();
+        log.push("CreateShaderModule failed: fwidth in non-uniform control flow".into());
+        for i in 1..150 {
+            log.push(format!("SetPipeline invalid frame error #{i}"));
+        }
+
+        let entries = log.snapshot();
+        let expected_omitted = 150 - INITIAL_RETAINED_ENTRIES - RECENT_RING_ENTRIES;
+        assert_eq!(log.omitted_count(), expected_omitted);
+        // First 16 initial entries are preserved verbatim in order.
+        assert_eq!(
+            entries[0],
+            "CreateShaderModule failed: fwidth in non-uniform control flow"
+        );
+        for i in 1..INITIAL_RETAINED_ENTRIES {
+            assert_eq!(entries[i], format!("SetPipeline invalid frame error #{i}"));
+        }
+        // Boundary summary sits between initial and recent sections.
+        assert!(
+            entries[INITIAL_RETAINED_ENTRIES].contains(&format!("{expected_omitted} omitted")),
+            "expected omitted count marker, got: {}",
+            entries[INITIAL_RETAINED_ENTRIES]
+        );
+        // Latest 48 entries are preserved in order at the tail.
+        let tail = &entries[INITIAL_RETAINED_ENTRIES + 1..];
+        assert_eq!(tail.len(), RECENT_RING_ENTRIES);
+        assert_eq!(
+            tail[0],
+            format!(
+                "SetPipeline invalid frame error #{}",
+                150 - RECENT_RING_ENTRIES
+            )
+        );
+        assert_eq!(tail[RECENT_RING_ENTRIES - 1], "SetPipeline invalid frame error #149");
+    }
 }

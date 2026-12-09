@@ -1,0 +1,294 @@
+//! Static WGSL inventory and uniformity anti-pattern checks for all compiled
+//! `OUT_DIR/*.wgsl` shader artifacts.
+//!
+//! Native `wgpu::naga` does not implement full W3C WGSL uniformity analysis, so
+//! these CPU-only checks serve as a fast guard inside `cargo test` and
+//! `nix flake check`, while `scripts/check-webgpu-wgsl.mjs` provides full
+//! browser WebGPU (Chromium Dawn/Tint) validation before release.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+const COMPILED_WGSL_SHADERS: &[(&str, &str)] = &[
+    (
+        "decal_material_resolve.wgsl",
+        include_str!(concat!(env!("OUT_DIR"), "/decal_material_resolve.wgsl")),
+    ),
+    (
+        "lens_1x.wgsl",
+        include_str!(concat!(env!("OUT_DIR"), "/lens_1x.wgsl")),
+    ),
+    (
+        "lens_4x.wgsl",
+        include_str!(concat!(env!("OUT_DIR"), "/lens_4x.wgsl")),
+    ),
+    (
+        "model.wgsl",
+        include_str!(concat!(env!("OUT_DIR"), "/model.wgsl")),
+    ),
+    (
+        "model_hardware_dissolve.wgsl",
+        include_str!(concat!(env!("OUT_DIR"), "/model_hardware_dissolve.wgsl")),
+    ),
+    (
+        "postprocess.wgsl",
+        include_str!(concat!(env!("OUT_DIR"), "/postprocess.wgsl")),
+    ),
+    (
+        "ssao.wgsl",
+        include_str!(concat!(env!("OUT_DIR"), "/ssao.wgsl")),
+    ),
+    (
+        "vertical_fog.wgsl",
+        include_str!(concat!(env!("OUT_DIR"), "/vertical_fog.wgsl")),
+    ),
+    (
+        "vfx.wgsl",
+        include_str!(concat!(env!("OUT_DIR"), "/vfx.wgsl")),
+    ),
+    (
+        "vfx_decal_1x.wgsl",
+        include_str!(concat!(env!("OUT_DIR"), "/vfx_decal_1x.wgsl")),
+    ),
+    (
+        "vfx_decal_4x.wgsl",
+        include_str!(concat!(env!("OUT_DIR"), "/vfx_decal_4x.wgsl")),
+    ),
+];
+
+const IMPLICIT_DERIVATIVE_BUILTINS: &[&str] = &[
+    "dpdx",
+    "dpdxCoarse",
+    "dpdxFine",
+    "dpdy",
+    "dpdyCoarse",
+    "dpdyFine",
+    "fwidth",
+    "fwidthCoarse",
+    "fwidthFine",
+    "textureSample",
+    "textureSampleBias",
+    "textureSampleCompare",
+];
+
+fn extract_build_rs_artifacts(source: &str) -> BTreeSet<String> {
+    let mut artifacts = BTreeSet::new();
+    for line in source.lines() {
+        if let Some(pos) = line.find("build_artifact(") {
+            let tail = &line[pos..];
+            if let Some(comma) = tail.find(',') {
+                let arg = tail[comma + 1..].trim();
+                if let Some(rest) = arg.strip_prefix('"')
+                    && let Some(end) = rest.find('"')
+                {
+                    artifacts.insert(format!("{}.wgsl", &rest[..end]));
+                }
+            }
+        }
+        // Match tuple array items such as `(false, "lens_1x"), (true, "lens_4x")`.
+        let mut rest = line;
+        while let Some(idx) = rest.find('(') {
+            rest = &rest[idx + 1..];
+            let trimmed = rest.trim_start();
+            let after_bool = trimmed
+                .strip_prefix("false")
+                .or_else(|| trimmed.strip_prefix("true"));
+            if let Some(after_bool) = after_bool {
+                let after_comma = after_bool.trim_start().strip_prefix(',');
+                if let Some(after_comma) = after_comma
+                    && let Some(after_quote) = after_comma.trim_start().strip_prefix('"')
+                    && let Some(end) = after_quote.find('"')
+                {
+                    artifacts.insert(format!("{}.wgsl", &after_quote[..end]));
+                }
+            }
+        }
+    }
+    artifacts
+}
+
+fn strip_wgsl_comments(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0;
+    let mut block_depth = 0usize;
+    while i < bytes.len() {
+        if block_depth > 0 {
+            if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                block_depth += 1;
+                i += 2;
+                continue;
+            }
+            if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                block_depth -= 1;
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'\n' {
+                out.push('\n');
+            } else {
+                out.push(' ');
+            }
+            i += 1;
+            continue;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            block_depth = 1;
+            i += 2;
+            continue;
+        }
+        out.push(bytes[i] as char);
+        i += 1;
+    }
+    out
+}
+
+fn is_ident_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// Find any WGSL statement/condition where an implicit-derivative builtin call
+/// (`fwidth`, `dpdx`, `dpdy`, `textureSample`, `textureSampleBias`,
+/// `textureSampleCompare`) appears after a short-circuit `&&` or `||` operator.
+///
+/// Even when the surrounding block is uniform, placing a derivative builtin on
+/// the right-hand side of a short-circuit boolean expression whose left-hand
+/// side depends on non-uniform fragment data violates W3C WGSL uniformity rules
+/// and is rejected by browser WebGPU (Dawn/Tint).
+fn find_short_circuit_derivative_calls(wgsl: &str) -> Vec<(usize, String, String)> {
+    let cleaned = strip_wgsl_comments(wgsl);
+    let mut hits = Vec::new();
+    let mut line_num = 1usize;
+    let mut stmt = String::new();
+    let mut stmt_start_line = 1usize;
+
+    let mut check_stmt = |text: &str, start_line: usize| {
+        let mut short_circuit_pos = None;
+        let bytes = text.as_bytes();
+        let mut i = 0;
+        while i + 1 < bytes.len() {
+            if (bytes[i] == b'&' && bytes[i + 1] == b'&')
+                || (bytes[i] == b'|' && bytes[i + 1] == b'|')
+            {
+                short_circuit_pos = Some(i);
+                break;
+            }
+            i += 1;
+        }
+        let Some(op_pos) = short_circuit_pos else {
+            return;
+        };
+        let rhs = &text[op_pos + 2..];
+        let rhs_bytes = rhs.as_bytes();
+        for &builtin in IMPLICIT_DERIVATIVE_BUILTINS {
+            let mut search_from = 0;
+            while let Some(rel) = rhs[search_from..].find(builtin) {
+                let start = search_from + rel;
+                let end = start + builtin.len();
+                let before_ok = start == 0 || !is_ident_char(rhs_bytes[start - 1]);
+                let after = rhs[end..].trim_start();
+                if before_ok && after.starts_with('(') {
+                    let snippet = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                    hits.push((start_line, builtin.to_owned(), snippet));
+                    break;
+                }
+                search_from = end;
+            }
+        }
+    };
+
+    for ch in cleaned.chars() {
+        if matches!(ch, ';' | '{' | '}') {
+            if !stmt.trim().is_empty() {
+                check_stmt(&stmt, stmt_start_line);
+            }
+            stmt.clear();
+            stmt_start_line = line_num;
+        } else {
+            if stmt.trim().is_empty() && !ch.is_whitespace() {
+                stmt_start_line = line_num;
+            }
+            stmt.push(ch);
+        }
+        if ch == '\n' {
+            line_num += 1;
+        }
+    }
+    if !stmt.trim().is_empty() {
+        check_stmt(&stmt, stmt_start_line);
+    }
+    hits
+}
+
+#[test]
+fn compiled_shader_inventory_matches_build_rs() {
+    let build_rs = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("build.rs"))
+        .expect("build.rs must be readable");
+    let expected = extract_build_rs_artifacts(&build_rs);
+    let actual: BTreeSet<String> = COMPILED_WGSL_SHADERS
+        .iter()
+        .map(|(name, _)| (*name).to_owned())
+        .collect();
+    assert_eq!(
+        actual, expected,
+        "COMPILED_WGSL_SHADERS in wgsl_audit.rs must match every artifact compiled by build.rs"
+    );
+}
+
+#[test]
+fn all_compiled_wgsl_parse_and_validate_with_naga() {
+    let mut validator = wgpu::naga::valid::Validator::new(
+        wgpu::naga::valid::ValidationFlags::all(),
+        wgpu::naga::valid::Capabilities::all(),
+    );
+    for (name, source) in COMPILED_WGSL_SHADERS {
+        let module = wgpu::naga::front::wgsl::parse_str(source)
+            .unwrap_or_else(|err| panic!("{name}: WGSL parse failed:\n{}", err.emit_to_string(source)));
+        validator.validate(&module).unwrap_or_else(|err| {
+            panic!("{name}: naga validation failed:\n{}", err.emit_to_string(source))
+        });
+    }
+}
+
+#[test]
+fn no_implicit_derivative_builtins_on_short_circuit_rhs() {
+    let mut violations = Vec::new();
+    for (name, source) in COMPILED_WGSL_SHADERS {
+        for (line, builtin, snippet) in find_short_circuit_derivative_calls(source) {
+            violations.push(format!(
+                "{name}:{line}: `{builtin}` on RHS of short-circuit operator: {snippet}"
+            ));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "Found implicit-derivative builtins on the RHS of short-circuit `&&`/`||` (hoist into a uniform `let` first):\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn short_circuit_derivative_scanner_catches_v020_fwidth_regression() {
+    let buggy = r#"
+        if material.draw_role_params.w > 0.5 {
+            let inside = all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0)) && any(fwidth(uv) > vec2<f32>(0.0));
+        }
+    "#;
+    let hits = find_short_circuit_derivative_calls(buggy);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].1, "fwidth");
+
+    let fixed = r#"
+        if material.draw_role_params.w > 0.5 {
+            let has_uv_span = any(fwidth(uv) > vec2<f32>(0.0));
+            let inside = all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0)) && has_uv_span;
+        }
+    "#;
+    assert!(find_short_circuit_derivative_calls(fixed).is_empty());
+}

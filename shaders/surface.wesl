@@ -385,7 +385,8 @@ fn resolve_surface_state(
         } else {
             crest = sample_equipment_crest(uv);
         }
-        let inside = all(uv >= vec2<f32>(0.)) && all(uv <= vec2<f32>(1.)) && any(fwidth(uv) > vec2<f32>(0.));
+        let has_uv_span = any(fwidth(uv) > vec2<f32>(0.));
+        let inside = all(uv >= vec2<f32>(0.)) && all(uv <= vec2<f32>(1.)) && has_uv_span;
         let weight = select(1., saturate(input.color.a), material.draw_role_params.w > 1.5);
         out.base = mix(out.base, crest.rgb, select(0., crest.a * weight, inside));
     }

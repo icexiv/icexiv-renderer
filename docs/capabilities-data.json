@@ -4,7 +4,7 @@
   "subtitle": "按真实渲染链路梳理 FFXIV 模型、材质、动作、特效与场景能力的支持进度、具体缺口与调研边界",
   "baseline": {
     "gameVersion": "Win32 2026.11.25.0000.0000",
-    "rendererVersion": "0.2.0",
+    "rendererVersion": "0.2.1",
     "dataCrateRev": "eab4984",
     "itemAuditSummary": "51,228 件物品默认装配：34,383 件可预览（29,730 无提示 / 4,653 有提示 / 0 失败）"
   },

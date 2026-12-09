@@ -1,4 +1,5 @@
 use crate::render::{RenderFrame, Renderer, RendererOptions};
+use crate::scene::diagnostics::DiagnosticErrorLog;
 use crate::scene::protocol::CameraState;
 use serde::Deserialize;
 use serde_json::json;
@@ -22,16 +23,12 @@ fn err(e: impl std::fmt::Display) -> JsError {
     JsError::new(&e.to_string())
 }
 
-const MAX_RING_ENTRIES: usize = 64;
-static WASM_PANICS: std::sync::Mutex<std::collections::VecDeque<String>> =
-    std::sync::Mutex::new(std::collections::VecDeque::new());
+static WASM_PANICS: std::sync::Mutex<DiagnosticErrorLog> =
+    std::sync::Mutex::new(DiagnosticErrorLog::new());
 
-fn push_ring(ring: &std::sync::Mutex<std::collections::VecDeque<String>>, msg: String) {
-    if let Ok(mut guard) = ring.lock() {
-        if guard.len() >= MAX_RING_ENTRIES {
-            guard.pop_front();
-        }
-        guard.push_back(msg);
+fn push_diagnostic_error(log: &std::sync::Mutex<DiagnosticErrorLog>, msg: String) {
+    if let Ok(mut guard) = log.lock() {
+        guard.push(msg);
     }
 }
 
@@ -39,7 +36,7 @@ fn push_ring(ring: &std::sync::Mutex<std::collections::VecDeque<String>>, msg: S
 pub fn diagnostics() {
     std::panic::set_hook(Box::new(|info| {
         let text = info.to_string();
-        push_ring(&WASM_PANICS, text.clone());
+        push_diagnostic_error(&WASM_PANICS, text.clone());
         web_sys::console::error_1(&text.into());
     }));
 }
@@ -48,7 +45,7 @@ pub fn diagnostics() {
 pub fn wasm_panics() -> Vec<String> {
     WASM_PANICS
         .lock()
-        .map(|g| g.iter().cloned().collect())
+        .map(|g| g.snapshot())
         .unwrap_or_default()
 }
 
@@ -112,7 +109,7 @@ struct OpenedWebGpu {
     adapter_info: w::AdapterInfo,
     adapter_features: w::Features,
     adapter_limits: w::Limits,
-    uncaptured_errors: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
+    uncaptured_errors: std::sync::Arc<std::sync::Mutex<DiagnosticErrorLog>>,
 }
 
 async fn open_webgpu(canvas: &OffscreenCanvas) -> Result<OpenedWebGpu, JsError> {
@@ -143,11 +140,11 @@ async fn open_webgpu(canvas: &OffscreenCanvas) -> Result<OpenedWebGpu, JsError> 
         .await
         .map_err(err)?;
     let uncaptured_errors =
-        std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
+        std::sync::Arc::new(std::sync::Mutex::new(DiagnosticErrorLog::new()));
     let errs_sink = std::sync::Arc::clone(&uncaptured_errors);
     device.on_uncaptured_error(std::sync::Arc::new(move |error: w::Error| {
         let msg = format!("WebGPU uncaptured error: {error}");
-        push_ring(&errs_sink, msg.clone());
+        push_diagnostic_error(&errs_sink, msg.clone());
         web_sys::console::error_1(&msg.into());
     }));
     let mut config = surface
@@ -189,7 +186,7 @@ pub struct SceneViewportEngine {
     adapter_info: w::AdapterInfo,
     adapter_features: w::Features,
     adapter_limits: w::Limits,
-    uncaptured_errors: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
+    uncaptured_errors: std::sync::Arc<std::sync::Mutex<DiagnosticErrorLog>>,
     renderer: Renderer,
     world: ViewportScene,
     frame: RenderFrame,
@@ -394,7 +391,7 @@ impl SceneViewportEngine {
         let uncaptured: Vec<String> = self
             .uncaptured_errors
             .lock()
-            .map(|g| g.iter().cloned().collect())
+            .map(|g| g.snapshot())
             .unwrap_or_default();
         let stats = self.renderer.stats();
         let report = serde_json::json!({

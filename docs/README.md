@@ -30,6 +30,7 @@ flowchart TB
 
 ## 开发与排查
 
+- [发版前测试规范与检查清单](release-checklist.md)
 - [各分支装配详图](assembly/details.md)
 - [AVFX 资源扫描](avfx-audit.md)
 - [历史研究与验收记录](archive/README.md)

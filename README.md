@@ -70,6 +70,8 @@ await viewport.setRenderSetting("msaa", 4);
 
 PR 和 `main` 构建执行锁定的 `nix flake check`（native、WASM SDK、Notist），并保存 Web SDK 工件。推送到 `main` 会更新滚动预发布 `dev-build`；推送 `v*` 标签发布对应版本。Release 提供 `icexiv-renderer-web.tgz` 和 `SHA256SUMS`；部署方固定标签及 SDK 摘要，native 宿主可固定同一 Git 修订。SDK 不包含游戏资源。
 
+发版前必须通过全部硬性门禁——**严禁跳过真实浏览器 WebGPU（Dawn/Tint）全量 WGSL 编译校验**（`npm run check:webgpu-wgsl` / `just check-webgpu-wgsl`），原生 `naga` 无法替代此项。完整流程见[发版前测试规范与检查清单](docs/release-checklist.md)。
+
 ## Native 接入
 
 `Assets` 保存可共享的 CPU 模型、骨架和动画。`Scene` 按 60 Hz 推进实体、骨骼挂点、动作与常驻特效。`Renderer` 持有 GPU 设备和缓存，可用于连续渲染多个场景。

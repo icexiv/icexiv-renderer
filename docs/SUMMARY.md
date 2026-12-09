@@ -30,6 +30,7 @@
 - [特效](effects.md)
   - [AVFX 能力与诊断](avfx-capabilities.md)
   - [AVFX 资源扫描](avfx-audit.md)
+- [发版前测试规范与检查清单](release-checklist.md)
 - [文档归档](archive/README.md)
 
 ---
