@@ -57,7 +57,7 @@ npm run check:webgpu-wgsl -- --deny-warnings
 # 或：just check-webgpu-wgsl --deny-warnings
 ```
 
-`scripts/check-webgpu-wgsl.mjs` 会自动调用 `cargo check --locked --lib --message-format=json` 定位当前构建的 `OUT_DIR`，核对 `build.rs` 声明的全部 `*.wgsl` 变体（当前共 11 个模块），并在真实 Chromium WebGPU 中逐一调用 `device.createShaderModule()` 与 `getCompilationInfo()`。
+`scripts/check-webgpu-wgsl.mjs` 会自动调用 `cargo check --locked --lib --message-format=json` 定位当前构建的 `OUT_DIR`，核对 `build.rs` 声明的全部 `*.wgsl` 变体（当前共 12 个模块），并在真实 Chromium WebGPU 中逐一调用 `device.createShaderModule()` 与 `getCompilationInfo()`。
 
 - 要求：**全部 `.wgsl` 模块均为 `0 error`（推荐同时保持 `0 warning`）**。
 - 任何 `type === 'error'` 均会直接非零退出并打印 WGSL 精确行号、列号与上下文代码。

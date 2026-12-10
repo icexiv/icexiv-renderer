@@ -3,7 +3,7 @@
 build:
 	rm -rf pkg
 	cargo build --locked --release -j4 --target wasm32-unknown-unknown
-	wasm-bindgen --target web --out-dir pkg target/wasm32-unknown-unknown/release/icexiv_renderer.wasm
+	wasm-bindgen --target web --out-dir pkg "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/icexiv_renderer.wasm"
 	cp web/icexiv-viewport.js web/icexiv-viewport.d.ts web/scene-protocol.d.ts web/scene-recipes.js web/icexiv-controls.js web/icexiv-timeline.js web/effect-worker.js pkg/
 
 # Validate all compiled OUT_DIR/*.wgsl modules against real Chromium WebGPU (Dawn/Tint).
