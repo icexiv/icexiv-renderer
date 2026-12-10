@@ -219,13 +219,20 @@
           "name": "TMB / TMLB 动作时间线封装",
           "status": "partial",
           "parity": "assembly-verified",
-          "summary": "读取标准时间线封套、Actor/Track/TMTR 条件与核心事件，另解码 12 种低频命令的紧凑载荷。",
-          "gap": "6 份扩展封套的首项位于偏移 32，其中一条 C056 有 40 字节载荷。紧凑解码未覆盖该格式；C021、C215 的运行效果与部分布局宿主行为仍待核对。",
-          "details": "覆盖独立 TMB 与 PAP 内嵌 TMLB 的标准结构。渲染器单独解码 C018/C021/C056/C057/C058/C059/C083/C084/C104/C178/C194/C215 的定长字段，原包首例有字段值与截断拒绝回归。",
-          "verification": ["源码核对", "单元测试", "CPU 装配"],
-          "coverage": "原包 24,344 份独立 TMLB，共 70 种标签；24,338 份标准封套、6 份扩展封套。24,340 份含 TMTR。12 种低频命令共 274 条紧凑记录。",
-          "doc": "../verification/anim-tmb-parity/",
-          "tests": ["retail_rare_payloads_decode_typed_fields_and_reject_truncation"],
+          "summary": "解析标准与偏移 32 扩展封套、Actor/Track 引用、紧凑命令与宽格式 C056。",
+          "gap": "布局音频宿主、C021/C215 的最终效果和宽 C056 标志及参数的非零语义仍待验证。",
+          "details": "扩展头检查重复计数与保留区。按宽格式偏移解析尾区 u32 ID 链和 40 字节 C056；原有 PAP/紧凑时间线使用各自的载荷布局。",
+          "verification": [
+            "源码核对",
+            "单元测试",
+            "CPU 装配"
+          ],
+          "coverage": "24,344 份独立 TMLB 全部解码，含 24,338 份标准与 6 份扩展；24,340 份含 TMTR。",
+          "doc": "../verification/parity-100pct-and-tmb-ext/",
+          "tests": [
+            "retail_rare_payloads_decode_typed_fields_and_reject_truncation",
+            "retail_tmlb_census_and_six_extended_layouts"
+          ],
           "code": [
             "icexiv-data/src/tmb.rs",
             "src/assets/formats/tmb.rs",
@@ -272,13 +279,24 @@
           "id": "data.eid_pcb",
           "name": "挂点表（EID）与碰撞网格（PCB）",
           "status": "supported",
-          "parity": "runtime-only",
-          "summary": "完整解析角色/怪物 EID 挂点定义及 Win32 v1/v4 二叉树碰撞网格",
-          "details": "支持 die/eid 挂点表读取与骨骼名映射，以及家具/地图 PCB 的浮点与量化顶点三角形解码。",
-          "verification": ["源码核对", "单元测试", "CPU 装配"],
+          "parity": "assembly-verified",
+          "summary": "解析两种 EID 挂点布局与 Win32 v0/v1/v4 碰撞树及地形分块目录。",
+          "details": "逐记录核对骨名、ID、平移与旋转。按物理节点边界识别 v1 六与十二字节面，从原始/量化顶点和本地索引还原有向三角形。",
+          "verification": [
+            "源码核对",
+            "单元测试",
+            "CPU 装配"
+          ],
           "code": [
             "src/scene/eid.rs",
             "src/assets/formats/pcb.rs"
+          ],
+          "coverage": "1,682 份 EID、178,702 份碰撞网格、542 份分块目录；52,429,724 个三角形。",
+          "doc": "../verification/parity-100pct-and-tmb-ext/",
+          "tests": [
+            "retail_eid_layouts_match_all_named_records",
+            "retail_pcb_mesh_counts_and_winding_match_original_vertices",
+            "retail_pcb_directories_preserve_order_and_validate_bounds"
           ]
         },
         {

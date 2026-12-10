@@ -66,6 +66,9 @@ impl ModelRenderContext {
     pub fn capture_surface_draws(&mut self, enabled: bool) {
         self.surface_draws = enabled.then(Vec::new);
     }
+    pub(crate) fn captures_surface_draws(&self) -> bool {
+        self.surface_draws.is_some()
+    }
     pub fn surface_draws(&self) -> &[SurfaceDraw] {
         self.surface_draws.as_deref().unwrap_or_default()
     }

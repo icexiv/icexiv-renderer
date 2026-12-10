@@ -1,7 +1,7 @@
-//! Win32 PCB binary-tree collision mesh. Mesh versions 1 and 4 store each
+//! Win32 PCB binary-tree collision mesh. Mesh versions 0, 1 and 4 store each
 //! node's float vertices, quantized vertices and local-index triangles inline.
 use anyhow::{Context, Result, ensure};
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 pub(crate) type Triangle = [[f32; 3]; 3];
 
@@ -12,50 +12,119 @@ fn short(b: &[u8], i: usize) -> usize {
     usize::from(u16::from_le_bytes(b[i..i + 2].try_into().unwrap()))
 }
 
+/// A list.pcb row stores the mesh ID, six little-endian f32 bounds, then padding.
+pub(crate) fn directory(bytes: &[u8]) -> Result<Vec<u32>> {
+    let head = bytes.get(..32).context("truncated terrain PCB directory")?;
+    let count = word(head, 0) as usize;
+    ensure!(
+        count <= 16_384 && bytes.len() == (count + 1) * 32,
+        "invalid terrain PCB directory"
+    );
+    let mut seen = BTreeSet::new();
+    let mut ids = Vec::with_capacity(count);
+    for row in bytes[32..].chunks_exact(32) {
+        let id = word(row, 0);
+        ensure!(seen.insert(id), "duplicate terrain PCB directory entry");
+        for axis in 0..3 {
+            let min = f32::from_bits(word(row, 4 + axis * 4));
+            let max = f32::from_bits(word(row, 16 + axis * 4));
+            ensure!(
+                min.is_finite() && max.is_finite() && min <= max,
+                "invalid PCB block bounds"
+            );
+        }
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
 pub(crate) fn triangles(bytes: &[u8]) -> Result<Vec<Triangle>> {
     let header = bytes.get(..16).context("truncated PCB header")?;
+    ensure!(word(header, 0) == 0, "expected a PCB mesh");
+    let version = word(header, 4);
     ensure!(
-        matches!(word(header, 4), 1 | 4),
+        matches!(version, 0 | 1 | 4),
         "unsupported PCB version {}",
         word(header, 4)
     );
     let node_count = u64::from(word(header, 8)) + 1;
     let prim_count = word(header, 12) as usize;
     ensure!(
-        node_count <= (bytes.len() / 48) as u64 && prim_count <= bytes.len() / 12,
+        node_count <= (bytes.len() / 48) as u64 && prim_count <= bytes.len() / 6,
         "invalid PCB counts"
     );
     let mut output = Vec::new();
-    let mut ranges = BTreeMap::new();
+    // Child pointers bound each physical node. Retail v1 resources contain both six- and twelve-byte
+    // polygons without a distinct version word.
+    let mut starts = BTreeSet::new();
     let mut pending = vec![16usize];
+    let mut traversal = Vec::new();
     while let Some(start) = pending.pop() {
         let node = bytes
             .get(start..)
             .and_then(|b| b.get(..48))
             .context("truncated PCB node")?;
-        let raw = short(node, 44);
-        let packed = short(node, 40);
-        let count = short(node, 42);
         ensure!(
-            raw + packed <= 256 && output.len() + count <= prim_count,
+            starts.insert(start) && starts.len() as u64 <= node_count,
+            "repeated PCB node"
+        );
+        traversal.push(start);
+        for field in [12, 8] {
+            let offset = word(node, field) as usize;
+            if offset != 0 {
+                ensure!(offset >= 48, "overlapping PCB child");
+                pending.push(start.checked_add(offset).context("PCB offset overflow")?);
+            }
+        }
+    }
+    ensure!(
+        starts.len() as u64 == node_count,
+        "inconsistent PCB node count"
+    );
+    starts.insert(bytes.len());
+    let mut total_faces = 0usize;
+    let mut compact = false;
+    let mut wide = false;
+    let mut nodes = Vec::with_capacity(traversal.len());
+    for start in traversal {
+        let limit = *starts
+            .range((start + 1)..)
+            .next()
+            .context("missing node extent")?;
+        let data = &bytes[start..limit];
+        let node = data.get(..48).context("overlapping PCB nodes")?;
+        let (raw, packed, count) = if version == 0 {
+            (0, word(node, 40) as usize, word(node, 44) as usize)
+        } else {
+            (short(node, 44), short(node, 40), short(node, 42))
+        };
+        ensure!(
+            raw + packed <= 256 && count <= prim_count - total_faces,
             "invalid PCB node counts"
         );
+        total_faces += count;
         let raw_end = 48 + raw * 12;
         let packed_end = raw_end + packed * 6;
-        let end = start
-            .checked_add(packed_end + count * 12)
-            .context("PCB length overflow")?;
-        let data = bytes.get(start..end).context("truncated PCB geometry")?;
-        ensure!(
-            ranges
-                .range(..end)
-                .next_back()
-                .is_none_or(|(_, &other_end)| other_end <= start),
-            "overlapping PCB nodes"
-        );
-        ranges.insert(start, end);
-        ensure!(ranges.len() as u64 <= node_count, "PCB node count exceeded");
-
+        let primitives = data.get(packed_end..).context("truncated PCB vertices")?;
+        if version == 1 && count > 0 {
+            let short_end = count * 6;
+            let long_end = count * 12;
+            if primitives.len() < long_end {
+                compact = true;
+            } else if primitives[short_end..long_end].iter().any(|&b| b != 0) {
+                wide = true;
+            }
+        }
+        nodes.push((data, raw, packed, count, raw_end, packed_end));
+    }
+    ensure!(!(compact && wide), "inconsistent PCB polygon widths");
+    let primitive_size = if version == 4 || wide { 12 } else { 6 };
+    for (data, raw, packed, count, raw_end, packed_end) in nodes {
+        let node = &data[..48];
+        let primitives = data
+            .get(packed_end..)
+            .and_then(|p| p.get(..count * primitive_size))
+            .context("truncated PCB polygons")?;
         let mut verts = Vec::with_capacity(raw + packed);
         for v in data[48..raw_end].chunks_exact(12) {
             verts.push(std::array::from_fn(|k| f32::from_bits(word(v, k * 4))));
@@ -72,7 +141,7 @@ pub(crate) fn triangles(bytes: &[u8]) -> Result<Vec<Triangle>> {
             verts.iter().flatten().all(|x| x.is_finite()),
             "nonfinite PCB vertex"
         );
-        for primitive in data[packed_end..].chunks_exact(12) {
+        for primitive in primitives.chunks_exact(primitive_size) {
             let [a, b, c] = [primitive[0], primitive[1], primitive[2]].map(usize::from);
             ensure!(
                 a < verts.len() && b < verts.len() && c < verts.len(),
@@ -80,21 +149,12 @@ pub(crate) fn triangles(bytes: &[u8]) -> Result<Vec<Triangle>> {
             );
             output.push([verts[a], verts[b], verts[c]]);
         }
-        for field in [12, 8] {
-            let offset = word(node, field) as usize;
-            if offset != 0 {
-                let child = start.checked_add(offset).context("PCB offset overflow")?;
-                ensure!(
-                    child >= end && child < bytes.len(),
-                    "invalid PCB child offset"
-                );
-                pending.push(child);
-            }
-        }
     }
+    // Some retail v1 headers include more primitives than were serialized in
+    // the nodes. Only node counts own geometry.
     ensure!(
-        ranges.len() as u64 == node_count && output.len() == prim_count,
-        "inconsistent PCB counts"
+        version == 1 || output.len() == prim_count,
+        "inconsistent PCB primitive count"
     );
     Ok(output)
 }

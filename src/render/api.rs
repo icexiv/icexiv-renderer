@@ -265,12 +265,14 @@ impl Renderer {
         }
         self.options.msaa_samples = samples;
         self.stats = self.stats();
+        let capture = self.context.captures_surface_draws();
         self.context = ModelRenderContext::new_with_msaa(
             self.device.clone(),
             self.queue.clone(),
             self.format,
             samples,
         );
+        self.context.capture_surface_draws(capture);
         self.context.set_color_lut(self.custom_lut.clone());
         self.depth = None;
         self.clear_asset_cache();
