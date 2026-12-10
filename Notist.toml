@@ -17,3 +17,11 @@ path = "verification/test-sources"
 [[site.mounts]]
 source = "crates/avfx/src/sim/fixtures"
 path = "verification/avfx-fixtures"
+
+[[site.mounts]]
+source = "src/assets/formats"
+path = "verification/renderer-sources/formats"
+
+[[site.mounts]]
+source = "src/scene/timeline"
+path = "verification/renderer-sources/timeline"

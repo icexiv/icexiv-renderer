@@ -3,6 +3,7 @@ use crate::assets::model::{ModelMaterialCharacterColors, ModelTextureTexelLayout
 use crate::assets::{LoadedModel, Resource, SqPackResource};
 use crate::render::test_support as gpu;
 use crate::scene::standalone::StandaloneSpec;
+use crate::scene::world_environment::WorldEnvironment;
 use anyhow::Result;
 
 const SIDE: u32 = 384;
@@ -218,6 +219,26 @@ fn retail_crystal_cube_rotation_and_instance_emission() -> Result<()> {
         },
     )?;
     compare("crystal-yaw", &baseline, &rotated)?;
+
+    let mut game = game()?;
+    let lvb = "bg/ffxiv/est_e1/hou/e1h1/level/e1h1.lvb";
+    let clear = WorldEnvironment::from_lvb(&mut game, lvb, 0, 0, 1)?;
+    let fog = WorldEnvironment::from_lvb(&mut game, lvb, 0, 0, 4)?;
+    let transition = ModelRenderOptions {
+        weather: Some(clear.transition(&fog, 12. * 3600., 0.5)?),
+        ..options
+    };
+    let weather = capture.draw(&instance, camera, transition)?;
+    let weather_rotated = capture.draw(
+        &instance,
+        camera,
+        ModelRenderOptions {
+            env_rotation: glam::Quat::from_rotation_y(1.2),
+            ..transition
+        },
+    )?;
+    compare("crystal-weather-yaw", &weather, &weather_rotated)?;
+    compare("crystal-yaw-weather", &rotated, &weather_rotated)?;
     instance.set_crystal_emission(&capture.ctx, [0.1, 0.8, 1.], 0.8, 0.6);
     let emission = capture.draw(&instance, camera, options)?;
     compare("crystal-instance", &baseline, &emission)?;

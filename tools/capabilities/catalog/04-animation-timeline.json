@@ -338,8 +338,8 @@
           "name": "低频 TMB 的朝向、布局、音频与控制命令",
           "status": "partial",
           "parity": "assembly-verified",
-          "summary": "12 种紧凑命令已结构化。C178 用 TMFC 控制角色转向进度，六种布局命令能从时间线派发给宿主。",
-          "gap": "C021、C215 的最终效果与额外一份扩展 C056 未确认；布局世界及音频宿主尚未接入。",
+          "summary": "12 种紧凑命令已结构化。C178 用 TMFC 控制角色转向进度，六种布局命令能从时间线派发给宿主。六份扩展封套及其中 40 字节 C056 的结构与绑定字段已核实。",
+          "gap": "C021、C215 的最终效果待核。布局世界及音频宿主尚未接入，宽 C056 的标志行为与非零参数语义待核。",
           "details": "208 份 C178 均引用单通道 TMFC；客户端把进度乘以宿主角差并加起始朝向。C018 为布局 TRS，C056/057 启停布局声音，C058/059 启动及触发布局 VFX，C083/084 查询及停止共享组，C104 控制布局权重和激活，C194 通知客户端 QTE 界面，C215 在窗口内覆盖角色模型查询。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
           "coverage": "59 个索引、1,803,008 条记录、24,344 份独立 TMLB；C178 共 208 份，其余每种紧凑布局 2 至 6 份，扩展封套另含 1 份 C056。",
@@ -356,7 +356,8 @@
             "retail_rare_payloads_decode_typed_fields_and_reject_truncation",
             "retail_layout_cues_follow_actor_time_and_rewind",
             "retail_facing_curve_interpolates_host_heading_and_rewinds",
-            "retail_facing_progress_turns_host_actor"
+            "retail_facing_progress_turns_host_actor",
+            "retail_tmlb_census_and_six_extended_layouts"
           ],
           "contracts": [
             {
@@ -380,7 +381,12 @@
               "test": "retail_facing_progress_turns_host_actor"
             },
             {
-              "name": "布局实例解析、共享组等待和原生音频依赖场景宿主；扩展封套的 C056 载荷单列。",
+              "name": "六份扩展封套的引用链与 40 字节 C056 字段",
+              "status": "pass",
+              "test": "retail_tmlb_census_and_six_extended_layouts"
+            },
+            {
+              "name": "布局实例解析、共享组等待和音频执行依赖场景宿主。宽 C056 的标志行为与非零参数语义待核。",
               "status": "gap"
             },
             {
@@ -391,7 +397,7 @@
           "knownIssues": [
             {
               "id": "layout-world-host",
-              "summary": "布局实例解析、共享组等待和原生音频依赖场景宿主；扩展封套的 C056 载荷单列。",
+              "summary": "布局实例解析、共享组等待和音频执行依赖场景宿主。宽 C056 的标志行为与非零参数语义待核。",
               "status": "open"
             },
             {

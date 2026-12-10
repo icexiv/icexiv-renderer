@@ -88,7 +88,7 @@ NVIDIA GeForce RTX 4070 Ti SUPER，Vulkan，驱动 620.73.04。两组都直接�
 
 ## 复跑
 
-从仓库根目录运行。扫描器需要约 1.55 GB 临时空间，原始资产保留在本机。设置 `XIV_AUDIT_DB` 指向含 CDN、SQLite、routes 与前端配方的独立快照目录。设置 `XIV_PARITY_FRAMES` 可将七帧 PNG 写入已有目录。
+从仓库根目录运行。扫描器需要约 1.55 GB 临时空间，原始资产保留在本机。在运行命令前导出 `XIV_AUDIT_DB`，指向包含 CDN、SQLite、routes 与前端配方的独立快照目录。使用临时导出时，应先确认配方与 CAS 文件已物化；符号链接会让审计读取其指向的工作树。设置 `XIV_PARITY_FRAMES` 可将七帧 PNG 写入已有目录。
 
 ```bash
 nix develop --command bash -lc '
@@ -97,7 +97,6 @@ unset NIX_LDFLAGS NIX_CFLAGS_LINK NIX_CFLAGS_COMPILE
 export CARGO_TARGET_DIR=/home/azurice/Files/orca/cargo-targets/wave6-parity-100pct-and-tmb-ext
 export TMPDIR=/home/azurice/Files/orca/tmp CARGO_PROFILE_DEV_DEBUG=0 XIV_ALLOW_GPU_TESTS=1
 export XIV_GAME_DIR=/home/azurice/LinuxGames/ffxiv/game
-export XIV_AUDIT_DB=/tmp/db-preview-64b506/db
 export XIV_PARITY_FRAMES="$(mktemp -d)"
 python3 docs/verification/parity-100pct-and-tmb-ext/scan.py "$XIV_GAME_DIR/sqpack" "$XIV_PARITY_FRAMES"
 export XIV_PARITY_CORPUS="$XIV_PARITY_FRAMES/corpus"

@@ -157,6 +157,10 @@
                 source [
                   ./Notist.toml
                   ./docs
+                  ./src/assets/formats/pcb.rs
+                  ./src/assets/formats/retail_tests.rs
+                  ./src/assets/formats/tmb.rs
+                  ./src/scene/timeline/endpoints_tests.rs
                   ./tests/fixtures/face
                   ./tests/fixtures/tmb
                   ./tests/anim_tmb_parity.rs

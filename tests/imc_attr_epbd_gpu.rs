@@ -305,6 +305,14 @@ fn gpu_dressed_slots_bind_wearer_skin_and_cover_limb_junctions() -> Result<()> {
                     "chara/human/c{skin:04}/obj/body/b0001/material/v0001/mt_c{skin:04}b0001_a.mtrl"
                 );
                 assert_eq!(path, Some(expected.as_str()), "{label} {}", mesh.path);
+                assert_eq!(
+                    actor.model.materials[mesh.material_slot]
+                        .shader_package_name
+                        .as_deref(),
+                    Some("skin.shpk"),
+                    "{label} {}",
+                    mesh.path,
+                );
                 has_leg_skin |= mesh.path.contains("_dwn.mdl");
                 if mesh.path.contains("e0672_top") {
                     arm_meshes.push(i);
@@ -331,6 +339,37 @@ fn gpu_dressed_slots_bind_wearer_skin_and_cover_limb_junctions() -> Result<()> {
         let mut scene = Scene::new();
         let mut assets = Assets::new();
         let id = scene.spawn(&mut assets, EntitySpec::default(), actor)?;
+        if label == "c1301-30690" {
+            // Exercise the borrowed c0101 top with c1301 skin across a context rebuild.
+            renderer.capture_surface_draws(true);
+            let mut submissions = Vec::new();
+            let mut frames = Vec::new();
+            for samples in [1, 4] {
+                renderer.set_setting("msaa", RenderSettingValue::Int(samples))?;
+                renderer.render(
+                    &view,
+                    &scene,
+                    &assets,
+                    RenderFrame {
+                        viewport: [256; 2],
+                        camera,
+                        options: Default::default(),
+                    },
+                )?;
+                submissions.push(
+                    renderer.context().surface_draws().iter()
+                        .map(|draw| (draw.batch, draw.indices.clone()))
+                        .collect::<Vec<_>>(),
+                );
+                frames.push(readback(&device, &queue, &tex)?);
+            }
+            assert!(!submissions[0].is_empty());
+            assert_eq!(submissions[0], submissions[1]);
+            assert!(non_bg_pixels(&frames[1]) > 1000);
+            assert!(diff_pixels(&frames[0], &frames[1]) > 0);
+            renderer.set_setting("msaa", RenderSettingValue::Int(1))?;
+            renderer.capture_surface_draws(false);
+        }
         let mut frame = |hidden| -> Result<Vec<u8>> {
             scene
                 .entity_mut(id)

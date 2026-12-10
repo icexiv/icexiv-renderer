@@ -492,8 +492,8 @@
               "name": "场景与环境表（SGB / LVB / ENVB / AMB）",
               "status": "partial",
               "parity": "visual-verified",
-              "summary": "SGB 家具已接入；场景可沿 LVB 引用读取 ENVB 天气轨与 AMB 天空组。",
-              "details": "按 LVB 引用索引、ENVB 环境序号与天气 owner ID 选择区段，按周期采样主光、环境光和主层高度雾。",
+              "summary": "SGB 家具与 LVB 环境引用可载入，TerritoryType 和 WeatherRate 可选择普通区域天气；ENVB、全局天空 AMB 与本地探针 AMB 均有结构化读取。",
+              "details": "59 对索引覆盖 2,385 个 AMB，含 2,384 个显式时间探针与 1 个等间隔天空库；ENVB 周期采样主光、云星、调色和双层雾，可按权重混合两个天气。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -505,10 +505,19 @@
                 "icexiv-data/src/envb.rs",
                 "icexiv-data/src/amb.rs",
                 "src/assets/furniture.rs",
-                "src/scene/world_environment.rs"
+                "src/scene/world_environment.rs",
+                "src/scene/world_environment/ambient.rs",
+                "src/scene/world_environment/region.rs"
               ],
-              "gap": "目前需要显式选择环境区和天气，支持的天空系数文件限于 AMB v1 variant 1。",
-              "doc": "../verification/world-environment/"
+              "gap": "尚缺按世界坐标混合局部探针和特殊事件强制天气，国服本次安装只发现 AMB v1，其他版本未验证。",
+              "doc": "../verification/world-env-and-skinned-sort/",
+              "tests": [
+                "retail_ambient_inventory_decodes_every_phase",
+                "probe_samples_explicit_keys_across_midnight_and_checks_lengths",
+                "weather_transition_fades_absent_fog_without_moving_the_layer",
+                "gpu_shirogane_weather_transition_and_celestial_sky",
+                "gpu_posed_gauze_depth_matches_deformed_vertex_reference"
+              ]
             }
           ]
         }
@@ -2824,7 +2833,7 @@
               "name": "低频 TMB 的朝向、布局、音频与控制命令",
               "status": "partial",
               "parity": "assembly-verified",
-              "summary": "12 种紧凑命令已结构化。C178 用 TMFC 控制角色转向进度，六种布局命令能从时间线派发给宿主。",
+              "summary": "12 种紧凑命令已结构化。C178 用 TMFC 控制角色转向进度，六种布局命令能从时间线派发给宿主。六份扩展封套及其中 40 字节 C056 的结构与绑定字段已核实。",
               "details": "208 份 C178 均引用单通道 TMFC；客户端把进度乘以宿主角差并加起始朝向。C018 为布局 TRS，C056/057 启停布局声音，C058/059 启动及触发布局 VFX，C083/084 查询及停止共享组，C104 控制布局权重和激活，C194 通知客户端 QTE 界面，C215 在窗口内覆盖角色模型查询。",
               "verification": [
                 "源码核对",
@@ -2840,7 +2849,7 @@
                 "tests/tmb_command_layouts.rs",
                 "docs/verification/anim-tmb-parity/README.md"
               ],
-              "gap": "C021、C215 的最终效果与额外一份扩展 C056 未确认；布局世界及音频宿主尚未接入。",
+              "gap": "C021、C215 的最终效果待核。布局世界及音频宿主尚未接入，宽 C056 的标志行为与非零参数语义待核。",
               "coverage": "59 个索引、1,803,008 条记录、24,344 份独立 TMLB；C178 共 208 份，其余每种紧凑布局 2 至 6 份，扩展封套另含 1 份 C056。",
               "doc": "../verification/anim-tmb-parity/",
               "contracts": [
@@ -2865,7 +2874,12 @@
                   "test": "retail_facing_progress_turns_host_actor"
                 },
                 {
-                  "name": "布局实例解析、共享组等待和原生音频依赖场景宿主；扩展封套的 C056 载荷单列。",
+                  "name": "六份扩展封套的引用链与 40 字节 C056 字段",
+                  "status": "pass",
+                  "test": "retail_tmlb_census_and_six_extended_layouts"
+                },
+                {
+                  "name": "布局实例解析、共享组等待和音频执行依赖场景宿主。宽 C056 的标志行为与非零参数语义待核。",
                   "status": "gap"
                 },
                 {
@@ -2877,12 +2891,13 @@
                 "retail_rare_payloads_decode_typed_fields_and_reject_truncation",
                 "retail_layout_cues_follow_actor_time_and_rewind",
                 "retail_facing_curve_interpolates_host_heading_and_rewinds",
-                "retail_facing_progress_turns_host_actor"
+                "retail_facing_progress_turns_host_actor",
+                "retail_tmlb_census_and_six_extended_layouts"
               ],
               "knownIssues": [
                 {
                   "id": "layout-world-host",
-                  "summary": "布局实例解析、共享组等待和原生音频依赖场景宿主；扩展封套的 C056 载荷单列。",
+                  "summary": "布局实例解析、共享组等待和音频执行依赖场景宿主。宽 C056 的标志行为与非零参数语义待核。",
                   "status": "open"
                 },
                 {
