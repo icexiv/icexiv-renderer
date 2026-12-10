@@ -34,6 +34,8 @@ struct Camera {
     bg_wind: vec4<f32>, // secondary displacement xyz, phase rate w
     bg_noise_table: array<vec4<u32>, 128>,
     vertical_fog_instance: array<vec4<f32>, 2>, // near/far RGB, base/additional opacity
+    env_rotation: vec4<f32>, // normalized world-to-cube quaternion XYZW
+    material_optics: vec4<f32>, // broad skin diffusion weight, screen-space water reflection gate
 
 };
 

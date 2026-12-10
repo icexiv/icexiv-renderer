@@ -43,6 +43,7 @@ pub(super) struct WeaponTextureSet {
     pub(super) sphere_properties: Option<usize>,
     pub(super) tile_matrix: Option<usize>,
     pub(super) index: Option<usize>,
+    pub(super) wrinkle_mask: Option<usize>,
     pub(super) water_wave: Option<usize>,
     pub(super) water_wave1: Option<usize>,
     pub(super) water_whitecap: Option<usize>,
@@ -92,6 +93,7 @@ pub(super) fn assign_weapon_texture_slot(
         Some(Role::SecondaryNormal) => {
             set.secondary_normal.get_or_insert(texture_index);
         }
+        Some(Role::WrinklesMask) => { set.wrinkle_mask = Some(texture_index); }
         Some(Role::Mask) => {
             set.mask.get_or_insert(texture_index);
         }
@@ -715,6 +717,8 @@ pub(super) fn fallback_weapon_material(
         water_wave_texture: None,
         water_wave1_texture: None,
         water_whitecap_texture: None,
+        water_caustics_texture: None,
+        wrinkle_mask_texture: None,
     }
 }
 
@@ -971,6 +975,44 @@ fn decode_and_push_shared_texture_array(
     });
     push_loaded_path(loaded_paths, path.to_string());
     Ok(index)
+}
+
+// This global texture has one mip. Preserve its third axis in the model so
+// renderers can upload it after the resource provider has gone away.
+pub(super) async fn load_water_caustics(
+    resource: &(impl AsyncResource + ?Sized),
+    textures: &mut Vec<ModelTexture>,
+    loaded_paths: &mut Vec<String>,
+) -> Option<usize> {
+    const PATH: &str = "common/graphics/texture/-caustics.tex";
+    if let Some(i) = textures
+        .iter()
+        .position(|t| t.path == PATH && t.texel_layout == ModelTextureTexelLayout::Volume)
+    {
+        return Some(i);
+    }
+    let bytes = resource.read(PATH).await.ok()?;
+    let tex = parse_volume(&bytes).ok()?;
+    if tex.mip_count() != 1 || (tex.width(), tex.height(), tex.depth()) != (256, 256, 32) {
+        return None;
+    }
+    let rgba = tex.mip(0).ok()?.decode_rgba8(256 * 256 * 32 * 4).ok()?;
+    let index = textures.len();
+    textures.push(ModelTexture {
+        path: PATH.into(),
+        kind: ModelTextureKind::Other,
+        texel_layout: ModelTextureTexelLayout::Volume,
+        width: tex.width(),
+        height: tex.height(),
+        array_size: tex.depth(),
+        array_layer_height: tex.height(),
+        cube_mips: Vec::new(),
+        rgba,
+        rgba_f32: None,
+        bc: None,
+    });
+    push_loaded_path(loaded_paths, PATH.into());
+    Some(index)
 }
 
 /// Load every authored volume mip as filterable RGBA8. Decoding BC by surface

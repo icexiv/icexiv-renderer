@@ -666,6 +666,7 @@ pub(crate) struct ModelCacheKey {
 
 /// Static GPU resources shared by every instance of the same prepared model.
 pub(crate) struct GpuModelAsset {
+    water_caustics: Option<wgpu::TextureView>,
     pub vertex_buffer: wgpu::Buffer,
     pub index_buffer: wgpu::Buffer,
     pub draw_batches: Vec<DrawBatch>,
@@ -2266,7 +2267,7 @@ impl ModelRenderContext {
                 contents: bytemuck::cast_slice(&indices),
                 usage: wgpu::BufferUsages::INDEX,
             });
-        let (material_bind_groups, surface_overlay_bind_groups, textures) = create_material_bind_groups(
+        let (material_bind_groups, surface_overlay_bind_groups, textures, water_caustics) = create_material_bind_groups(
             &self.device,
             &self.queue,
             &self.material_bind_group_layout,
@@ -2276,6 +2277,7 @@ impl ModelRenderContext {
             &mut self.material_textures.lock().unwrap(),
         );
         Arc::new(GpuModelAsset {
+            water_caustics,
             vertex_buffer,
             index_buffer,
             draw_batches,
@@ -2323,6 +2325,10 @@ impl ModelRenderContext {
                 plate_edge: [[0.; 4]; 3],
                 modulation: [1.; 4],
                 bg_environment: [1., 0., 1., 1.],
+                crystal_emission: [0.; 4],
+                crystal_gain: [1., 0., 0., 0.],
+                face_paint_uv: [1., 1., 0., 0.],
+                wrinkle_weights: [[0.; 4]; 3],
             }),
         );
         if let Some(skeleton) = skeleton.filter(|_| joint_count > 0) {
@@ -3404,7 +3410,21 @@ impl ModelRenderContext {
 
             if let Some(refraction) = refraction_pass {
                 drop(render_pass);
-                refraction.capture(&self.device, &mut encoder, &post.scene_texture, depth_view);
+                let caustics = sorted_transparent.draws.iter().find_map(|draw| {
+                    let instance = instances[draw.instance_index];
+                    let batch = &instance.asset.draw_batches[draw.batch_index];
+                    (instance.surfaces_visible
+                        && batch.prepared_material.shader_family == MaterialShaderFamily::Water)
+                        .then_some(instance.asset.water_caustics.as_ref())
+                        .flatten()
+                });
+                refraction.capture(
+                    self,
+                    caustics,
+                    &mut encoder,
+                    &post.scene_texture,
+                    depth_view,
+                );
                 let translucent_resolve = if has_segmented_vfx && !has_screen_copy {
                     None
                 } else {
@@ -4108,6 +4128,46 @@ impl ModelInstance {
         }
     }
 
+    /// Crystal PS3 instance emission RGB, override weight and emission gain.
+    pub fn set_crystal_emission(
+        &self,
+        ctx: &ModelRenderContext,
+        color: [f32; 3],
+        blend: f32,
+        gain: f32,
+    ) {
+        let values = [color[0], color[1], color[2], blend.clamp(0., 1.), gain]
+            .map(|v| if v.is_finite() { v.max(0.) } else { 0. });
+        ctx.queue.write_buffer(
+            &self.joint_buffer,
+            std::mem::offset_of!(JointStorageHeader, crystal_emission) as u64,
+            bytemuck::cast_slice(&values),
+        );
+    }
+
+    /// UV scale and offset for this face after the character's mirror selection.
+    pub fn set_face_paint_uv(&self, ctx: &ModelRenderContext, scale: [f32; 2], offset: [f32; 2]) {
+        let transform = [scale[0], scale[1], offset[0], offset[1]];
+        if transform.iter().all(|v| v.is_finite()) {
+            ctx.queue.write_buffer(
+                &self.joint_buffer,
+                std::mem::offset_of!(JointStorageHeader, face_paint_uv) as u64,
+                bytemuck::bytes_of(&transform),
+            );
+        }
+    }
+
+    /// Six negative/positive side weight pairs for the skin normal2 permutation.
+    pub fn set_wrinkle_weights(&self, ctx: &ModelRenderContext, weights: [[f32; 2]; 6]) {
+        let weights =
+            weights.map(|pair| pair.map(|v| if v.is_finite() { v.clamp(0., 1.) } else { 0. }));
+        ctx.queue.write_buffer(
+            &self.joint_buffer,
+            std::mem::offset_of!(JointStorageHeader, wrinkle_weights) as u64,
+            bytemuck::bytes_of(&weights),
+        );
+    }
+
     /// Supply the three instance components read by the bg/bgprop waving VS.
     pub fn set_bg_waving(&mut self, ctx: &ModelRenderContext, gain: f32, phase: f32, secondary_gain: f32) {
         let values = [gain, phase, secondary_gain].map(|v| if v.is_finite() { v } else { 0. });
@@ -4247,7 +4307,7 @@ impl ModelInstance {
                 .get(batch.material_slot)
                 .is_some_and(material_accepts_aura);
         }
-        let (material_bind_groups, surface_overlay_bind_groups, textures) = create_material_bind_groups(
+        let (material_bind_groups, surface_overlay_bind_groups, textures, water_caustics) = create_material_bind_groups(
             &context.device,
             &context.queue,
             &context.material_bind_group_layout,
@@ -4257,6 +4317,7 @@ impl ModelInstance {
             &mut context.material_textures.lock().unwrap(),
         );
         self.asset = Arc::new(GpuModelAsset {
+            water_caustics,
             vertex_buffer: self.asset.vertex_buffer.clone(),
             index_buffer: self.asset.index_buffer.clone(),
             draw_batches,

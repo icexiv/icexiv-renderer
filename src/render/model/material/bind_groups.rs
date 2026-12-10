@@ -113,9 +113,42 @@ pub(crate) fn create_material_bind_groups<M: ModelRenderData + ?Sized>(
     model: &M,
     draw_batches: &[DrawBatch],
     shared: &mut SharedTextureCache,
-) -> (Vec<MaterialBindings>, Vec<wgpu::BindGroup>, Vec<std::sync::Arc<SharedTexture>>) {
+) -> (
+    Vec<MaterialBindings>,
+    Vec<wgpu::BindGroup>,
+    Vec<std::sync::Arc<SharedTexture>>,
+    Option<wgpu::TextureView>,
+) {
     let mut texture_cache = MaterialTextureCache::new(shared);
-    if draw_batches.is_empty() { return (Vec::new(), Vec::new(), Vec::new()); }
+    if draw_batches.is_empty() {
+        return (Vec::new(), Vec::new(), Vec::new(), None);
+    }
+    let caustics = draw_batches
+        .iter()
+        .filter_map(|batch| {
+            model
+                .materials()
+                .get(batch.material_slot)?
+                .water_caustics_texture
+        })
+        .find(|&i| {
+            model.textures().get(i).is_some_and(|t| {
+                t.texel_layout == crate::assets::model::ModelTextureTexelLayout::Volume
+                    && (t.width, t.height, t.array_size) == (256, 256, 32)
+                    && t.rgba.len() == 256 * 256 * 32 * 4
+            })
+        })
+        .map(|index| {
+            cached_material_texture(
+                device,
+                queue,
+                model.textures(),
+                &mut texture_cache,
+                MaterialTextureKey::WaterCaustics { index },
+                "water caustic volume",
+            )
+            .create_view(&Default::default())
+        });
 
     // Pair related atlases horizontally to stay below common WebGPU per-stage texture limits.
     let mut atlas = |first, second, kind, label| {
@@ -167,7 +200,7 @@ pub(crate) fn create_material_bind_groups<M: ModelRenderData + ?Sized>(
             )
         })
         .unzip();
-    (materials, overlays, texture_cache.finish())
+    (materials, overlays, texture_cache.finish(), caustics)
 }
 
 fn create_material_bind_group<M: ModelRenderData + ?Sized>(
@@ -186,6 +219,14 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     material_storage_buffers: &mut HashMap<MaterialStorageKey, wgpu::Buffer>,
     neutral_colorset: &wgpu::Buffer,
 ) -> (MaterialBindings, wgpu::BindGroup) {
+    let wrinkle_maps = material
+        .secondary_normal_texture
+        .zip(material.wrinkle_mask_texture)
+        .filter(|&(normal, mask)| {
+            prepared_material.shader_family == MaterialShaderFamily::Skin
+                && model.textures().get(normal).is_some()
+                && model.textures().get(mask).is_some()
+        });
     let effective_mask_texture = effective_mask_texture(material);
     let effective_normal_texture = effective_normal_texture(material, prepared_material);
     let water = prepared_material.shader_family == MaterialShaderFamily::Water;
@@ -266,9 +307,19 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         .then_some(material.catchlight_texture.or(material.base_color_texture))
         .flatten()
         .filter(|&i| model.textures().get(i).is_some());
-    let multi_map_index = toon_ramp.or(scroll_catchlight).or(material.multi_map_texture);
-    let has_multi_map = material.multi_map_texture.and_then(|i| model.textures().get(i)).is_some();
-    let free_multi_slot = !has_multi_map && toon_ramp.is_none() && scroll_catchlight.is_none();
+    let wrinkle_mask = wrinkle_maps.map(|(_, mask)| mask);
+    let multi_map_index = wrinkle_mask
+        .or(toon_ramp)
+        .or(scroll_catchlight)
+        .or(material.multi_map_texture);
+    let has_multi_map = material
+        .multi_map_texture
+        .and_then(|i| model.textures().get(i))
+        .is_some();
+    let free_multi_slot = wrinkle_mask.is_none()
+        && !has_multi_map
+        && toon_ramp.is_none()
+        && scroll_catchlight.is_none();
     let mut toon_params = material_toon_params(material, prepared_material);
     if toon_ramp.is_some() { toon_params[3] = -1.; }
     let noise_slot = if arrays[2] < 0.5 { 1 } else if free_multi_slot { 3 } else { 0 };
@@ -442,7 +493,19 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
             let [r, g, b, _] = material_water_deep_color(material);
             [r, g, b, optics.shore_rate]
         },
-        water_refraction_color: material_water_refraction_color(material),
+        water_refraction_color: {
+            let [r, g, b, _] = material_water_refraction_color(material);
+            [
+                r,
+                g,
+                b,
+                if material.water_caustics_texture.is_some() {
+                    optics.caustics_power
+                } else {
+                    0.
+                },
+            ]
+        },
         water_whitecap_color: material_water_whitecap_color(material),
         water_optics: {
             use crate::assets::model::WaterColorMode::*;
@@ -455,7 +518,8 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         skin_optics: [
             f32::from(prepared_material.shader_family == MaterialShaderFamily::Skin),
             material.lip_roughness_scale,
-            0., 0.,
+            f32::from(wrinkle_maps.is_some()),
+            f32::from(material.decal_color_mode == crate::render::MaterialDecalColorMode::Rgba),
         ],
         whitecap_layers: if whitecap.is_none() {
             [[0.; 4]; 3]
@@ -841,7 +905,9 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         &tile_label,
     )
     .create_view(&wgpu::TextureViewDescriptor::default());
-    let sheen_binding_texture = if water {
+    let sheen_binding_texture = if let Some((normal, _)) = wrinkle_maps {
+        Some(normal)
+    } else if water {
         second_wave
     } else if uses_secondary_maps {
         material.secondary_normal_texture
@@ -850,7 +916,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     };
     let sheen_binding_index =
         sheen_binding_texture.filter(|&index| model.textures().get(index).is_some());
-    let (sheen_key, sheen_label) = if water || uses_secondary_maps {
+    let (sheen_key, sheen_label) = if water || uses_secondary_maps || wrinkle_maps.is_some() {
         sheen_binding_index.map_or_else(
             || {
                 (
@@ -1175,7 +1241,10 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
             (
                 MaterialTextureKey::Mipped {
                     index,
-                    semantic: RgbaMipSemantic::SrgbColor,
+                    semantic: if prepared_material.shader_family == MaterialShaderFamily::Skin
+                        && material.decal_color_mode != crate::render::MaterialDecalColorMode::Rgba {
+                        RgbaMipSemantic::LinearData
+                    } else { RgbaMipSemantic::SrgbColor },
                 },
                 format!("weapon face decal texture {}", texture.path),
             )
@@ -1183,7 +1252,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         .unwrap_or_else(|| {
             (
                 MaterialTextureKey::MippedFallback {
-                    rgba: [255, 255, 255, 0],
+                    rgba: [0; 4],
                     semantic: RgbaMipSemantic::SrgbColor,
                 },
                 "weapon transparent face decal texture".to_string(),

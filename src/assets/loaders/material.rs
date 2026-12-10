@@ -568,7 +568,7 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
     let lightshaft_ray = composed_material_lightshaft_ray(&semantics);
     let lightshaft_angle_clip = composed_material_lightshaft_angle_clip(&semantics);
     let lightshaft_near_clip = composed_material_lightshaft_near_clip(&semantics);
-    let texture_set = load_weapon_material_textures_from_async_resource(
+    let mut texture_set = load_weapon_material_textures_from_async_resource(
         resource,
         &path,
         &texture_paths,
@@ -581,6 +581,12 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
     )
     .await;
 
+    let water_caustics_texture = if family == MaterialShaderFamily::Water {
+        super::texture::load_water_caustics(resource, textures, loaded_paths).await
+    } else { None };
+    if let Some(index) = water_caustics_texture {
+        add_unique_index(&mut texture_set.indices, index);
+    }
     let alpha_mode = weapon_material_alpha_mode(
         &shader_package_name,
         shader_flags,
@@ -744,6 +750,8 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
         water_wave_texture: texture_set.water_wave,
         water_wave1_texture: texture_set.water_wave1,
         water_whitecap_texture: texture_set.water_whitecap,
+        wrinkle_mask_texture: texture_set.wrinkle_mask,
+        water_caustics_texture,
     }
 }
 
@@ -1478,6 +1486,7 @@ fn water_optics(
                 distortion: [noise[0], noise[1]],
             }
         }),
+        caustics_power: scalar(0x7071_f15d, defaults.caustics_power).max(0.),
         depth_rate: scalar(0x1624_f841, defaults.depth_rate).max(0.),
         reflection_power: scalar(0x223a_3329, defaults.reflection_power),
         distance_offset: scalar(0xb976_6dbb, defaults.distance_offset),
@@ -2679,6 +2688,8 @@ fn known_sampler_names() -> &'static [(&'static str, MaterialSamplerLogicalRole)
         ("g_NormalMapSampler", Role::Normal),
         ("g_SamplerNormalMap0", Role::Normal),
         ("g_SamplerNormalMap1", Role::SecondaryNormal),
+        ("g_SamplerNormal2", Role::SecondaryNormal),
+        ("g_SamplerWrinklesMask", Role::WrinklesMask),
         ("g_SamplerSkinNormal", Role::SkinNormal),
         ("g_SamplerEmissive", Role::Emissive),
         ("g_EmissiveSampler", Role::Emissive),

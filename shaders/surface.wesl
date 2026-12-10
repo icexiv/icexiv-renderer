@@ -174,6 +174,16 @@ fn resolve_surface_samples(input: VertexOutput, color_table_weight: f32) -> Surf
         sheen_sampler,
         secondary_normal_uv,
     );
+    if material.skin_optics.z > 0.5 {
+        let mask = textureSampleLevel(multi_map_texture, multi_map_sampler, input.uv0, 0.) * input.flow0;
+        let n2 = textureSampleLevel(sheen_properties_texture, sheen_sampler, input.uv0, 0.);
+        let extra = n2.ba * input.flow1.xy;
+        let w = saturate(max(max(mask.x, mask.y), max(max(mask.z, mask.w), max(extra.x, extra.y))));
+        let detail = decode_normal(n2);
+        let weighted = normalize(vec3<f32>(detail.xy * w, max(detail.z, 0.001)));
+        let blended = normalize(mix(decode_normal(out.normal), weighted, w));
+        out.normal = select(out.normal, vec4<f32>(blended.xy * 0.5 + 0.5, out.normal.ba), w > 0.);
+    }
     out.secondary_blend = clamp(input.color.a, 0.0, 1.0) * material.secondary_map_params.w;
     if material.secondary_map_params.w > 0.5 {
         if material.bg_alpha_multi.z > 2.5 {
@@ -382,7 +392,7 @@ fn resolve_surface_state(
     var primary_texture = select(vec3<f32>(1.0), samples.base.rgb, material.params.x > 0.5);
     if material.crystal_params.x != 0.0 {
         primary_texture = crystal_base_color(primary_texture, resolve_view_direction(input.world_position),
-            crystal_normal(input, samples.normal.rg), material.crystal_params.x);
+            crystal_normal(input, samples.normal.rg), material.crystal_params.x, camera.env_rotation);
     }
     let primary_diffuse = primary_texture * detail_array.primary_tint;
     let secondary_diffuse = samples.secondary_base.rgb * detail_array.secondary_tint;
@@ -526,8 +536,10 @@ fn resolve_surface_state(
     out.emissive = resolve_emissive(samples.emissive, out.base, samples.normal.a);
     if material.crystal_params.y > 0.5 {
         // crystal PS writes sqrt(mixedBase² * emissiveRGB * instanceWeight * specular.a)
-        // to the deferred emission target. Use identity instance weight for the preview.
-        out.emissive = primary_texture * primary_texture * material.shader_emissive_color.rgb * samples.specular.a;
+        // to the deferred emission target. An un-authored emissive stays dark.
+        let emission = mix(material.shader_emissive_color.rgb, input.flow0.rgb, input.flow0.w);
+        out.emissive = select(vec3<f32>(0.), primary_texture * primary_texture * emission * input.flow1.x * samples.specular.a,
+            any(material.shader_emissive_color.rgb > vec3<f32>(0.)));
     }
     out.bg_specular_weight = vec3<f32>(1.0);
     if material.bg_specular_glare.w >= 0.0 {

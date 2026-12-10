@@ -290,6 +290,8 @@ pub(crate) fn fallback_material() -> ModelMaterial {
         water_wave_texture: None,
         water_wave1_texture: None,
         water_whitecap_texture: None,
+        water_caustics_texture: None,
+        wrinkle_mask_texture: None,
     }
 }
 
@@ -1007,14 +1009,11 @@ pub(crate) fn material_character_color_channels(
             }
             if character.decal_texture.is_some() {
                 channels.decal = colors.decal;
-                // FacePaintUVMultiplier/Offset 是运行态 cbuffer 值（无离线来源），
-                // 按恒等 UV 处理；reversed 仅透传标记。
-                channels.decal_uv = [
-                    1.0,
-                    0.0,
-                    if colors.face_paint_reversed { 1.0 } else { 0.0 },
-                    1.0,
-                ];
+                channels.decal_uv = if colors.face_paint_reversed {
+                    [-1., 1., 1., 1.]
+                } else {
+                    [1., 0., 0., 1.]
+                };
             }
         }
         MaterialShaderFamily::Hair => {
