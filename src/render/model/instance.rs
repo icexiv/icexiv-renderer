@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use super::*;
 
 #[path = "water_depth.rs"]
@@ -60,8 +61,8 @@ pub(crate) fn flatten_model_with_options_and_skeleton<M: ModelRenderData + ?Size
         if matches!(prepared_material.shader_family, MaterialShaderFamily::Skin) {
             // skin.shpk writes opaque G-buffer surfaces, including lip regions.
             // Routing face skin through the transparent pass disables depth
-            // writes and sorts triangles by bind-pose centroids, causing the
-            // inner mouth/gums/teeth to draw over the lips during animations.
+            // writes, allowing overlapping internal surfaces such as the
+            // inner mouth/gums/teeth to blend over the lips during animations.
             prepared_material.render_pass = PreparedRenderPass::Opaque;
             prepared_material.alpha_policy.source = PreparedAlphaSource::Opaque;
         }
@@ -150,8 +151,19 @@ pub(crate) fn flatten_model_with_options_and_skeleton<M: ModelRenderData + ?Size
             index_start,
             index_count: mesh.indices.len() as u32,
             prepared_material,
+            skin_centers: None,
             transparent_triangles,
         });
+    }
+
+    // The shader enables skinning for the entire instance when any joints
+    // were registered (even vertices with the default single-joint binding).
+    if !joint_names.is_empty() {
+        for batch in &mut draw_batches {
+            if !batch.transparent_triangles.is_empty() {
+                batch.skin_centers = Some(Arc::new(SkinCenters::new(&batch.transparent_triangles, &vertices)));
+            }
+        }
     }
 
     water_depth::bake_columns(&mut vertices, &indices, &draw_batches);
@@ -425,23 +437,23 @@ pub(crate) fn sorted_scene_transparent_batches(
     yaw: f32,
     pitch: f32,
 ) -> SortedSceneTransparentDraws {
-    sorted_scene_transformed_batches(instance_batches, transparent_sort_direction(yaw, pitch), |_, _| true, |_, c| c)
+    sorted_scene_transformed_batches(instance_batches, transparent_sort_direction(yaw, pitch), |_, _| true, |_, _, _, c| c)
 }
 
-/// Build a common depth ordering from the active instances' bind-pose triangles.
+/// Build a common depth ordering from the active instances' posed triangles.
 /// Eye translation cancels when comparing depths in the same camera frame.
 pub(crate) fn sorted_scene_transformed_batches(
     instance_batches: &[&[DrawBatch]],
     forward: glam::Vec3,
     visible: impl Fn(usize, &DrawBatch) -> bool,
-    world: impl Fn(usize, glam::Vec3) -> glam::Vec3,
+    world: impl Fn(usize, &DrawBatch, usize, glam::Vec3) -> glam::Vec3,
 ) -> SortedSceneTransparentDraws {
     let mut triangles = Vec::new();
     for (instance_index, batches) in instance_batches.iter().enumerate() {
         for (batch_index, batch) in batches.iter().enumerate() {
             if visible(instance_index, batch) && batch.pass().sorts_back_to_front() {
-                triangles.extend(batch.transparent_triangles.iter().map(|triangle| {
-                    let depth = world(instance_index, triangle.center.into()).dot(forward);
+                triangles.extend(batch.transparent_triangles.iter().enumerate().map(|(ordinal, triangle)| {
+                    let depth = world(instance_index, batch, ordinal, triangle.center.into()).dot(forward);
                     (depth, instance_index, batch_index, triangle)
                 }));
             }
@@ -585,6 +597,7 @@ pub(crate) struct DrawBatch {
     pub(crate) index_count: u32,
     pub(crate) prepared_material: PreparedMaterial,
     pub(crate) transparent_triangles: Vec<TransparentTriangle>,
+    pub(super) skin_centers: Option<Arc<SkinCenters>>,
 }
 
 impl DrawBatch {
@@ -607,6 +620,48 @@ impl DrawBatch {
 pub(crate) struct TransparentTriangle {
     pub(crate) indices: [u32; 3],
     pub(crate) center: [f32; 3],
+}
+
+/// Per-joint first moments of the three vertices. Linearity lets the sorter
+/// recover the exact skinned centroid with one matrix multiply per contributing joint.
+#[derive(Clone, Debug)]
+pub(super) struct SkinCenters {
+    offsets: Vec<usize>,
+    moments: Vec<(u8, glam::Vec4)>,
+}
+
+impl SkinCenters {
+    fn new(triangles: &[TransparentTriangle], vertices: &[GpuVertex]) -> Self {
+        let mut offsets = Vec::with_capacity(triangles.len() + 1);
+        let mut moments = Vec::<(u8, glam::Vec4)>::new();
+        for triangle in triangles {
+            let start = moments.len();
+            offsets.push(start);
+            for index in triangle.indices {
+                let Some(v) = vertices.get(index as usize) else { continue };
+                let position = glam::Vec3::from(v.position).extend(1.);
+                let weights = v.weights0.into_iter().chain(v.weights1);
+                let scale = 1. / (3. * weights.clone().sum::<f32>().max(0.000001));
+                for (joint, weight) in v.joints.into_iter().flat_map(u32::to_le_bytes).zip(weights) {
+                    if weight == 0. { continue }
+                    let term = position * (weight * scale);
+                    if let Some((_, sum)) = moments[start..].iter_mut().find(|(j, _)| *j == joint) {
+                        *sum += term;
+                    } else {
+                        moments.push((joint, term));
+                    }
+                }
+            }
+        }
+        offsets.push(moments.len());
+        Self { offsets, moments }
+    }
+
+    pub(super) fn center(&self, triangle: usize, palette: &[glam::Mat4]) -> glam::Vec3 {
+        self.moments[self.offsets[triangle]..self.offsets[triangle + 1]].iter()
+            .filter_map(|(j, moment)| palette.get(*j as usize).map(|m| (*m * *moment).truncate()))
+            .sum()
+    }
 }
 
 /// 跨实例全局排序的透明绘制计划：`indices[instance]` 是该实例按全局深度序

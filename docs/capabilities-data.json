@@ -4094,8 +4094,8 @@
               "name": "游戏世界光照与天气环境表（ENVB / AMB / IBL）",
               "status": "partial",
               "parity": "visual-verified",
-              "summary": "原包天气和昼夜相位可驱动日月主光、球谐环境光、天空背景与基础镜面反射。",
-              "details": "ENVB 设置主光颜色与强度，世界空间昼夜轨道近似光向；天空与 PBR 材质共享 AMB 九项球谐，晶体仍可叠加自带 Cube。已用三种地图天气做原生 GPU 对照。",
+              "summary": "按区域与天气概率表查询天气，随场景时钟采样日月、环境球谐与程序化云星；两组天气可在同一 ET 时刻混合。",
+              "details": "TerritoryType 与 WeatherRate 决定普通天气。ENVB 周期与场景角度驱动日月方向，轨 0、2、12、13 和 AMB 分别提供日月颜色、云强度、星层强度、双层雾及球谐辐照。白银乡晴空到薄雾在四个时刻作 GPU 对照。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -4105,10 +4105,48 @@
                 "src/scene/world_environment.rs",
                 "src/render/model/material/uniforms.rs",
                 "shaders/world_environment.wesl",
-                "shaders/shading.wesl"
+                "shaders/shading.wesl",
+                "src/scene/world_environment/ambient.rs",
+                "src/scene/world_environment/region.rs",
+                "src/scene/runtime.rs"
               ],
-              "gap": "尚缺自动选区与天气过渡、实时天体方位、动态云星和高频天空反射。",
-              "doc": "../verification/world-environment/"
+              "gap": "地图轨道倾角为预览映射，月相、原版云星纹理、事件强制天气与高频天空反射尚未校准。",
+              "doc": "../verification/world-env-and-skinned-sort/",
+              "contracts": [
+                {
+                  "name": "原包 AMB 全量语料",
+                  "status": "pass",
+                  "test": "retail_ambient_inventory_decodes_every_phase"
+                },
+                {
+                  "name": "场景时钟与昼夜主光",
+                  "status": "pass",
+                  "test": "cyclic_weather_samples_key_and_ambient_across_midnight"
+                },
+                {
+                  "name": "缺失雾层的连续淡入",
+                  "status": "pass",
+                  "test": "weather_transition_fades_absent_fog_without_moving_the_layer"
+                },
+                {
+                  "name": "真实区域天气过渡与云星消融",
+                  "status": "pass",
+                  "test": "gpu_shirogane_weather_transition_and_celestial_sky"
+                }
+              ],
+              "tests": [
+                "retail_ambient_inventory_decodes_every_phase",
+                "cyclic_weather_samples_key_and_ambient_across_midnight",
+                "weather_transition_fades_absent_fog_without_moving_the_layer",
+                "gpu_shirogane_weather_transition_and_celestial_sky"
+              ],
+              "knownIssues": [
+                {
+                  "id": "sky-reflection-bandwidth",
+                  "summary": "镜面环境使用低阶球谐与主光瓣，尚缺高频预滤波天空反射。",
+                  "status": "open"
+                }
+              ]
             },
             {
               "id": "pipe.point_shadow",
@@ -4235,8 +4273,8 @@
               "name": "透明通道分层与特效排序",
               "status": "partial",
               "parity": "visual-verified",
-              "summary": "可见 LOD 的半透明与玻璃三角形跨实例按相机视向稳定地由远及近提交。",
-              "details": "每个三角形计算一次实例变换后的中心深度，相同深度保留提交次序，相邻同批次段合并。沿用 Multiply、玻璃与水的抓帧折射，以及 VFX Document 顺序。合成三层与 e6242 纱衣均已正反面验证。",
+              "summary": "可见 LOD 的透明与玻璃三角形按当前帧蒙皮和实例变换后的视深稳定地跨实例排序。",
+              "details": "静态网格沿用预计算中心。骨架网格按照实际顶点位置、归一化权重预计算三角形的各关节贡献，再用当前实例调色板和世界矩阵求中心。e6242 纱衣大幅转身时与独立逐顶点参考逐像素一致。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -4247,8 +4285,8 @@
                 "src/render/model/context.rs",
                 "src/render/model/pipelines.rs"
               ],
-              "gap": "绑定姿态中心未随蒙皮逐帧更新；真正相交的面仍可能穿插。",
-              "doc": "../verification/pipeline-sort-fog-tex3d/",
+              "gap": "真正相交的三角形在不同像素的前后关系可能不同，仍需拆面或逐像素 OIT。",
+              "doc": "../verification/world-env-and-skinned-sort/",
               "contracts": [
                 {
                   "name": "实例变换与等深稳定性",
@@ -4259,16 +4297,22 @@
                   "name": "双视角三层与原包纱衣验证",
                   "status": "pass",
                   "test": "gpu_transparent_layers_reverse_with_view_and_retail_gauze"
+                },
+                {
+                  "name": "纱衣转身蒙皮中心与逐顶点参考",
+                  "status": "pass",
+                  "test": "gpu_posed_gauze_depth_matches_deformed_vertex_reference"
                 }
               ],
               "tests": [
                 "transformed_transparency_depth_preserves_source_order_on_ties",
-                "gpu_transparent_layers_reverse_with_view_and_retail_gauze"
+                "gpu_transparent_layers_reverse_with_view_and_retail_gauze",
+                "gpu_posed_gauze_depth_matches_deformed_vertex_reference"
               ],
               "knownIssues": [
                 {
-                  "id": "bind-pose-depth",
-                  "summary": "深度使用绑定姿态中心，骨骼大幅变形时可能排序失准。",
+                  "id": "intersecting-triangles",
+                  "summary": "相交几何的逐像素可见性不能由单一三角形中心确定。",
                   "status": "open"
                 }
               ]

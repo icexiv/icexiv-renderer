@@ -1959,7 +1959,7 @@ fn transformed_transparency_depth_preserves_source_order_on_ties() {
     let batches = [std::slice::from_ref(&batch); 3];
     let matrices = [glam::Mat4::IDENTITY, glam::Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2), glam::Mat4::IDENTITY];
     let sorted = sorted_scene_transformed_batches(&batches, -glam::Vec3::Z, |_, _| true,
-        |index, center| matrices[index].transform_point3(center));
+        |index, _, _, center| matrices[index].transform_point3(center));
     assert_eq!(sorted.draws.iter().map(|d| d.instance_index).collect::<Vec<_>>(), [1, 0, 2]);
 }
 
@@ -4624,6 +4624,7 @@ fn test_batch(material_slot: usize, pass: PreparedRenderPass, center: [f32; 3]) 
             runtime_input_requirements: PreparedMaterialRuntimeInputRequirements::default(),
             render_backfaces: true,
         },
+        skin_centers: None,
         transparent_triangles: transparent_triangles.into_iter().collect(),
     }
 }

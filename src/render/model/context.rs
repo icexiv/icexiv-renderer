@@ -700,7 +700,7 @@ pub struct ModelInstance {
     bounds_radius: f32,
     joint_buffer: wgpu::Buffer,
     joint_bind_group: wgpu::BindGroup,
-    joint_count: usize,
+    joint_palette: Vec<glam::Mat4>,
 }
 
 pub struct ModelRenderer {
@@ -2298,7 +2298,7 @@ impl ModelRenderContext {
         &self,
         skeleton: Option<&crate::assets::ModelSkeleton>,
         joint_names: &[String],
-    ) -> (wgpu::Buffer, wgpu::BindGroup, usize) {
+    ) -> (wgpu::Buffer, wgpu::BindGroup, Vec<glam::Mat4>) {
         let joint_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("model joint storage buffer"),
             size: JOINT_STORAGE_BUFFER_SIZE,
@@ -2331,7 +2331,7 @@ impl ModelRenderContext {
                 wrinkle_weights: [[0.; 4]; 3],
             }),
         );
-        if let Some(skeleton) = skeleton.filter(|_| joint_count > 0) {
+        let palette = if let Some(skeleton) = skeleton.filter(|_| joint_count > 0) {
             // 展示用 rest pose（含 RGSP 体型缩放）；inverse bind 仍按原始 rest
             // （SkeletonInverseBindCache 内部用 SkeletonPose::rest_pose）。
             let rest_pose = skeleton.scaled_rest_pose();
@@ -2345,9 +2345,10 @@ impl ModelRenderContext {
                 JOINT_STORAGE_HEADER_SIZE,
                 bytemuck::cast_slice(&matrices),
             );
-        }
+            matrices.iter().map(glam::Mat4::from_cols_array).collect()
+        } else { Vec::new() };
         let joint_bind_group = self.neutral_dissolve.bind(self, &joint_buffer);
-        (joint_buffer, joint_bind_group, joint_count)
+        (joint_buffer, joint_bind_group, palette)
     }
 
     fn ensure_vfx_shader(&mut self) {
@@ -4109,7 +4110,7 @@ impl ModelInstance {
             usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let (joint_buffer, joint_bind_group, joint_count) =
+        let (joint_buffer, joint_bind_group, joint_palette) =
             context.create_joint_binding(skeleton, &asset.joint_names);
         let bounds_center = asset.bounds_center;
         let bounds_radius = asset.bounds_radius;
@@ -4124,7 +4125,7 @@ impl ModelInstance {
             bounds_radius,
             joint_buffer,
             joint_bind_group,
-            joint_count,
+            joint_palette,
         }
     }
 
@@ -4339,16 +4340,19 @@ impl ModelInstance {
 
     /// 当前生效的 joint 数（≤256；无骨架为 0）。
     pub fn joint_count(&self) -> usize {
-        self.joint_count
+        self.joint_palette.len()
     }
 
     /// 覆盖 joint 矩阵（世界 × inverse(bind world)，由数据层
     /// `joint_matrices`/`SkeletonInverseBindCache` 计算）。长度按实例 joint
     /// 数截断，经 queue.write_buffer 写进 storage buffer。
     pub fn update_joint_matrices(&mut self, context: &ModelRenderContext, matrices: &[[f32; 16]]) {
-        let count = matrices.len().min(self.joint_count).min(MAX_JOINTS);
+        let count = matrices.len().min(self.joint_palette.len());
         if count == 0 {
             return;
+        }
+        for (joint, matrix) in self.joint_palette.iter_mut().zip(matrices) {
+            *joint = glam::Mat4::from_cols_array(matrix);
         }
         context.queue.write_buffer(
             &self.joint_buffer,
@@ -4571,7 +4575,14 @@ pub(crate) fn sorted_scene_transparent_triangles(
     sorted_scene_transformed_batches(
         &batches, forward,
         |i, batch| instances[i].surfaces_visible && lods[i].includes(batch),
-        |i, center| instances[i].world.transform_point3(center),
+        |i, batch, ordinal, bind_center| {
+            let instance = instances[i];
+            let center = match &batch.skin_centers {
+                Some(skin) if !instance.joint_palette.is_empty() => skin.center(ordinal, &instance.joint_palette),
+                _ => bind_center,
+            };
+            instance.world.transform_point3(center)
+        },
     )
 }
 
