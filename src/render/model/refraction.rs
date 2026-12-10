@@ -88,6 +88,34 @@ fn create_camera_bind_group(
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct RefractionPipelineKey {
+    blend: ModelPipelineBlend,
+    cull_backfaces: bool,
+    sample_count: u32,
+}
+
+impl RefractionPipelineKey {
+    fn for_batch(batch: &DrawBatch, dithered: bool, sample_count: u32) -> Self {
+        Self {
+            blend: if dithered {
+                ModelPipelineBlend::DitherAlpha
+            } else {
+                ModelPipelineBlend::Alpha
+            },
+            cull_backfaces: !batch.render_backfaces(),
+            sample_count,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self.blend {
+            ModelPipelineBlend::DitherAlpha => "model dither transparent refraction",
+            _ => "model transparent refraction",
+        }
+    }
+}
+
 pub(super) struct RefractionPass {
     pub(super) viewport: [u32; 2],
     color_texture: wgpu::Texture,
@@ -99,9 +127,8 @@ pub(super) struct RefractionPass {
     neutral_volume: wgpu::TextureView,
     volume_sampler: wgpu::Sampler,
     depth_resolve_pipeline: wgpu::RenderPipeline,
-    transparent: [SurfacePipeline; 2],
-    dither_transparent: [SurfacePipeline; 2],
-    glass: [SurfacePipeline; 2],
+    pipeline_layout: wgpu::PipelineLayout,
+    pipelines: HashMap<RefractionPipelineKey, SurfacePipeline>,
 }
 
 impl RefractionPass {
@@ -258,10 +285,6 @@ impl RefractionPass {
                 cache: None,
             });
 
-        let model_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("model screen refraction shader"),
-            source: wgpu::ShaderSource::Wgsl(dissolve::model_shader(device).into()),
-        });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("model screen refraction pipeline layout"),
             bind_group_layouts: &[
@@ -272,26 +295,6 @@ impl RefractionPass {
             ],
             immediate_size: 0,
         });
-        let make_pair = |blend, label| {
-            [false, true].map(|cull| {
-                create_model_pipeline_with_fragment_entry(
-                    device,
-                    &model_shader,
-                    &pipeline_layout,
-                    label,
-                    blend,
-                    "fs_refract",
-                    cull,
-                    samples,
-                )
-            })
-        };
-        let transparent = make_pair(ModelPipelineBlend::Alpha, "model transparent refraction");
-        let dither_transparent = make_pair(
-            ModelPipelineBlend::DitherAlpha,
-            "model dither transparent refraction",
-        );
-        let glass = make_pair(ModelPipelineBlend::Alpha, "model glass refraction");
 
         Self {
             viewport,
@@ -304,10 +307,32 @@ impl RefractionPass {
             neutral_volume,
             volume_sampler,
             depth_resolve_pipeline,
-            transparent,
-            dither_transparent,
-            glass,
+            pipeline_layout,
+            pipelines: HashMap::new(),
         }
+    }
+
+    pub(super) fn ensure_pipeline(
+        &mut self,
+        device: &wgpu::Device,
+        model_shader: &wgpu::ShaderModule,
+        batch: &DrawBatch,
+        dithered: bool,
+        sample_count: u32,
+    ) {
+        let key = RefractionPipelineKey::for_batch(batch, dithered, sample_count);
+        self.pipelines.entry(key).or_insert_with(|| {
+            create_model_pipeline_with_fragment_entry(
+                device,
+                model_shader,
+                &self.pipeline_layout,
+                key.label(),
+                key.blend,
+                "fs_refract",
+                key.cull_backfaces,
+                key.sample_count,
+            )
+        });
     }
 
     pub(super) fn resize(
@@ -391,15 +416,21 @@ impl RefractionPass {
         pass.draw(0..3, 0..1);
     }
 
-    pub(super) fn pipeline_for(&self, batch: &DrawBatch, dithered: bool) -> &SurfacePipeline {
-        let culled = usize::from(!batch.render_backfaces());
-        if dithered {
-            &self.dither_transparent[culled]
-        } else if batch.pass() == PreparedRenderPass::Glass {
-            &self.glass[culled]
-        } else {
-            &self.transparent[culled]
-        }
+    pub(super) fn pipeline_for(
+        &self,
+        batch: &DrawBatch,
+        dithered: bool,
+        sample_count: u32,
+    ) -> &SurfacePipeline {
+        let key = RefractionPipelineKey::for_batch(batch, dithered, sample_count);
+        self.pipelines
+            .get(&key)
+            .expect("refraction pipeline prepared before drawing")
+    }
+
+    #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+    pub(super) fn cached_pipeline_count(&self) -> usize {
+        self.pipelines.len()
     }
 }
 

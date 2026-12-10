@@ -548,13 +548,7 @@ pub(crate) fn downsample_rgba_texel(
 }
 
 pub(crate) fn linear_to_srgb_byte(value: f32) -> u8 {
-    let value = value.clamp(0.0, 1.0);
-    let encoded = if value <= 0.0031308 {
-        value * 12.92
-    } else {
-        1.055 * value.powf(1.0 / 2.4) - 0.055
-    };
-    unorm_byte(encoded)
+    crate::assets::model::linear_to_srgb_u8(value)
 }
 
 pub(crate) fn create_rgba_texture(

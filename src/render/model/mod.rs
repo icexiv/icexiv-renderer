@@ -23,6 +23,8 @@ mod instance;
 pub(crate) use context::{GpuModelAsset, ModelCacheKey};
 pub(crate) use instance::{flatten_model_with_options_and_skeleton, scene_bounds_from_spheres};
 mod material;
+#[cfg(test)]
+pub(crate) use material::fallback_material;
 mod options;
 mod grading;
 pub use grading::ColorLut;

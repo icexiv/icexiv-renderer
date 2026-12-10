@@ -20,7 +20,7 @@ use crate::assets::model::{
     MaterialRenderMode, MaterialShaderFamily, MaterialSkinValueMode, MaterialSpecularType,
     MaterialSubColorMode, MaterialValueMode, ModelColorDyeTable, ModelMaterial, ModelMaterialReferenceFallback,
     ModelMaterialReferenceFallbackKind, ModelMaterialTextureArrays, ModelMesh, ModelTexture,
-    ModelTextureKind, ModelTextureTexelLayout, VerticalFogMaterial, bake_color_table_maps,
+    ModelTextureKind, ModelTextureTexelLayout, VerticalFogMaterial, bake_color_table_ab_maps,
     material_color, material_shader_family,
 };
 use crate::assets::resource::AsyncResource;
@@ -1154,7 +1154,7 @@ pub(super) fn bake_weapon_color_table_textures(
     let height = index_texture.height;
     let tile_ramp_width = width.checked_mul(2)?;
     let id_rgba = index_texture.decoded_rgba();
-    let baked = bake_color_table_maps(rows, id_rgba.as_ref())?;
+    let baked = bake_color_table_ab_maps(rows, id_rgba.as_ref(), bake_emissive)?;
     let material_key = normalize_game_resource_path(material_path);
 
     let base_path = format!("baked://{material_key}#colorset-diffuse");
@@ -1235,19 +1235,15 @@ pub(super) fn bake_weapon_color_table_textures(
     textures[tile_matrix].texel_layout = ModelTextureTexelLayout::ColorTableTileRampAb;
 
     let emissive = if bake_emissive {
-        baked.emissive_rgba.map(|rgba| {
-            let float_channels = baked
-                .emissive_ab_rgba_f32
-                .clone()
-                .or_else(|| baked.emissive_rgba_f32.clone());
+        baked.emissive_ab_rgba.map(|rgba| {
             let index = push_or_replace_baked_texture_with_float_channels(
                 textures,
                 format!("baked://{material_key}#colorset-emissive"),
                 ModelTextureKind::Emissive,
                 tile_ramp_width,
                 height,
-                baked.emissive_ab_rgba.clone().unwrap_or(rgba),
-                float_channels,
+                rgba,
+                baked.emissive_ab_rgba_f32,
             );
             textures[index].texel_layout = ModelTextureTexelLayout::ColorTableRampAb;
             index

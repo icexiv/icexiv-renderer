@@ -224,7 +224,7 @@ pub(crate) fn create_outline_pipeline(
     SurfacePipeline::new(device, &descriptor)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ModelPipelineBlend {
     Opaque,
     DitherDepth,
@@ -234,6 +234,109 @@ pub(crate) enum ModelPipelineBlend {
     DitherAlpha,
     Multiply,
     Additive,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ModelPipelineKey {
+    Surface {
+        blend: ModelPipelineBlend,
+        lightshaft: bool,
+        cull_backfaces: bool,
+        sample_count: u32,
+    },
+    Outline {
+        sample_count: u32,
+    },
+}
+
+impl ModelPipelineKey {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Surface {
+                blend: ModelPipelineBlend::Opaque,
+                cull_backfaces: false,
+                ..
+            } => "weapon model pipeline",
+            Self::Surface {
+                blend: ModelPipelineBlend::Opaque,
+                cull_backfaces: true,
+                ..
+            } => "weapon culled model pipeline",
+            Self::Surface {
+                blend: ModelPipelineBlend::DitherDepth,
+                cull_backfaces: false,
+                ..
+            } => "weapon dither depth pipeline",
+            Self::Surface {
+                blend: ModelPipelineBlend::DitherDepth,
+                cull_backfaces: true,
+                ..
+            } => "weapon dither depth culled pipeline",
+            Self::Surface {
+                blend: ModelPipelineBlend::Alpha,
+                cull_backfaces: false,
+                ..
+            } => "weapon transparent model pipeline",
+            Self::Surface {
+                blend: ModelPipelineBlend::Alpha,
+                cull_backfaces: true,
+                ..
+            } => "weapon transparent culled model pipeline",
+            Self::Surface {
+                blend: ModelPipelineBlend::DitherAlpha,
+                cull_backfaces: false,
+                ..
+            } => "weapon dithered transparent model pipeline",
+            Self::Surface {
+                blend: ModelPipelineBlend::DitherAlpha,
+                cull_backfaces: true,
+                ..
+            } => "weapon dithered transparent culled model pipeline",
+            Self::Surface {
+                blend: ModelPipelineBlend::Multiply,
+                cull_backfaces: false,
+                ..
+            } => "weapon multiply occlusion model pipeline",
+            Self::Surface {
+                blend: ModelPipelineBlend::Multiply,
+                cull_backfaces: true,
+                ..
+            } => "weapon multiply occlusion culled model pipeline",
+            Self::Surface {
+                blend: ModelPipelineBlend::Additive,
+                lightshaft: true,
+                cull_backfaces: false,
+                ..
+            } => "weapon lightshaft pipeline",
+            Self::Surface {
+                blend: ModelPipelineBlend::Additive,
+                lightshaft: true,
+                cull_backfaces: true,
+                ..
+            } => "weapon lightshaft culled pipeline",
+            Self::Surface {
+                blend: ModelPipelineBlend::Additive,
+                lightshaft: false,
+                cull_backfaces: false,
+                ..
+            } => "weapon additive model pipeline",
+            Self::Surface {
+                blend: ModelPipelineBlend::Additive,
+                lightshaft: false,
+                cull_backfaces: true,
+                ..
+            } => "weapon additive culled model pipeline",
+            Self::Surface {
+                blend: ModelPipelineBlend::VerticalFog,
+                ..
+            } => "vertical fog color",
+            Self::Surface {
+                blend: ModelPipelineBlend::VerticalFogDepth,
+                ..
+            } => "vertical fog depth",
+            Self::Outline { .. } => "weapon outline pipeline",
+        }
+    }
 }
 
 impl ModelPipelineBlend {

@@ -74,13 +74,18 @@ impl ModelRenderContext {
     }
     pub fn frame_attachments(&self) -> Option<FrameAttachments<'_>> {
         let post = self.post_process.as_ref()?;
+        let bloom = self.blur_pipeline.as_ref()?;
+        let compose = self
+            .compose_pipelines
+            .get(&self.format)
+            .or_else(|| self.grade.as_ref().map(|g| &g.pipeline))?;
         Some(FrameAttachments {
             scene: &post.scene_view,
             bloom_horizontal: &post.blur_a_view,
             bloom_vertical: &post.blur_b_view,
             view_projection: self.view_projection,
-            bloom_pipeline: &self.blur_pipeline.state,
-            compose_pipeline: &self.compose_pipeline.state,
+            bloom_pipeline: &bloom.state,
+            compose_pipeline: &compose.state,
         })
     }
 }

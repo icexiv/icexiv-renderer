@@ -312,12 +312,10 @@ pub(super) struct VisibilityPass {
 }
 
 impl VisibilityPass {
-    fn new(context: &ModelRenderContext) -> Self {
+    fn new(context: &mut ModelRenderContext) -> Self {
+        context.ensure_model_shader();
+        let shader = context.model_shader.as_ref().expect("model shader initialized");
         let device = &context.device;
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("visibility casters"),
-            source: wgpu::ShaderSource::Wgsl(dissolve::model_shader(device).into()),
-        });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("visibility casters"),
             immediate_size: 0,
@@ -333,13 +331,13 @@ impl VisibilityPass {
                 label: Some("visibility depth"),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {
-                    module: &shader,
+                    module: shader,
                     entry_point: Some("vs_main"),
                     compilation_options: Default::default(),
                     buffers: &[GpuVertex::layout()],
                 },
                 fragment: Some(wgpu::FragmentState {
-                    module: &shader,
+                    module: shader,
                     entry_point: Some("fs_visibility_depth"),
                     compilation_options: Default::default(),
                     targets: &[Some(Format::R32Float.into())],

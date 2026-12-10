@@ -617,3 +617,183 @@ fn gpu_shirogane_weather_transition_and_celestial_sky() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires XIV_ALLOW_GPU_TESTS=1 and native wgpu"]
+fn lazy_pipelines_compile_only_used_variants_and_reuse_cache() -> Result<()> {
+    let capture = Capture::new()?;
+    let mut ctx = ModelRenderContext::new_with_msaa(
+        capture.device.clone(),
+        capture.queue.clone(),
+        capture.target.format(),
+        1,
+    );
+
+    // Fresh context must not eagerly compile any model/sky/post/refraction pipelines.
+    assert_eq!(ctx.cached_model_pipeline_count(), 0);
+    assert!(!ctx.has_sky_pipeline());
+    assert!(!ctx.has_blur_pipeline());
+    assert!(!ctx.has_compose_pipeline());
+    assert!(!ctx.has_scene_effect_pipeline());
+    assert_eq!(ctx.cached_refraction_pipeline_count(), 0);
+
+    // 1) Opaque culled model: should lazily create only Opaque(cull=true) + blur + compose.
+    let mut opaque_model = ModelData {
+        bounds: Default::default(),
+        materials: Vec::new(),
+        textures: Vec::new(),
+        meshes: Vec::new(),
+    };
+    let mut mesh = crate::render::model::tests::test_mesh("normal", 0.0);
+    mesh.material_slot = 0;
+    mesh.material_index = 0;
+    let mut mat = fallback_material();
+    mat.render_mode = MaterialRenderMode::Opaque;
+    mat.alpha_mode = MaterialAlphaMode::Opaque;
+    mat.render_backfaces = false;
+    opaque_model.materials.push(mat);
+    opaque_model.meshes.push(mesh);
+
+    let opaque_instance = ctx.create_model(&opaque_model, PreparedModelOptions::default());
+    let target_view = capture.target.create_view(&Default::default());
+    ctx.render_scene(
+        &[&opaque_instance],
+        &target_view,
+        &capture.depth,
+        [SIDE; 2],
+        0.0,
+        0.0,
+        2.8,
+        [0.0; 2],
+        ModelRenderOptions::default(),
+        None,
+        &[],
+        &[],
+    );
+    let opaque_key = ModelPipelineKey::Surface {
+        blend: ModelPipelineBlend::Opaque,
+        lightshaft: false,
+        cull_backfaces: true,
+        sample_count: 1,
+    };
+    let multiply_key = ModelPipelineKey::Surface {
+        blend: ModelPipelineBlend::Multiply,
+        lightshaft: false,
+        cull_backfaces: false,
+        sample_count: 1,
+    };
+    let outline_key = ModelPipelineKey::Outline { sample_count: 1 };
+    assert_eq!(ctx.cached_model_pipeline_count(), 1);
+    assert!(ctx.has_model_pipeline(opaque_key));
+    assert!(!ctx.has_model_pipeline(multiply_key));
+    assert!(!ctx.has_model_pipeline(outline_key));
+    assert!(!ctx.has_sky_pipeline());
+    assert!(!ctx.has_scene_effect_pipeline());
+    assert!(ctx.has_blur_pipeline());
+    assert!(ctx.has_compose_pipeline());
+    assert_eq!(ctx.cached_refraction_pipeline_count(), 0);
+
+    // Subsequent frame reuses cached pipelines without creating more.
+    ctx.render_scene(
+        &[&opaque_instance],
+        &target_view,
+        &capture.depth,
+        [SIDE; 2],
+        0.5,
+        0.0,
+        2.8,
+        [0.0; 2],
+        ModelRenderOptions::default(),
+        None,
+        &[],
+        &[],
+    );
+    assert_eq!(ctx.cached_model_pipeline_count(), 1);
+
+    // 2) Multiply occlusion batch lazily compiles only the Multiply variant.
+    let mut mult_model = opaque_model.clone();
+    mult_model.materials[0].shader_package_name = Some("characterocclusion.shpk".into());
+    mult_model.materials[0].render_mode = MaterialRenderMode::Transparent;
+    mult_model.materials[0].alpha_mode = MaterialAlphaMode::Blend;
+    mult_model.materials[0].render_backfaces = true;
+    let mult_instance = ctx.create_model(&mult_model, PreparedModelOptions::default());
+    ctx.render_scene(
+        &[&opaque_instance, &mult_instance],
+        &target_view,
+        &capture.depth,
+        [SIDE; 2],
+        0.0,
+        0.0,
+        2.8,
+        [0.0; 2],
+        ModelRenderOptions::default(),
+        None,
+        &[],
+        &[],
+    );
+    assert_eq!(ctx.cached_model_pipeline_count(), 2);
+    assert!(ctx.has_model_pipeline(multiply_key));
+    assert!(!ctx.has_model_pipeline(outline_key));
+    assert_eq!(ctx.cached_refraction_pipeline_count(), 0);
+
+    // 3) Refracting glass batch lazily compiles only 1 refraction pipeline (not all 6).
+    let mut glass_model = opaque_model.clone();
+    glass_model.materials[0].shader_package_name = Some("characterglass.shpk".into());
+    glass_model.materials[0].render_mode = MaterialRenderMode::Transparent;
+    glass_model.materials[0].alpha_mode = MaterialAlphaMode::Blend;
+    glass_model.materials[0].render_backfaces = true;
+    glass_model.meshes[0].mesh_category = Some("glass".into());
+    let glass_instance = ctx.create_model(&glass_model, PreparedModelOptions::default());
+    ctx.render_scene(
+        &[&opaque_instance, &glass_instance],
+        &target_view,
+        &capture.depth,
+        [SIDE; 2],
+        0.0,
+        0.0,
+        2.8,
+        [0.0; 2],
+        ModelRenderOptions::default(),
+        None,
+        &[],
+        &[],
+    );
+    assert_eq!(ctx.cached_refraction_pipeline_count(), 1);
+    assert_eq!(ctx.cached_model_pipeline_count(), 2);
+
+    // 4) Switching MSAA 1x -> 4x via Renderer creates a fresh lazy context and renders cleanly.
+    let mut renderer = crate::render::Renderer::new(
+        capture.device.clone(),
+        capture.queue.clone(),
+        capture.target.format(),
+        crate::render::RendererOptions::default(),
+    )?;
+    assert_eq!(renderer.context().cached_model_pipeline_count(), 0);
+    renderer.set_msaa_samples(4)?;
+    assert_eq!(renderer.msaa_samples(), 4);
+    assert_eq!(renderer.context().cached_model_pipeline_count(), 0);
+    let mut assets = crate::assets::Assets::new();
+    let model_id = assets.insert_model(opaque_model);
+    let mut scene = crate::scene::Scene::new();
+    scene.add_entity(crate::scene::EntitySpec {
+        model: model_id,
+        ..Default::default()
+    })?;
+    renderer.render(
+        &target_view,
+        &scene,
+        &assets,
+        crate::render::RenderFrame {
+            viewport: [SIDE; 2],
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(renderer.context().cached_model_pipeline_count(), 1);
+    assert!(renderer.context().has_model_pipeline(ModelPipelineKey::Surface {
+        blend: ModelPipelineBlend::Opaque,
+        lightshaft: false,
+        cull_backfaces: true,
+        sample_count: 4,
+    }));
+    Ok(())
+}

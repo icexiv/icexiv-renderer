@@ -113,13 +113,14 @@ pub(crate) fn create_material_bind_groups<M: ModelRenderData + ?Sized>(
     model: &M,
     draw_batches: &[DrawBatch],
     shared: &mut SharedTextureCache,
+    precomputed_texture_ids: Option<&[crate::assets::AssetId]>,
 ) -> (
     Vec<MaterialBindings>,
     Vec<wgpu::BindGroup>,
     Vec<std::sync::Arc<SharedTexture>>,
     Option<wgpu::TextureView>,
 ) {
-    let mut texture_cache = MaterialTextureCache::new(shared);
+    let mut texture_cache = MaterialTextureCache::new_with_digests(shared, precomputed_texture_ids);
     if draw_batches.is_empty() {
         return (Vec::new(), Vec::new(), Vec::new(), None);
     }

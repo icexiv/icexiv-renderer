@@ -626,8 +626,11 @@ impl Renderer {
                     self.touch(&key);
                     asset
                 } else {
-                    let asset = self.context.create_model_asset(
-                        assets.model(key.asset)?, key.prepared.clone(), skeleton,
+                    let asset = self.context.create_model_asset_with_texture_ids(
+                        assets.model(key.asset)?,
+                        key.prepared.clone(),
+                        skeleton,
+                        assets.model_texture_ids(key.asset),
                     );
                     let bytes = asset.geometry_bytes();
                     self.stats.asset_cache_misses += 1;

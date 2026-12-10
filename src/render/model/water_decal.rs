@@ -14,14 +14,10 @@ pub(super) struct WaterDecalReceiver {
 }
 
 impl WaterDecalReceiver {
-    pub(super) fn new(context: &ModelRenderContext, viewport: [u32; 2]) -> Self {
+    pub(super) fn new(context: &mut ModelRenderContext, viewport: [u32; 2]) -> Self {
+        context.ensure_model_shader();
+        let shader = context.model_shader.as_ref().expect("model shader initialized");
         let device = &context.device;
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("VFX water receiver shader"),
-            source: wgpu::ShaderSource::Wgsl(
-                dissolve::model_shader(device).into(),
-            ),
-        });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("VFX water receiver layout"),
             bind_group_layouts: &[
@@ -36,13 +32,13 @@ impl WaterDecalReceiver {
                 label: Some("VFX water receiver depth"),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {
-                    module: &shader,
+                    module: shader,
                     entry_point: Some("vs_main"),
                     buffers: &[GpuVertex::layout()],
                     compilation_options: Default::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
-                    module: &shader,
+                    module: shader,
                     entry_point: Some("fs_water_receiver"),
                     targets: &[],
                     compilation_options: Default::default(),

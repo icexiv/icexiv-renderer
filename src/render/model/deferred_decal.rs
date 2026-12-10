@@ -86,8 +86,10 @@ pub(super) struct MaterialDecalPass {
 }
 
 impl MaterialDecalPass {
-    pub(super) fn new(context: &ModelRenderContext, viewport: [u32; 2]) -> Self {
+    pub(super) fn new(context: &mut ModelRenderContext, viewport: [u32; 2]) -> Self {
         use wgpu::TextureUsages as Use;
+        context.ensure_model_shader();
+        let model = context.model_shader.as_ref().expect("model shader initialized");
         let device = &context.device;
         let samples = context.msaa_samples;
         let uses = Use::RENDER_ATTACHMENT | Use::TEXTURE_BINDING;
@@ -121,10 +123,6 @@ impl MaterialDecalPass {
                 })
             })
             .collect();
-        let model = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("decal receiving material"),
-            source: wgpu::ShaderSource::Wgsl(dissolve::model_shader(device).into()),
-        });
         let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("decal material lighting camera"),
             entries: &[
@@ -180,7 +178,7 @@ impl MaterialDecalPass {
             [false, true].map(|cull| {
                 create_model_pipeline_with_fragment_entry(
                     device,
-                    &model,
+                    model,
                     &layout,
                     entry,
                     ModelPipelineBlend::Opaque,

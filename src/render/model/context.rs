@@ -535,6 +535,40 @@ mod depth_state_tests {
         assert_eq!(disabled.depth_compare, Some(wgpu::CompareFunction::Always));
         assert_eq!(disabled.depth_write_enabled, Some(false));
     }
+
+    #[test]
+    fn lazy_pipeline_keys_distinguish_blend_cull_lightshaft_and_samples() {
+        use std::collections::HashSet;
+        let mut keys = HashSet::new();
+        for sample_count in [1u32, 4u32] {
+            keys.insert(ModelPipelineKey::Outline { sample_count });
+            for cull_backfaces in [false, true] {
+                for blend in [
+                    ModelPipelineBlend::Opaque,
+                    ModelPipelineBlend::DitherDepth,
+                    ModelPipelineBlend::Alpha,
+                    ModelPipelineBlend::DitherAlpha,
+                    ModelPipelineBlend::Multiply,
+                    ModelPipelineBlend::Additive,
+                ] {
+                    keys.insert(ModelPipelineKey::Surface {
+                        blend,
+                        lightshaft: false,
+                        cull_backfaces,
+                        sample_count,
+                    });
+                }
+                keys.insert(ModelPipelineKey::Surface {
+                    blend: ModelPipelineBlend::Additive,
+                    lightshaft: true,
+                    cull_backfaces,
+                    sample_count,
+                });
+            }
+        }
+        // 2 sample counts * (1 outline + 2 cull * 7 blends) = 30 distinct keys.
+        assert_eq!(keys.len(), 30);
+    }
 }
 
 fn vfx_scene_texture_layout_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
@@ -580,29 +614,15 @@ pub struct ModelRenderContext {
     pub(crate) material_textures: std::sync::Mutex<SharedTextureCache>,
     device: wgpu::Device,
     queue: wgpu::Queue,
-    pipeline: SurfacePipeline,
-    culled_pipeline: SurfacePipeline,
-    cutout_pipeline: SurfacePipeline,
-    cutout_culled_pipeline: SurfacePipeline,
-    dither_depth_pipeline: SurfacePipeline,
-    dither_depth_culled_pipeline: SurfacePipeline,
-    outline_pipeline: SurfacePipeline,
-    transparent_pipeline: SurfacePipeline,
-    transparent_culled_pipeline: SurfacePipeline,
-    dither_transparent_pipeline: SurfacePipeline,
-    dither_transparent_culled_pipeline: SurfacePipeline,
-    multiply_pipeline: SurfacePipeline,
-    multiply_culled_pipeline: SurfacePipeline,
-    glass_pipeline: SurfacePipeline,
-    glass_culled_pipeline: SurfacePipeline,
-    additive_pipeline: SurfacePipeline,
-    additive_culled_pipeline: SurfacePipeline,
-    lightshaft_pipeline: SurfacePipeline,
-    lightshaft_culled_pipeline: SurfacePipeline,
-    sky_pipeline: wgpu::RenderPipeline,
-    blur_pipeline: SurfacePipeline,
-    compose_pipeline: SurfacePipeline,
-    scene_effect_pipeline: SurfacePipeline,
+    model_shader: Option<wgpu::ShaderModule>,
+    model_pipeline_layout: wgpu::PipelineLayout,
+    model_pipelines: HashMap<ModelPipelineKey, SurfacePipeline>,
+    sky_pipelines: HashMap<u32, wgpu::RenderPipeline>,
+    post_shader: Option<wgpu::ShaderModule>,
+    post_pipeline_layout: wgpu::PipelineLayout,
+    blur_pipeline: Option<SurfacePipeline>,
+    compose_pipelines: HashMap<wgpu::TextureFormat, SurfacePipeline>,
+    scene_effect_pipeline: Option<SurfacePipeline>,
     camera_buffer: wgpu::Buffer,
     bg_noise_table: [[u32; 4]; 128],
     camera_bind_group: wgpu::BindGroup,
@@ -1106,18 +1126,6 @@ impl ModelRenderContext {
         msaa_samples: u32,
     ) -> Self {
         let msaa_samples = if msaa_samples >= 3 { 4 } else { 1 };
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("model shader"),
-            source: wgpu::ShaderSource::Wgsl(
-                dissolve::model_shader(&device).into(),
-            ),
-        });
-        let post_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("model postprocess shader"),
-            source: wgpu::ShaderSource::Wgsl(
-                include_str!(concat!(env!("OUT_DIR"), "/postprocess.wgsl")).into(),
-            ),
-        });
 
         let camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("weapon camera uniform"),
@@ -1533,181 +1541,9 @@ impl ModelRenderContext {
             immediate_size: 0,
         });
 
-
-        let pipeline = create_model_pipeline(
-            &device,
-            &shader,
-            &pipeline_layout,
-            "weapon model pipeline",
-            ModelPipelineBlend::Opaque,
-            false,
-            msaa_samples,
-        );
-        let culled_pipeline = create_model_pipeline(
-            &device,
-            &shader,
-            &pipeline_layout,
-            "weapon culled model pipeline",
-            ModelPipelineBlend::Opaque,
-            true,
-            msaa_samples,
-        );
-        let cutout_pipeline = create_model_pipeline(
-            &device,
-            &shader,
-            &pipeline_layout,
-            "weapon cutout model pipeline",
-            ModelPipelineBlend::Opaque,
-            false,
-            msaa_samples,
-        );
-        let cutout_culled_pipeline = create_model_pipeline(
-            &device,
-            &shader,
-            &pipeline_layout,
-            "weapon cutout culled model pipeline",
-            ModelPipelineBlend::Opaque,
-            true,
-            msaa_samples,
-        );
-        let dither_depth_pipeline = create_model_pipeline(
-            &device,
-            &shader,
-            &pipeline_layout,
-            "weapon dither depth pipeline",
-            ModelPipelineBlend::DitherDepth,
-            false,
-            msaa_samples,
-        );
-        let dither_depth_culled_pipeline = create_model_pipeline(
-            &device,
-            &shader,
-            &pipeline_layout,
-            "weapon dither depth culled pipeline",
-            ModelPipelineBlend::DitherDepth,
-            true,
-            msaa_samples,
-        );
-        let outline_pipeline = create_outline_pipeline(
-            &device,
-            &shader,
-            &pipeline_layout,
-            "weapon outline pipeline",
-            msaa_samples,
-        );
-        let transparent_pipeline = create_model_pipeline(
-            &device,
-            &shader,
-            &pipeline_layout,
-            "weapon transparent model pipeline",
-            ModelPipelineBlend::Alpha,
-            false,
-            msaa_samples,
-        );
-        let transparent_culled_pipeline = create_model_pipeline(
-            &device,
-            &shader,
-            &pipeline_layout,
-            "weapon transparent culled model pipeline",
-            ModelPipelineBlend::Alpha,
-            true,
-            msaa_samples,
-        );
-        let dither_transparent_pipeline = create_model_pipeline(
-            &device,
-            &shader,
-            &pipeline_layout,
-            "weapon dithered transparent model pipeline",
-            ModelPipelineBlend::DitherAlpha,
-            false,
-            msaa_samples,
-        );
-        let dither_transparent_culled_pipeline = create_model_pipeline(
-            &device,
-            &shader,
-            &pipeline_layout,
-            "weapon dithered transparent culled model pipeline",
-            ModelPipelineBlend::DitherAlpha,
-            true,
-            msaa_samples,
-        );
-        let multiply_pipeline = create_model_pipeline(
-            &device,
-            &shader,
-            &pipeline_layout,
-            "weapon multiply occlusion model pipeline",
-            ModelPipelineBlend::Multiply,
-            false,
-            msaa_samples,
-        );
-        let multiply_culled_pipeline = create_model_pipeline(
-            &device,
-            &shader,
-            &pipeline_layout,
-            "weapon multiply occlusion culled model pipeline",
-            ModelPipelineBlend::Multiply,
-            true,
-            msaa_samples,
-        );
-        let glass_pipeline = create_model_pipeline(
-            &device,
-            &shader,
-            &pipeline_layout,
-            "weapon glass model pipeline",
-            ModelPipelineBlend::Alpha,
-            false,
-            msaa_samples,
-        );
-        let glass_culled_pipeline = create_model_pipeline(
-            &device,
-            &shader,
-            &pipeline_layout,
-            "weapon glass culled model pipeline",
-            ModelPipelineBlend::Alpha,
-            true,
-            msaa_samples,
-        );
-        let additive_pipeline = create_model_pipeline(
-            &device,
-            &shader,
-            &pipeline_layout,
-            "weapon additive model pipeline",
-            ModelPipelineBlend::Additive,
-            false,
-            msaa_samples,
-        );
-        let additive_culled_pipeline = create_model_pipeline(
-            &device,
-            &shader,
-            &pipeline_layout,
-            "weapon additive culled model pipeline",
-            ModelPipelineBlend::Additive,
-            true,
-            msaa_samples,
-        );
-        let lightshaft_pipeline = create_model_pipeline_with_fragment_entry(
-            &device,
-            &shader,
-            &pipeline_layout,
-            "weapon lightshaft pipeline",
-            ModelPipelineBlend::Additive,
-            "fs_lightshaft",
-            false,
-            msaa_samples,
-        );
-        let lightshaft_culled_pipeline = create_model_pipeline_with_fragment_entry(
-            &device,
-            &shader,
-            &pipeline_layout,
-            "weapon lightshaft culled pipeline",
-            ModelPipelineBlend::Additive,
-            "fs_lightshaft",
-            true,
-            msaa_samples,
-        );
-
-        // VFX shader modules and pipelines are compiled lazily on first VFX draw
-        // to avoid stalling the browser GPU process on 180+ unused pipelines at startup.
+        // Model, sky, postprocess, and VFX shader modules and RenderPipelines
+        // are compiled lazily on first draw of each variant to avoid stalling
+        // the browser GPU process with dozens of unused pipelines at startup.
         // 每组粒子一个 bind group：0..4 TC1..TC4/TD，5 参数，6..10 sampler，
         // 11 网格实例 storage，12/13 TP，14 Polyline storage，15/16 TN。
         let vfx_bind_group_layout =
@@ -2084,28 +1920,6 @@ impl ModelRenderContext {
             ..Default::default()
         });
 
-        let sky_pipeline = create_sky_pipeline(&device, &shader, &camera_bind_group_layout, msaa_samples);
-        let blur_pipeline = create_post_pipeline(
-            &device,
-            &post_shader,
-            &post_pipeline_layout,
-            "weapon-bloom-pass pipeline",
-            "blur_fs",
-            POST_FORMAT,
-        );
-        let scene_effect_pipeline = create_post_pipeline(
-            &device, &post_shader, &post_pipeline_layout,
-            "AVFX screen effect", "scene_effect_fs", POST_FORMAT,
-        );
-        let compose_pipeline = create_post_pipeline(
-            &device,
-            &post_shader,
-            &post_pipeline_layout,
-            "weapon compose pipeline",
-            "compose_fs",
-            format,
-        );
-
         let post_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("weapon postprocess sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -2129,29 +1943,15 @@ impl ModelRenderContext {
         Self {
             device,
             queue,
-            pipeline,
-            culled_pipeline,
-            cutout_pipeline,
-            cutout_culled_pipeline,
-            dither_depth_pipeline,
-            dither_depth_culled_pipeline,
-            outline_pipeline,
-            transparent_pipeline,
-            transparent_culled_pipeline,
-            dither_transparent_pipeline,
-            dither_transparent_culled_pipeline,
-            multiply_pipeline,
-            multiply_culled_pipeline,
-            glass_pipeline,
-            glass_culled_pipeline,
-            additive_pipeline,
-            additive_culled_pipeline,
-            lightshaft_pipeline,
-            lightshaft_culled_pipeline,
-            blur_pipeline,
-            sky_pipeline,
-            compose_pipeline,
-            scene_effect_pipeline,
+            model_shader: None,
+            model_pipeline_layout: pipeline_layout,
+            model_pipelines: HashMap::new(),
+            sky_pipelines: HashMap::new(),
+            post_shader: None,
+            post_pipeline_layout,
+            blur_pipeline: None,
+            compose_pipelines: HashMap::new(),
+            scene_effect_pipeline: None,
             camera_buffer,
             bg_noise_table: PREVIEW_BG_NOISE,
             camera_bind_group,
@@ -2243,6 +2043,16 @@ impl ModelRenderContext {
         prepared_options: PreparedModelOptions,
         skeleton: Option<&crate::assets::ModelSkeleton>,
     ) -> Arc<GpuModelAsset> {
+        self.create_model_asset_with_texture_ids(model, prepared_options, skeleton, None)
+    }
+
+    pub(crate) fn create_model_asset_with_texture_ids<M: ModelRenderData + ?Sized>(
+        &self,
+        model: &M,
+        prepared_options: PreparedModelOptions,
+        skeleton: Option<&crate::assets::ModelSkeleton>,
+        precomputed_texture_ids: Option<&[crate::assets::AssetId]>,
+    ) -> Arc<GpuModelAsset> {
         let FlattenedModel {
             vertices,
             indices,
@@ -2275,6 +2085,7 @@ impl ModelRenderContext {
             model,
             &draw_batches,
             &mut self.material_textures.lock().unwrap(),
+            precomputed_texture_ids,
         );
         Arc::new(GpuModelAsset {
             water_caustics,
@@ -2349,6 +2160,262 @@ impl ModelRenderContext {
         } else { Vec::new() };
         let joint_bind_group = self.neutral_dissolve.bind(self, &joint_buffer);
         (joint_buffer, joint_bind_group, palette)
+    }
+
+    pub(super) fn ensure_model_shader(&mut self) {
+        if self.model_shader.is_none() {
+            self.model_shader = Some(self.device.create_shader_module(
+                wgpu::ShaderModuleDescriptor {
+                    label: Some("model shader"),
+                    source: wgpu::ShaderSource::Wgsl(dissolve::model_shader(&self.device).into()),
+                },
+            ));
+        }
+    }
+
+    pub(super) fn ensure_post_shader(&mut self) {
+        if self.post_shader.is_none() {
+            self.post_shader = Some(self.device.create_shader_module(
+                wgpu::ShaderModuleDescriptor {
+                    label: Some("model postprocess shader"),
+                    source: wgpu::ShaderSource::Wgsl(
+                        include_str!(concat!(env!("OUT_DIR"), "/postprocess.wgsl")).into(),
+                    ),
+                },
+            ));
+        }
+    }
+
+    fn ensure_model_pipeline(&mut self, key: ModelPipelineKey) {
+        if self.model_pipelines.contains_key(&key) {
+            return;
+        }
+        self.ensure_model_shader();
+        let shader = self.model_shader.as_ref().expect("model shader initialized");
+        let pipeline = match key {
+            ModelPipelineKey::Surface {
+                blend,
+                lightshaft,
+                cull_backfaces,
+                sample_count,
+            } => {
+                if lightshaft {
+                    create_model_pipeline_with_fragment_entry(
+                        &self.device,
+                        shader,
+                        &self.model_pipeline_layout,
+                        key.label(),
+                        blend,
+                        "fs_lightshaft",
+                        cull_backfaces,
+                        sample_count,
+                    )
+                } else {
+                    create_model_pipeline(
+                        &self.device,
+                        shader,
+                        &self.model_pipeline_layout,
+                        key.label(),
+                        blend,
+                        cull_backfaces,
+                        sample_count,
+                    )
+                }
+            }
+            ModelPipelineKey::Outline { sample_count } => create_outline_pipeline(
+                &self.device,
+                shader,
+                &self.model_pipeline_layout,
+                key.label(),
+                sample_count,
+            ),
+        };
+        self.model_pipelines.insert(key, pipeline);
+    }
+
+    fn ensure_sky_pipeline(&mut self) {
+        let samples = self.msaa_samples;
+        if self.sky_pipelines.contains_key(&samples) {
+            return;
+        }
+        self.ensure_model_shader();
+        let shader = self.model_shader.as_ref().expect("model shader initialized");
+        let pipeline = create_sky_pipeline(&self.device, shader, &self.camera_layout, samples);
+        self.sky_pipelines.insert(samples, pipeline);
+    }
+
+    fn ensure_blur_pipeline(&mut self) {
+        if self.blur_pipeline.is_some() {
+            return;
+        }
+        self.ensure_post_shader();
+        let post_shader = self.post_shader.as_ref().expect("post shader initialized");
+        self.blur_pipeline = Some(create_post_pipeline(
+            &self.device,
+            post_shader,
+            &self.post_pipeline_layout,
+            "weapon-bloom-pass pipeline",
+            "blur_fs",
+            POST_FORMAT,
+        ));
+    }
+
+    fn ensure_compose_pipeline(&mut self) {
+        let format = self.format;
+        if self.compose_pipelines.contains_key(&format) {
+            return;
+        }
+        self.ensure_post_shader();
+        let post_shader = self.post_shader.as_ref().expect("post shader initialized");
+        let pipeline = create_post_pipeline(
+            &self.device,
+            post_shader,
+            &self.post_pipeline_layout,
+            "weapon compose pipeline",
+            "compose_fs",
+            format,
+        );
+        self.compose_pipelines.insert(format, pipeline);
+    }
+
+    fn ensure_scene_effect_pipeline(&mut self) {
+        if self.scene_effect_pipeline.is_some() {
+            return;
+        }
+        self.ensure_post_shader();
+        let post_shader = self.post_shader.as_ref().expect("post shader initialized");
+        self.scene_effect_pipeline = Some(create_post_pipeline(
+            &self.device,
+            post_shader,
+            &self.post_pipeline_layout,
+            "AVFX screen effect",
+            "scene_effect_fs",
+            POST_FORMAT,
+        ));
+    }
+
+    fn transparent_pipeline_key(
+        batch: &DrawBatch,
+        options: ModelRenderOptions,
+        dithered: bool,
+        sample_count: u32,
+    ) -> ModelPipelineKey {
+        let cull_backfaces = !batch.render_backfaces();
+        let blend = if batch.pass() == PreparedRenderPass::Glass {
+            if batch.uses_additive_glass_pipeline(options.glass_blend_mode) {
+                ModelPipelineBlend::Additive
+            } else if dithered {
+                ModelPipelineBlend::DitherAlpha
+            } else {
+                ModelPipelineBlend::Alpha
+            }
+        } else if batch.prepared_material.shader_family
+            == MaterialShaderFamily::CharacterOcclusion
+        {
+            ModelPipelineBlend::Multiply
+        } else if dithered {
+            ModelPipelineBlend::DitherAlpha
+        } else {
+            ModelPipelineBlend::Alpha
+        };
+        ModelPipelineKey::Surface {
+            blend,
+            lightshaft: false,
+            cull_backfaces,
+            sample_count,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_scene_pipelines(
+        &mut self,
+        instances: &[&ModelInstance],
+        lods: &[FrameLod],
+        sorted_transparent: &SortedSceneTransparentDraws,
+        options: ModelRenderOptions,
+        has_material_decals: bool,
+        has_refraction: bool,
+        has_filters: bool,
+        grade_enabled: bool,
+    ) {
+        let sample_count = self.msaa_samples;
+        if options.weather.is_some() && options.background_color.is_none() {
+            self.ensure_sky_pipeline();
+        }
+        let dedicated_lightshaft = lightshaft_uses_dedicated_pipeline(options.debug_mode);
+        for (index, &instance) in instances.iter().enumerate() {
+            if !instance.surfaces_visible
+                || instance.asset.index_buffer.size() == 0
+                || instance.asset.vertex_buffer.size() == 0
+            {
+                continue;
+            }
+            for batch in instance.batches_for_lod(&lods[index]) {
+                let cull_backfaces = !batch.render_backfaces();
+                if options.debug_mode == ModelDebugMode::Final && batch.uses_outline_pass() {
+                    self.ensure_model_pipeline(ModelPipelineKey::Outline { sample_count });
+                }
+                match batch.pass() {
+                    PreparedRenderPass::Opaque | PreparedRenderPass::Cutout => {
+                        if !(has_material_decals && receives_material_decals(batch)) {
+                            self.ensure_model_pipeline(ModelPipelineKey::Surface {
+                                blend: ModelPipelineBlend::Opaque,
+                                lightshaft: false,
+                                cull_backfaces,
+                                sample_count,
+                            });
+                        }
+                    }
+                    pass if pass.uses_additive_pipeline() => {
+                        self.ensure_model_pipeline(ModelPipelineKey::Surface {
+                            blend: ModelPipelineBlend::Additive,
+                            lightshaft: dedicated_lightshaft,
+                            cull_backfaces,
+                            sample_count,
+                        });
+                    }
+                    _ => {}
+                }
+                if options.dither_depth_prepass && batch.uses_dither_depth_prepass() {
+                    self.ensure_model_pipeline(ModelPipelineKey::Surface {
+                        blend: ModelPipelineBlend::DitherDepth,
+                        lightshaft: false,
+                        cull_backfaces,
+                        sample_count,
+                    });
+                }
+            }
+        }
+        for draw in &sorted_transparent.draws {
+            let Some(instance) = instances.get(draw.instance_index) else {
+                continue;
+            };
+            if !instance.surfaces_visible {
+                continue;
+            }
+            let Some(batch) = instance.asset.draw_batches.get(draw.batch_index) else {
+                continue;
+            };
+            let dithered = options.dither_depth_prepass && batch.uses_dither_depth_prepass();
+            if has_refraction && refraction::uses_screen_refraction(batch, options) {
+                self.ensure_model_shader();
+                let shader = self.model_shader.as_ref().expect("model shader initialized");
+                self.refraction
+                    .as_mut()
+                    .expect("refraction pass initialized")
+                    .ensure_pipeline(&self.device, shader, batch, dithered, sample_count);
+            } else {
+                let key = Self::transparent_pipeline_key(batch, options, dithered, sample_count);
+                self.ensure_model_pipeline(key);
+            }
+        }
+        if has_filters {
+            self.ensure_scene_effect_pipeline();
+        }
+        self.ensure_blur_pipeline();
+        if !grade_enabled {
+            self.ensure_compose_pipeline();
+        }
     }
 
     fn ensure_vfx_shader(&mut self) {
@@ -3093,9 +3160,31 @@ impl ModelRenderContext {
         }
         let grade_enabled = options.color_grade_strength > 0. && (self.custom_lut.is_some() || options.weather.is_some());
         if grade_enabled {
-            self.grade.get_or_insert_with(|| grading::GradePass::new(&self.device, &self.post_bind_group_layout, self.format))
+            if self.grade.is_none() {
+                self.ensure_post_shader();
+                let post_shader = self.post_shader.as_ref().expect("post shader initialized");
+                self.grade = Some(grading::GradePass::new(
+                    &self.device,
+                    post_shader,
+                    &self.post_bind_group_layout,
+                    self.format,
+                ));
+            }
+            self.grade
+                .as_mut()
+                .unwrap()
                 .prepare(&self.device, &self.queue, self.custom_lut.as_ref(), options.weather);
         }
+        self.prepare_scene_pipelines(
+            instances,
+            &lods,
+            &sorted_transparent,
+            options,
+            !material_draws.is_empty(),
+            has_refraction,
+            !filters.is_empty(),
+            grade_enabled,
+        );
         let post = self
             .post_process
             .as_ref()
@@ -3278,9 +3367,14 @@ impl ModelRenderContext {
 
             render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
             if options.weather.is_some() && options.background_color.is_none() {
-                render_pass.set_pipeline(&self.sky_pipeline);
+                render_pass.set_pipeline(
+                    self.sky_pipelines
+                        .get(&self.msaa_samples)
+                        .expect("sky pipeline prepared"),
+                );
                 render_pass.draw(0..3, 0..1);
             }
+            let sample_count = self.msaa_samples;
             for (index, &instance) in instances.iter().enumerate() {
                 if !instance.surfaces_visible || instance.asset.index_buffer.size() == 0 || instance.asset.vertex_buffer.size() == 0 {
                     continue;
@@ -3295,7 +3389,7 @@ impl ModelRenderContext {
                 for batch in instance.batches_for_lod(&lods[index])
                     .filter(|batch| options.debug_mode == ModelDebugMode::Final && batch.uses_outline_pass())
                 {
-                    self.outline_pipeline.draw(
+                    self.model_pipelines[&ModelPipelineKey::Outline { sample_count }].draw(
                         &mut render_pass,
                         (index, instance),
                         batch,
@@ -3313,10 +3407,13 @@ impl ModelRenderContext {
                     render_pass.set_bind_group(0, pass.map_or(&self.camera_bind_group, |p| &p.camera), &[]);
                     let pipeline = if let Some(p) = pass {
                         &p.lighting[usize::from(!batch.render_backfaces())]
-                    } else if batch.render_backfaces() {
-                        &self.pipeline
                     } else {
-                        &self.culled_pipeline
+                        &self.model_pipelines[&ModelPipelineKey::Surface {
+                            blend: ModelPipelineBlend::Opaque,
+                            lightshaft: false,
+                            cull_backfaces: !batch.render_backfaces(),
+                            sample_count,
+                        }]
                     };
                     pipeline.draw(
                         &mut render_pass,
@@ -3336,10 +3433,13 @@ impl ModelRenderContext {
                     render_pass.set_bind_group(0, pass.map_or(&self.camera_bind_group, |p| &p.camera), &[]);
                     let pipeline = if let Some(p) = pass {
                         &p.lighting[usize::from(!batch.render_backfaces())]
-                    } else if batch.render_backfaces() {
-                        &self.cutout_pipeline
                     } else {
-                        &self.cutout_culled_pipeline
+                        &self.model_pipelines[&ModelPipelineKey::Surface {
+                            blend: ModelPipelineBlend::Opaque,
+                            lightshaft: false,
+                            cull_backfaces: !batch.render_backfaces(),
+                            sample_count,
+                        }]
                     };
                     pipeline.draw(
                         &mut render_pass,
@@ -3359,11 +3459,12 @@ impl ModelRenderContext {
                             options.dither_depth_prepass && batch.uses_dither_depth_prepass()
                         })
                     {
-                        let pipeline = if batch.render_backfaces() {
-                            &self.dither_depth_pipeline
-                        } else {
-                            &self.dither_depth_culled_pipeline
-                        };
+                        let pipeline = &self.model_pipelines[&ModelPipelineKey::Surface {
+                            blend: ModelPipelineBlend::DitherDepth,
+                            lightshaft: false,
+                            cull_backfaces: !batch.render_backfaces(),
+                            sample_count,
+                        }];
                         pipeline.draw(
                             &mut render_pass,
                             (index, instance),
@@ -3456,11 +3557,12 @@ impl ModelRenderContext {
                         for batch in instance.batches_for_lod(&lods[index]).filter(|batch| {
                             batch.uses_dither_depth_prepass()
                         }) {
-                            let pipeline = if batch.render_backfaces() {
-                                &self.dither_depth_pipeline
-                            } else {
-                                &self.dither_depth_culled_pipeline
-                            };
+                            let pipeline = &self.model_pipelines[&ModelPipelineKey::Surface {
+                                blend: ModelPipelineBlend::DitherDepth,
+                                lightshaft: false,
+                                cull_backfaces: !batch.render_backfaces(),
+                                sample_count,
+                            }];
                             pipeline.draw(
                                 &mut render_pass,
                                 (index, instance),
@@ -3514,43 +3616,10 @@ impl ModelRenderContext {
                     bound_refraction_group = refract.is_some();
                 }
                 let pipeline = if let Some(refraction) = refract {
-                    refraction.pipeline_for(batch, dithered)
-                } else if batch.pass() == PreparedRenderPass::Glass {
-                    if batch.uses_additive_glass_pipeline(options.glass_blend_mode) {
-                        if batch.render_backfaces() {
-                            &self.additive_pipeline
-                        } else {
-                            &self.additive_culled_pipeline
-                        }
-                    } else if dithered {
-                        if batch.render_backfaces() {
-                            &self.dither_transparent_pipeline
-                        } else {
-                            &self.dither_transparent_culled_pipeline
-                        }
-                    } else if batch.render_backfaces() {
-                        &self.glass_pipeline
-                    } else {
-                        &self.glass_culled_pipeline
-                    }
-                } else if batch.prepared_material.shader_family
-                    == MaterialShaderFamily::CharacterOcclusion
-                {
-                    if batch.render_backfaces() {
-                        &self.multiply_pipeline
-                    } else {
-                        &self.multiply_culled_pipeline
-                    }
-                } else if dithered {
-                    if batch.render_backfaces() {
-                        &self.dither_transparent_pipeline
-                    } else {
-                        &self.dither_transparent_culled_pipeline
-                    }
-                } else if batch.render_backfaces() {
-                    &self.transparent_pipeline
+                    refraction.pipeline_for(batch, dithered, sample_count)
                 } else {
-                    &self.transparent_culled_pipeline
+                    let key = Self::transparent_pipeline_key(batch, options, dithered, sample_count);
+                    &self.model_pipelines[&key]
                 };
                 let sorted_indices = draw.index_start..draw.index_start + draw.index_count;
                 pipeline.draw(
@@ -3578,15 +3647,12 @@ impl ModelRenderContext {
                     .filter(|batch| batch.pass().uses_additive_pipeline())
                 {
                     let dedicated = lightshaft_uses_dedicated_pipeline(options.debug_mode);
-                    let pipeline = if dedicated && batch.render_backfaces() {
-                        &self.lightshaft_pipeline
-                    } else if dedicated {
-                        &self.lightshaft_culled_pipeline
-                    } else if batch.render_backfaces() {
-                        &self.additive_pipeline
-                    } else {
-                        &self.additive_culled_pipeline
-                    };
+                    let pipeline = &self.model_pipelines[&ModelPipelineKey::Surface {
+                        blend: ModelPipelineBlend::Additive,
+                        lightshaft: dedicated,
+                        cull_backfaces: !batch.render_backfaces(),
+                        sample_count,
+                    }];
                     pipeline.draw(
                         &mut render_pass,
                         (index, instance),
@@ -3902,7 +3968,14 @@ impl ModelRenderContext {
         );
 
         if !filters.is_empty() {
-            post.draw_effects(&mut encoder, &self.scene_effect_pipeline.gpu);
+            post.draw_effects(
+                &mut encoder,
+                &self
+                    .scene_effect_pipeline
+                    .as_ref()
+                    .expect("scene effect pipeline prepared")
+                    .gpu,
+            );
         }
 
         if lens_enabled {
@@ -3910,6 +3983,11 @@ impl ModelRenderContext {
                 &self.post_sampler, stable_inverse_vp, previous, options, focus);
         }
 
+        let blur_pipeline = &self
+            .blur_pipeline
+            .as_ref()
+            .expect("blur pipeline prepared")
+            .gpu;
         {
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("weapon bloom horizontal pass"),
@@ -3927,7 +4005,7 @@ impl ModelRenderContext {
                 timestamp_writes: None,
                 multiview_mask: None,
             });
-            render_pass.set_pipeline(&self.blur_pipeline.gpu);
+            render_pass.set_pipeline(blur_pipeline);
             render_pass.set_bind_group(0, &post.blur_scene_bind_group, &[]);
             render_pass.draw(0..3, 0..1);
         }
@@ -3949,7 +4027,7 @@ impl ModelRenderContext {
                 timestamp_writes: None,
                 multiview_mask: None,
             });
-            render_pass.set_pipeline(&self.blur_pipeline.gpu);
+            render_pass.set_pipeline(blur_pipeline);
             render_pass.set_bind_group(0, &post.blur_a_bind_group, &[]);
             render_pass.draw(0..3, 0..1);
         }
@@ -3974,7 +4052,13 @@ impl ModelRenderContext {
             if grade_enabled {
                 self.grade.as_ref().unwrap().bind(&mut render_pass);
             } else {
-                render_pass.set_pipeline(&self.compose_pipeline.gpu);
+                render_pass.set_pipeline(
+                    &self
+                        .compose_pipelines
+                        .get(&self.format)
+                        .expect("compose pipeline prepared")
+                        .gpu,
+                );
             }
             render_pass.set_bind_group(0, &post.compose_bind_group, &[]);
             render_pass.draw(0..3, 0..1);
@@ -4058,6 +4142,43 @@ impl ModelRenderContext {
     #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
     pub(crate) fn refraction_viewport(&self) -> Option<[u32; 2]> {
         self.refraction.as_ref().map(|pass| pass.viewport)
+    }
+
+    #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+    pub(crate) fn cached_model_pipeline_count(&self) -> usize {
+        self.model_pipelines.len()
+    }
+
+    #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+    pub(crate) fn has_model_pipeline(&self, key: ModelPipelineKey) -> bool {
+        self.model_pipelines.contains_key(&key)
+    }
+
+    #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+    pub(crate) fn has_sky_pipeline(&self) -> bool {
+        !self.sky_pipelines.is_empty()
+    }
+
+    #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+    pub(crate) fn has_blur_pipeline(&self) -> bool {
+        self.blur_pipeline.is_some()
+    }
+
+    #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+    pub(crate) fn has_compose_pipeline(&self) -> bool {
+        !self.compose_pipelines.is_empty()
+    }
+
+    #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+    pub(crate) fn has_scene_effect_pipeline(&self) -> bool {
+        self.scene_effect_pipeline.is_some()
+    }
+
+    #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+    pub(crate) fn cached_refraction_pipeline_count(&self) -> usize {
+        self.refraction
+            .as_ref()
+            .map_or(0, RefractionPass::cached_pipeline_count)
     }
 }
 
@@ -4316,6 +4437,7 @@ impl ModelInstance {
             model,
             &draw_batches,
             &mut context.material_textures.lock().unwrap(),
+            None,
         );
         self.asset = Arc::new(GpuModelAsset {
             water_caustics,

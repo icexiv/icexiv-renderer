@@ -20,12 +20,10 @@ pub(super) struct PointShadowPass {
 }
 
 impl PointShadowPass {
-    pub(super) fn new(context: &ModelRenderContext) -> Self {
+    pub(super) fn new(context: &mut ModelRenderContext) -> Self {
+        context.ensure_model_shader();
+        let shader = context.model_shader.as_ref().expect("model shader initialized");
         let device = &context.device;
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("point-light shadow caster"),
-            source: wgpu::ShaderSource::Wgsl(dissolve::model_shader(device).into()),
-        });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("point-light shadow caster"),
             bind_group_layouts: &[Some(&context.camera_layout), Some(&context.material_bind_group_layout), Some(&context.joint_bind_group_layout)],
@@ -34,9 +32,9 @@ impl PointShadowPass {
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("point-light shadow caster"),
             layout: Some(&layout),
-            vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_main"), buffers: &[GpuVertex::layout()], compilation_options: Default::default() },
+            vertex: wgpu::VertexState { module: shader, entry_point: Some("vs_main"), buffers: &[GpuVertex::layout()], compilation_options: Default::default() },
             fragment: Some(wgpu::FragmentState {
-                module: &shader, entry_point: Some("fs_point_shadow"), compilation_options: Default::default(),
+                module: shader, entry_point: Some("fs_point_shadow"), compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::R32Float, blend: None, write_mask: wgpu::ColorWrites::RED })],
             }),
             primitive: Default::default(),

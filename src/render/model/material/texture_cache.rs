@@ -133,15 +133,25 @@ impl SharedTextureCache {
 
 pub(crate) struct MaterialTextureCache<'a> {
     shared: &'a mut SharedTextureCache,
+    precomputed: Option<&'a [AssetId]>,
     digests: HashMap<usize, AssetId>,
     local: HashMap<MaterialTextureKey, Arc<SharedTexture>>,
 }
 
 impl<'a> MaterialTextureCache<'a> {
+    #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
     pub(crate) fn new(shared: &'a mut SharedTextureCache) -> Self {
+        Self::new_with_digests(shared, None)
+    }
+
+    pub(crate) fn new_with_digests(
+        shared: &'a mut SharedTextureCache,
+        precomputed: Option<&'a [AssetId]>,
+    ) -> Self {
         shared.prune();
         Self {
             shared,
+            precomputed,
             digests: HashMap::new(),
             local: HashMap::new(),
         }
@@ -166,6 +176,9 @@ pub(crate) fn cached_material_texture<'a>(
 ) -> &'a wgpu::Texture {
     let entry = cache.local.entry(key).or_insert_with(|| {
         let content = key.content_key(|index| {
+            if let Some(id) = cache.precomputed.and_then(|ids| ids.get(index)).copied() {
+                return id;
+            }
             *cache
                 .digests
                 .entry(index)
@@ -367,6 +380,27 @@ mod tests {
                 drop(upload(&mut cache, &[texture], map(RgbaMipSemantic::LinearData)));
                 assert_eq!(cache.entries.len(), 1);
             }
+            cache.prune();
+            assert!(cache.entries.is_empty());
+
+            // Precomputed texture payload IDs from Assets hit the exact same cache entries.
+            let pre_tex = make("precomputed.tex", 99);
+            let pre_ids = [texture_payload_id(&pre_tex)];
+            let first = {
+                let mut local = MaterialTextureCache::new_with_digests(&mut cache, Some(&pre_ids));
+                cached_material_texture(
+                    &device,
+                    &queue,
+                    std::slice::from_ref(&pre_tex),
+                    &mut local,
+                    map(RgbaMipSemantic::SrgbColor),
+                    "precomputed first",
+                );
+                local.finish().pop().unwrap()
+            };
+            let second = upload(&mut cache, &[pre_tex], map(RgbaMipSemantic::SrgbColor));
+            assert!(Arc::ptr_eq(&first, &second));
+            drop((first, second));
             cache.prune();
             assert!(cache.entries.is_empty());
         });

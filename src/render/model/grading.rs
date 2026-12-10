@@ -57,7 +57,7 @@ enum Source {
 }
 
 pub(super) struct GradePass {
-    pipeline: SurfacePipeline,
+    pub(super) pipeline: SurfacePipeline,
     layout: wgpu::BindGroupLayout,
     bound: Option<(Source, wgpu::BindGroup, Option<wgpu::Texture>)>,
 }
@@ -65,6 +65,7 @@ pub(super) struct GradePass {
 impl GradePass {
     pub(super) fn new(
         device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
         post_layout: &wgpu::BindGroupLayout,
         format: wgpu::TextureFormat,
     ) -> Self {
@@ -86,15 +87,9 @@ impl GradePass {
             bind_group_layouts: &[Some(post_layout), Some(&layout)],
             immediate_size: 0,
         });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("graded compose"),
-            source: wgpu::ShaderSource::Wgsl(
-                include_str!(concat!(env!("OUT_DIR"), "/postprocess.wgsl")).into(),
-            ),
-        });
         let pipeline = create_post_pipeline(
             device,
-            &shader,
+            shader,
             &pipeline_layout,
             "graded compose",
             "graded_fs",
