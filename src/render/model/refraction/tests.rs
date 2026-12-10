@@ -46,6 +46,7 @@ fn test_draw_batch(
             runtime_input_requirements: PreparedMaterialRuntimeInputRequirements::default(),
             render_backfaces: true,
         },
+        skin_centers: None,
         transparent_triangles: Vec::new(),
     }
 }

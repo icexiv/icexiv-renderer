@@ -165,7 +165,13 @@ pub(crate) fn camera_uniform_and_vfx_view(
         }),
         weather_key: weather.map(|w| w.key.extend(1.).to_array()).unwrap_or_default(),
         weather_fill: weather.map(|w| w.ambient_fill.extend(w.ambient_scale).to_array()).unwrap_or_default(),
-        weather_sh: weather.map(|w| w.sh.map(|rgb| rgb.extend(0.).to_array())).unwrap_or_default(),
+        weather_sh: weather.map(|w| {
+            let mut sh = w.sh.map(|rgb| rgb.extend(0.).to_array());
+            sh[0][3] = w.sky_phase;
+            sh[1][3] = w.cloud_cover;
+            sh[2][3] = w.star_brightness;
+            sh
+        }).unwrap_or_default(),
         weather_fog: fog.map(|f| [f.density, f.height, f.height_falloff, f.start_distance]).unwrap_or_default(),
         weather_fog_color: fog.map(|f| f.color.extend(0.).to_array()).unwrap_or_default(),
         weather_fog_second: fog.map(|f| [f.density * f.second_density_percent,

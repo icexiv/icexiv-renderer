@@ -27,7 +27,7 @@ use crate::assets::{AssetId, Assets};
 use crate::diagnostics::DiagnosticEvent;
 
 use super::SceneClock;
-use super::world_environment::WeatherLighting;
+use super::world_environment::{WeatherLighting, WorldEnvironment};
 use super::error::SceneError;
 use super::protocol::{EntityMotionSpec, MotionClockMode, SceneEnvironment};
 
@@ -131,6 +131,11 @@ pub struct Entity {
     actor: Option<actor::ActorRig>,
 }
 
+enum SceneWeather {
+    Fixed(WeatherLighting),
+    Clocked { environment: Arc<WorldEnvironment>, et_at_zero: f64 },
+}
+
 /// CPU scene state. The renderer borrows this value and resolves asset IDs into
 /// cached GPU resources; scene construction never depends on a renderer.
 pub struct Scene {
@@ -143,7 +148,7 @@ pub struct Scene {
     clock: SceneClock,
     paused: bool,
     environment: SceneEnvironment,
-    weather: Option<WeatherLighting>,
+    weather: Option<SceneWeather>,
     entities: Vec<Entity>,
     indices: HashMap<InstanceId, usize>,
     names: HashMap<String, InstanceId>,
@@ -244,12 +249,28 @@ impl Scene {
 
     /// Apply a sampled weather state. Pass None to restore studio lighting.
     pub fn set_weather(&mut self, weather: Option<WeatherLighting>) {
-        self.weather = weather;
+        self.weather = weather.map(SceneWeather::Fixed);
         self.revision += 1;
     }
 
+    /// Start a map's daily lighting cycle at the given Eorzea time (seconds).
+    /// One day elapses per 4,200 seconds of scene playback. Pause and seek use the scene clock.
+    pub fn play_weather(&mut self, environment: Arc<WorldEnvironment>, et_seconds: f32) -> anyhow::Result<()> {
+        anyhow::ensure!(et_seconds.is_finite(), "nonfinite environment time");
+        let et_at_zero = f64::from(et_seconds) - self.clock.material_seconds * (86400. / 4200.);
+        self.weather = Some(SceneWeather::Clocked { environment, et_at_zero });
+        self.revision += 1;
+        Ok(())
+    }
+
     pub fn weather(&self) -> Option<WeatherLighting> {
-        self.weather
+        match self.weather.as_ref()? {
+            SceneWeather::Fixed(sample) => Some(*sample),
+            SceneWeather::Clocked { environment, et_at_zero } => {
+                let seconds = (et_at_zero + self.clock.material_seconds * (86400. / 4200.)).rem_euclid(86400.);
+                Some(environment.sample(seconds as f32).expect("validated weather and finite scene clock"))
+            }
+        }
     }
 
     pub fn diagnostics(&self) -> &[DiagnosticEvent] {

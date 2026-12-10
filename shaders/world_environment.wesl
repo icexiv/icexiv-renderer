@@ -37,6 +37,40 @@ fn weather_fog(frame: Camera, color: vec3<f32>, position: vec3<f32>) -> vec3<f32
     let phase = pow(cosine, max(scatter.w, 0.0001));
     let directional_length = max(range - max(fog.w, second.w), 0.);
     return mix(frame.weather_fog_color.rgb, color, transmittance)
-        + scatter.rgb * phase * exp(-extinction * (length_in_fog - directional_length))
+        + scatter.rgb * frame.weather_key.rgb * phase * exp(-extinction * (length_in_fog - directional_length))
             * (1. - exp(-extinction * directional_length));
+}
+
+// SH projection carries low frequencies. Evaluate the small-scale sky only
+// for the background, so glossy reflections remain band-limited.
+fn sky_hash(p: vec3<f32>) -> f32 {
+    let q = fract(p * vec3<f32>(0.1031, 0.11369, 0.13787));
+    let r = q + dot(q, q.yzx + 19.19);
+    return fract((r.x + r.y) * r.z);
+}
+
+fn sky_noise(p: vec2<f32>) -> f32 {
+    let cell = floor(p);
+    let f = fract(p);
+    let w = f * f * (3. - 2. * f);
+    return mix(mix(sky_hash(vec3<f32>(cell, 0.)), sky_hash(vec3<f32>(cell + vec2<f32>(1., 0.), 0.)), w.x),
+               mix(sky_hash(vec3<f32>(cell + vec2<f32>(0., 1.), 0.)), sky_hash(vec3<f32>(cell + 1., 0.)), w.x), w.y);
+}
+
+fn weather_background(frame: Camera, ray: vec3<f32>) -> vec3<f32> {
+    let angle = frame.weather_sh[0].w * 6.2831853;
+    let orbit = vec2<f32>(cos(angle), sin(angle));
+    let sky = weather_sky(frame, ray, 0.);
+    let horizon = smoothstep(-0.06, 0.12, ray.y);
+    let uv = ray.xz / (0.30 + max(ray.y, 0.)) * 3.5 + orbit * 1.6;
+    let noise = 0.58 * sky_noise(uv) + 0.29 * sky_noise(uv * 2.1) + 0.13 * sky_noise(uv * 4.3);
+    let cover = frame.weather_sh[1].w;
+    let cloud = cover * horizon * smoothstep(0.72 - 0.48 * cover, 0.88 - 0.35 * cover, noise);
+    let night_ray = vec3<f32>(dot(ray.xy, orbit), dot(ray.xy, vec2<f32>(-orbit.y, orbit.x)), ray.z);
+    let grid = night_ray * 128.;
+    let dist = length(fract(grid) - 0.5);
+    let star = 1. - smoothstep(0.06, 0.34, dist);
+    let stars = select(0., star, sky_hash(floor(grid)) > 0.84) * horizon * frame.weather_sh[2].w;
+    let cloud_color = (sky * 0.55 + frame.weather_key.rgb * 0.24) * (0.6 + noise);
+    return mix(sky + vec3<f32>(stars), cloud_color, cloud);
 }

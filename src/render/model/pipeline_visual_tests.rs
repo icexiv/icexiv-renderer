@@ -123,12 +123,9 @@ fn layers() -> ModelData {
     model
 }
 
-#[test]
-fn gpu_transparent_layers_reverse_with_view_and_retail_gauze() -> Result<()> {
-    let capture = Capture::new()?;
-    let mut game = SqPackResource::from_existing(std::env::var("XIV_GAME_DIR")?);
-    let equipment = load_equipment_model_from_resource(
-        &mut game,
+fn retail_gauze(game: &mut SqPackResource) -> Result<crate::assets::LoadedModel> {
+    load_equipment_model_from_resource(
+        game,
         &EquipmentModelLoadRequest {
             item_id: 0,
             item_name: "gauze".into(),
@@ -138,7 +135,14 @@ fn gpu_transparent_layers_reverse_with_view_and_retail_gauze() -> Result<()> {
             race_id: 101,
             stain_ids: [0; 2],
         },
-    )?;
+    )
+}
+
+#[test]
+fn gpu_transparent_layers_reverse_with_view_and_retail_gauze() -> Result<()> {
+    let capture = Capture::new()?;
+    let mut game = SqPackResource::from_existing(std::env::var("XIV_GAME_DIR")?);
+    let equipment = retail_gauze(&mut game)?;
     assert!(
         equipment
             .materials
@@ -187,7 +191,11 @@ fn gpu_transparent_layers_reverse_with_view_and_retail_gauze() -> Result<()> {
                     for x in 91..101 {
                         let i = 4 * (y * SIDE as usize + x);
                         let (r, g, b) = (pixels[i], pixels[i + 1], pixels[i + 2]);
-                        assert!(if view == "front" { r > g && g > b } else { b > g && g > r });
+                        assert!(if view == "front" {
+                            r > g && g > b
+                        } else {
+                            b > g && g > r
+                        });
                     }
                 }
             }
@@ -432,5 +440,180 @@ fn retail_volume_lut_matches_cpu_lattice_in_compose_pass() -> Result<()> {
         changed(&base, &from_tex)
     );
     assert!(changed(&base, &from_tex) > 10);
+    Ok(())
+}
+
+#[test]
+fn gpu_posed_gauze_depth_matches_deformed_vertex_reference() -> Result<()> {
+    let capture = Capture::new()?;
+    let mut game = SqPackResource::from_existing(std::env::var("XIV_GAME_DIR")?);
+    let equipment = retail_gauze(&mut game)?;
+    let skeleton = crate::assets::load::load_skeleton_sync(
+        &mut game,
+        "chara/human/c0101/skeleton/base/b0001/skl_c0101b0001.sklb",
+    )?;
+    let options = PreparedModelOptions::default();
+    let flat =
+        flatten_model_with_options_and_skeleton(&equipment, options.clone(), Some(&skeleton));
+    let mut renderer = ModelRenderer::new_with_skeleton_and_prepared_options(
+        capture.device.clone(),
+        capture.queue.clone(),
+        capture.target.format(),
+        &equipment,
+        options,
+        Some(&skeleton),
+    );
+    let turn = glam::Mat4::from_rotation_y(2.9);
+    let palette: Vec<_> = renderer
+        .instance
+        .joint_names()
+        .iter()
+        .map(|name| {
+            if name.contains("ude") || name.contains("hiji") {
+                turn * glam::Mat4::from_rotation_x(0.75)
+            } else {
+                turn
+            }
+        })
+        .collect();
+    assert!(palette.len() > 1);
+    renderer.update_joint_matrices(
+        &palette
+            .iter()
+            .map(glam::Mat4::to_cols_array)
+            .collect::<Vec<_>>(),
+    );
+    let posed = capture.render(&mut renderer, 0., Default::default(), "gauze-posed")?;
+    let batches = &mut Arc::get_mut(&mut renderer.instance.asset)
+        .unwrap()
+        .draw_batches;
+    for batch in batches {
+        batch.skin_centers = None;
+    }
+    let stale = capture.render(&mut renderer, 0., Default::default(), "gauze-bind")?;
+    // Independent oracle: deform each original indexed vertex, then average.
+    let batches = &mut Arc::get_mut(&mut renderer.instance.asset)
+        .unwrap()
+        .draw_batches;
+    for tri in batches
+        .iter_mut()
+        .flat_map(|b| &mut b.transparent_triangles)
+    {
+        let points = tri.indices.map(|i| {
+            let v = &flat.vertices[i as usize];
+            let mut sum = glam::Vec3::ZERO;
+            let mut weight = 0.;
+            for (j, w) in v
+                .joints
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .zip(v.weights0.into_iter().chain(v.weights1))
+            {
+                weight += w;
+                if let Some(matrix) = palette.get(j as usize) {
+                    sum += matrix.transform_point3(v.position.into()) * w;
+                }
+            }
+            sum / weight.max(0.000001)
+        });
+        tri.center = ((points[0] + points[1] + points[2]) / 3.).into();
+    }
+    let reference = capture.render(&mut renderer, 0., Default::default(), "gauze-reference")?;
+    let stale_error = changed(&stale, &reference);
+    let posed_error = changed(&posed, &reference);
+    eprintln!("gauze bind/posed vs reference: {stale_error}/{posed_error} pixels");
+    assert!(stale_error > 50 && posed_error < stale_error / 20);
+    Ok(())
+}
+
+#[test]
+fn gpu_shirogane_weather_transition_and_celestial_sky() -> Result<()> {
+    let capture = Capture::new()?;
+    let mut game = SqPackResource::from_existing(std::env::var("XIV_GAME_DIR")?);
+    let region = pollster::block_on(crate::scene::world_environment::RegionWeather::lookup(
+        &crate::assets::SyncResource::new(&mut game),
+        641,
+        0,
+    ))?;
+    assert_eq!(region.lvb, "bg/ffxiv/est_e1/hou/e1h1/level/e1h1.lvb");
+    assert_eq!(region.weather_id, 2);
+    for (utc, owner) in [(1399, 2), (1400, 4), (2800, 7), (4200, 2)] {
+        let forecast = pollster::block_on(crate::scene::world_environment::RegionWeather::lookup(
+            &crate::assets::SyncResource::new(&mut game),
+            641,
+            utc,
+        ))?;
+        assert_eq!(forecast.weather_id, owner);
+    }
+    let current = WorldEnvironment::from_lvb(&mut game, &region.lvb, 0, 0, region.weather_id)?;
+    assert!(
+        current
+            .sample(region.eorzea_seconds)?
+            .direction
+            .is_normalized()
+    );
+    let clear = WorldEnvironment::from_lvb(&mut game, &region.lvb, 0, 0, 1)?;
+    let fog = WorldEnvironment::from_lvb(&mut game, &region.lvb, 0, 0, 4)?;
+    let mut renderer = capture.renderer(&retail_gauze(&mut game)?);
+    let mut previous = None;
+    for hour in [0, 6, 12, 18] {
+        let seconds = (hour * 3600) as f32;
+        let mut frames = Vec::new();
+        for (weather, w) in [("clear", 0.), ("half", 0.5), ("fog", 1.)] {
+            let sample = clear.transition(&fog, seconds, w)?;
+            if w == 0. {
+                assert_eq!(sample, clear.sample(seconds)?);
+            }
+            if w == 1. {
+                assert_eq!(sample, fog.sample(seconds)?);
+            }
+            frames.push(capture.render(
+                &mut renderer,
+                0.,
+                ModelRenderOptions {
+                    weather: Some(sample),
+                    ..Default::default()
+                },
+                &format!("sky-{hour}-{weather}"),
+            )?);
+            if hour == 0 && w == 0. {
+                let mut no_stars = sample;
+                no_stars.star_brightness = 0.;
+                let stars = capture.render(
+                    &mut renderer,
+                    0.,
+                    ModelRenderOptions {
+                        weather: Some(no_stars),
+                        ..Default::default()
+                    },
+                    "sky-no-stars",
+                )?;
+                let mut no_clouds = sample;
+                no_clouds.cloud_cover = 0.;
+                let clouds = capture.render(
+                    &mut renderer,
+                    0.,
+                    ModelRenderOptions {
+                        weather: Some(no_clouds),
+                        ..Default::default()
+                    },
+                    "sky-no-clouds",
+                )?;
+                let star_delta = changed(&frames[0], &stars);
+                let cloud_delta = changed(&frames[0], &clouds);
+                eprintln!("isolated stars {star_delta}, clouds {cloud_delta}");
+                assert!(star_delta > 10 && cloud_delta > 100);
+            }
+        }
+        let a = changed(&frames[0], &frames[1]);
+        let b = changed(&frames[1], &frames[2]);
+        eprintln!("hour {hour} clear/half {a}, half/fog {b}");
+        assert!(a > 1000 && b > 1000);
+        if let Some(prior) = previous.replace(frames.remove(0)) {
+            let day_delta = changed(&prior, previous.as_ref().unwrap());
+            eprintln!("hour {hour} time delta {day_delta}");
+            assert!(day_delta > 1000);
+        }
+    }
     Ok(())
 }

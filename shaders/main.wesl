@@ -1,6 +1,6 @@
 import package::alpha::{game_dither_threshold, ordered_dither_threshold, resolve_material_alpha};
 import package::arrays::{neutral_detail_array, resolve_detail_array, resolve_tile_array};
-import package::world_environment::weather_sky;
+import package::world_environment::weather_background;
 import package::bindings::{FragmentOutput, VertexInput, VertexOutput, base_color_sampler, base_color_texture, camera, material, normal_sampler, normal_texture, tile_properties_texture, tile_sampler};
 import package::color_table::{sample_color_table_base};
 import package::dissolve::dissolve_at;
@@ -407,5 +407,5 @@ fn fs_weather_sky(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let ndc = pos.xy / camera.viewport.xy * vec2<f32>(2., -2.) + vec2<f32>(-1., 1.);
     let far = camera.inverse_view_proj * vec4<f32>(ndc, 1., 1.);
     let ray = normalize(far.xyz - camera.camera_position.xyz * far.w);
-    return vec4<f32>(weather_sky(camera, ray, 0.), 1.);
+    return vec4<f32>(weather_background(camera, ray), 1.);
 }
