@@ -504,6 +504,8 @@ pub struct WaterOptics {
     /// Retail PS multiplies the depth difference by this coefficient.
     pub depth_rate: f32,
     pub reflection_power: f32,
+    #[serde(default)]
+    pub caustics_power: f32,
     pub distance_offset: f32,
     pub shore_rate: f32,
     pub sea_wave_scale: f32,
@@ -530,6 +532,7 @@ impl WaterOptics {
             color_mode: WaterColorMode::Distance,
             depth_rate: if river { 50. } else { 100. },
             reflection_power: 0.25,
+            caustics_power: if river { 0.75 } else { 0.5 },
             distance_offset: 50.,
             shore_rate: 0.3,
             sea_wave_scale: 50.,
@@ -1034,6 +1037,10 @@ pub struct ModelMaterial {
     pub water_wave1_texture: Option<usize>,
     #[serde(default)]
     pub water_whitecap_texture: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water_caustics_texture: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrinkle_mask_texture: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
@@ -3595,6 +3602,8 @@ pub enum ModelTextureTexelLayout {
     ColorTableRampAb,
     /// Per source index texel, ColorTable A and B values occupy adjacent X texels.
     ColorTableTileRampAb,
+    /// RGBA8 base mip in consecutive Z slices. Width and height describe one slice.
+    Volume,
 }
 
 impl ModelTextureTexelLayout {
@@ -7367,6 +7376,8 @@ mod color_table_bake_tests {
             water_wave_texture: None,
             water_wave1_texture: None,
             water_whitecap_texture: None,
+            water_caustics_texture: None,
+            wrinkle_mask_texture: None,
         }
     }
 

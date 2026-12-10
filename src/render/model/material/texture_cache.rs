@@ -36,6 +36,7 @@ pub(crate) enum MaterialTextureKey<I = usize> {
     FloatRampFallback {
         neutral: [u32; 4],
     },
+    WaterCaustics { index: I },
     EnvironmentCube { index: Option<I> },
     TileMatrix {
         index: Option<I>,
@@ -62,6 +63,7 @@ impl MaterialTextureKey {
                 index: content(index),
                 neutral,
             },
+            WaterCaustics { index } => WaterCaustics { index: content(index) },
             EnvironmentCube { index } => EnvironmentCube { index: index.map(&mut content) },
             TileMatrix { index } => TileMatrix {
                 index: index.map(content),
@@ -195,6 +197,28 @@ pub(crate) fn cached_material_texture<'a>(
             ),
             MaterialTextureKey::FloatRampFallback { neutral } => {
                 create_float_ramp_texture(device, queue, label, None, neutral.map(f32::from_bits))
+            }
+            MaterialTextureKey::WaterCaustics { index } => {
+                let volume = &textures[index];
+                device.create_texture_with_data(
+                    queue,
+                    &wgpu::TextureDescriptor {
+                        label: Some(label),
+                        size: wgpu::Extent3d {
+                            width: volume.width.into(),
+                            height: volume.height.into(),
+                            depth_or_array_layers: volume.array_size.into(),
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D3,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                    },
+                    wgpu::util::TextureDataOrder::MipMajor,
+                    &volume.rgba,
+                )
             }
             MaterialTextureKey::EnvironmentCube { index } => create_environment_cube(
                 device, queue, label, index.map(|i| &textures[i]),

@@ -80,6 +80,22 @@ fn surface_vertex(input: VertexInput) -> VertexOutput {
     out.uv23 = input.texcoord1;
     out.flow0 = input.flow0;
     out.flow1 = input.flow1;
+    let debug_flow = camera.options.w == 26. || camera.options.w == 27.;
+    if material.crystal_params.y > 0.5 && !debug_flow {
+        out.flow0 = joint_data.crystal_emission;
+        out.flow1.x = joint_data.crystal_gain.x;
+    }
+    if material.skin_optics.x > 0.5 && !debug_flow {
+        let paint = joint_data.face_paint_uv;
+        let u = input.texcoord0.z * material.character_decal_uv.x + material.character_decal_uv.y;
+        out.flow1.z = u * paint.x + paint.z;
+        out.flow1.w = input.texcoord0.w * paint.y + paint.w;
+        let side = saturate(vec2<f32>(-input.bitangent.w, input.bitangent.w));
+        let rates = joint_data.wrinkle_weights;
+        out.flow0 = vec4<f32>(dot(rates[0].xy, side), dot(rates[0].zw, side), dot(rates[1].xy, side), dot(rates[1].zw, side));
+        out.flow1.x = dot(rates[2].xy, side);
+        out.flow1.y = dot(rates[2].zw, side);
+    }
     if material.feature_params.y > 0.5 {
         // Unbounded standalone water uses one authored attenuation length.
         let column = input.flow1.w * length(joint_data.world[1].xyz);

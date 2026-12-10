@@ -40,24 +40,19 @@ fn resolve_character_family_base(
             let lip_weight = clamp(material.character_lip.a * samples.normal.a, 0.0, 1.0);
             color = mix(color, material.character_lip.rgb, lip_weight);
         }
-        // 面妆 decal：UV multiplier/offset 运行态值离线不可得，按恒等 UV（uv0）
-        // 采样；缺失时数据层不挂贴图（w = 0），此处不激活。
+        // Skin PS14 takes the transformed second UV pair.
         if material.character_decal.a > 0.0 && material.character_decal_uv.w > 0.5 {
-            let decal_uv = vec2<f32>(
-                input.uv0.x * material.character_decal_uv.x + material.character_decal_uv.y,
-                input.uv0.y,
-            );
+            let decal_uv = input.flow1.zw;
             var decal_sample: vec4<f32>;
             if material.character_decal_uv.w > 1.5 {
                 decal_sample = textureSample(colorset_diffuse_texture, face_decal_sampler, decal_uv);
             } else {
                 decal_sample = textureSample(surface_overlay_texture, surface_overlay_sampler, decal_uv, 0);
             }
-            color = mix(
-                color,
-                decal_sample.rgb * material.character_decal.rgb,
-                clamp(decal_sample.a * material.character_decal.a, 0.0, 1.0),
-            );
+            let rgba = material.skin_optics.w > 0.5;
+            let tint = select(material.character_decal.rgb, decal_sample.rgb * material.character_decal.rgb, rgba);
+            let mask = select(decal_sample.r, decal_sample.a, rgba);
+            color = mix(color, tint, saturate(mask * material.character_decal.a));
         }
     }
     // hair family：MainColor 乘 diffuse；头发/尾/兔耳无 base 纹理，mask **R 通道**
@@ -305,7 +300,13 @@ fn resolve_surface_output(
         let wrapped = max((cosine + radius) / (1. + radius), vec3<f32>(0.));
         let rim = pow(1. - clamp(dot(geometric, view), 0., 1.), 1.4);
         let transmission = scatter * rim * max(-cosine, 0.) * max(-dot(light, view), 0.);
-        let skin_diffuse = wrapped + transmission * vec3<f32>(0.90, 0.30, 0.13);
+        // Broad diffusion carries red across the terminator; the narrow lobe
+        // retains detail. The normal deviation controls the broad-lobe weight.
+        let bend = 1. - clamp(dot(geometric, normal), 0., 1.);
+        let wide_radius = vec3<f32>(1.6, 0.70, 0.38) * scatter;
+        let wide = max((dot(geometric, light) + wide_radius) / (1. + wide_radius), vec3<f32>(0.));
+        let dermal = mix(wrapped, wide, select(0., (0.35 + 0.55 * bend) * scatter * camera.material_optics.x, material.skin_optics.x > 0.5));
+        let skin_diffuse = dermal + transmission * vec3<f32>(0.90, 0.30, 0.13);
         diffuse_term = select(
             mix(skin_diffuse, diffuse_term, surface.stocking_blend),
             skin_diffuse,

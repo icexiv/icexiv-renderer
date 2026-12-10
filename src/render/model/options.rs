@@ -151,6 +151,12 @@ pub struct ModelRenderOptions {
     /// Optional custom scene background in linear RGB + alpha (`[0.0..=1.0; 4]`).
     /// `None` preserves the default studio HDR clear color.
     pub background_color: Option<[f32; 4]>,
+    /// Trace near-field water reflections against the captured opaque scene.
+    pub water_screen_reflections: bool,
+    /// Strength of the broad dermal diffusion lobe (zero to one).
+    pub skin_diffusion_strength: f32,
+    /// World-to-environment orientation applied to the crystal reflection vector.
+    pub env_rotation: glam::Quat,
     /// Horizontal rotation offset (radians) applied to the camera-relative key light.
     pub light_yaw: f32,
     /// Direct key light intensity multiplier (`1.0` = default studio key light).
@@ -207,6 +213,9 @@ impl Default for ModelRenderOptions {
             ambient_visibility: 1.0,
             camera_roll: 0.0,
             background_color: None,
+            water_screen_reflections: true,
+            skin_diffusion_strength: 1.,
+            env_rotation: glam::Quat::IDENTITY,
             light_yaw: 0.0,
             key_light_intensity: 1.0,
             ambient_intensity: 1.0,
@@ -264,6 +273,11 @@ impl ModelRenderOptions {
             background_color: self.background_color.map(|rgba| {
                 rgba.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 })
             }),
+            water_screen_reflections: self.water_screen_reflections,
+            skin_diffusion_strength: if self.skin_diffusion_strength.is_finite() { self.skin_diffusion_strength.clamp(0., 1.) } else { 1. },
+            env_rotation: if self.env_rotation.is_finite() && self.env_rotation.length_squared() > 1e-8 && self.env_rotation.length_squared().is_finite() {
+                self.env_rotation.normalize()
+            } else { glam::Quat::IDENTITY },
             light_yaw: if self.light_yaw.is_finite() {
                 self.light_yaw
             } else {

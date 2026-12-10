@@ -538,6 +538,22 @@ mod gpu_tests {
     }
 
     #[test]
+    fn water_reflection_rejects_submerged_receivers_in_1x_and_4x() -> anyhow::Result<()> {
+        let mut scene = build_water_scene(1.);
+        scene.meshes.pop(); // The opaque checker bed is the only possible receiver.
+        for msaa in [1, 4] {
+            let mut ctx = strict_webgpu_context(msaa)?;
+            let instance = ctx.create_model(&scene, PreparedModelOptions::default());
+            let mut options = ModelRenderOptions { bloom: false, ..Default::default() };
+            let on = render_rgba(&mut ctx, &[&instance], [128; 2], 0.3, 0.65, 2.2, options)?;
+            options.water_screen_reflections = false;
+            let off = render_rgba(&mut ctx, &[&instance], [128; 2], 0.3, 0.65, 2.2, options)?;
+            assert!(on == off, "the submerged checker leaked into the reflected ray");
+        }
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "requires native GPU and XIV_ALLOW_GPU_TESTS=1"]
     fn screen_refraction_zero_overhead_for_non_refractive_scenes() -> anyhow::Result<()> {
         for msaa in [1, 4] {

@@ -4442,7 +4442,7 @@ fn material_character_color_channels_follow_shader_family() {
     assert_eq!(channels.skin, [0.60, 0.45, 0.35, 1.0]);
     assert_eq!(channels.lip, [0.70, 0.30, 0.30, 0.80]);
     assert_eq!(channels.decal, [0.30, 0.30, 0.35, 0.70]);
-    assert_eq!(channels.decal_uv, [1.0, 0.0, 1.0, 1.0]);
+    assert_eq!(channels.decal_uv, [-1.0, 1.0, 1.0, 1.0]);
     assert_eq!(channels.main, [0.0; 4]);
     assert_eq!(channels.option, [0.0; 4]);
     // 身体 skin 材质不吃唇妆（无唇形遮罩）。
@@ -5299,7 +5299,7 @@ fn crystal_cube_tex_faces_mips_and_reflected_views() -> anyhow::Result<()> {
 fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
     let v = normalize(views[id.x].xyz);
     let n = vec3<f32>(0, 1, 0);
-    let rgb = crystal_base_color(vec3<f32>(0), v, n, 1.0);
+    let rgb = crystal_base_color(vec3<f32>(0), v, n, 1.0, vec4<f32>(0., 0., 0., 1.));
     let mip = textureSampleLevel(environment_cube, environment_sampler, reflect(-v,n), 1.0);
     observed[id.x] = pack4x8unorm(vec4<f32>(sqrt(rgb), mip.r));
 }"#
@@ -6080,3 +6080,7 @@ mod chara_subshader_tests;
 #[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
 #[path = "bg_environment_tests.rs"]
 mod bg_environment_tests;
+
+#[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
+#[path = "material_optics_tests.rs"]
+mod material_optics_tests;

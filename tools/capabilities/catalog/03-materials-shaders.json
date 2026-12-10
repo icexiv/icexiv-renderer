@@ -98,26 +98,54 @@
           "name": "皮肤与面部材质（skin.shpk）",
           "status": "partial",
           "parity": "visual-verified",
-          "summary": "支持肤色与唇妆遮罩、面妆叠加、分色环绕散射、逆光边缘透射和法线细节双瓣高光",
-          "gap": "散射使用表面近似，缺跨像素扩散、动态皱纹和运行时面妆 UV 变换",
-          "details": "原包脸部法线 B/A 分别控制肤色与唇妆，唇部粗糙度读取材质参数。两种肤色在正面光与侧逆光下完成 RTX 同机位对照，并已完成 skin.shpk VS18/PS0 +B 法线与副切线蒙皮核对。",
-          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
+          "summary": "支持脸部第二套 UV 的面妆缩放、平移和镜像、按实例驱动的皱纹法线、分色双瓣表面散射及逆光透射。",
+          "gap": "缺少客户端表情到六组皱纹权重的逐帧驱动与跨像素皮下扩散。",
+          "details": "全部 240 个带面妆的原包 PS 仅读红通道，PS0/14 在 TEXCOORD0.zw 上变换 U，PS14 另按副切线符号和实例权重组合遮罩 RGBA 与 Normal2.ba。c0101/c0201 面妆和侧逆光、c0801f0209 皱纹均有同机位 GPU 对照。",
+          "verification": [
+            "源码核对",
+            "单元测试",
+            "CPU 装配",
+            "GPU 渲染"
+          ],
           "coverage": "原包 570 份材质",
           "code": [
             "src/assets/loaders/material.rs",
             "src/render/model/material/params.rs",
+            "src/render/model/context.rs",
+            "shaders/main.wesl",
             "shaders/surface.wesl",
             "shaders/shading.wesl"
           ],
-          "doc": "../verification/skin-water-shaders/",
+          "doc": "../verification/skin-water-crystal-materials/",
           "contracts": [
             {
               "name": "脸部法线 B/A 通道驱动肤色与唇妆遮罩及双瓣高光",
               "status": "pass"
             },
             {
-              "name": "跨像素次表面扩散与动态皱纹贴图",
+              "name": "c0101/c0201 面妆 UV 变换与双瓣散射分别产生可测响应",
+              "status": "pass",
+              "test": "retail_face_paint_transform_and_side_lit_diffusion"
+            },
+            {
+              "name": "c0801f0209 原包皱纹遮罩与第二张法线对实例权重响应",
+              "status": "pass",
+              "test": "retail_wrinkle_mask_controls_second_face_normal"
+            },
+            {
+              "name": "缺少客户端表情到六组皱纹权重的逐帧驱动与跨像素皮下扩散。",
               "status": "gap"
+            }
+          ],
+          "tests": [
+            "retail_face_paint_transform_and_side_lit_diffusion",
+            "retail_wrinkle_mask_controls_second_face_normal"
+          ],
+          "knownIssues": [
+            {
+              "id": "skin-expression-and-diffusion",
+              "summary": "缺少客户端表情到六组皱纹权重的逐帧驱动与跨像素皮下扩散。",
+              "status": "open"
             }
           ]
         },
@@ -459,11 +487,16 @@
           "id": "material.shpk.water",
           "name": "水体与河流材质（water.shpk / river.shpk）",
           "status": "partial",
-          "parity": "assembly-verified",
-          "summary": "支持距离与两种水深取色、跨实体实时场景水深、抓帧背景动态波纹折射与前景深度防穿帮、深浅吸收、岸边透明、环境菲涅尔反射及岸边/河流白浪",
-          "gap": "反射来自天气天空与摄影棚环境，暂缺周围场景物体的实时平面镜像与水下焦散投影",
-          "details": "按原包 water.shpk（PS2）/ river.shpk（PS10）DXBC 核实水体折射率（0.75）、+B 双波法线与视线光程/垂向水深模式，优先读取抓帧场景深度并随双波法线偏移采样水下背景，前景露出水面的石柱与岸边由深度掩码防穿帮；庭院小溪与 r2d2 建筑水池已在 1×/4× MSAA 下完成原包 RTX 同机位对照。",
-          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
+          "parity": "visual-verified",
+          "summary": "支持 1×/4× MSAA 抓帧折射、原包 32 切片水下焦散、深浅吸收、白浪及保守近场屏幕空间反射。",
+          "gap": "屏幕外、被遮挡或在透明通道绘制的物体不能形成完整实时平面镜像。焦散使用共享河床世界投影和入射光估计。",
+          "details": "water PS2 / river PS10 的 3D TEX 按不同相位采样，g_CausticsPower 按原包 MTRL 传递。r2d2 水池与庭院小溪在两个相位及两种 MSAA 下均完成隔离焦散和反射的 RTX 对照。",
+          "verification": [
+            "源码核对",
+            "单元测试",
+            "CPU 装配",
+            "GPU 渲染"
+          ],
           "coverage": "原包 1,112 份材质（water 739 / river 373）",
           "code": [
             "src/assets/loaders/material.rs",
@@ -475,7 +508,7 @@
             "shaders/shading.wesl",
             "src/render/model/water_decal.rs"
           ],
-          "doc": "../verification/screen-refraction/",
+          "doc": "../verification/skin-water-crystal-materials/",
           "contracts": [
             {
               "name": "动态双波 +B 法线驱动水下背景抓帧折射（eta=0.75）与视口 resize 稳定（1×/4× MSAA）",
@@ -483,13 +516,32 @@
               "test": "screen_refraction_water_ripples_underwater_backdrop_and_handles_resize_in_1x_and_4x_msaa"
             },
             {
-              "name": "周围场景物体实时平面镜像反射与水下焦散投影",
+              "name": "按实际水体材质强度在不透明水底投影动态体纹理焦散",
+              "status": "pass",
+              "test": "retail_water_caustics_project_on_captured_beds_at_two_phases"
+            },
+            {
+              "name": "反射射线拒绝水下物体并回退场景环境",
+              "status": "pass",
+              "test": "water_reflection_rejects_submerged_receivers_in_1x_and_4x"
+            },
+            {
+              "name": "屏幕外、被遮挡或在透明通道绘制的物体不能形成完整实时平面镜像。焦散使用共享河床世界投影和入射光估计。",
               "status": "gap"
             }
           ],
           "tests": [
             "refraction_gate_matches_only_glass_and_water_in_final_pass",
-            "screen_refraction_water_ripples_underwater_backdrop_and_handles_resize_in_1x_and_4x_msaa"
+            "screen_refraction_water_ripples_underwater_backdrop_and_handles_resize_in_1x_and_4x_msaa",
+            "retail_water_caustics_project_on_captured_beds_at_two_phases",
+            "water_reflection_rejects_submerged_receivers_in_1x_and_4x"
+          ],
+          "knownIssues": [
+            {
+              "id": "water-reflection-visibility",
+              "summary": "屏幕外、被遮挡或在透明通道绘制的物体不能形成完整实时平面镜像。焦散使用共享河床世界投影和入射光估计。",
+              "status": "open"
+            }
           ]
         },
         {
@@ -497,17 +549,51 @@
           "name": "晶体与立方体反射材质（crystal.shpk）",
           "status": "partial",
           "parity": "visual-verified",
-          "summary": "已完整加载并采样 Cube 环境贴图、按副法线重建晶体法线并混合环境反射",
-          "gap": "预览使用静态摄影棚光照，缺少游戏世界环境旋转、动态实例光照与实机同机位色彩校准",
-          "details": "5 件晶体家具已在原生双机位与 WebGPU 上完成环境贴图反射验证。",
-          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
+          "summary": "支持按世界环境旋转采样晶体 Cube、按实例覆盖发光颜色和增益，并响应场景主光与环境光。",
+          "gap": "缺少客户端同机位 HDR、逐帧实例参数与延迟合成的绝对颜色标定。",
+          "details": "PS3 的三行环境变换、固定 LOD 0、立方图颜色平方及实例寄存器增益已核对。#6600 同机位分离验证旋转、实例发光与主光/环境光响应。",
+          "verification": [
+            "源码核对",
+            "单元测试",
+            "CPU 装配",
+            "GPU 渲染"
+          ],
           "coverage": "原包 301 份材质（含 5 件晶体家具 GPU 实证）",
           "code": [
             "shaders/crystal.wesl",
+            "shaders/surface.wesl",
+            "src/render/model/context.rs",
             "src/render/model/material/textures.rs",
             "src/render/model/material/bind_groups.rs"
           ],
-          "doc": "../verification/model-cube/"
+          "doc": "../verification/skin-water-crystal-materials/",
+          "contracts": [
+            {
+              "name": "已知 TEX 的六面、两个 mip 及反射取向与标定颜色逐通道一致",
+              "status": "pass",
+              "test": "crystal_cube_tex_faces_mips_and_reflected_views"
+            },
+            {
+              "name": "实例颜色、环境朝向和照明分别改变原包 #6600 家具画面",
+              "status": "pass",
+              "test": "retail_crystal_cube_rotation_and_instance_emission"
+            },
+            {
+              "name": "缺少客户端同机位 HDR、逐帧实例参数与延迟合成的绝对颜色标定。",
+              "status": "gap"
+            }
+          ],
+          "tests": [
+            "crystal_cube_tex_faces_mips_and_reflected_views",
+            "retail_crystal_cube_rotation_and_instance_emission"
+          ],
+          "knownIssues": [
+            {
+              "id": "crystal-client-photometry",
+              "summary": "缺少客户端同机位 HDR、逐帧实例参数与延迟合成的绝对颜色标定。",
+              "status": "open"
+            }
+          ]
         },
         {
           "id": "material.shpk.verticalfog",

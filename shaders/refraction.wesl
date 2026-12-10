@@ -3,16 +3,17 @@
 // stays strictly within WebGPU's 16 sampled-texture and 16 sampler limits.
 
 import package::bindings::{FragmentOutput, VertexOutput, camera, material};
-import package::world_environment::weather_fog;
+import package::world_environment::{weather_fog, weather_sh};
+import package::lighting::{PREVIEW_KEY_COLOR, PREVIEW_AMBIENT_SCALE, hemisphere_irradiance};
 import package::shading::SurfaceShadingResult;
 
 @group(0) @binding(3) var refraction_color: texture_storage_2d<rgba16float, read>;
-@group(0) @binding(4) var refraction_depth: texture_storage_2d<r32float, read>;
+@group(0) @binding(4) var refraction_depth: texture_storage_2d<rg32uint, read>;
 
 struct RefractionTap {
     color: vec4<f32>,
     depth: f32,
-    valid: f32,
+    caustics: vec2<f32>,
 };
 
 fn project_world_to_uv(world_pos: vec3<f32>) -> vec3<f32> {
@@ -55,10 +56,14 @@ fn sample_refraction_scene(
     let p01 = vec2<i32>(p0.x, p1.y);
     let p11 = vec2<i32>(p1.x, p1.y);
 
-    let d00 = textureLoad(refraction_depth, p00).r;
-    let d10 = textureLoad(refraction_depth, p10).r;
-    let d01 = textureLoad(refraction_depth, p01).r;
-    let d11 = textureLoad(refraction_depth, p11).r;
+    let receiver00 = textureLoad(refraction_depth, p00).rg;
+    let d00 = bitcast<f32>(receiver00.x);
+    let receiver10 = textureLoad(refraction_depth, p10).rg;
+    let d10 = bitcast<f32>(receiver10.x);
+    let receiver01 = textureLoad(refraction_depth, p01).rg;
+    let d01 = bitcast<f32>(receiver01.x);
+    let receiver11 = textureLoad(refraction_depth, p11).rg;
+    let d11 = bitcast<f32>(receiver11.x);
 
     let z_floor = surface_z - 1e-4;
     let w00 = (1.0 - f.x) * (1.0 - f.y) * select(0.0, 1.0, d00 >= z_floor);
@@ -73,18 +78,55 @@ fn sample_refraction_scene(
             + textureLoad(refraction_color, p01) * w01
             + textureLoad(refraction_color, p11) * w11;
         let d = (d00 * w00 + d10 * w10 + d01 * w01 + d11 * w11) / w_sum;
-        return RefractionTap(c / w_sum, d, 1.0);
+        let light = (unpack2x16unorm(receiver00.y) * w00 + unpack2x16unorm(receiver10.y) * w10
+            + unpack2x16unorm(receiver01.y) * w01 + unpack2x16unorm(receiver11.y) * w11) / w_sum;
+        return RefractionTap(c / w_sum, d, light);
     }
     return RefractionTap(
         textureLoad(refraction_color, cur_pixel),
-        textureLoad(refraction_depth, cur_pixel).r,
-        0.0,
+        bitcast<f32>(textureLoad(refraction_depth, cur_pixel).r),
+        vec2<f32>(0.),
     );
 }
 
 fn viewport_border_fade(uv: vec2<f32>) -> f32 {
     let margin = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
     return smoothstep(0.0, 0.04, margin);
+}
+
+// Only accept a visible, above-water receiver near the reflected ray. A depth
+// discontinuity can bracket a false crossing; the world-space residual rejects it.
+fn water_reflection(origin: vec3<f32>, ray: vec3<f32>, dims: vec2<i32>, sky: vec3<f32>) -> vec3<f32> {
+    if camera.material_optics.y < 0.5 || ray.y < 0.04 { return sky; }
+    let eye_distance = distance(camera.camera_position.xyz, origin);
+    let footprint = max(0.0001, eye_distance / f32(dims.y));
+    var near = 0.;
+    var far = footprint * 3.;
+    for (var i = 0; i < 10; i++) {
+        let p = project_world_to_uv(origin + ray * far);
+        if p.z <= 0. || p.z >= 1. || any(p.xy <= vec2<f32>(0.)) || any(p.xy >= vec2<f32>(1.)) { break; }
+        let depth = bitcast<f32>(textureLoad(refraction_depth, vec2<i32>(p.xy * vec2<f32>(dims))).x);
+        if p.z >= depth {
+            if near <= 0. { break; }
+            for (var j = 0; j < 5; j++) {
+                let mid = (near + far) * 0.5;
+                let q = project_world_to_uv(origin + ray * mid);
+                let d = bitcast<f32>(textureLoad(refraction_depth, vec2<i32>(q.xy * vec2<f32>(dims))).x);
+                if q.z < d { near = mid; } else { far = mid; }
+            }
+            let hit = origin + ray * far;
+            let uv = project_world_to_uv(hit).xy;
+            let pixel = vec2<i32>(uv * vec2<f32>(dims));
+            let z = bitcast<f32>(textureLoad(refraction_depth, pixel).x);
+            let receiver = reconstruct_world_position((vec2<f32>(pixel) + 0.5) / vec2<f32>(dims), z);
+            if receiver.y <= origin.y + footprint || distance(receiver, hit) >= 2. * footprint { break; }
+            let color = textureLoad(refraction_color, pixel);
+            return mix(sky, color.rgb, viewport_border_fade(uv) * saturate(color.a));
+        }
+        near = far;
+        far *= 1.65;
+    }
+    return sky;
 }
 
 fn apply_screen_refraction(
@@ -97,7 +139,7 @@ fn apply_screen_refraction(
     let cur_pixel = clamp(vec2<i32>(input.clip_position.xy), vec2<i32>(0), dims - vec2<i32>(1));
     let screen_uv = input.clip_position.xy / dims_f;
     let border = viewport_border_fade(screen_uv);
-    let scene_depth_here = textureLoad(refraction_depth, cur_pixel).r;
+    let scene_depth_here = bitcast<f32>(textureLoad(refraction_depth, cur_pixel).r);
     let has_scene_behind = scene_depth_here < 0.999999 && scene_depth_here >= input.clip_position.z - 1e-4;
     let cur_bg = textureLoad(refraction_color, cur_pixel);
 
@@ -122,7 +164,7 @@ fn apply_screen_refraction(
         let refracted_uv = mix(screen_uv, proj.xy, select(0.0, border, proj.z > 0.0));
         var tap = sample_refraction_scene(refracted_uv, input.clip_position.z, cur_pixel, dims);
         if tap.color.a < 0.01 && cur_bg.a > 0.01 {
-            tap = RefractionTap(cur_bg, scene_depth_here, 0.0);
+            tap = RefractionTap(cur_bg, scene_depth_here, vec2<f32>(0.));
         }
 
         let transmittance = exp(-max(vec3<f32>(1.0) - shaded.surface_base, vec3<f32>(0.0)) * path_length);
@@ -174,7 +216,7 @@ fn apply_screen_refraction(
         let refracted_uv = mix(screen_uv, proj.xy, select(0.0, border, proj.z > 0.0));
         var tap = sample_refraction_scene(refracted_uv, input.clip_position.z, cur_pixel, dims);
         if tap.color.a < 0.01 && cur_bg.a > 0.01 {
-            tap = RefractionTap(cur_bg, scene_depth_here, 0.0);
+            tap = RefractionTap(cur_bg, scene_depth_here, vec2<f32>(0.));
         }
 
         // Depth-driven absorption and shoreline transparency (matching water/river PS modes).
@@ -192,16 +234,33 @@ fn apply_screen_refraction(
         let water_coverage = 1.0 - exp(-effective_path * material.water_deep_color.a);
 
         // Underwater body: tint refracted scene by g_RefractionColor and absorb into lit deep water.
-        let shallow_refracted = tap.color.rgb * clamp(material.water_refraction_color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+        let river = material.water_flow.z > 0.5;
+        let light = select(tap.caustics.x, tap.caustics.y, river);
+        let bed = reconstruct_world_position(refracted_uv, tap.depth);
+        let distance_fade = 1. - smoothstep(0., 100., dot(camera.camera_position.xyz - input.world_position, camera.view_dir.xyz));
+        let depth_fade = 1. - saturate(2. * material.water_optics.y * dot(input.world_position - bed, camera.view_dir.xyz));
+        // The preview captures shaded color, whereas retail has a separate
+        // g_SamplerLightDiffuse. Estimate incident light before albedo.
+        let up = vec3<f32>(0., 1., 0.);
+        let key = select(PREVIEW_KEY_COLOR, camera.weather_key.rgb, shaded.world_active);
+        let fill = select(hemisphere_irradiance(up, shaded.view) * PREVIEW_AMBIENT_SCALE,
+            weather_sh(camera, up, 0.666667, 0.25) * camera.weather_fill.w + camera.weather_fill.rgb, shaded.world_active);
+        let light_rgb = key * max(camera.light_dir.y, 0.) * camera.viewport.z + fill * camera.viewport.w;
+        let irradiance = saturate(dot(light_rgb, vec3<f32>(0.29891, 0.58661, 0.11448)));
+        let peak_light = 1. + light * depth_fade * distance_fade * irradiance;
+        let gain = 1. + material.water_refraction_color.a * (max(1., select(0.9 * pow(peak_light, 5.), 0.5 * pow(peak_light, 6.), river)) - 1.);
+        let lit_bed = tap.color.rgb * select(1., gain, tap.depth < 0.999999 && bed.y < input.world_position.y);
+        let shallow_refracted = lit_bed * clamp(material.water_refraction_color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
         let absorbed_body = mix(shallow_refracted, shaded.water_deep_lit, water_absorption);
-        let underwater_rgb = mix(tap.color.rgb, absorbed_body, water_coverage);
+        let underwater_rgb = mix(lit_bed, absorbed_body, water_coverage);
 
         // Layer foam, Fresnel sky/environment reflection, and direct water specular highlights.
         let foam = shaded.water_foam;
         let with_foam = mix(underwater_rgb, shaded.water_foam_lit, foam);
         let reflection_weight = clamp(material.water_optics.z, 0.0, 1.0)
             * (0.0204 + 0.9796 * pow(1.0 - shaded.normal_view, 5.0));
-        let water_surface_rgb = mix(with_foam, shaded.reflected * camera.viewport.w, reflection_weight)
+        let reflected = water_reflection(input.world_position, reflect(-shaded.view, shaded.normal), dims, shaded.reflected * camera.viewport.w);
+        let water_surface_rgb = mix(with_foam, reflected, reflection_weight)
             + shaded.direct_specular;
 
         let opacity = clamp(shaded.water_surface_alpha, 0.0, 1.0);
