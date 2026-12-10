@@ -89,7 +89,7 @@ const SKIN_MAT: &str = "mt_c1301b0001_a.mtrl";
 const CLOTH_MAT: &str = "mt_c1301e0001_top_a.mtrl";
 
 #[test]
-fn visibility_removes_top_cloth_and_flagged_skin() {
+fn visibility_replaces_default_top_and_keeps_empty_slot() {
     use EquipmentParameterEntry as E;
     let mut meshes = vec![
         mesh(TOP_CLOTH, CLOTH_MAT, 0x1, &["atr_nek"]),
@@ -103,7 +103,7 @@ fn visibility_removes_top_cloth_and_flagged_skin() {
     assert_eq!(kept_paths(&meshes), [GEAR_TOP]);
     assert_eq!(
         hidden,
-        ["top:cloth", "top:skin:atr_ude", "top:skin:atr_nek"]
+        ["top:body"]
     );
 
     // 无 top 装备：小衣布料与皮肤全部保留。
@@ -173,32 +173,24 @@ fn visibility_gear_imc_mask_is_mdl_local_and_name_collision_safe() {
 #[test]
 fn visibility_hand_hiding_cross_slot_override() {
     use EquipmentParameterEntry as E;
-    // 常规：手部遮蔽读 glv 条目（HandHideForearm → atr_ude）。
-    let mut meshes = vec![mesh(TOP_SKIN, SKIN_MAT, 0x1, &["atr_ude"])];
-    let pieces = [
-        piece(4, 1, 1, None, 1 << E::BODY_SHOW_HAND),
-        piece(5, 1, 1, None, 1 << E::HAND_HIDE_FOREARM),
-    ];
-    apply_dressed_visibility(&mut meshes, 1, &pieces, &customize(6));
-    assert!(meshes.is_empty());
+    // Retained arms on the equipped top follow the glove EQP only when hands are shown.
+    for (top_eqp, keep) in [(1 << E::BODY_SHOW_HAND, false), (0, true)] {
+        let mut meshes = vec![mesh(GEAR_TOP, SKIN_MAT, 1, &["atr_ude"])];
+        let pieces = [
+            piece(4, 0, 1, None, top_eqp),
+            piece(5, 1, 1, None, 1 << E::HAND_HIDE_FOREARM),
+        ];
+        apply_dressed_visibility(&mut meshes, 0, &pieces, &customize(6));
+        assert_eq!(meshes.len(), usize::from(keep));
+    }
 
-    // top 条目 BodyShowHand 关闭：改读 top 条目自身（无手部位）→ 不遮蔽。
-    let mut meshes = vec![mesh(TOP_SKIN, SKIN_MAT, 0x1, &["atr_ude"])];
+    let mut meshes = vec![mesh(GEAR_TOP, SKIN_MAT, 1, &["atr_nek"])];
     let pieces = [
-        piece(4, 1, 1, None, 0),
-        piece(5, 1, 1, None, 1 << E::HAND_HIDE_FOREARM),
+        piece(3, 0, 0, None, 1 << E::HEAD_HIDE_NECK),
+        piece(4, 0, 1, None, 1 << E::BODY_SHOW_HEAD),
     ];
-    let hidden = apply_dressed_visibility(&mut meshes, 1, &pieces, &customize(6));
-    assert_eq!(meshes.len(), 1);
-    assert!(hidden.is_empty());
-
-    // BodyShowHand 关闭且 top 条目带 HandHideForearm：遮蔽来自 top 条目。
-    let mut meshes = vec![mesh(TOP_SKIN, SKIN_MAT, 0x1, &["atr_ude"])];
-    let pieces = [
-        piece(4, 1, 1, None, 1 << E::HAND_HIDE_FOREARM),
-        piece(5, 1, 1, None, 0),
-    ];
-    apply_dressed_visibility(&mut meshes, 1, &pieces, &customize(6));
+    let hidden = apply_dressed_visibility(&mut meshes, 0, &pieces, &customize(6));
+    assert_eq!(hidden, ["top-gear:atr_nek"]);
     assert!(meshes.is_empty());
 }
 
@@ -310,9 +302,7 @@ fn visibility_dwn_leg_hiding_and_pants_tuck() {
     assert_eq!(
         hidden,
         [
-            "dwn:cloth",
-            "dwn:skin:atr_hiz",
-            "dwn:skin:atr_sne",
+            "dwn:body",
             "dwn-gear:atr_leg"
         ]
     );
@@ -321,7 +311,6 @@ fn visibility_dwn_leg_hiding_and_pants_tuck() {
     let mut meshes = vec![mesh(DWN_SKIN, SKIN_MAT, 0x1, &["atr_hiz"])];
     let pieces = [
         piece(4, 1, 1, None, 1 << E::LEG_HIDE_KNEE_PADS),
-        piece(7, 1, 1, None, 0),
     ];
     apply_dressed_visibility(&mut meshes, 1, &pieces, &customize(6));
     assert!(meshes.is_empty());
@@ -336,7 +325,6 @@ fn visibility_dwn_leg_hiding_and_pants_tuck() {
             None,
             (1 << E::BODY_SHOW_LEG) | (1 << E::LEG_HIDE_KNEE_PADS),
         ),
-        piece(7, 1, 1, None, 0),
     ];
     let hidden = apply_dressed_visibility(&mut meshes, 1, &pieces, &customize(6));
     assert_eq!(meshes.len(), 1);
@@ -468,7 +456,7 @@ fn visibility_body_show_head_clear_hides_face_and_drives_head_rules() {
     let pieces = [piece(4, 3, 3, None, top_eqp)];
     let hidden = apply_dressed_visibility(&mut meshes, 3, &pieces, &customize(6));
     assert!(meshes.is_empty());
-    assert_eq!(hidden, ["face:all", "hair:all", "top:skin:atr_nek"]);
+    assert_eq!(hidden, ["face:all", "hair:all", "top:body"]);
 
     // top 清 BodyShowHead 时 met 条目的头发位不再生效（全发仍按 top
     // 条目的 41+42 隐藏——top 条目 41/42 未置位时头发保留）。
@@ -831,12 +819,12 @@ fn load_dressed_au_ra_with_e0908_set_from_installed_game() {
     assert!(
         data.hidden_body_attributes
             .iter()
-            .any(|entry| entry == "top:cloth")
+            .any(|entry| entry == "top:body")
     );
     assert!(
         data.hidden_body_attributes
             .iter()
-            .any(|entry| entry == "dwn:cloth")
+            .any(|entry| entry == "dwn:body")
     );
     // 染色的 glv 件：材质切片内有染色落地。
     let glv = ranges
@@ -1802,4 +1790,51 @@ fn retail_audit_imc_variant_mapping_across_all_items() {
     assert!(unknown_variant_attrs.is_empty(), "unrecognized variant attributes: {unknown_variant_attrs:?}");
     assert!(equip_affected > 1500, "expected >1500 retail equipment items affected by old bug, got {equip_affected}");
     assert!(weapon_affected > 800, "expected >800 retail weapon items affected by old bug, got {weapon_affected}");
+}
+
+#[test]
+#[ignore = "requires XIV_GAME_DIR with retail SqPack"]
+fn retail_missing_and_loaded_slots_match_cached_visibility() {
+    let mut game = crate::assets::SqPackResource::from_existing(std::env::var("XIV_GAME_DIR").unwrap());
+    let customize = CharacterCustomize {
+        race: 6, tribe: 11, age: 1, head: 1, hair: 1, height: 50, ..Default::default()
+    };
+    let gear = |id, model, slot| DressedEquipmentPiece {
+        item_id: id, model_main: model, equip_slot_category: slot,
+        model_sub: 0, item_name: format!("#{id}"), stain_ids: [0, 0],
+    };
+    for (top, dwn, missing) in [(131744, 65681, false), (0x1ffff, 0x1ffff, true)] {
+        let request = DressedCharacterLoadRequest::new(customize, "slot-parity").with_equipment(vec![
+            gear(30690, top, 4), gear(6976, dwn, 7),
+        ]);
+        let (merged, _) = load_dressed_character_with_skeleton_from_resource(&mut game, &request).unwrap();
+        let cached = load_dressed_character_scene_from_resource(&mut game, &request).unwrap();
+        assert_eq!(cached.pieces.len(), if missing { 0 } else { 2 });
+        assert_eq!(merged.equipment_material_ranges.len(), cached.pieces.len());
+        let plan = plan_dressed_concealment(&customize, &cached.body, &cached.pieces);
+        assert_eq!(merged.hidden_body_attributes, plan.hidden_notes);
+
+        let mut expected = Vec::new();
+        for (i, mesh) in cached.body.meshes.iter().enumerate() {
+            let hidden_by_name = mesh.submesh.as_ref().is_some_and(|s|
+                s.attribute_names.iter().any(|name| plan.body_hidden_attributes.contains(name)));
+            if !plan.body_hidden_meshes.contains(&i) && !hidden_by_name {
+                expected.push((mesh.lod.level, mesh.path.as_str()));
+            }
+        }
+        for piece in &cached.pieces {
+            let (_, enabled) = plan.piece_enabled_attributes.iter()
+                .find(|(id, _)| *id == (piece.equip_slot_category, piece.item_id)).unwrap();
+            for mesh in &piece.model.meshes {
+                if mesh.submesh.as_ref().is_none_or(|s| s.attribute_names.iter().all(|a| enabled.contains(a))) {
+                    expected.push((mesh.lod.level, mesh.path.as_str()));
+                }
+            }
+        }
+        let actual: Vec<_> = merged.model.meshes.iter().map(|m| (m.lod.level, m.path.as_str())).collect();
+        assert_eq!(actual, expected);
+        for default in ["e0001_top", "e0001_dwn"] {
+            assert_eq!(actual.iter().any(|(_, path)| path.contains(default)), missing);
+        }
+    }
 }

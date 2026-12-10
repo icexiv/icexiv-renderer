@@ -134,10 +134,8 @@ fn concealment_plan_hides_body_regions_and_gates_piece_attributes() {
 
     let plan = plan_dressed_concealment(&customize(6), &body, &pieces);
 
-    // 整网格隐藏：top 布料(0)、dwn 布料(3)、裸肤足(4)。
-    assert_eq!(plan.body_hidden_meshes, vec![0, 3, 4]);
-    // 身体 attribute 隐藏：top 皮肤的 atr_nek（BODY_HIDE_GORGET）。
-    assert_eq!(plan.body_hidden_attributes, vec!["atr_nek".to_string()]);
+    assert_eq!(plan.body_hidden_meshes, vec![0, 1, 2, 3, 4]);
+    assert!(plan.body_hidden_attributes.is_empty());
     // dwn 件启用名单：IMC 缺失全启用，但 sho 在身去除 atr_leg。
     let dwn_enabled = plan
         .piece_enabled_attributes
@@ -146,9 +144,46 @@ fn concealment_plan_hides_body_regions_and_gates_piece_attributes() {
         .map(|(_, names)| names.clone())
         .unwrap();
     assert_eq!(dwn_enabled, vec!["atr_knk".to_string()]);
-    assert!(plan.hidden_notes.contains(&"top:cloth".to_string()));
-    assert!(plan.hidden_notes.contains(&"top:skin:atr_nek".to_string()));
+    assert!(plan.hidden_notes.contains(&"top:body".to_string()));
+    assert!(plan.hidden_notes.contains(&"dwn:body".to_string()));
     assert!(plan.hidden_notes.contains(&"dwn-gear:atr_leg".to_string()));
+}
+
+#[test]
+fn replaced_default_slots_match_cached_plan_and_keep_explicit_e0001() {
+    use super::outfit::{DressedPieceLoad, apply_dressed_visibility};
+    let customize = customize(6);
+    for (slot, tag) in [(4, "top"), (7, "dwn")] {
+        let path = format!("chara/equipment/e0001/model/c1301e0001_{tag}.mdl");
+        let mut defaults = vec![body_mesh(&path, "cloth"), body_mesh(&path, "b0001")];
+        let mut lod = defaults[1].clone();
+        lod.lod.level = 1;
+        defaults.push(lod);
+        let body = piece_model(defaults.clone());
+        let mut explicit = defaults.clone();
+        for mesh in &mut explicit {
+            mesh.material_slot = 12;
+        }
+        let worn = piece(slot, 0, None, explicit.clone());
+        let plan = plan_dressed_concealment(&customize, &body, &[worn]);
+        assert_eq!(plan.body_hidden_meshes, [0, 1, 2]);
+        assert!(plan.hidden_pieces.is_empty());
+        let mut merged = defaults.clone();
+        merged.extend(explicit.clone());
+        let loaded = DressedPieceLoad {
+            item_id: slot, equip_slot_category: slot, is_accessory: false,
+            mesh_start: 3, mesh_end: 6, material_start: 0, material_end: 0,
+            imc_mask: None, eqp: None,
+        };
+        let notes = apply_dressed_visibility(&mut merged, 3, &[loaded], &customize);
+        assert_eq!(notes, plan.hidden_notes);
+        assert_eq!(merged, explicit);
+        let mut merged = defaults.clone();
+        let empty = plan_dressed_concealment(&customize, &body, &[]);
+        assert!(empty.body_hidden_meshes.is_empty());
+        apply_dressed_visibility(&mut merged, 3, &[], &customize);
+        assert_eq!(merged, defaults);
+    }
 }
 
 #[test]

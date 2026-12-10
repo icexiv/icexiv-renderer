@@ -599,7 +599,7 @@
               "status": "supported",
               "parity": "visual-verified",
               "summary": "支持全装备槽位、饰品、眼镜面饰及套装整体替换，自动补齐裸露肢体与种族回退",
-              "details": "处理头/身/手/腿/脚及耳环/项链/手镯/戒指与面饰槽位的加载和动态换装，并自动拼接裸手、裸腿等基础身体部件。",
+              "details": "处理头/身/手/腿/脚及耳环/项链/手镯/戒指与面饰槽位的加载和动态换装，借模上衣和下装的内嵌身体肤材优先读取穿戴者肤族的同 body ID 与后缀，保留源材质回退。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -609,9 +609,25 @@
               "code": [
                 "src/assets/loaders/equipment.rs",
                 "src/assets/loaders/outfit.rs",
-                "src/scene/runtime/actor.rs"
+                "src/assets/loaders/mesh.rs",
+                "src/assets/chara/assemble.rs",
+                "src/scene/runtime/actor.rs",
+                "docs/verification/outfit-slot-wearer-skin/README.md"
               ],
               "coverage": "全库物品审计覆盖 20,584 件装备与面饰（0 失败）",
+              "doc": "../verification/outfit-slot-wearer-skin/",
+              "contracts": [
+                {
+                  "name": "穿戴装备按肤族重定向内嵌身体肤材并保留 body ID、后缀与原路径回退",
+                  "status": "pass",
+                  "test": "wearer_skin_keeps_body_id_suffix_and_original_fallback"
+                },
+                {
+                  "name": "六种穿戴者原包肤材及敖龙男军装腹部、双臂像素归属与手腕、脚踝接缝",
+                  "status": "pass",
+                  "test": "gpu_dressed_slots_bind_wearer_skin_and_cover_limb_junctions"
+                }
+              ],
               "tests": [
                 "equipment_model_load_request_decodes_and_builds",
                 "load_dressed_au_ra_with_e0908_set_from_installed_game"
@@ -762,6 +778,16 @@
               ],
               "doc": "../verification/imc-attr-epbd/",
               "contracts": [
+                {
+                  "name": "上装、下装替换默认身体全部 LOD，并保留同名显式装备",
+                  "status": "pass",
+                  "test": "replaced_default_slots_match_cached_plan_and_keep_explicit_e0001"
+                },
+                {
+                  "name": "成功穿戴或缺件回退时，合并与逐件缓存计划逐网格可见性一致",
+                  "status": "pass",
+                  "test": "retail_missing_and_loaded_slots_match_cached_visibility"
+                },
                 {
                   "name": "长/中手套 EQP 跨槽遮挡上衣 atr_ude/atr_hij 且不影响短手套",
                   "status": "pass",

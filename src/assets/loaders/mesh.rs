@@ -431,12 +431,29 @@ impl ModelPathContext {
                     )
                 }
             }
-            Self::Equipment(context) => equipment_material_candidate_paths_with_version(
-                context.model,
-                model_path,
-                material_name,
-                material_version,
-            ),
+            Self::Equipment(context) => {
+                let paths = equipment_material_candidate_paths_with_version(
+                    context.model,
+                    model_path,
+                    material_name,
+                    material_version,
+                );
+                if !context.strip_embedded_human_skin {
+                    let name = crate::assets::model::normalize_resource_path(material_name);
+                    let file = name.rsplit('/').next().unwrap_or(&name);
+                    if let Some(mut wearer) = crate::assets::chara_assemble::wearer_body_material_paths(
+                        file, context.race_id,
+                    ) {
+                        for path in paths {
+                            if !wearer.contains(&path) {
+                                wearer.push(path);
+                            }
+                        }
+                        return wearer;
+                    }
+                }
+                paths
+            }
             Self::Furniture(context) => {
                 furniture_material_candidate_paths(model_path, material_name, &context.sgb_files)
             }
