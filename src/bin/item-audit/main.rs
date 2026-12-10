@@ -112,6 +112,14 @@ fn previous(path: &Path, header: &Value, items: &[&Value], finished: bool) -> Re
     Ok(lines)
 }
 
+fn source_header<'a>(input: &Inputs, items: impl Iterator<Item = &'a Value>) -> Result<Value> {
+    let ids = items.map(id).collect::<Result<Vec<_>>>()?;
+    let mut source = input.source.clone();
+    source["items"] = json!(ids.len());
+    source["selectedIdsSha256"] = json!(sha256(&serde_json::to_vec(&ids)?));
+    Ok(json!({ "source": source }))
+}
+
 fn run_shard(
     input: &Inputs,
     worker: &Worker,
@@ -121,12 +129,7 @@ fn run_shard(
 ) -> Result<()> {
     let _lock = lock(path)?;
     let temp = suffix(path, ".tmp");
-    let mut source = input.source.clone();
-    source["items"] = json!(items.len());
-    source["selectedIdsSha256"] = json!(sha256(&serde_json::to_vec(
-        &items.iter().map(|r| id(r)).collect::<Result<Vec<_>>>()?
-    )?));
-    let header = json!({ "source": source });
+    let header = source_header(input, items.iter().copied())?;
     if resume && path.exists() {
         previous(path, &header, &items, true)?;
         return Ok(());
@@ -246,9 +249,8 @@ fn main() -> Result<()> {
     })?;
     let temp = suffix(&options.out, ".tmp");
     let mut writer = BufWriter::new(File::create(&temp)?);
-    let mut source = inputs.source;
-    source["items"] = source["runItems"].clone();
-    writeln!(writer, "{}", json!({"source":source}))?;
+    let merged_items = (0..count).flat_map(|i| select(&inputs, i, count, options.interleave));
+    writeln!(writer, "{}", source_header(&inputs, merged_items)?)?;
     for path in paths {
         let mut part = BufReader::new(File::open(path)?);
         part.read_line(&mut String::new())?;

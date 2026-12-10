@@ -63,23 +63,25 @@ test("parityFilter isolates assembly-verified, visual-verified, and runtime-only
   }
 });
 
-test("combined supported + runtime-only filter isolates false-green triage candidates", () => {
-  const res = filterModules(data, {
-    filterMode: "supported",
-    parityFilter: "runtime-only",
-  });
-  assert.equal(res.active, true);
-  assert.equal(
-    res.matchedTotals.total,
-    data.supportedParityCounts["runtime-only"],
-  );
-  assert.equal(res.matchedTotals.supported, res.matchedTotals.total);
-  assert.ok(res.matchedTotals.total > 0);
-  for (const mod of res.modules) {
-    for (const grp of mod.groups) {
-      for (const item of grp.items) {
-        assert.equal(item.status, "supported");
-        assert.equal(item.parity, "runtime-only");
+test("supported filter combines with each parity, including the empty runtime-only group", () => {
+  for (const parity of PARITY_ORDER) {
+    const res = filterModules(data, {
+      filterMode: "supported",
+      parityFilter: parity,
+    });
+    assert.equal(res.active, true);
+    assert.equal(
+      res.matchedTotals.total,
+      data.supportedParityCounts[parity],
+    );
+    assert.equal(res.matchedTotals.supported, res.matchedTotals.total);
+    if (parity === "runtime-only") assert.deepEqual(res.modules, []);
+    for (const mod of res.modules) {
+      for (const grp of mod.groups) {
+        for (const item of grp.items) {
+          assert.equal(item.status, "supported");
+          assert.equal(item.parity, parity);
+        }
       }
     }
   }

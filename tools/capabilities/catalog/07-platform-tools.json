@@ -59,29 +59,45 @@
           "id": "plat.headless_audit",
           "name": "无头全库装配审计工具（icexiv-item-audit）",
           "status": "supported",
-          "parity": "runtime-only",
+          "parity": "assembly-verified",
           "summary": "支持多线程分片无头装配全库 51,228 件物品、导出结构化诊断与版本差异对比",
           "details": "复用与 Web SDK 一致的配方和加载路径，在无需窗口的环境下批量回归验证全量物品。",
-          "verification": ["源码核对", "单元测试", "CPU 装配"],
-          "coverage": "覆盖 51,228 件全库物品（34,383 件可预览 0 崩溃）",
+          "verification": [
+            "源码核对",
+            "单元测试",
+            "CPU 装配"
+          ],
+          "coverage": "历史装配覆盖 51,228 件。本次国服五类抽样的单作业与分片 CLI 输出逐行一致，含来源头和选择摘要。",
           "code": [
             "src/bin/item-audit/main.rs",
             "src/scene/assembly_audit.rs"
           ],
-          "doc": "../render-inventory/"
+          "doc": "../verification/parity-100pct-and-tmb-ext/",
+          "tests": [
+            "retail_audit_cli_serial_and_sharded_agree_on_five_routes"
+          ]
         },
         {
           "id": "plat.inspector",
           "name": "原生桌面检查器（icexiv-inspector）",
           "status": "supported",
-          "parity": "runtime-only",
+          "parity": "visual-verified",
           "summary": "基于 eframe 的本地 SqPack 模型、动画与帧诊断浏览器",
           "details": "可直接指向本地游戏目录，浏览归档资产、骨架曲线、时间线控制与实时渲染视口。",
-          "verification": ["源码核对"],
+          "verification": [
+            "源码核对",
+            "单元测试",
+            "GPU 渲染"
+          ],
           "code": [
             "src/bin/icexiv-inspector.rs",
             "src/inspector/mod.rs"
-          ]
+          ],
+          "coverage": "真实装备 #30690 经检查器装配，RTX Vulkan 离屏视口复核模型前后视图、深度附件与场景帧复用。",
+          "tests": [
+            "retail_inspector_camera_compose_and_depth_frames"
+          ],
+          "doc": "../verification/parity-100pct-and-tmb-ext/"
         }
       ]
     },
@@ -107,17 +123,24 @@
           "id": "plat.render_settings",
           "name": "统一运行时能力配置（MSAA / LOD）",
           "status": "supported",
-          "parity": "runtime-only",
+          "parity": "visual-verified",
           "summary": "Native 与 Web 共享的设置 Schema，支持运行时动态切换抗锯齿（1×/4×）与模型 LOD",
           "details": "通过 RenderCapabilities 自动驱动宿主设置面板，避免多端重复维护默认值和选项列表。",
-          "verification": ["源码核对", "单元测试", "GPU 渲染"],
+          "verification": [
+            "源码核对",
+            "单元测试",
+            "GPU 渲染"
+          ],
           "code": [
             "src/render/capabilities.rs",
             "src/scene/protocol_ts.rs"
           ],
           "tests": [
-            "public_api_inventory_matches_snapshot"
-          ]
+            "public_api_inventory_matches_snapshot",
+            "retail_runtime_msaa_resolves_edges_and_lod_changes_submissions"
+          ],
+          "coverage": "RTX Vulkan 同机位切换 1×/4×；#30690 三档实际提交 1,646 / 841 / 396 个三角形，附轮廓覆盖和像素读回对照。",
+          "doc": "../verification/parity-100pct-and-tmb-ext/"
         },
         {
           "id": "plat.audio",

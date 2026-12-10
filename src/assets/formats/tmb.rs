@@ -154,3 +154,196 @@ pub fn decode_prop(tag: [u8; 4], p: &[u8]) -> Option<PropCommand> {
         attach_state,
     })
 }
+
+/// A standalone TMLB. Positions (including entry-relative pointers) remain
+/// relative to the original unmodified file. Compact and wide records use
+/// different field layouts even when their FourCCs match.
+#[derive(Debug)]
+pub struct Envelope<'a> {
+    pub extended: bool,
+    pub entries: Vec<Entry<'a>>,
+    pub tail: &'a [u8],
+}
+
+#[derive(Debug)]
+pub struct Entry<'a> {
+    pub offset: usize,
+    pub tag: [u8; 4],
+    pub payload: &'a [u8],
+}
+
+/// Offset 12 is a count in wide files and an ASCII record tag in compact ones.
+pub fn has_extended_header(bytes: &[u8]) -> bool {
+    bytes
+        .get(8..12)
+        .is_some_and(|count| count != [0; 4] && bytes.get(12..16) == Some(count))
+}
+
+pub fn parse_envelope(bytes: &[u8]) -> Result<Envelope<'_>, &'static str> {
+    let header = bytes.get(..12).ok_or("short TMLB header")?;
+    let word = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap()) as usize;
+    if &header[..4] != b"TMLB" || word(&header[4..8]) != bytes.len() {
+        return Err("invalid TMLB magic or extent");
+    }
+    let count = word(&header[8..12]);
+    let extended = has_extended_header(bytes);
+    let mut at = if extended {
+        if bytes.get(16..32) != Some(&[0; 16]) || bytes.get(32..36) != Some(b"TMDH") {
+            return Err("invalid extended TMLB header");
+        }
+        32
+    } else {
+        12
+    };
+    if count > (bytes.len() - at) / 8 || count > 1_000_000 {
+        return Err("invalid TMLB entry count");
+    }
+    let mut entries = Vec::with_capacity(count);
+    for _ in 0..count {
+        let remaining = &bytes[at..];
+        let head = remaining.get(..8).ok_or("short TMLB record")?;
+        if !head[..4]
+            .iter()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        {
+            return Err("invalid TMLB record tag");
+        }
+        let size = word(&head[4..8]);
+        let payload = remaining.get(8..size).ok_or("invalid TMLB record size")?;
+        entries.push(Entry {
+            offset: at,
+            tag: head[..4].try_into().unwrap(),
+            payload,
+        });
+        at += size;
+    }
+    Ok(Envelope {
+        extended,
+        entries,
+        tail: &bytes[at..],
+    })
+}
+
+/// The wide C056 contains ten LE words. Preserve fields whose behaviour is
+/// unknown. In particular, its float time fields do not use compact tick units.
+#[derive(Debug, PartialEq)]
+pub struct ExtendedSoundStart {
+    pub prefix: [u32; 2],
+    pub id: u32,
+    pub layout_word: u32,
+    pub start: f32,
+    pub duration: f32,
+    pub flags: u32,
+    pub binding_word: u32,
+    pub parameters: [u32; 2],
+}
+
+impl Envelope<'_> {
+    pub fn extended_sound_start(
+        &self,
+        index: usize,
+    ) -> Result<Option<ExtendedSoundStart>, &'static str> {
+        let entry = self.entries.get(index).ok_or("TMLB entry index")?;
+        if !self.extended || entry.tag != *b"C056" {
+            return Ok(None);
+        }
+        let p = entry.payload;
+        if p.len() != 40 {
+            return Err("invalid extended C056 size");
+        }
+        let word = |i: usize| u32::from_le_bytes(p[i..i + 4].try_into().unwrap());
+        Ok(Some(ExtendedSoundStart {
+            prefix: [word(0), word(4)],
+            id: word(8),
+            layout_word: word(12),
+            start: f32::from_bits(word(16)),
+            duration: f32::from_bits(word(20)),
+            flags: word(24),
+            binding_word: word(28),
+            parameters: [word(32), word(36)],
+        }))
+    }
+}
+
+/// A reference in the wide TMAL → TMAC → TMTR → command list. Offsets are
+/// relative to the end of the payload's eight-byte prefix, including on TMAC.
+impl Envelope<'_> {
+    pub fn extended_links(
+        &self,
+        index: usize,
+    ) -> Result<impl ExactSizeIterator<Item = u32> + '_, &'static str> {
+        let e = self.entries.get(index).ok_or("TMLB entry index")?;
+        if !self.extended {
+            return Err("expected a wide link table");
+        }
+        let field = match (&e.tag, e.payload.len()) {
+            (b"TMAL", 24) => 8,
+            (b"TMAC", 40) => 28,
+            (b"TMTR", 24) => 12,
+            _ => return Err("invalid wide link owner"),
+        };
+        let word = |p: &[u8]| u32::from_le_bytes(p.try_into().unwrap());
+        let offset = word(&e.payload[field..field + 4]) as usize;
+        let count = word(&e.payload[field + 4..field + 8]) as usize;
+        let last = self.entries.last().ok_or("empty TMLB")?;
+        let tail_start = last.offset + 8 + last.payload.len();
+        let start = (e.offset + 16)
+            .checked_add(offset)
+            .and_then(|n| n.checked_sub(tail_start))
+            .ok_or("invalid wide link offset")?;
+        let ids = self
+            .tail
+            .get(start..)
+            .and_then(|b| b.get(..count.checked_mul(4)?))
+            .ok_or("short wide link list")?;
+        Ok(ids.chunks_exact(4).map(word))
+    }
+    /// Validate the object/track/command graph of the wide layout dialect.
+    pub fn validate_extended_layout(&self) -> Result<(), &'static str> {
+        if !self.extended {
+            return Err("expected an extended TMLB");
+        }
+        let mut ids = std::collections::BTreeMap::new();
+        for e in &self.entries {
+            if matches!(&e.tag, b"TMAC" | b"TMTR" | b"C013" | b"C056") {
+                let id = u32::from_le_bytes(
+                    e.payload
+                        .get(8..12)
+                        .ok_or("short wide ID")?
+                        .try_into()
+                        .unwrap(),
+                );
+                if ids.insert(id, e.tag).is_some() {
+                    return Err("duplicate wide layout ID");
+                }
+            }
+        }
+        let mut remaining_links = 1_000_000usize;
+        for (i, entry) in self.entries.iter().enumerate() {
+            match &entry.tag {
+                b"TMAL" | b"TMAC" | b"TMTR" => {
+                    let links = self.extended_links(i)?;
+                    remaining_links = remaining_links
+                        .checked_sub(links.len())
+                        .ok_or("wide layout link limit")?;
+                    for id in links {
+                        let target = ids.get(&id).ok_or("missing wide layout target")?;
+                        if !matches!(
+                            (&entry.tag, target),
+                            (b"TMAL", b"TMAC") | (b"TMAC", b"TMTR") | (b"TMTR", b"C013" | b"C056")
+                        ) {
+                            return Err("invalid wide layout link");
+                        }
+                    }
+                }
+                b"C056" => {
+                    self.extended_sound_start(i)?.ok_or("expected wide C056")?;
+                }
+                b"C013" if entry.payload.len() == 40 => (),
+                b"TMDH" | b"TMFC" => (),
+                _ => return Err("unsupported extended layout entry"),
+            }
+        }
+        Ok(())
+    }
+}

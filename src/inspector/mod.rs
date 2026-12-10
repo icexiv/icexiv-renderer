@@ -52,7 +52,16 @@ pub fn run(options: Options) -> eframe::Result {
             .with_min_inner_size([860., 580.]),
         ..Default::default()
     };
-    if let WgpuSetup::CreateNew(setup) = &mut native.wgpu_options.wgpu_setup {
+    configure_gpu(&mut native.wgpu_options);
+    eframe::run_native(
+        "IceXIV · Model Inspector",
+        native,
+        Box::new(move |cc| Ok(Box::new(App::new(cc, options)?))),
+    )
+}
+
+fn configure_gpu(config: &mut eframe::egui_wgpu::WgpuConfiguration) {
+    if let WgpuSetup::CreateNew(setup) = &mut config.wgpu_setup {
         setup.device_descriptor = Arc::new(|adapter| wgpu::DeviceDescriptor {
             label: Some("IceXIV inspection device"),
             required_features: adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC,
@@ -60,11 +69,6 @@ pub fn run(options: Options) -> eframe::Result {
             ..Default::default()
         });
     }
-    eframe::run_native(
-        "IceXIV · Model Inspector",
-        native,
-        Box::new(move |cc| Ok(Box::new(App::new(cc, options)?))),
-    )
 }
 
 enum Loaded {

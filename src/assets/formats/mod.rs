@@ -6,3 +6,6 @@ pub(crate) mod pcb;
 pub mod stm;
 pub mod tex;
 pub mod tmb;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod retail_tests;

@@ -50,15 +50,15 @@
     "supportedRate": 74.4
   },
   "parityCounts": {
-    "assembly-verified": 52,
-    "visual-verified": 70,
-    "runtime-only": 11,
+    "assembly-verified": 54,
+    "visual-verified": 72,
+    "runtime-only": 7,
     "total": 133
   },
   "supportedParityCounts": {
-    "assembly-verified": 44,
-    "visual-verified": 51,
-    "runtime-only": 4,
+    "assembly-verified": 46,
+    "visual-verified": 53,
+    "runtime-only": 0,
     "total": 99
   },
   "modules": [
@@ -75,15 +75,15 @@
         "supportedRate": 86.7
       },
       "parityCounts": {
-        "assembly-verified": 12,
+        "assembly-verified": 13,
         "visual-verified": 2,
-        "runtime-only": 1,
+        "runtime-only": 0,
         "total": 15
       },
       "supportedParityCounts": {
-        "assembly-verified": 11,
+        "assembly-verified": 12,
         "visual-verified": 1,
-        "runtime-only": 1,
+        "runtime-only": 0,
         "total": 13
       },
       "groups": [
@@ -364,15 +364,15 @@
             "supportedRate": 66.7
           },
           "parityCounts": {
-            "assembly-verified": 4,
+            "assembly-verified": 5,
             "visual-verified": 1,
-            "runtime-only": 1,
+            "runtime-only": 0,
             "total": 6
           },
           "supportedParityCounts": {
-            "assembly-verified": 3,
+            "assembly-verified": 4,
             "visual-verified": 0,
-            "runtime-only": 1,
+            "runtime-only": 0,
             "total": 4
           },
           "items": [
@@ -399,8 +399,8 @@
               "name": "TMB / TMLB 动作时间线封装",
               "status": "partial",
               "parity": "assembly-verified",
-              "summary": "读取标准时间线封套、Actor/Track/TMTR 条件与核心事件，另解码 12 种低频命令的紧凑载荷。",
-              "details": "覆盖独立 TMB 与 PAP 内嵌 TMLB 的标准结构。渲染器单独解码 C018/C021/C056/C057/C058/C059/C083/C084/C104/C178/C194/C215 的定长字段，原包首例有字段值与截断拒绝回归。",
+              "summary": "解析标准与偏移 32 扩展封套、Actor/Track 引用、紧凑命令与宽格式 C056。",
+              "details": "扩展头检查重复计数与保留区。按宽格式偏移解析尾区 u32 ID 链和 40 字节 C056；原有 PAP/紧凑时间线使用各自的载荷布局。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -411,11 +411,12 @@
                 "src/assets/formats/tmb.rs",
                 "src/scene/timeline.rs"
               ],
-              "gap": "6 份扩展封套的首项位于偏移 32，其中一条 C056 有 40 字节载荷。紧凑解码未覆盖该格式；C021、C215 的运行效果与部分布局宿主行为仍待核对。",
-              "coverage": "原包 24,344 份独立 TMLB，共 70 种标签；24,338 份标准封套、6 份扩展封套。24,340 份含 TMTR。12 种低频命令共 274 条紧凑记录。",
-              "doc": "../verification/anim-tmb-parity/",
+              "gap": "布局音频宿主、C021/C215 的最终效果和宽 C056 标志及参数的非零语义仍待验证。",
+              "coverage": "24,344 份独立 TMLB 全部解码，含 24,338 份标准与 6 份扩展；24,340 份含 TMTR。",
+              "doc": "../verification/parity-100pct-and-tmb-ext/",
               "tests": [
-                "retail_rare_payloads_decode_typed_fields_and_reject_truncation"
+                "retail_rare_payloads_decode_typed_fields_and_reject_truncation",
+                "retail_tmlb_census_and_six_extended_layouts"
               ]
             },
             {
@@ -466,9 +467,9 @@
               "id": "data.eid_pcb",
               "name": "挂点表（EID）与碰撞网格（PCB）",
               "status": "supported",
-              "parity": "runtime-only",
-              "summary": "完整解析角色/怪物 EID 挂点定义及 Win32 v1/v4 二叉树碰撞网格",
-              "details": "支持 die/eid 挂点表读取与骨骼名映射，以及家具/地图 PCB 的浮点与量化顶点三角形解码。",
+              "parity": "assembly-verified",
+              "summary": "解析两种 EID 挂点布局与 Win32 v0/v1/v4 碰撞树及地形分块目录。",
+              "details": "逐记录核对骨名、ID、平移与旋转。按物理节点边界识别 v1 六与十二字节面，从原始/量化顶点和本地索引还原有向三角形。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -477,6 +478,13 @@
               "code": [
                 "src/scene/eid.rs",
                 "src/assets/formats/pcb.rs"
+              ],
+              "coverage": "1,682 份 EID、178,702 份碰撞网格、542 份分块目录；52,429,724 个三角形。",
+              "doc": "../verification/parity-100pct-and-tmb-ext/",
+              "tests": [
+                "retail_eid_layouts_match_all_named_records",
+                "retail_pcb_mesh_counts_and_winding_match_original_vertices",
+                "retail_pcb_directories_preserve_order_and_validate_bounds"
               ]
             },
             {
@@ -4490,15 +4498,15 @@
         "supportedRate": 85.7
       },
       "parityCounts": {
-        "assembly-verified": 1,
-        "visual-verified": 2,
-        "runtime-only": 4,
+        "assembly-verified": 2,
+        "visual-verified": 4,
+        "runtime-only": 1,
         "total": 7
       },
       "supportedParityCounts": {
-        "assembly-verified": 1,
-        "visual-verified": 2,
-        "runtime-only": 3,
+        "assembly-verified": 2,
+        "visual-verified": 4,
+        "runtime-only": 0,
         "total": 6
       },
       "groups": [
@@ -4514,15 +4522,15 @@
             "supportedRate": 100.0
           },
           "parityCounts": {
-            "assembly-verified": 1,
-            "visual-verified": 1,
-            "runtime-only": 2,
+            "assembly-verified": 2,
+            "visual-verified": 2,
+            "runtime-only": 0,
             "total": 4
           },
           "supportedParityCounts": {
-            "assembly-verified": 1,
-            "visual-verified": 1,
-            "runtime-only": 2,
+            "assembly-verified": 2,
+            "visual-verified": 2,
+            "runtime-only": 0,
             "total": 4
           },
           "items": [
@@ -4586,7 +4594,7 @@
               "id": "plat.headless_audit",
               "name": "无头全库装配审计工具（icexiv-item-audit）",
               "status": "supported",
-              "parity": "runtime-only",
+              "parity": "assembly-verified",
               "summary": "支持多线程分片无头装配全库 51,228 件物品、导出结构化诊断与版本差异对比",
               "details": "复用与 Web SDK 一致的配方和加载路径，在无需窗口的环境下批量回归验证全量物品。",
               "verification": [
@@ -4598,22 +4606,32 @@
                 "src/bin/item-audit/main.rs",
                 "src/scene/assembly_audit.rs"
               ],
-              "coverage": "覆盖 51,228 件全库物品（34,383 件可预览 0 崩溃）",
-              "doc": "../render-inventory/"
+              "coverage": "历史装配覆盖 51,228 件。本次国服五类抽样的单作业与分片 CLI 输出逐行一致，含来源头和选择摘要。",
+              "doc": "../verification/parity-100pct-and-tmb-ext/",
+              "tests": [
+                "retail_audit_cli_serial_and_sharded_agree_on_five_routes"
+              ]
             },
             {
               "id": "plat.inspector",
               "name": "原生桌面检查器（icexiv-inspector）",
               "status": "supported",
-              "parity": "runtime-only",
+              "parity": "visual-verified",
               "summary": "基于 eframe 的本地 SqPack 模型、动画与帧诊断浏览器",
               "details": "可直接指向本地游戏目录，浏览归档资产、骨架曲线、时间线控制与实时渲染视口。",
               "verification": [
-                "源码核对"
+                "源码核对",
+                "单元测试",
+                "GPU 渲染"
               ],
               "code": [
                 "src/bin/icexiv-inspector.rs",
                 "src/inspector/mod.rs"
+              ],
+              "coverage": "真实装备 #30690 经检查器装配，RTX Vulkan 离屏视口复核模型前后视图、深度附件与场景帧复用。",
+              "doc": "../verification/parity-100pct-and-tmb-ext/",
+              "tests": [
+                "retail_inspector_camera_compose_and_depth_frames"
               ]
             }
           ]
@@ -4631,14 +4649,14 @@
           },
           "parityCounts": {
             "assembly-verified": 0,
-            "visual-verified": 1,
-            "runtime-only": 2,
+            "visual-verified": 2,
+            "runtime-only": 1,
             "total": 3
           },
           "supportedParityCounts": {
             "assembly-verified": 0,
-            "visual-verified": 1,
-            "runtime-only": 1,
+            "visual-verified": 2,
+            "runtime-only": 0,
             "total": 2
           },
           "items": [
@@ -4664,7 +4682,7 @@
               "id": "plat.render_settings",
               "name": "统一运行时能力配置（MSAA / LOD）",
               "status": "supported",
-              "parity": "runtime-only",
+              "parity": "visual-verified",
               "summary": "Native 与 Web 共享的设置 Schema，支持运行时动态切换抗锯齿（1×/4×）与模型 LOD",
               "details": "通过 RenderCapabilities 自动驱动宿主设置面板，避免多端重复维护默认值和选项列表。",
               "verification": [
@@ -4676,8 +4694,11 @@
                 "src/render/capabilities.rs",
                 "src/scene/protocol_ts.rs"
               ],
+              "coverage": "RTX Vulkan 同机位切换 1×/4×；#30690 三档实际提交 1,646 / 841 / 396 个三角形，附轮廓覆盖和像素读回对照。",
+              "doc": "../verification/parity-100pct-and-tmb-ext/",
               "tests": [
-                "public_api_inventory_matches_snapshot"
+                "public_api_inventory_matches_snapshot",
+                "retail_runtime_msaa_resolves_edges_and_lod_changes_submissions"
               ]
             },
             {

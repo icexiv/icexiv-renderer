@@ -5,7 +5,7 @@ use crate::assets::{VfxGroundHit, VfxGroundRaycast, formats::pcb, resource::Asyn
 use anyhow::{Context, Result, anyhow, ensure};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use icexiv_data::excel::{ColumnType, Exd, Exh, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 struct Bytes<'a>(&'a [u8]);
@@ -220,15 +220,7 @@ impl Plan {
         if !root.is_empty() {
             validate_game_path(root)?;
             let list = source.read(&list).await?;
-            let count = Bytes(&list).u32(0)? as usize;
-            ensure!(
-                count <= 16_384 && list.len() == (count + 1) * 32,
-                "invalid terrain PCB directory"
-            );
-            let mut ids = HashSet::new();
-            for row in list[32..].chunks_exact(32) {
-                let key = Bytes(row).u32(0)?;
-                ensure!(ids.insert(key), "duplicate terrain PCB directory entry");
+            for key in pcb::directory(&list)? {
                 plan.add(&format!("{root}/collision/tr{key:04}.pcb"), Mat4::IDENTITY)?;
             }
         }

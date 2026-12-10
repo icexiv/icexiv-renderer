@@ -54,6 +54,14 @@ fn walk(
     if bytes.len() > 16 << 20 {
         return Err("TMB size limit".into());
     }
+    if rare_commands::has_extended_header(&bytes) {
+        let wide = rare_commands::parse_envelope(&bytes)?;
+        // These layout cues target a world object or a layout sound binding.
+        // Neither carries a C002/C010/C012/C063 resource for the action manifest.
+        wide.validate_extended_layout()?;
+        stack.pop();
+        return Ok(());
+    }
     let timelines = Timeline::parse_sequence(&bytes, TimelineLimits::default())?;
     let [t] = timelines.as_slice() else {
         return Err("expected one standalone timeline".into());

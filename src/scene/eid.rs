@@ -1,25 +1,8 @@
-//! Character `.eid` bind points.
-//!
-//! Equipment and monster VFX commonly attach to an ElementId defined by the
-//! character skeleton, not by the equipment MDL. A `.eid` file starts with a
-//! 16-byte header and then fixed 64-byte records:
-//!
-//! ```text
-//! parent bone name [32]
-//! element id       u32
-//! translate        [f32; 3]
-//! rotate           [f32; 3]   // radians, X then Y then Z
-//! padding          u32
-//! ```
-//!
-//! The name is the parent bone; the id is the AVFX Binder `BPID`. Keeping the
-//! same shape as [`crate::assets::avfx::VfxBindPoint`] lets the existing binder target
-//! resolver consume these points without a second coordinate convention.
-
-use anyhow::{Result, ensure};
-
+//! Win32 ElementId tables start with a 16-byte header. The four ASCII
+//! version bytes select either ID, XYZ, Euler XYZ and a 16-byte name (0001)
+//! or a 32-byte name, ID, XYZ, Euler XYZ and four spare bytes (2101).
+use anyhow::{Result, bail, ensure};
 const HEADER_BYTES: usize = 16;
-const RECORD_BYTES: usize = 64;
 
 /// Parse a character ElementId table. Empty names and duplicate ids are
 /// ignored: the first authored record wins, matching the client lookup order.
@@ -27,10 +10,6 @@ pub fn points(bytes: &[u8]) -> Result<Vec<crate::assets::avfx::VfxBindPoint>> {
     ensure!(
         bytes.len() >= HEADER_BYTES,
         "EID header is shorter than {HEADER_BYTES} bytes"
-    );
-    ensure!(
-        (bytes.len() - HEADER_BYTES) % RECORD_BYTES == 0,
-        "EID record table is not a whole number of {RECORD_BYTES}-byte records"
     );
     // Current client files use "die\0"; accept the logical "eid\0" spelling too
     // so a future re-serialization cannot make every equip effect silently miss.
@@ -40,30 +19,44 @@ pub fn points(bytes: &[u8]) -> Result<Vec<crate::assets::avfx::VfxBindPoint>> {
         "unrecognized EID magic"
     );
 
+    let (stride, name_start, name_len, id_at) = match &bytes[4..8] {
+        b"0001" => (44, 28, 16, 0),
+        b"2101" => (64, 0, 32, 32),
+        version => bail!("unsupported EID version {version:?}"),
+    };
+    let table = &bytes[HEADER_BYTES..];
+    let count = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+    ensure!(
+        count.checked_mul(stride) == Some(table.len()),
+        "invalid EID record count"
+    );
     let mut result: Vec<crate::assets::avfx::VfxBindPoint> = Vec::new();
-    for record in bytes[HEADER_BYTES..].chunks_exact(RECORD_BYTES) {
-        let name_end = record[..32]
-            .iter()
-            .position(|byte| *byte == 0)
-            .unwrap_or(32);
+    for record in table.chunks_exact(stride) {
+        let name_field = &record[name_start..name_start + name_len];
+        let name_end = name_field.iter().position(|&b| b == 0).unwrap_or(name_len);
         if name_end == 0 {
             continue;
         }
-        let name = std::str::from_utf8(&record[..name_end])?;
+        let name = std::str::from_utf8(&name_field[..name_end])?;
         if !name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':'))
         {
             continue;
         }
-        let id = u32::from_le_bytes(record[32..36].try_into().unwrap());
+        let id = u32::from_le_bytes(record[id_at..id_at + 4].try_into().unwrap());
         if result.iter().any(|point| point.id == id) {
             continue;
         }
-        let float =
-            |offset: usize| f32::from_le_bytes(record[offset..offset + 4].try_into().unwrap());
-        let translate = [float(36), float(40), float(44)];
-        let rotate = [float(48), float(52), float(56)];
+        let float = |offset: usize| {
+            f32::from_le_bytes(
+                record[id_at + offset..id_at + offset + 4]
+                    .try_into()
+                    .unwrap(),
+            )
+        };
+        let translate = [float(4), float(8), float(12)];
+        let rotate = [float(16), float(20), float(24)];
         ensure!(
             translate.iter().chain(rotate.iter()).all(|v| v.is_finite()),
             "EID record {id} contains a non-finite transform"
@@ -83,7 +76,7 @@ mod tests {
     use super::*;
 
     fn record(name: &str, id: u32, translate: [f32; 3], rotate: [f32; 3]) -> Vec<u8> {
-        let mut bytes = vec![0u8; RECORD_BYTES];
+        let mut bytes = vec![0u8; 64];
         bytes[..name.len()].copy_from_slice(name.as_bytes());
         bytes[32..36].copy_from_slice(&id.to_le_bytes());
         for (index, value) in translate.into_iter().chain(rotate).enumerate() {
@@ -95,7 +88,8 @@ mod tests {
     #[test]
     fn parses_record_name_as_parent_bone() {
         let mut bytes = vec![0u8; HEADER_BYTES];
-        bytes[..4].copy_from_slice(b"die\0");
+        bytes[..8].copy_from_slice(b"die\x002101");
+        bytes[8..12].copy_from_slice(&2u32.to_le_bytes());
         bytes.extend(record(
             "j_sebo_c",
             28,
@@ -114,7 +108,8 @@ mod tests {
     #[test]
     fn rejects_truncated_record_tables() {
         let mut bytes = vec![0u8; HEADER_BYTES];
-        bytes[..4].copy_from_slice(b"die\0");
+        bytes[..8].copy_from_slice(b"die\x002101");
+        bytes[8..12].copy_from_slice(&2u32.to_le_bytes());
         bytes.extend([0u8; 63]);
         assert!(points(&bytes).is_err());
     }
@@ -122,7 +117,8 @@ mod tests {
     #[test]
     fn ignores_duplicate_ids() {
         let mut bytes = vec![0u8; HEADER_BYTES];
-        bytes[..4].copy_from_slice(b"die\0");
+        bytes[..8].copy_from_slice(b"die\x002101");
+        bytes[8..12].copy_from_slice(&2u32.to_le_bytes());
         bytes.extend(record("n_hara", 18, [1.0, 0.0, 0.0], [0.0; 3]));
         bytes.extend(record("j_kao", 18, [2.0, 0.0, 0.0], [0.0; 3]));
         let points = points(&bytes).unwrap();

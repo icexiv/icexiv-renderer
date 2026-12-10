@@ -275,7 +275,7 @@ impl Viewport {
                     dimension: wgpu::TextureDimension::D2,
                     format,
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                        | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
                     view_formats: &[],
                 })
                 .create_view(&Default::default())
@@ -597,4 +597,80 @@ fn draw_skeleton(
             Color32::GOLD,
         );
     }
+}
+
+#[cfg(all(test, feature = "gpu-tests"))]
+#[path = "../../examples/support/snapshot_pixels.rs"]
+mod snapshot_pixels;
+
+#[cfg(all(test, feature = "gpu-tests"))]
+#[test]
+fn retail_inspector_camera_compose_and_depth_frames() -> anyhow::Result<()> {
+    use super::game::Game;
+    use std::{path::Path, sync::Arc};
+    crate::render::test_support::require_gpu_test_opt_in().map_err(anyhow::Error::msg)?;
+    let game = Arc::new(Game::open(Path::new(&std::env::var("XIV_GAME_DIR")?))?);
+    let path = "chara/equipment/e0672/model/c0101e0672_top.mdl";
+    let model = Model::load(game.clone(), game.named(path)?, 2, None)?;
+    let mut config = eframe::egui_wgpu::WgpuConfiguration::default();
+    super::configure_gpu(&mut config);
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let state = pollster::block_on(RenderState::create(
+        &config,
+        &instance,
+        None,
+        Default::default(),
+    ))?;
+    eprintln!("inspector adapter {:?}", state.adapter.get_info());
+    let mut view = Viewport::new(state);
+    view.set_model(&model, None);
+    let mut frames = Vec::new();
+    for (name, yaw, output) in [
+        ("inspector-front", 0.3, Output::Compose),
+        ("inspector-back", 3.2, Output::Compose),
+        ("inspector-depth", 3.2, Output::Depth),
+    ] {
+        view.camera.yaw = yaw;
+        view.output = output;
+        view.render([512; 2]);
+        let t = view.targets.as_ref().unwrap();
+        let tex = if output == Output::Compose {
+            &t.color
+        } else {
+            &t.display
+        };
+        let frame = snapshot_pixels::read_pixels(
+            &view.state.device,
+            &view.state.queue,
+            tex.texture(),
+            tex.texture().size(),
+        )?;
+        let bg = &frame[..4];
+        assert!(
+            frame
+                .chunks_exact(4)
+                .filter(|p| *p != bg && p[0] > 10)
+                .count()
+                > 1000
+        );
+        if let Ok(dir) = std::env::var("XIV_PARITY_FRAMES") {
+            snapshot_pixels::save(&Path::new(&dir).join(format!("{name}.png")), 512, &frame)?;
+        }
+        frames.push(frame);
+    }
+    assert_eq!(view.frame, 2);
+    for pair in frames.windows(2) {
+        assert!(
+            pair[0]
+                .chunks_exact(4)
+                .zip(pair[1].chunks_exact(4))
+                .filter(|(a, b)| a != b)
+                .count()
+                > 1000
+        );
+    }
+    Ok(())
 }

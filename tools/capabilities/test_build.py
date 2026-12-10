@@ -87,7 +87,7 @@ class BuildValidationTests(unittest.TestCase):
         )
         self.assertGreater(sp["assembly-verified"], 20)
         self.assertGreater(sp["visual-verified"], 20)
-        self.assertGreater(sp["runtime-only"], 0)
+        self.assertEqual(sp["runtime-only"], 0)
         for mod in payload["modules"]:
             self.assertEqual(mod["parityCounts"]["total"], mod["counts"]["total"])
             self.assertEqual(
