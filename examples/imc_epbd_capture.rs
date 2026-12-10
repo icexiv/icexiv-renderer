@@ -1,5 +1,7 @@
 //! Capture before/after GPU screenshots for IMC attribute name mapping (#30690 + weapon)
 //! and cross-race PBD / EPBD headgear deformation (Hrothgar M c1501 / Viera F c1801).
+#[path = "support/outfit_cases.rs"]
+mod outfit_cases;
 #[path = "support/snapshot_pixels.rs"]
 mod snapshot_pixels;
 
@@ -22,8 +24,8 @@ use wgpu as w;
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     ensure!(
-        args.len() == 3,
-        "usage: imc_epbd_capture PREFIX OUTPUT_DIRECTORY"
+        args.len() == 3 || ((4..=5).contains(&args.len()) && args[3] == "outfit"),
+        "usage: imc_epbd_capture PREFIX OUTPUT_DIRECTORY [outfit [CASE]]"
     );
     let prefix = &args[1];
     let out = PathBuf::from(&args[2]);
@@ -79,6 +81,31 @@ fn main() -> Result<()> {
         println!("saved {}", path.display());
         Ok(())
     };
+
+    if args.len() >= 4 {
+        let mut matched = false;
+        for (label, request, camera) in outfit_cases::outfit_cases() {
+            if args.get(4).is_some_and(|case| case != &label) {
+                continue;
+            }
+            matched = true;
+            let actor = ActorAssets::load(&mut game, &request)?;
+            let bindings: std::collections::BTreeSet<_> = actor.model.meshes.iter()
+                .filter(|mesh| mesh.lod.level == 0 && mesh.material_name.contains("b0001"))
+                .map(|mesh| {
+                    let model = mesh.path.split('#').next().unwrap();
+                    (model, actor.model.materials[mesh.material_slot].path.as_deref())
+                })
+                .collect();
+            println!("{label} skin bindings: {bindings:?}");
+            let mut scene = Scene::new();
+            let mut assets = Assets::new();
+            scene.spawn(&mut assets, EntitySpec::default(), actor)?;
+            render_scene(&scene, &assets, &label, camera)?;
+        }
+        ensure!(matched, "unknown outfit case");
+        return Ok(());
+    }
 
     // 1. Standalone #30690 (c0101) - front & 3/4 view
     {

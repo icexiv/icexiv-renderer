@@ -254,3 +254,148 @@ fn gpu_epbd_cross_race_headgear_renders_c1501_and_c1801() -> Result<()> {
     }
     Ok(())
 }
+
+#[path = "../examples/support/outfit_cases.rs"]
+mod outfit_cases;
+
+fn changed_in_rect(a: &[u8], b: &[u8], rect: [usize; 4]) -> usize {
+    let [left, top, width, height] = rect;
+    (top..top + height)
+        .map(|y| {
+            let start = 4 * (y * 256 + left);
+            let end = start + 4 * width;
+            diff_pixels(&a[start..end], &b[start..end])
+        })
+        .sum()
+}
+
+#[test]
+fn gpu_dressed_slots_bind_wearer_skin_and_cover_limb_junctions() -> Result<()> {
+    use icexiv_renderer::assets::chara::assemble::skin_race_for;
+
+    if std::env::var("XIV_ALLOW_GPU_TESTS").as_deref() != Ok("1") {
+        return Ok(());
+    }
+    let mut game = SqPackResource::from_existing(std::env::var("XIV_GAME_DIR")?);
+    let (device, queue, tex, view, mut renderer) = gpu_context()?;
+    for (label, request, camera) in outfit_cases::outfit_cases() {
+        let race = request.customize.race_code();
+        let skin = skin_race_for(race);
+        let actor = ActorAssets::load(&mut game, &request)?;
+        let legs = request
+            .equipment
+            .iter()
+            .any(|piece| piece.equip_slot_category == 7);
+        let replaced = if legs { "e0001_dwn" } else { "e0001_top" };
+        assert!(
+            actor
+                .model
+                .meshes
+                .iter()
+                .all(|m| !m.path.contains(replaced)),
+            "{label}"
+        );
+        let mut arm_meshes = Vec::new();
+        let mut cloth_meshes = Vec::new();
+        let mut has_leg_skin = false;
+        for (i, mesh) in actor.model.meshes.iter().enumerate() {
+            let path = actor.model.materials[mesh.material_slot].path.as_deref();
+            if mesh.material_name.ends_with("b0001_a.mtrl") {
+                let expected = format!(
+                    "chara/human/c{skin:04}/obj/body/b0001/material/v0001/mt_c{skin:04}b0001_a.mtrl"
+                );
+                assert_eq!(path, Some(expected.as_str()), "{label} {}", mesh.path);
+                has_leg_skin |= mesh.path.contains("_dwn.mdl");
+                if mesh.path.contains("e0672_top") {
+                    arm_meshes.push(i);
+                }
+            } else if mesh.path.contains("e0672_top") {
+                let version = if request.equipment[0].item_id == 30685 {
+                    "v0001"
+                } else {
+                    "v0002"
+                };
+                assert!(path.unwrap().contains(version), "{label}: {path:?}");
+                cloth_meshes.push(i);
+            }
+        }
+        if label.contains("skirt") {
+            assert!(has_leg_skin, "{label} must exercise the leg material");
+        }
+        if !legs {
+            assert!(
+                !arm_meshes.is_empty() && !cloth_meshes.is_empty(),
+                "{label}"
+            );
+        }
+        let mut scene = Scene::new();
+        let mut assets = Assets::new();
+        let id = scene.spawn(&mut assets, EntitySpec::default(), actor)?;
+        let mut frame = |hidden| -> Result<Vec<u8>> {
+            scene
+                .entity_mut(id)
+                .unwrap()
+                .prepared_options
+                .hidden_mesh_indices = hidden;
+            renderer.render(
+                &view,
+                &scene,
+                &assets,
+                RenderFrame {
+                    viewport: [256; 2],
+                    camera,
+                    options: Default::default(),
+                },
+            )?;
+            readback(&device, &queue, &tex)
+        };
+        let full = frame(None)?;
+        assert!(non_bg_pixels(&full) > 1000, "{label}");
+        if race != 1301 {
+            continue;
+        }
+
+        // Follow center lines through both wrist or ankle joints in the fixed reference camera.
+        let is_covered = |x: usize, y: usize| full[4 * (256 * y + x)..][..3] != full[..3];
+        if legs {
+            for y in 190..245 {
+                assert!(
+                    is_covered(107, y) && is_covered(154, y),
+                    "{label} ankle y={y}"
+                );
+            }
+        } else {
+            for y in 80..105 {
+                let left = 59 - (y - 80) * 9 / 10;
+                let right = 222 + (y - 80) * 9 / 10;
+                assert!(
+                    is_covered(left, y) && is_covered(right, y),
+                    "{label} wrist y={y}"
+                );
+            }
+            if request.equipment.len() == 1 {
+                let no_arms = frame(Some(arm_meshes))?;
+                let no_cloth = frame(Some(cloth_meshes))?;
+                let abdomen = [102, 49, 42, 18];
+                assert_eq!(changed_in_rect(&full, &no_arms, abdomen), 0, "{label}");
+                assert!(changed_in_rect(&full, &no_cloth, abdomen) > 650, "{label}");
+                for (x, y) in [(51, 86), (230, 86)] {
+                    let forearm = [x, y, 1, 1];
+                    assert_eq!(
+                        changed_in_rect(&full, &no_arms, forearm),
+                        1,
+                        "{label} {forearm:?}"
+                    );
+                    let start = 4 * (y * 256 + x);
+                    assert_eq!(&no_arms[start..start + 3], &no_arms[..3], "{label} {forearm:?}");
+                }
+                for rect in [[43, 51, 36, 40], [199, 51, 35, 40]] {
+                    let owned = changed_in_rect(&full, &no_arms, rect);
+                    eprintln!("{label} arm {rect:?} owned={owned}");
+                    assert!(owned > 250, "{label}: {owned}");
+                }
+            }
+        }
+    }
+    Ok(())
+}

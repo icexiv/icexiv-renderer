@@ -701,19 +701,16 @@ pub fn character_material_candidate_paths(
                 push_unique(&mut candidates, format!("{root}/{material_file}"));
             }
         }
-        body_slot => {
+        _ => {
             // 小衣（e0001）两类材质：
             // - 皮肤（mt_c{肤族}b0001_...）：自身肤族根优先（跨族回退时游戏
             //   仍用角色自身肤族材质，见 [`skin_race_for`]），其次内嵌文件名
             //   反推根（自有文件族两者一致，天然消化精灵/猫魅→中原等共享）。
             // - 小衣（mt_c{race}e0001_...）：装备根 chara/equipment/e0001。
-            let _ = body_slot;
-            let skin_race = skin_race_for(customize.race_code());
+            if let Some(paths) = wearer_body_material_paths(&material_file, customize.race_code()) {
+                return paths;
+            }
             if let Some(root) = human_material_root_from_file(&material_file) {
-                let skin_file = rewrite_material_race(&material_file, skin_race);
-                let skin_root = format!("chara/human/c{skin_race:04}/obj/body/b0001/material");
-                push_unique(&mut candidates, format!("{skin_root}/v0001/{skin_file}"));
-                push_unique(&mut candidates, format!("{skin_root}/{skin_file}"));
                 push_unique(&mut candidates, format!("{root}/v0001/{material_file}"));
                 push_unique(&mut candidates, format!("{root}/{material_file}"));
                 return candidates;
@@ -729,6 +726,20 @@ pub fn character_material_candidate_paths(
         }
     }
     candidates
+}
+
+/// Body materials belong to the wearer, even when the MDL came from an ancestor.
+pub(crate) fn wearer_body_material_paths(file: &str, wearer: u16) -> Option<Vec<String>> {
+    let (source, body) = crate::assets::model::human_body_ids_from_material_file(file)?;
+    let skin = skin_race_for(wearer);
+    let mut paths = Vec::new();
+    for race in [skin, source] {
+        let root = format!("chara/human/c{race:04}/obj/body/b{body:04}/material");
+        let name = rewrite_material_race(file, race);
+        push_unique(&mut paths, format!("{root}/v0001/{name}"));
+        push_unique(&mut paths, format!("{root}/{name}"));
+    }
+    Some(paths)
 }
 
 /// `chara/human/c{race}/obj/{body|face|hair|tail|zear}/.../material` 根：
@@ -910,7 +921,7 @@ pub fn close_bare_limb_junctions(meshes: &mut [ModelMesh], race_code: u16) {
         mesh.material_name.contains("b0001")
     }
     // 身体参照极值（按左右侧，即 x 符号分组）：小腿皮肤下沿 y、前臂皮肤腕端
-    // |x|。参照取自全部 e0001 top/dwn 皮肤网格——无论其自身是否跨族回退件
+    // |x|。参照取自当前可见 top/dwn 皮肤网格——无论其自身是否跨族回退件
     // （如维埃拉小衣来自中原女），拼接都以当前装配里的身体网格为准。
     let mut calf_bottom: [Option<f32>; 2] = [None, None];
     let mut forearm_end: [Option<f32>; 2] = [None, None];
@@ -918,13 +929,13 @@ pub fn close_bare_limb_junctions(meshes: &mut [ModelMesh], race_code: u16) {
         if !is_skin(mesh) {
             continue;
         }
-        if mesh.path.contains("e0001_dwn") {
+        if mesh.path.contains("_dwn.mdl") {
             for vertex in &mesh.vertices {
                 let side = usize::from(vertex.position[0] > 0.0);
                 let slot = &mut calf_bottom[side];
                 *slot = Some(slot.map_or(vertex.position[1], |y| y.min(vertex.position[1])));
             }
-        } else if mesh.path.contains("e0001_top") {
+        } else if mesh.path.contains("_top.mdl") {
             for vertex in &mesh.vertices {
                 let side = usize::from(vertex.position[0] > 0.0);
                 let slot = &mut forearm_end[side];
@@ -952,7 +963,8 @@ pub fn close_bare_limb_junctions(meshes: &mut [ModelMesh], race_code: u16) {
                     continue;
                 };
                 let lift = calf + BARE_LIMB_JUNCTION_OVERLAP - top;
-                if lift <= 0.0 || !top.is_finite() {
+                // A skirt may end at the thigh. Only bridge a local ankle seam.
+                if lift <= 0.0 || lift > BARE_LIMB_JUNCTION_FALLOFF || !top.is_finite() {
                     continue;
                 }
                 let weight = smoothstep(
@@ -976,7 +988,8 @@ pub fn close_bare_limb_junctions(meshes: &mut [ModelMesh], race_code: u16) {
                     continue;
                 };
                 let gap = start - (forearm - BARE_LIMB_JUNCTION_OVERLAP);
-                if gap <= 0.0 || !start.is_finite() {
+                // A sleeve may expose only the upper arm. Leave the hand in place.
+                if gap <= 0.0 || gap > BARE_LIMB_JUNCTION_FALLOFF || !start.is_finite() {
                     continue;
                 }
                 let weight = smoothstep(
@@ -996,12 +1009,12 @@ const BARE_HAND_CUFF_SNAP_THRESHOLD: f32 = 0.004;
 /// 全部为 `None` 时表示装配不含对应部件。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct BareLimbJunctionDiagnostics {
-    /// 小腿（e0001_dwn 皮肤网格）下沿 y。
+    /// 小腿（当前下装皮肤网格）下沿 y。
     pub calf_bottom: [Option<f32>; 2],
     /// 跨族回退裸肤足（e0000 sho 皮肤网格）筒上沿 y：拼接闭合生效时
     /// ≈ 同侧 `calf_bottom` + 0.015。
     pub foot_top: [Option<f32>; 2],
-    /// 前臂（e0001_top 皮肤网格）腕端 |x|。
+    /// 前臂（当前上装皮肤网格）腕端 |x|。
     pub forearm_end: [Option<f32>; 2],
     /// 跨族回退裸肤手（e0000 glv 皮肤网格）腕端 |x|：小于同侧
     /// `forearm_end` 表示腕部有叠加带（无缺口）。
@@ -1024,9 +1037,9 @@ pub fn bare_limb_junction_diagnostics(
         // (目标槽, 取值函数, 聚合)：小腿取下沿 min y、足筒取上沿 max y、
         // 前臂腕端取 max |x|、手腕端取 min |x|。
         let (extrema, value, minimize): (&mut [Option<f32>; 2], fn([f32; 3]) -> f32, bool) =
-            if mesh.path.contains("e0001_dwn") {
+            if mesh.path.contains("_dwn.mdl") {
                 (&mut diagnostics.calf_bottom, |p| p[1], true)
-            } else if mesh.path.contains("e0001_top") {
+            } else if mesh.path.contains("_top.mdl") {
                 (&mut diagnostics.forearm_end, |p| p[0].abs(), false)
             } else if borrowed && mesh.path.contains("e0000_sho") {
                 (&mut diagnostics.foot_top, |p| p[1], false)
@@ -1067,7 +1080,7 @@ pub fn snap_bare_hand_cuff_to_forearm(meshes: &mut [ModelMesh], race_code: u16) 
     let mut forearm_verts: [Vec<[f32; 3]>; 2] = [Vec::new(), Vec::new()];
     let mut forearm_end = [0.0f32; 2];
     for mesh in meshes.iter() {
-        if !is_skin(mesh) || !mesh.path.contains("e0001_top") {
+        if !is_skin(mesh) || !mesh.path.contains("_top.mdl") {
             continue;
         }
         for vertex in &mesh.vertices {
@@ -1123,6 +1136,17 @@ mod tests {
             hair: 51,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn wearer_skin_keeps_body_id_suffix_and_original_fallback() {
+        assert_eq!(wearer_body_material_paths("mt_c0201b0003_b.mtrl", 1001).unwrap(), [
+            "chara/human/c0401/obj/body/b0003/material/v0001/mt_c0401b0003_b.mtrl",
+            "chara/human/c0401/obj/body/b0003/material/mt_c0401b0003_b.mtrl",
+            "chara/human/c0201/obj/body/b0003/material/v0001/mt_c0201b0003_b.mtrl",
+            "chara/human/c0201/obj/body/b0003/material/mt_c0201b0003_b.mtrl",
+        ]);
+        assert!(wearer_body_material_paths("mt_c0201e0672_top_a.mtrl", 1401).is_none());
     }
 
     #[test]
@@ -1801,9 +1825,9 @@ mod tests {
             }
         }
 
-        // 小腿皮肤（敖龙原生）：两腿下沿 y=0.14。
+        // 已穿下装的皮肤：两腿下沿 y=0.14。
         let calf = limb_mesh(
-            "chara/equipment/e0001/model/c1401e0001_dwn.mdl#part-0-submesh-2",
+            "chara/equipment/e0145/model/c0201e0145_dwn.mdl#part-0-submesh-2",
             "/mt_c1401b0001_a.mtrl",
             vec![
                 vertex(-0.07, 0.14, 0.0),
@@ -1885,7 +1909,7 @@ mod tests {
 
         // 腕部确有缺口（手筒腕端 |x|=0.44 超出前臂腕端 0.43 - overlap）→ 内移。
         let forearm = limb_mesh(
-            "chara/equipment/e0001/model/c1401e0001_top.mdl#part-0-submesh-2",
+            "chara/equipment/e0672/model/c0201e0672_top.mdl#part-0-submesh-2",
             "/mt_c1401b0001_a.mtrl",
             vec![vertex(0.43, 1.0, 0.0), vertex(-0.43, 1.0, 0.0)],
         );
@@ -1898,6 +1922,13 @@ mod tests {
                 vertex(-0.41, 1.0, 0.0),
             ],
         );
+        let mut upper_arm = forearm.clone();
+        for vertex in &mut upper_arm.vertices {
+            vertex.position[0] *= 0.5;
+        }
+        let mut distant = vec![upper_arm, hand.clone()];
+        close_bare_limb_junctions(&mut distant, 1401);
+        assert_eq!(distant[1].vertices, hand.vertices);
         let mut meshes = vec![forearm, hand];
         close_bare_limb_junctions(&mut meshes, 1401);
         let gap = 0.44 - (0.43 - BARE_LIMB_JUNCTION_OVERLAP);
@@ -1960,9 +1991,9 @@ mod tests {
             }
         }
 
-        // 前臂皮肤（敖龙原生）：腕端环 |x|=0.44。
+        // 已穿上装的前臂皮肤：腕端环 |x|=0.44。
         let forearm = limb_mesh(
-            "chara/equipment/e0001/model/c1401e0001_top.mdl#part-0-submesh-2",
+            "chara/equipment/e0672/model/c0201e0672_top.mdl#part-0-submesh-2",
             "/mt_c1401b0001_a.mtrl",
             vec![
                 vertex(0.44, 1.00, 0.02),

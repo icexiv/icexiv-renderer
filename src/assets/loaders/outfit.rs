@@ -151,8 +151,8 @@ impl Default for WeaponAttachInfo {
 /// 逐件着装场景：裸装身体（含外观色）+ 各装备件独立模型 + race 骨架。与
 /// 合并版（[`DressedCharacterData`]）的差异：网格/材质不跨件合并（件级缓存
 /// 与逐件 GPU 实例重建的前提），遮蔽不在加载期落地——由
-/// [`plan_dressed_concealment`] 按当前件组合计算隐藏标签。身体管线
-/// （部件循环/外观色/decal/种族变形烘焙）与合并版逐字节一致。
+/// [`plan_dressed_concealment`] 按当前件组合计算隐藏标签。缓存身体使用裸装接缝；
+/// 合并版按实际穿戴的上衣与下装闭合接缝。
 #[derive(Clone, Debug)]
 pub struct DressedCharacterScene {
     pub name: String,
@@ -563,6 +563,13 @@ pub(crate) async fn load_dressed_model<R: AsyncResource + ?Sized>(
     if let Some(skeleton) = &mut skeleton {
         attach_body_scaling_from_async_resource(resource, &request.customize, skeleton).await;
     }
+    // 可见性按网格过滤落地，让裸肤接缝使用实际穿戴的上衣和下装。
+    let hidden_body_attributes = apply_dressed_visibility(
+        &mut meshes,
+        body_mesh_count,
+        &loaded_pieces,
+        &request.customize,
+    );
     if let (DressedBindSpace::Wearer, Some(target)) = (space, &skeleton) {
         bake_assembly_race_deforms_from_async_resource(
             resource,
@@ -575,13 +582,6 @@ pub(crate) async fn load_dressed_model<R: AsyncResource + ?Sized>(
         .await?;
     }
 
-    // 可见性按网格过滤落地（骨变形之后、包围盒之前）。
-    let hidden_body_attributes = apply_dressed_visibility(
-        &mut meshes,
-        body_mesh_count,
-        &loaded_pieces,
-        &request.customize,
-    );
     let equipment_material_ranges = loaded_pieces
         .iter()
         .map(|piece| EquipmentMaterialRange {
@@ -1024,7 +1024,7 @@ async fn load_dressed_piece_from_async_resource<R: AsyncResource + ?Sized>(
     })
 }
 
-/// 加载逐件着装场景：身体走角色装配管线（与合并版逐字节一致），装备逐件
+/// 加载逐件着装场景：身体走裸装角色装配管线，装备逐件
 /// 独立加载（按槽位序），遮蔽不在加载期落地（调用方按
 /// [`plan_dressed_concealment`] 组装隐藏标签）。件染色为 `[0, 0]` 时各件
 /// 结果可跨染色组合复用（件级缓存），染色经 [`apply_weapon_model_stains`](super::apply_weapon_model_stains)
@@ -1306,25 +1306,13 @@ pub fn plan_dressed_concealment(
         top_eqp
     };
 
-    let mut top_skin_hide: Vec<&'static str> = Vec::new();
-    // top_eqp 为 Some 蕴含 top 在场（top_eqp = top.and_then(eqp)）。
-    if let Some(eqp) = top_eqp {
-        if eqp.flag(E::BODY_HIDE_GORGET) {
-            top_skin_hide.push("atr_nek");
-        }
-        if eqp.flag(E::BODY_HIDE_SHORT_GLOVES) || eqp.flag(E::BODY_HIDE_MID_GLOVES) {
-            top_skin_hide.push("atr_ude");
-        }
-        if eqp.flag(E::BODY_HIDE_LONG_GLOVES) {
-            top_skin_hide.extend(["atr_hij", "atr_ude"]);
-        }
-    }
     let hand_source = if body_show_hand {
         glv.and_then(|piece| piece.eqp)
     } else {
         top_eqp
     };
     let show_cuff = glove_cuff_visible(top_eqp, hand_source);
+    let mut top_skin_hide = Vec::new();
     if let Some(source) = hand_source {
         if source.flag(E::HAND_HIDE_FOREARM) {
             top_skin_hide.push("atr_ude");
@@ -1426,11 +1414,13 @@ pub fn plan_dressed_concealment(
     }
 
     for (index, mesh) in body.meshes.iter().enumerate() {
-        match classify_dressed_body_mesh(mesh) {
-            DressedBodyRegion::TopCloth if top.is_some() => {
-                plan.body_hidden_meshes.push(index);
-                record_note(&mut plan, "top:cloth".to_string());
-            }
+        let region = classify_dressed_body_mesh(mesh);
+        if let Some(note) = replaced_default_region(region, top.is_some(), dwn.is_some()) {
+            plan.body_hidden_meshes.push(index);
+            record_note(&mut plan, note.to_string());
+            continue;
+        }
+        match region {
             DressedBodyRegion::TopSkin => {
                 for name in submesh_zipped_attribute_names(mesh) {
                     if top_skin_hide.contains(&name) {
@@ -1438,10 +1428,6 @@ pub fn plan_dressed_concealment(
                         record_note(&mut plan, format!("top:skin:{name}"));
                     }
                 }
-            }
-            DressedBodyRegion::DwnCloth if dwn.is_some() => {
-                plan.body_hidden_meshes.push(index);
-                record_note(&mut plan, "dwn:cloth".to_string());
             }
             DressedBodyRegion::DwnSkin => {
                 for name in submesh_zipped_attribute_names(mesh) {
@@ -1585,6 +1571,16 @@ enum DressedBodyRegion {
     Other,
 }
 
+// Call only for the default body collection. An explicitly equipped e0001 has the
+// same MDL path and belongs to the equipment collection.
+fn replaced_default_region(region: DressedBodyRegion, top: bool, dwn: bool) -> Option<&'static str> {
+    match region {
+        DressedBodyRegion::TopSkin | DressedBodyRegion::TopCloth if top => Some("top:body"),
+        DressedBodyRegion::DwnSkin | DressedBodyRegion::DwnCloth if dwn => Some("dwn:body"),
+        _ => None,
+    }
+}
+
 fn classify_dressed_body_mesh(mesh: &ModelMesh) -> DressedBodyRegion {
     let path = mesh.path.as_str();
     if path.contains("/obj/hair/") {
@@ -1670,13 +1666,11 @@ fn apply_named_shape(mesh: &mut ModelMesh, name: &str) -> bool {
 /// 数据探测结论：top 皮肤 atr_hij 肘/atr_ude 腕前臂/atr_nek 颈，dwn 皮肤
 /// atr_hiz 膝/atr_sne 小腿踝，e0000 裸肤手足无 attribute；人族耳 atr_mim、
 /// 敖龙角 atr_hrn 在脸部 MDL）：
-/// - top 装备：丢弃全部 e0001_top 布料网格；皮肤按 top 条目 HideGorget→
-///   atr_nek、HideShortGloves|HideMidGloves→atr_ude、HideLongGloves→atr_hij
-///   +atr_ude；手部遮蔽（HandHideForearm→atr_ude、HandHideElbow+Forearm→
+/// - top 装备：替换默认 BodyTop 的全部网格（布料和皮肤）。默认前臂遮蔽（HandHideForearm→atr_ude、HandHideElbow+Forearm→
 ///   atr_hij）默认读 glv 条目，top 条目 BodyShowHand 关闭时改读 top 条目。
 ///   猫魅/敖龙的尾（`/obj/tail/` 网格）在 top 条目 ShowTail 关闭时丢弃。
 /// - glv 装备：丢弃全部 e0000_glv 裸肤手网格（露指手套自带皮肤网格）。
-/// - dwn 装备：丢弃全部 e0001_dwn 布料网格；皮肤按 dwn 条目
+/// - dwn 装备：替换默认 BodyDwn 的全部网格。空槽默认腿部皮肤按来源条目
 ///   LegHideKneePads→atr_hiz、LegHideShortBoot|LegHideHalfBoot→atr_sne，加
 ///   sho 条目 FootHideKnee(+Calf)→atr_hiz、FootHideAnkle→atr_sne；top 条目
 ///   BodyShowLeg 关闭时两者都改读 top 条目。sho 装备时额外丢弃 dwn 装备自身
@@ -1729,26 +1723,13 @@ pub(super) fn apply_dressed_visibility(
         top_eqp
     };
 
-    let mut top_skin_hide: Vec<&'static str> = Vec::new();
-    if top.is_some() {
-        if let Some(eqp) = top_eqp {
-            if eqp.flag(E::BODY_HIDE_GORGET) {
-                top_skin_hide.push("atr_nek");
-            }
-            if eqp.flag(E::BODY_HIDE_SHORT_GLOVES) || eqp.flag(E::BODY_HIDE_MID_GLOVES) {
-                top_skin_hide.push("atr_ude");
-            }
-            if eqp.flag(E::BODY_HIDE_LONG_GLOVES) {
-                top_skin_hide.extend(["atr_hij", "atr_ude"]);
-            }
-        }
-    }
     let hand_source = if body_show_hand {
         glv.and_then(|piece| piece.eqp)
     } else {
         top_eqp
     };
     let show_cuff = glove_cuff_visible(top_eqp, hand_source);
+    let mut top_skin_hide = Vec::new();
     if let Some(source) = hand_source {
         if source.flag(E::HAND_HIDE_FOREARM) {
             top_skin_hide.push("atr_ude");
@@ -1843,11 +1824,13 @@ pub(super) fn apply_dressed_visibility(
         }
     };
     for (index, mesh) in meshes.iter().enumerate().take(body_mesh_count) {
-        match classify_dressed_body_mesh(mesh) {
-            DressedBodyRegion::TopCloth if top.is_some() => {
-                dropped[index] = true;
-                record(&mut hidden, "top:cloth".to_string());
-            }
+        let region = classify_dressed_body_mesh(mesh);
+        if let Some(note) = replaced_default_region(region, top.is_some(), dwn.is_some()) {
+            dropped[index] = true;
+            record(&mut hidden, note.to_string());
+            continue;
+        }
+        match region {
             DressedBodyRegion::TopSkin => {
                 for name in submesh_zipped_attribute_names(mesh) {
                     if top_skin_hide.contains(&name) {
@@ -1855,10 +1838,6 @@ pub(super) fn apply_dressed_visibility(
                         record(&mut hidden, format!("top:skin:{name}"));
                     }
                 }
-            }
-            DressedBodyRegion::DwnCloth if dwn.is_some() => {
-                dropped[index] = true;
-                record(&mut hidden, "dwn:cloth".to_string());
             }
             DressedBodyRegion::DwnSkin => {
                 for name in submesh_zipped_attribute_names(mesh) {
