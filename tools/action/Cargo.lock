@@ -130,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "icexiv-action-import"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "icexiv-data",
  "serde_json",

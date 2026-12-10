@@ -3,7 +3,7 @@ members = [".", "crates/avfx"]
 
 [package]
 name = "icexiv-renderer"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 publish = false
 
