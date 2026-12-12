@@ -72,6 +72,7 @@ pub struct ActorAssets {
     pub model: LoadedModel,
     pub skeleton: ModelSkeleton,
     pub options: PreparedModelOptions,
+    pub(super) physics: super::physics::Physics,
     pub(super) partials: Vec<PartialRig>,
     pub(super) damage_bounds: super::damage_circle::DamageCircleRig,
     pub(super) bind_points: Vec<crate::assets::avfx::VfxBindPoint>,
@@ -249,6 +250,10 @@ impl ActorAssets {
         }
         Ok(Self {
             model: data.model,
+            physics: super::physics::Physics::load(
+                source, crate::assets::character_skeleton_path(request.customize.race_code()),
+                &skeleton, &partials,
+            ).await?,
             skeleton,
             partials,
             damage_bounds,

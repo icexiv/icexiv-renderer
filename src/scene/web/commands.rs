@@ -112,6 +112,10 @@ pub(super) enum Command {
         entity: String,
         path: String,
     },
+    SetActorCloth {
+        entity: String,
+        wind: Option<[f32; 3]>,
+    },
     SetActorPartialPose {
         entity: String,
         path: String,
@@ -427,6 +431,9 @@ impl SceneViewportEngine {
                 return Ok(
                     json!({"names":rig.bone_names, "rest":super::assembly::rest_locals(rig)}),
                 );
+            }
+            Command::SetActorCloth { entity, wind } => {
+                world.scene.set_actor_cloth(world.id(&entity)?, wind.map(glam::Vec3::from_array))?;
             }
             Command::SetActorPartialPose {
                 entity,

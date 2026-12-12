@@ -89,6 +89,7 @@ fn retail_additive_windows_match_raw_pap_joint_matrices() -> Result<()> {
         ActorAssets {
             model: crate::scene::empty_model_data(),
             skeleton: base,
+            physics: Default::default(),
             partials: vec![rig],
             options: Default::default(),
             damage_bounds: Default::default(),

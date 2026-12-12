@@ -11,11 +11,12 @@ use std::collections::HashMap;
 
 #[derive(Clone, Debug)]
 pub(super) struct ActorRig {
+    pub(super) physics: crate::scene::physics::Physics,
     partials: Vec<PartialRig>,
     base_inverse: Vec<Mat4>,
     base_skin: Vec<Mat4>,
     // Each qualified partial joint carries its own anchor in the base skeleton.
-    joints: HashMap<String, (usize, Option<(usize, usize)>)>,
+    joints: HashMap<String, (usize, usize, Option<(usize, usize)>)>,
     pub(super) pose_override: Option<SkeletonPose>,
 }
 
@@ -23,6 +24,7 @@ impl ActorRig {
     fn new(
         skeleton: &ModelSkeleton,
         partials: Vec<PartialRig>,
+        physics: crate::scene::physics::Physics,
         pose: &SkeletonPose,
     ) -> Result<Self, SceneError> {
         let base_inverse: Vec<_> = world_matrices(skeleton, &SkeletonPose::rest_pose(skeleton))
@@ -36,15 +38,18 @@ impl ActorRig {
             .bone_names
             .iter()
             .enumerate()
-            .map(|(i, name)| (name.clone(), (i, None)))
+            .map(|(i, name)| (name.clone(), (i, i, None)))
             .collect();
+        let mut offset = skeleton.bone_count();
         for (r, rig) in partials.iter().enumerate() {
             for (i, &anchor) in rig.anchors.iter().enumerate() {
-                joints.insert(partial::key(&rig.path, i), (anchor, Some((r, i))));
+                joints.insert(partial::key(&rig.path, i), (offset + i, anchor, Some((r, i))));
             }
+            offset += rig.anchors.len();
         }
         let mut rig = Self {
             partials,
+            physics,
             base_inverse,
             base_skin: Vec::new(),
             joints,
@@ -55,6 +60,7 @@ impl ActorRig {
     }
 
     pub(super) fn rewind(&mut self) {
+        self.physics.reset();
         for rig in &mut self.partials {
             rig.rewind();
         }
@@ -93,6 +99,18 @@ impl ActorRig {
         Ok(changed)
     }
 
+    pub(super) fn simulate(&mut self, tick: u64, world: Mat4) -> bool {
+        if !self.physics.needs_step(tick) { return false }
+        let mut bones: Vec<_> = self.base_skin.iter().zip(&self.base_inverse)
+            .map(|(skin, inv)| *skin * inv.inverse()).collect();
+        for rig in &self.partials {
+            for (i, &anchor) in rig.anchors.iter().enumerate() {
+                bones.push(self.base_skin[anchor] * rig.skin_delta(i) * rig.bind[i]);
+            }
+        }
+        self.physics.step(tick, world, bones)
+    }
+
     fn partial_mut(&mut self, path: &str) -> Result<&mut PartialRig, SceneError> {
         self.partials
             .iter_mut()
@@ -114,13 +132,12 @@ impl Entity {
             names
                 .iter()
                 .map(|name| {
-                    let Some(&(anchor, partial)) = rig.joints.get(name) else {
+                    let Some(&(index, anchor, partial)) = rig.joints.get(name) else {
                         return crate::assets::IDENTITY_MAT4;
                     };
                     let base = rig.base_skin[anchor];
-                    partial
-                        .map_or(base, |(r, b)| base * rig.partials[r].skin_delta(b))
-                        .to_cols_array()
+                    let skin = partial.map_or(base, |(r, b)| base * rig.partials[r].skin_delta(b));
+                    rig.physics.corrections.get(index).map_or(skin, |m| *m * skin).to_cols_array()
                 })
                 .collect(),
         )
@@ -132,6 +149,22 @@ impl Entity {
                 rig.append_bone_worlds(bones, &actor.base_inverse);
             }
         }
+    }
+
+    /// Actor-space skin correction for a base or SKLB-qualified partial bone.
+    pub fn cloth_correction(&self, path: Option<&str>, bone: usize) -> Option<Mat4> {
+        let actor = self.actor.as_ref()?;
+        let index = match path {
+            Some(path) => actor.joints.get(&partial::key(path, bone))?.0,
+            None if bone < actor.base_skin.len() => bone,
+            None => return None,
+        };
+        actor.physics.corrections.get(index).copied()
+    }
+
+    /// Number of contact projections in the last fixed step.
+    pub fn cloth_contacts(&self) -> usize {
+        self.actor.as_ref().map_or(0, |a| a.physics.contacts)
     }
 
     pub fn actor_partial_rigs(&self) -> impl Iterator<Item = (&str, &ModelSkeleton)> {
@@ -167,7 +200,7 @@ impl Scene {
                 || bundle.action_pose_mode == ActionPoseMode::SkeletonLocals
             {
                 let pose = skeleton.scaled_rest_pose();
-                actor = Some(ActorRig::new(&skeleton, bundle.partials, &pose)?);
+                actor = Some(ActorRig::new(&skeleton, bundle.partials, bundle.physics, &pose)?);
                 initial_pose = Some(pose);
             }
             let sk_id = assets.intern_skeleton(skeleton);
@@ -264,10 +297,11 @@ impl Scene {
                 .filter(|_| same_skeleton)
                 .cloned()
                 .unwrap_or_else(|| skeleton.scaled_rest_pose());
-            let mut actor = ActorRig::new(skeleton, bundle.partials, &pose)?;
+            let mut actor = ActorRig::new(skeleton, bundle.partials, bundle.physics, &pose)?;
             if same_skeleton
                 && let Some(previous_actor) = &entity.actor
             {
+                actor.physics.wind = previous_actor.physics.wind;
                 actor
                     .pose_override
                     .clone_from(&previous_actor.pose_override);
@@ -356,6 +390,18 @@ impl Scene {
             return Err(actor_error("entity is not an actor"));
         }
         Ok(e)
+    }
+
+    /// Enable with a world-space wind vector (zero for still air), disable with None.
+    /// Reapplying the current setting reseeds from animation on the next tick.
+    pub fn set_actor_cloth(&mut self, id: InstanceId, wind: Option<glam::Vec3>) -> Result<(), SceneError> {
+        if wind.is_some_and(|w| !w.is_finite()) { return Err(actor_error("invalid wind")); }
+        let entity = self.actor_entity_mut(id)?;
+        let physics = &mut entity.actor.as_mut().unwrap().physics;
+        physics.wind = wind;
+        physics.reset();
+        entity.pose_revision += 1;
+        Ok(())
     }
 
     /// Host-sampled base pose as parent-local T3/Q4/S3 rows in base SKLB order.
@@ -521,6 +567,7 @@ mod tests {
                 model: crate::scene::empty_model_data(),
                 options: Default::default(),
                 skeleton: base,
+                physics: Default::default(),
                 partials: vec![partial],
                 bind_points: vec![],
                 damage_bounds: Default::default(),
@@ -621,6 +668,7 @@ mod tests {
                 })
                 .collect(),
             default_motion: None,
+            physics: Default::default(),
             partials: Vec::new(),
             mounts: Default::default(),
             bind_points: Vec::new(),

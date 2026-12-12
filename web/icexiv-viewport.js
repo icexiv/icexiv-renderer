@@ -1092,6 +1092,10 @@ export class IcexivViewport extends HTMLElement {
     const {names, rest} = await this.#send("actorPartialSkeleton", {entity, path});
     return {names, rest: Float32Array.from(rest)};
   }
+  async setActorCloth(entity, wind) {
+    await this.#send("setActorCloth", {entity, wind});
+    this.frame();
+  }
   async setActorPartialPose(entity, path, locals) {
     await this.#send("setActorPartialPose", {entity, path, locals});
     this.frame();

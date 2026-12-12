@@ -17,7 +17,7 @@ pub(in crate::scene) struct PartialRig {
     pub skeleton: ModelSkeleton,
     pub anchors: Vec<usize>,
     pub(super) model_to_actor: Vec<Mat4>,
-    bind: Vec<Mat4>,
+    pub(in crate::scene) bind: Vec<Mat4>,
     inverse: Vec<Mat4>,
     delta: Vec<Mat4>,
     local_pose: Option<SkeletonPose>,

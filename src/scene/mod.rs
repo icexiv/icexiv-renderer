@@ -9,6 +9,7 @@ pub mod eid;
 pub mod error;
 pub mod item_vfx;
 mod particles;
+mod physics;
 mod pose;
 pub mod prop;
 pub mod protocol;

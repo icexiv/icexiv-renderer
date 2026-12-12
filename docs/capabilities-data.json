@@ -43,16 +43,16 @@
   ],
   "counts": {
     "supported": 99,
-    "partial": 31,
-    "missing": 3,
+    "partial": 32,
+    "missing": 2,
     "investigate": 0,
     "total": 133,
     "supportedRate": 74.4
   },
   "parityCounts": {
     "assembly-verified": 54,
-    "visual-verified": 72,
-    "runtime-only": 7,
+    "visual-verified": 73,
+    "runtime-only": 6,
     "total": 133
   },
   "supportedParityCounts": {
@@ -2384,16 +2384,16 @@
       "summary": "骨骼动画采样、多轨表情混合、TMB 动作时间线调度与过场事件解析",
       "counts": {
         "supported": 7,
-        "partial": 5,
-        "missing": 2,
+        "partial": 6,
+        "missing": 1,
         "investigate": 0,
         "total": 14,
         "supportedRate": 50.0
       },
       "parityCounts": {
         "assembly-verified": 2,
-        "visual-verified": 9,
-        "runtime-only": 3,
+        "visual-verified": 10,
+        "runtime-only": 2,
         "total": 14
       },
       "supportedParityCounts": {
@@ -2914,16 +2914,16 @@
           "name": "布料与柔体物理",
           "counts": {
             "supported": 0,
-            "partial": 0,
-            "missing": 1,
+            "partial": 1,
+            "missing": 0,
             "investigate": 0,
             "total": 1,
             "supportedRate": 0.0
           },
           "parityCounts": {
             "assembly-verified": 0,
-            "visual-verified": 0,
-            "runtime-only": 1,
+            "visual-verified": 1,
+            "runtime-only": 0,
             "total": 1
           },
           "supportedParityCounts": {
@@ -2936,18 +2936,71 @@
             {
               "id": "anim.cloth_physics",
               "name": "布料、披风与长发动态物理（Havok 柔体）",
-              "status": "missing",
-              "parity": "runtime-only",
-              "summary": "当前仅按关键帧动画或 Rest Pose 蒙皮，未模拟风力与运动惯性摆动",
-              "details": "附加骨架的骨骼层级本身已正常加载与蒙皮，缺少驱动物理骨骼的实时动力学求解器。",
+              "status": "partial",
+              "parity": "visual-verified",
+              "summary": "可选的 PHYB 骨骼链物理驱动长发和裙摆，响应惯性、重力与风场。",
+              "details": "国服角色包 10,138 条匹配记录解析通过。原生与 WASM 共用 Verlet 求解器和球体、胶囊体约束，默认关闭。RTX 上以 c0201 长发与 Spring Dress 转身四帧验证蒙皮变化及腿部间隙。",
               "verification": [
-                "源码核对"
+                "源码核对",
+                "单元测试",
+                "CPU 装配",
+                "GPU 渲染"
               ],
               "code": [
-                "src/assets/formats/havok/skeleton.rs",
-                "src/scene/actor/partial.rs"
+                "src/assets/formats/phyb.rs",
+                "src/scene/physics.rs",
+                "src/scene/runtime/actor.rs",
+                "tests/phyb.rs",
+                "tests/cloth.rs",
+                "docs/verification/cloth-physics/README.md"
               ],
-              "gap": "未集成 Havok 柔体/布料物理仿真与角色碰撞体约束，披风、裙摆与长发在运动时保持静态姿态"
+              "gap": "未实现 Havok 顶点布料、链间联解、自碰撞、连续碰撞及平面与椭球碰撞，披风、尾巴与 Web 画面尚未单独验证。",
+              "doc": "../verification/cloth-physics/",
+              "contracts": [
+                {
+                  "name": "国服角色包 PHYB 全量签名扫描与解析",
+                  "status": "pass",
+                  "test": "cn_phyb_corpus_decodes"
+                },
+                {
+                  "name": "拒绝截断和偏移越界",
+                  "status": "pass",
+                  "test": "phyb_rejects_truncated_and_wrapping_offsets"
+                },
+                {
+                  "name": "确定性定长约束、瞬移与重置",
+                  "status": "pass",
+                  "test": "verlet_converges_and_resets_after_teleport"
+                },
+                {
+                  "name": "按掩码执行球体和胶囊体推离",
+                  "status": "pass",
+                  "test": "capsule_and_sphere_push_out_only_masked_nodes"
+                },
+                {
+                  "name": "实包长发与长裙四帧 GPU 对照及腿部间隙",
+                  "status": "pass",
+                  "test": "gpu_cn_long_hair_and_dress_turn"
+                },
+                {
+                  "name": "未实现 Havok 顶点布料、链间联解、自碰撞、连续碰撞及平面与椭球碰撞，披风、尾巴与 Web 画面尚未单独验证。",
+                  "status": "gap"
+                }
+              ],
+              "tests": [
+                "cn_phyb_corpus_decodes",
+                "phyb_rejects_truncated_and_wrapping_offsets",
+                "verlet_converges_and_resets_after_teleport",
+                "capsule_and_sphere_push_out_only_masked_nodes",
+                "gpu_cn_long_hair_and_dress_turn"
+              ],
+              "knownIssues": [
+                {
+                  "id": "cloth-mesh-and-collision",
+                  "summary": "未实现 Havok 顶点布料、链间联解、自碰撞、连续碰撞及平面与椭球碰撞，披风、尾巴与 Web 画面尚未单独验证。",
+                  "status": "open"
+                }
+              ]
             }
           ]
         }

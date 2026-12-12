@@ -75,7 +75,7 @@ const ACTION_COMMANDS = new Set([
 ]);
 const DIRECT_COMMANDS = new Set([
   "setResidentEnabled", "replayResident", "reparent", "setEntityVisible", "setTerrainPlateEdges", "entityWorld",
-  "randomState", "actorPartialRigs", "actorPartialSkeleton", "setActorPartialPose",
+  "randomState", "setActorCloth", "actorPartialRigs", "actorPartialSkeleton", "setActorPartialPose",
   "clearActorPartial", "selectAnimation", "seekMotion", "setRenderSetting", "sceneEnvironment", "setColorLut", "setDepthOfField", "resetTemporalHistory",
 ]);
 
