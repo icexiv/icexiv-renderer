@@ -248,17 +248,31 @@
         {
           "id": "anim.tmb_audio_combat",
           "name": "音效播放、受击结算与镜头/材质命令（C063 / C011 / C006 等）",
-          "status": "missing",
+          "status": "partial",
           "parity": "runtime-only",
-          "summary": "部分命令（如 C063 音效）已解析资源路径，但运行时未接入音频、受击、镜头与材质动画执行",
-          "gap": "未实现 TMB 音效触发（C063）、战斗受击/伤害判定（C011）、角色位移/缩放、材质参数动画与脚本镜头控制",
-          "details": "当前动作预览专注视觉模型与 AVFX 特效，尚未接入音频系统与战斗/镜头指令。",
-          "verification": ["源码核对"],
-          "coverage": "原包 C011 17,388 份 / C063 15,222 份 / C006 3,525 份",
+          "summary": "C063 按帧输出音效事件并可定位 SCD 解码，C068/C093/C094 输出颜色和可见性，宿主可编排材质、缩放和镜头。",
+          "gap": "未实现 C011 战斗判定、客户端空间混音或专用镜头与缩放指令映射。C006 仅保留原值，尚未证实材质语义。",
+          "details": "沿紧凑 TMLB 的演员和轨道链接调度，支持条件轨显式选择、跨帧补发和重置。script_frame 输出演员 RGBA 与 C006 原值，director_frame 采样宿主提供的材质向量、角色缩放和 CameraState。",
+          "verification": [
+            "源码核对",
+            "单元测试",
+            "CPU 装配"
+          ],
+          "coverage": "国服独立 TMLB 中 C063 17,375 条，启用全部条件轨后可达事件 17,174 个。两条技能在第 2 和第 6 帧解出非静音波形。C006 3,525 条均为 100，C068 共 4 条。",
           "code": [
-            "icexiv-data/src/tmb.rs",
-            "src/scene/timeline.rs"
-          ]
+            "src/assets/formats/tmb.rs",
+            "src/scene/timeline.rs",
+            "src/scene/timeline/script.rs",
+            "src/scene/timeline/visual.rs",
+            "src/audio/mod.rs"
+          ],
+          "tests": [
+            "c063_reads_linked_delay_route_and_binding",
+            "c063_dispatch_crosses_frames_once_and_resets",
+            "retail_c063_to_wave_and_actor_parameters",
+            "director_samples_material_camera_scale_and_rewind"
+          ],
+          "doc": "../verification/audio-scd-and-tmb/"
         },
         {
           "id": "anim.tmb_fade_color",

@@ -260,11 +260,19 @@ fn all_compiled_wgsl_parse_and_validate_with_naga() {
         wgpu::naga::valid::Capabilities::all(),
     );
     for (name, source) in COMPILED_WGSL_SHADERS {
-        let module = wgpu::naga::front::wgsl::parse_str(source)
-            .unwrap_or_else(|err| panic!("{name}: WGSL parse failed:\n{}", err.emit_to_string(source)));
-        validator.validate(&module).unwrap_or_else(|err| {
-            panic!("{name}: naga validation failed:\n{}", err.emit_to_string(source))
+        let module = wgpu::naga::front::wgsl::parse_str(source).unwrap_or_else(|err| {
+            panic!("{name}: WGSL parse failed:\n{}", err.emit_to_string(source))
         });
+        let info = validator.validate(&module).unwrap_or_else(|err| {
+            panic!(
+                "{name}: naga validation failed:\n{}",
+                err.emit_to_string(source)
+            )
+        });
+        // The optional native dissolve layout requires an explicitly larger device.
+        if *name != "model_hardware_dissolve.wgsl" {
+            check_webgpu_limits(name, &module, &info);
+        }
     }
 }
 
@@ -303,4 +311,70 @@ fn short_circuit_derivative_scanner_catches_v020_fwidth_regression() {
         }
     "#;
     assert!(find_short_circuit_derivative_calls(fixed).is_empty());
+}
+
+// Count only resources reachable from the entry point. The model module shares
+// declarations across independent pipelines with different group 3 layouts.
+fn check_webgpu_limits(
+    name: &str,
+    module: &wgpu::naga::Module,
+    info: &wgpu::naga::valid::ModuleInfo,
+) {
+    use wgpu::naga::{Binding, ImageClass, ShaderStage, TypeInner};
+    for (index, entry) in module.entry_points.iter().enumerate() {
+        let usage = info.get_entry_point(index);
+        let (mut sampled, mut samplers, mut storage, mut groups) = (0, 0, 0, 0);
+        for (handle, global) in module.global_variables.iter() {
+            let Some(binding) = &global.binding else {
+                continue;
+            };
+            if usage[handle].is_empty() {
+                continue;
+            }
+            groups = groups.max(binding.group + 1);
+            match module.types[global.ty].inner {
+                TypeInner::Image {
+                    class: ImageClass::Storage { .. },
+                    ..
+                } => storage += 1,
+                TypeInner::Image { .. } => sampled += 1,
+                TypeInner::Sampler { .. } => samplers += 1,
+                _ => {}
+            }
+        }
+        let mut varyings = 0;
+        let mut count = |ty, binding: &Option<Binding>| {
+            if let TypeInner::Struct { ref members, .. } = module.types[ty].inner {
+                varyings += members
+                    .iter()
+                    .filter(|m| matches!(m.binding, Some(Binding::Location { .. })))
+                    .count();
+            } else if matches!(binding, Some(Binding::Location { .. })) {
+                varyings += 1;
+            }
+        };
+        match entry.stage {
+            ShaderStage::Vertex => {
+                if let Some(result) = &entry.function.result {
+                    count(result.ty, &result.binding);
+                }
+            }
+            ShaderStage::Fragment => {
+                for arg in &entry.function.arguments {
+                    count(arg.ty, &arg.binding);
+                }
+            }
+            _ => {}
+        }
+        let slots = [sampled, samplers, storage, groups, varyings as u32];
+        eprintln!("{name} {} {slots:?}", entry.name);
+        assert!(
+            slots
+                .into_iter()
+                .zip([16, 16, 4, 4, 15])
+                .all(|(used, limit)| used <= limit),
+            "{name} {} exceeds WebGPU limits (textures, samplers, storage textures, groups, inter-stage locations): {slots:?}",
+            entry.name,
+        );
+    }
 }

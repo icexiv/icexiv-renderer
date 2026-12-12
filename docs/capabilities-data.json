@@ -42,12 +42,12 @@
     "实机对照"
   ],
   "counts": {
-    "supported": 99,
-    "partial": 32,
-    "missing": 2,
+    "supported": 100,
+    "partial": 33,
+    "missing": 0,
     "investigate": 0,
     "total": 133,
-    "supportedRate": 74.4
+    "supportedRate": 75.2
   },
   "parityCounts": {
     "assembly-verified": 54,
@@ -57,9 +57,9 @@
   },
   "supportedParityCounts": {
     "assembly-verified": 46,
-    "visual-verified": 53,
+    "visual-verified": 54,
     "runtime-only": 0,
-    "total": 99
+    "total": 100
   },
   "modules": [
     {
@@ -1182,12 +1182,12 @@
       "name": "材质与着色器",
       "summary": "覆盖原包全部 23 种具名 SHPK 材质族的分派实现，以及 PBR、染色查表与高级着色特性",
       "counts": {
-        "supported": 22,
-        "partial": 8,
+        "supported": 23,
+        "partial": 7,
         "missing": 0,
         "investigate": 0,
         "total": 30,
-        "supportedRate": 73.3
+        "supportedRate": 76.7
       },
       "parityCounts": {
         "assembly-verified": 13,
@@ -1197,9 +1197,9 @@
       },
       "supportedParityCounts": {
         "assembly-verified": 12,
-        "visual-verified": 10,
+        "visual-verified": 11,
         "runtime-only": 0,
-        "total": 22
+        "total": 23
       },
       "groups": [
         {
@@ -1944,7 +1944,7 @@
               "status": "partial",
               "parity": "visual-verified",
               "summary": "双遍雾网格支持有符号厚度、天气雾色、实例强度与附加层的多通道流动噪声。",
-              "details": "VS4/PS5 使用投影 UV 和两次噪声采样，分别由 B 和 RG 调制。近远实例色与两层不透明度可设置，实例强度为零时跳过颜色和深度提交。",
+              "details": "VS4/PS5 使用投影 UV 和两次噪声采样，分别由 B 和 RG 调制。近远实例色与两层不透明度可设置，实例强度为零时跳过颜色和深度提交。PS0 和 PS5 按 RG 权重混合 ENVB 天空、双层高度雾和主光散射，支持 1× 与 4× MSAA。",
               "verification": [
                 "源码核对",
                 "GPU 渲染",
@@ -1956,9 +1956,9 @@
                 "src/render/model/options.rs",
                 "shaders/vertical_fog.wesl"
               ],
-              "gap": "天气散射仍复用场景主雾，客户端天空缓冲与雾权重 LUT 未接入。",
+              "gap": "天空由场景 SH 重建，雾权重使用估算曲线，客户端逐帧天空缓冲、LUT 标定和视线高度抑制仍未复现。",
               "coverage": "原包 307 份材质",
-              "doc": "../verification/bg-noise-env-shaders/",
+              "doc": "../verification/oit-and-noise-fog-lut/",
               "contracts": [
                 {
                   "name": "原包地图板附加层随时间改变，双层关闭时雾消失",
@@ -1971,18 +1971,24 @@
                   "test": "retail_fog_over_controlled_receivers"
                 },
                 {
-                  "name": "天气散射仍复用场景主雾，客户端天空缓冲与雾权重 LUT 未接入。",
+                  "name": "原包 0098 雾面昼夜两种天气与双采样配置",
+                  "status": "pass",
+                  "test": "retail_vertical_fog_sky_lut_day_and_night"
+                },
+                {
+                  "name": "天空由场景 SH 重建，雾权重使用估算曲线，客户端逐帧天空缓冲、LUT 标定和视线高度抑制仍未复现。",
                   "status": "gap"
                 }
               ],
               "tests": [
                 "retail_vertical_fog_layer_changes_with_time",
-                "retail_fog_over_controlled_receivers"
+                "retail_fog_over_controlled_receivers",
+                "retail_vertical_fog_sky_lut_day_and_night"
               ],
               "knownIssues": [
                 {
                   "id": "verticalfog-sky-lut",
-                  "summary": "局部天空散射、天空采样和雾 LUT 尚未复现。",
+                  "summary": "天空由场景 SH 重建，雾权重使用估算曲线，客户端逐帧天空缓冲、LUT 标定和视线高度抑制仍未复现。",
                   "status": "open"
                 }
               ]
@@ -2042,12 +2048,12 @@
           "id": "material.features",
           "name": "材质通用渲染特性",
           "counts": {
-            "supported": 10,
-            "partial": 2,
+            "supported": 11,
+            "partial": 1,
             "missing": 0,
             "investigate": 0,
             "total": 12,
-            "supportedRate": 83.3
+            "supportedRate": 91.7
           },
           "parityCounts": {
             "assembly-verified": 2,
@@ -2057,9 +2063,9 @@
           },
           "supportedParityCounts": {
             "assembly-verified": 2,
-            "visual-verified": 8,
+            "visual-verified": 9,
             "runtime-only": 0,
-            "total": 10
+            "total": 11
           },
           "items": [
             {
@@ -2372,10 +2378,10 @@
             {
               "id": "material.feat.unknown_shpk_keys",
               "name": "BG 噪声混合分支与少数匿名材质参数",
-              "status": "partial",
+              "status": "supported",
               "parity": "visual-verified",
               "summary": "BG 远景去重复采样可作用于主层、副层或双层的底色与切线法线，两层分别读取材质的深度渐变区间。",
-              "details": "对齐 bg.shpk 的 PS21/23/39/51 和含法线的 PS3756/3770/3842。另四个 BG 包声明同一常量，所查 VS/PS 全部没有读取字节 112 的向量。",
+              "details": "对齐 bg.shpk 的 PS21/23/39/51 和含法线的 PS3756/3770/3842。另四个 BG 包声明同一常量，所查 VS/PS 全部没有读取字节 112 的向量。国服 2026.11.25 客户端上传的 cNoiseTables0.xy 已按原始位打包，覆盖 256 对排列索引和浮点噪声值，岩石、地形与树木均通过原包 GPU 对照。",
               "verification": [
                 "源码核对",
                 "GPU 渲染",
@@ -2388,9 +2394,8 @@
                 "shaders/bg_noise.wesl",
                 "shaders/surface.wesl"
               ],
-              "gap": "缺少客户端实际上传的 cNoiseTables0 数值；预览使用可替换的确定性表。",
               "coverage": "原包 BG 噪声分支 36f72d5f（6,220 份材质）；匿名参数 b8acce58（3,236 份偏离）",
-              "doc": "../verification/bg-noise-env-shaders/",
+              "doc": "../verification/oit-and-noise-fog-lut/",
               "contracts": [
                 {
                   "name": "三个非默认值和缺省深度区间",
@@ -2403,19 +2408,27 @@
                   "test": "retail_bg_noise_layers_and_ranges"
                 },
                 {
-                  "name": "缺少客户端实际上传的 cNoiseTables0 数值；预览使用可替换的确定性表。",
-                  "status": "gap"
+                  "name": "静态表排列、值域及上传字节指纹",
+                  "status": "pass",
+                  "test": "client_noise_table_matches_upload"
+                },
+                {
+                  "name": "三种原包远景输入与旧预览表对照",
+                  "status": "pass",
+                  "test": "gpu_client_noise_table_changes_retail_bg"
                 }
               ],
               "tests": [
                 "bg_noise_selectors_and_default_ranges_match_package",
-                "retail_bg_noise_layers_and_ranges"
+                "retail_bg_noise_layers_and_ranges",
+                "client_noise_table_matches_upload",
+                "gpu_client_noise_table_changes_retail_bg"
               ],
               "knownIssues": [
                 {
                   "id": "bg-noise-table",
-                  "summary": "相同材质和机位下，缺少客户端噪声表会改变随机图块的空间分布。",
-                  "status": "open"
+                  "summary": "客户端噪声表已按原始位打包，替代预览表。",
+                  "status": "fixed"
                 }
               ]
             }
@@ -2429,8 +2442,8 @@
       "summary": "骨骼动画采样、多轨表情混合、TMB 动作时间线调度与过场事件解析",
       "counts": {
         "supported": 7,
-        "partial": 6,
-        "missing": 1,
+        "partial": 7,
+        "missing": 0,
         "investigate": 0,
         "total": 14,
         "supportedRate": 50.0
@@ -2597,8 +2610,8 @@
           "name": "TMB 时间线与命令调度",
           "counts": {
             "supported": 4,
-            "partial": 4,
-            "missing": 1,
+            "partial": 5,
+            "missing": 0,
             "investigate": 0,
             "total": 9,
             "supportedRate": 44.4
@@ -2776,19 +2789,31 @@
             {
               "id": "anim.tmb_audio_combat",
               "name": "音效播放、受击结算与镜头/材质命令（C063 / C011 / C006 等）",
-              "status": "missing",
+              "status": "partial",
               "parity": "runtime-only",
-              "summary": "部分命令（如 C063 音效）已解析资源路径，但运行时未接入音频、受击、镜头与材质动画执行",
-              "details": "当前动作预览专注视觉模型与 AVFX 特效，尚未接入音频系统与战斗/镜头指令。",
+              "summary": "C063 按帧输出音效事件并可定位 SCD 解码，C068/C093/C094 输出颜色和可见性，宿主可编排材质、缩放和镜头。",
+              "details": "沿紧凑 TMLB 的演员和轨道链接调度，支持条件轨显式选择、跨帧补发和重置。script_frame 输出演员 RGBA 与 C006 原值，director_frame 采样宿主提供的材质向量、角色缩放和 CameraState。",
               "verification": [
-                "源码核对"
+                "源码核对",
+                "单元测试",
+                "CPU 装配"
               ],
               "code": [
-                "icexiv-data/src/tmb.rs",
-                "src/scene/timeline.rs"
+                "src/assets/formats/tmb.rs",
+                "src/scene/timeline.rs",
+                "src/scene/timeline/script.rs",
+                "src/scene/timeline/visual.rs",
+                "src/audio/mod.rs"
               ],
-              "gap": "未实现 TMB 音效触发（C063）、战斗受击/伤害判定（C011）、角色位移/缩放、材质参数动画与脚本镜头控制",
-              "coverage": "原包 C011 17,388 份 / C063 15,222 份 / C006 3,525 份"
+              "gap": "未实现 C011 战斗判定、客户端空间混音或专用镜头与缩放指令映射。C006 仅保留原值，尚未证实材质语义。",
+              "coverage": "国服独立 TMLB 中 C063 17,375 条，启用全部条件轨后可达事件 17,174 个。两条技能在第 2 和第 6 帧解出非静音波形。C006 3,525 条均为 100，C068 共 4 条。",
+              "doc": "../verification/audio-scd-and-tmb/",
+              "tests": [
+                "c063_reads_linked_delay_route_and_binding",
+                "c063_dispatch_crosses_frames_once_and_resets",
+                "retail_c063_to_wave_and_actor_parameters",
+                "director_samples_material_camera_scale_and_rewind"
+              ]
             },
             {
               "id": "anim.tmb_fade_color",

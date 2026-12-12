@@ -85,21 +85,6 @@ Symphonia 仅启用 ogg 和 vorbis，依赖由本机缓存离线解析并写入 
 
 工作区测试 1,881 通过、144 忽略，gpu-tests 744 通过、120 忽略，均无失败。另运行上述两项原包审计，均通过。12 个 WGSL 模块无错误或警告。能力目录重建和校验通过，Python 9 项、目录树 7 项、Web Audio 桥接 1 项通过。
 
-## 整合阶段建议
+## 能力覆盖边界
 
-保留 `04-animation-timeline.json` 的 id 与 name，建议将 `anim.tmb_audio_combat` 其余字段替换为下列内容。本轨未改该目录项。
-
-```json
-{
-  "status": "partial",
-  "parity": "runtime-only",
-  "summary": "C063 按帧输出音效事件并可定位 SCD 解码，C068/C093/C094 输出颜色和可见性，宿主可编排材质、缩放和镜头。",
-  "gap": "未实现 C011 战斗判定、客户端空间混音或专用镜头与缩放指令映射。C006 仅保留原值，尚未证实材质语义。",
-  "details": "沿紧凑 TMLB 的演员和轨道链接调度，支持条件轨显式选择、跨帧补发和重置。script_frame 输出演员 RGBA 与 C006 原值，director_frame 采样宿主提供的材质向量、角色缩放和 CameraState。",
-  "verification": ["源码核对", "单元测试", "CPU 装配"],
-  "coverage": "国服独立 TMLB 中 C063 17,375 条，启用全部条件轨后可达事件 17,174 个。两条技能在第 2 和第 6 帧解出非静音波形。C006 3,525 条均为 100，C068 共 4 条。",
-  "code": ["src/assets/formats/tmb.rs", "src/scene/timeline.rs", "src/scene/timeline/script.rs", "src/scene/timeline/visual.rs", "src/audio/mod.rs"],
-  "tests": ["c063_reads_linked_delay_route_and_binding", "c063_dispatch_crosses_frames_once_and_resets", "retail_c063_to_wave_and_actor_parameters", "director_samples_material_camera_scale_and_rewind"],
-  "doc": "../verification/audio-scd-and-tmb/"
-}
-```
+[能力覆盖统计](../../capabilities.md) 中的 `anim.tmb_audio_combat` 保留为部分支持。音效调度和宿主编排已经过原包和 CPU 测试，未复现 C011 战斗判定、客户端空间混音或专用镜头与缩放指令映射。C006 仅保留原值。

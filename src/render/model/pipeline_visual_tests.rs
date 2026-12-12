@@ -861,6 +861,23 @@ fn gpu_weighted_oit_crossing_gauze_and_lazy_allocation() -> Result<()> {
                 u64::from(entry == "fs_refract")
             );
         }
+        // Trigger all three passes on the same frame, including a horizontal water plane.
+        let mut scene = layers();
+        scene.materials[0].shader_package_name = Some("water.shpk".into());
+        for vertex in &mut scene.meshes[0].vertices {
+            vertex.position.swap(1, 2);
+            vertex.normal = [0., 1., 0.];
+        }
+        scene.meshes[1].mesh_category = Some("verticalFog".into());
+        scene.materials[1].shader_package_name = Some("verticalfog.shpk".into());
+        scene.materials[1].vertical_fog = Some(Default::default());
+        let mut combined = renderer(&scene);
+        capture.render(&mut combined, 0., enabled, "water-fog-oit")?;
+        assert!(combined.context.mirror.is_some());
+        assert!(combined.context.vertical_fog.is_some());
+        assert!(combined.context.oit.is_some());
+        assert_eq!(combined.context.refraction_capture_count(), 1);
+
         let mut crossing = layers();
         for (m, slope) in crossing.meshes.iter_mut().zip([0., 0.7, -0.7]) {
             for v in &mut m.vertices {

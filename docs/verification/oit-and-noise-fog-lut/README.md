@@ -89,14 +89,17 @@ out = mix(layer, mix(sky, max(0, A), H), max(H, t2.r))
 |零时 1×|![旧](fog-night-1x-before.png)|![新](fog-night-1x-sky.png)|22886|5|0.331433|
 |零时 4×|![旧](fog-night-4x-before.png)|![新](fog-night-4x-sky.png)|23257|5|0.334017|
 
-## 整合建议
+## 联合验证
 
-仅在整合阶段更新 03-materials-shaders.json。两项的 doc 可指向本页，保留既有通过的合同。
+- `gpu_weighted_oit_crossing_gauze_and_lazy_allocation` 在 1×、4× 下用同一帧提交水平水面、垂直雾与普通透明层，确认镜像、雾与 OIT 资源均已创建且折射只抓帧一次。此用例验证通道可共同执行，各通道的像素对照单独进行。
+- `retail_30690_standalone_skips_diffusion_and_planar_passes` 在两种采样配置下以默认选项冷启动单件 #30690。模型管线已创建，未分配 OIT 附件，未编译加权累积和合成管线，皮肤扩散、镜像与折射管线也未创建。
+- `all_compiled_wgsl_parse_and_validate_with_naga` 逐入口检查 WebGPU 路径的采样纹理、采样器、存储纹理、绑定组和跨阶段位置。13 个 WebGPU 模块共 108 个入口，各列最大值依次为 16、16、3、4、14。垂直雾颜色入口实际引用 2、1、0、4、4，上表按共用绑定布局给出上界。另一个仅高上限原生设备使用的硬件 dissolve 变体要求 18 张采样纹理和 17 个采样器。整合后 14 个模块均通过 Chromium Dawn/Tint 验证，零错误、零警告。
 
-- `material.feat.unknown_shpk_keys` 建议 supported / visual-verified。删除原 gap 和对应 gap 合同，将 bg-noise-table 标记 fixed。details 追加“国服 2026.11.25 客户端上传的 cNoiseTables0.xy 已按原始位打包，覆盖 256 对排列索引和浮点噪声值，岩石、地形与树木均通过原包 GPU 对照。”新增通过合同“静态表排列、值域及上传字节指纹”对应 `client_noise_table_matches_upload`，“三种原包远景输入与旧预览表对照”对应 `gpu_client_noise_table_changes_retail_bg`。
-- `material.shpk.verticalfog` 保留 partial / visual-verified。details 追加“PS0 和 PS5 按 RG 权重混合 ENVB 天空、双层高度雾和主光散射，支持 1× 与 4× MSAA。”gap、gap 合同与 verticalfog-sky-lut 开放问题统一改为“天空由场景 SH 重建，雾权重使用估算曲线，客户端逐帧天空缓冲、LUT 标定和视线高度抑制仍未复现。”新增通过合同“原包 0098 雾面昼夜两种天气与双采样配置”对应 `retail_vertical_fog_sky_lut_day_and_night`。
+## 能力覆盖边界
 
-## 复验
+客户端噪声表已补齐，BG 噪声分支的三种选择值、双层深度区间和原包图像均有验证。垂直雾仍为部分支持，天空由场景 SH 重建，雾权重使用估算曲线，客户端逐帧天空缓冲、LUT 标定和视线高度抑制仍未复现。
+
+## 分支合并前的复验
 
 在 nix develop 中使用外置 CARGO_TARGET_DIR 和 TMPDIR，关闭 dev debug info，设置 XIV_ALLOW_GPU_TESTS=1 和 XIV_GAME_DIR。NVIDIA 内核为 620.73.04，测试进程的 VK_DRIVER_FILES 和 LD_LIBRARY_PATH 指向匹配的 Nix 驱动。以已有空目录分别设置 XIV_PIPELINE_IMAGES 和 XIV_BG_OUTPUT 可输出透明、噪声和雾对照。
 

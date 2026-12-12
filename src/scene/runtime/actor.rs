@@ -605,6 +605,7 @@ mod tests {
                 &mut assets,
                 EntitySpec::default(),
                 crate::scene::actor::ActorAssets {
+                    physics: Default::default(),
                     model: crate::scene::empty_model_data(),
                     skeleton: base,
                     partials: vec![partial],

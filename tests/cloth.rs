@@ -272,6 +272,13 @@ fn turn() -> Result<()> {
     let restored = image::RgbaImage::from_raw(SIDE, SIDE, pixels()?).unwrap();
     ensure!(restored == image::imageops::crop_imm(&sheet, SIDE * 3, 0, SIDE, SIDE).to_image());
     player.scene.set_actor_cloth(actor, Some(Vec3::ZERO))?;
+    // Exercise the face uniform and default screen diffusion with live cloth.
+    player
+        .scene
+        .set_actor_wrinkle_weights(actor, Some([[0.8, 0.2]; 6]))?;
+    player.scene.step_ticks(&player.assets, 1)?;
+    player.draw(0., 0., 2., 0., false)?;
+    player.scene.set_actor_wrinkle_weights(actor, None)?;
     player.scene.advance(&player.assets, 1e9)?;
     ensure!(
         player

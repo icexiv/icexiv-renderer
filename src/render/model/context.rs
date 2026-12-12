@@ -4247,6 +4247,15 @@ impl ModelRenderContext {
     }
 
     #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+    pub(crate) fn has_oit_resources(&self) -> bool {
+        self.oit.is_some()
+            || self.model_pipelines.keys().any(|key| matches!(
+                key,
+                ModelPipelineKey::Surface { blend: ModelPipelineBlend::Weighted, .. }
+            ))
+    }
+
+    #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
     pub(crate) fn optical_passes(&self) -> (bool, bool) {
         (self.diffusion.is_some(), self.mirror.is_some())
     }

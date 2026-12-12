@@ -542,6 +542,7 @@ fn retail_30690_standalone_skips_diffusion_and_planar_passes() -> Result<()> {
         capture.draw(&model, [0.35, 0.08, 1.95, 0.02], Default::default())?;
         assert!(capture.ctx.cached_model_pipeline_count() > 0);
         assert_eq!(capture.ctx.cached_refraction_pipeline_count(), 0);
+        assert!(!capture.ctx.has_oit_resources());
         assert_eq!(capture.ctx.optical_passes(), (false, false));
     }
     Ok(())
