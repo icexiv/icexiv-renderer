@@ -789,11 +789,184 @@ fn lazy_pipelines_compile_only_used_variants_and_reuse_cache() -> Result<()> {
         },
     )?;
     assert_eq!(renderer.context().cached_model_pipeline_count(), 1);
-    assert!(renderer.context().has_model_pipeline(ModelPipelineKey::Surface {
-        blend: ModelPipelineBlend::Opaque,
-        lightshaft: false,
-        cull_backfaces: true,
-        sample_count: 4,
-    }));
+    assert!(
+        renderer
+            .context()
+            .has_model_pipeline(ModelPipelineKey::Surface {
+                blend: ModelPipelineBlend::Opaque,
+                lightshaft: false,
+                cull_backfaces: true,
+                sample_count: 4,
+            })
+    );
+    Ok(())
+}
+
+#[test]
+fn gpu_weighted_oit_crossing_gauze_and_lazy_allocation() -> Result<()> {
+    let mut capture = Capture::new()?;
+    let equipment = retail_gauze(&mut SqPackResource::from_existing(std::env::var(
+        "XIV_GAME_DIR",
+    )?))?;
+    for samples in [1, 4] {
+        capture.depth = gpu::create_depth_texture(&capture.device, SIDE, SIDE, samples)
+            .create_view(&Default::default());
+        let enabled = ModelRenderOptions {
+            weighted_oit: true,
+            msaa_samples: samples,
+            ..Default::default()
+        };
+        let traditional = ModelRenderOptions {
+            weighted_oit: false,
+            ..enabled
+        };
+        let renderer = |data: &dyn ModelRenderData| {
+            ModelRenderer::new_with_skeleton_and_prepared_options_and_msaa(
+                capture.device.clone(),
+                capture.queue.clone(),
+                capture.target.format(),
+                data,
+                Default::default(),
+                None,
+                samples,
+            )
+        };
+        let mut opaque = layers();
+        opaque.meshes.truncate(1);
+        opaque.materials = vec![fallback_material()];
+        let mut solid = renderer(&opaque);
+        capture.render(&mut solid, 0., enabled, "solid")?;
+        assert!(solid.context().oit.is_none());
+        for (package, entry) in [
+            ("characterocclusion.shpk", "fs_main"),
+            ("characterglass.shpk", "fs_refract"),
+            ("water.shpk", "fs_refract"),
+        ] {
+            let mut mixed = layers();
+            mixed.materials[0].shader_package_name = Some(package.into());
+            let mut model = renderer(&mixed);
+            model.context.capture_surface_draws(true);
+            capture.render(&mut model, 0., enabled, "mixed")?;
+            let entries = model
+                .context
+                .surface_draws()
+                .iter()
+                .filter(|d| d.sorted)
+                .map(|d| d.pipeline.fragment.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(entries, ["fs_oit", entry, "fs_oit"], "{package}");
+            assert_eq!(
+                model.context.refraction_capture_count(),
+                u64::from(entry == "fs_refract")
+            );
+        }
+        let mut crossing = layers();
+        for (m, slope) in crossing.meshes.iter_mut().zip([0., 0.7, -0.7]) {
+            for v in &mut m.vertices {
+                v.position[2] = (v.position[0] - 0.35) * slope;
+            }
+        }
+        let mut pair = crossing.clone();
+        pair.meshes.remove(0);
+        for (label, mut model) in [
+            ("cross", renderer(&crossing)),
+            ("pair", renderer(&pair)),
+            ("retail", renderer(&equipment)),
+        ] {
+            for (view, yaw) in [("front", 0.), ("back", std::f32::consts::PI)] {
+                let name = format!("{label}-{samples}x-{view}");
+                let sorted =
+                    capture.render(&mut model, yaw, traditional, &format!("{name}-sorted"))?;
+                if view == "front" {
+                    assert!(model.context().oit.is_none());
+                }
+                let weighted = capture.render(&mut model, yaw, enabled, &format!("{name}-oit"))?;
+                assert!(model.context().oit.is_some());
+                let count = changed(&sorted, &weighted);
+                println!("{name} changed={count}");
+                assert!(count > 4);
+                if label != "retail" {
+                    let reverse = |model: &mut ModelRenderer| {
+                        for b in &mut Arc::get_mut(&mut model.instance.asset)
+                            .unwrap()
+                            .draw_batches
+                        {
+                            for t in &mut b.transparent_triangles {
+                                t.center[2] *= -1.;
+                            }
+                        }
+                    };
+                    reverse(&mut model);
+                    let other =
+                        capture.render(&mut model, yaw, enabled, &format!("{name}-reverse"))?;
+                    let control =
+                        capture.render(&mut model, yaw, traditional, &format!("{name}-control"))?;
+                    reverse(&mut model);
+                    let max = weighted
+                        .iter()
+                        .zip(&other)
+                        .map(|(x, y)| x.abs_diff(*y))
+                        .max()
+                        .unwrap();
+                    println!(
+                        "{name} reversed sorted={} weighted={} max={max}",
+                        changed(&sorted, &control),
+                        changed(&weighted, &other)
+                    );
+                    assert!(changed(&sorted, &control) > 100);
+                    assert!(max <= 2);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn gpu_client_noise_table_changes_retail_bg() -> Result<()> {
+    let capture = Capture::new()?;
+    let mut game = SqPackResource::from_existing(std::env::var("XIV_GAME_DIR")?);
+    for (label, path) in [
+        (
+            "rock",
+            "bg/ex1/03_abr_a2/fld/a2f1/bgparts/a2f1_t2_iwa04.mdl",
+        ),
+        ("land", "bg/ffxiv/cos_c1/hou/c1w3/bgparts/c1w3_t0_lnd01.mdl"),
+        ("tree", "bg/ffxiv/fst_f1/fld/f1f1/bgparts/f1f1_b2_tree1.mdl"),
+    ] {
+        let model = crate::assets::loaders::load_exact_model(
+            &mut game,
+            path.into(),
+            Default::default(),
+            1,
+        )?;
+        let mut renderer = capture.renderer(&model);
+        let draw = |renderer: &mut ModelRenderer, mode| {
+            renderer.render_to(
+                &capture.target.create_view(&Default::default()),
+                &capture.depth,
+                [SIDE; 2],
+                0.4,
+                0.65,
+                12.,
+                [0.; 2],
+                Default::default(),
+                None,
+            );
+            capture.read(renderer.context(), &format!("{label}-{mode}"))
+        };
+        let client = draw(&mut renderer, "client")?;
+        // Recreate the old preview only for the A/B control.
+        let permute = |i: usize| ((i * (34 * i + 1) + 71) & 255) as u8;
+        renderer
+            .context
+            .set_bg_noise_table(&std::array::from_fn(|i| {
+                (permute(i), f32::from(permute((i * 97) & 255)) / 255.)
+            }));
+        let preview = draw(&mut renderer, "preview")?;
+        let count = changed(&client, &preview);
+        println!("{label} changed={count}");
+        assert!(count > 4);
+    }
     Ok(())
 }

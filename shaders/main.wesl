@@ -425,3 +425,21 @@ fn fs_weather_sky(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let ray = normalize(far.xyz - camera.camera_position.xyz * far.w);
     return vec4<f32>(weather_background(camera, ray), 1.);
 }
+
+struct WeightedOutput {
+    @location(0) accum: vec4<f32>,
+    @location(1) opacity: f32,
+    @location(2) glare: vec4<f32>,
+};
+
+@fragment
+fn fs_oit(input: VertexOutput) -> WeightedOutput {
+    let shaded = shade_material(input, false, vec4<f32>(0., 0., 0., -1.));
+    let a = saturate(shaded.color.a);
+    // Bounded McGuire/Bavoil weight. Use linear distance to avoid compressing
+    // the entire garment into the last few percent of perspective Z.
+    let range = distance(camera.camera_position.xyz, input.world_position.xyz);
+    let w = clamp(pow(a + 0.01, 3.) / (0.01 + pow(range * 0.25, 4.)), 0.001, 32.);
+    return WeightedOutput(vec4<f32>(shaded.color.rgb, 1.) * (a * w), a,
+        vec4<f32>(shaded.glare_delta.rgb * (a * w), 0.));
+}

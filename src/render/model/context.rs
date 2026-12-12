@@ -18,6 +18,9 @@ mod lens;
 #[path = "visibility.rs"]
 mod visibility;
 
+#[path = "oit.rs"]
+mod oit;
+
 #[path = "vertical_fog.rs"]
 mod vertical_fog;
 use vertical_fog::VerticalFogPass;
@@ -649,6 +652,7 @@ pub struct ModelRenderContext {
     custom_lut: Option<Arc<ColorLut>>,
     grade: Option<grading::GradePass>,
     temporal: lens::TemporalSequence,
+    oit: Option<oit::Oit>,
     vertical_fog: Option<VerticalFogPass>,
     refraction: Option<RefractionPass>,
     refraction_captures: u64,
@@ -1953,7 +1957,7 @@ impl ModelRenderContext {
             compose_pipelines: HashMap::new(),
             scene_effect_pipeline: None,
             camera_buffer,
-            bg_noise_table: PREVIEW_BG_NOISE,
+            bg_noise_table: CLIENT_BG_NOISE,
             camera_bind_group,
             visibility_buffer,
             visibility: None,
@@ -1980,6 +1984,7 @@ impl ModelRenderContext {
             custom_lut: None,
             temporal: Default::default(),
             vertical_fog: None,
+            oit: None,
             refraction: None,
             refraction_captures: 0,
             water_receiver: None,
@@ -2301,7 +2306,9 @@ impl ModelRenderContext {
         sample_count: u32,
     ) -> ModelPipelineKey {
         let cull_backfaces = !batch.render_backfaces();
-        let blend = if batch.pass() == PreparedRenderPass::Glass {
+        let blend = if oit::eligible(batch, options) {
+            ModelPipelineBlend::Weighted
+        } else if batch.pass() == PreparedRenderPass::Glass {
             if batch.uses_additive_glass_pipeline(options.glass_blend_mode) {
                 ModelPipelineBlend::Additive
             } else if dithered {
@@ -3053,6 +3060,14 @@ impl ModelRenderContext {
             }),
         );
         let sorted_transparent = sorted_scene_transparent_triangles(instances, &lods, -glam::Vec3::from_slice(&uniform.view_dir));
+        let weighted = |draw: &SceneTransparentDraw| {
+            let instance = instances[draw.instance_index];
+            instance.surfaces_visible && oit::eligible(&instance.asset.draw_batches[draw.batch_index], options)
+        };
+        let has_oit = options.weighted_oit && sorted_transparent.draws.iter().any(weighted);
+        if has_oit {
+            oit::Oit::prepare(&mut self.oit, &self.device, viewport, self.msaa_samples);
+        }
         let has_fog = options.vertical_fog_opacity.iter().any(|&v| v > 0.) && instances.iter().zip(&lods).any(|(instance, lod)| {
             instance.surfaces_visible && instance.vertical_fog_gain > 0. && instance.batches_for_lod(lod)
                 .any(|batch| batch.pass() == PreparedRenderPass::VerticalFog)
@@ -3578,62 +3593,82 @@ impl ModelRenderContext {
             }
 
             // 跨实例透明段：按全局深度序绘制，实例切换时换绑顶点/索引/joint。
-            let mut bound_instance: Option<usize> = None;
-            let mut bound_transparent = false;
-            let mut bound_refraction_group = false;
-            for draw in &sorted_transparent.draws {
-                let Some(instance) = instances.get(draw.instance_index) else {
-                    continue;
-                };
-                if !instance.surfaces_visible { continue; }
-                let Some(batch) = instance.asset.draw_batches.get(draw.batch_index) else {
-                    continue;
-                };
-                if bound_instance != Some(draw.instance_index) {
-                    render_pass.set_vertex_buffer(0, instance.asset.vertex_buffer.slice(..));
-                    render_pass.set_index_buffer(
-                        instance.transparent_index_buffer.slice(..),
-                        wgpu::IndexFormat::Uint32,
-                    );
-                    bound_instance = Some(draw.instance_index);
-                    bound_transparent = true;
-                } else if !bound_transparent {
-                    render_pass.set_index_buffer(
-                        instance.transparent_index_buffer.slice(..),
-                        wgpu::IndexFormat::Uint32,
-                    );
-                    bound_transparent = true;
-                }
-                let dithered = options.dither_depth_prepass && batch.uses_dither_depth_prepass();
-                let refract = refraction_pass
-                    .filter(|_| refraction::uses_screen_refraction(batch, options));
-                if refract.is_some() != bound_refraction_group {
-                    render_pass.set_bind_group(
-                        0,
-                        refract.map_or(&self.camera_bind_group, |r| &r.camera_bind_group),
-                        &[],
-                    );
-                    bound_refraction_group = refract.is_some();
-                }
-                let pipeline = if let Some(refraction) = refract {
-                    refraction.pipeline_for(batch, dithered, sample_count)
+            // Flush weighted runs at each ordered surface, before additive and AVFX.
+            let mut remaining = sorted_transparent.draws.as_slice();
+            while let Some(first) = remaining.first() {
+                let is_weighted = has_oit && weighted(first);
+                let end = if has_oit {
+                    remaining.iter().position(|draw| weighted(draw) != is_weighted)
+                        .unwrap_or(remaining.len())
                 } else {
-                    let key = Self::transparent_pipeline_key(batch, options, dithered, sample_count);
-                    &self.model_pipelines[&key]
+                    remaining.len()
                 };
-                let sorted_indices = draw.index_start..draw.index_start + draw.index_count;
-                pipeline.draw(
-                    &mut render_pass,
-                    (draw.instance_index, instance),
-                    batch,
-                    Some(sorted_indices),
-                    auras,
-                    dissolves,
-                    &mut self.surface_draws,
-                );
-            }
-            if bound_refraction_group {
-                render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                let run;
+                (run, remaining) = remaining.split_at(end);
+                let oit = self.oit.as_ref().filter(|_| is_weighted);
+                if let Some(oit) = oit {
+                    drop(render_pass);
+                    render_pass = oit.begin(&mut encoder, depth_view);
+                    render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                }
+                let mut bound_instance: Option<usize> = None;
+                let mut bound_refraction_group = false;
+                for draw in run {
+                    let Some(instance) = instances.get(draw.instance_index) else {
+                        continue;
+                    };
+                    if !instance.surfaces_visible { continue; }
+                    let Some(batch) = instance.asset.draw_batches.get(draw.batch_index) else {
+                        continue;
+                    };
+                    if bound_instance != Some(draw.instance_index) {
+                        render_pass.set_vertex_buffer(0, instance.asset.vertex_buffer.slice(..));
+                        render_pass.set_index_buffer(
+                            instance.transparent_index_buffer.slice(..),
+                            wgpu::IndexFormat::Uint32,
+                        );
+                        bound_instance = Some(draw.instance_index);
+                    }
+                    let dithered = options.dither_depth_prepass && batch.uses_dither_depth_prepass();
+                    let refract = refraction_pass
+                        .filter(|_| refraction::uses_screen_refraction(batch, options));
+                    if refract.is_some() != bound_refraction_group {
+                        render_pass.set_bind_group(
+                            0,
+                            refract.map_or(&self.camera_bind_group, |r| &r.camera_bind_group),
+                            &[],
+                        );
+                        bound_refraction_group = refract.is_some();
+                    }
+                    let pipeline = if let Some(refraction) = refract {
+                        refraction.pipeline_for(batch, dithered, sample_count)
+                    } else {
+                        let key = Self::transparent_pipeline_key(batch, options, dithered, sample_count);
+                        &self.model_pipelines[&key]
+                    };
+                    let sorted_indices = draw.index_start..draw.index_start + draw.index_count;
+                    pipeline.draw(
+                        &mut render_pass,
+                        (draw.instance_index, instance),
+                        batch,
+                        Some(sorted_indices),
+                        auras,
+                        dissolves,
+                        &mut self.surface_draws,
+                    );
+                }
+                if let Some(oit) = oit {
+                    drop(render_pass);
+                    let resolve = if has_segmented_vfx && !has_screen_copy { None } else { scene_resolve_target };
+                    render_pass = postprocess::load_scene_pass(
+                        &mut encoder, scene_target, resolve, depth_view, false,
+                        Some(post.glare_attachment(wgpu::LoadOp::Load)),
+                    );
+                    oit.composite(&mut render_pass);
+                }
+                if oit.is_some() || bound_refraction_group {
+                    render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
+                }
             }
 
             for (index, &instance) in instances.iter().enumerate() {

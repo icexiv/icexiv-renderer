@@ -142,6 +142,8 @@ pub struct ModelRenderOptions {
     pub bg_wind_secondary: [f32; 3],
     /// VerticalFog base and auxiliary layer instance strengths (g_Parameter[1,2].w).
     pub vertical_fog_opacity: [f32; 2],
+    /// Use ENVB sky and distance weights on vertical fog surfaces.
+    pub vertical_fog_sky: bool,
     /// VerticalFog near and far instance color multipliers.
     pub vertical_fog_tints: [[f32; 3]; 2],
     /// Ambient visibility supplied by the caller (1 = unoccluded).
@@ -185,6 +187,9 @@ pub struct ModelRenderOptions {
     /// 场景 HDR 目标的 MSAA 采样数：1 = 关闭，4 = 4x 多重采样（resolve 后进
     /// bloom/compose）。属于渲染上下文创建参数，切换需要重建管线与场景纹理。
     pub msaa_samples: u32,
+    /// Enable weighted blended OIT for intersecting ordinary translucent surfaces.
+    /// Opt in only where needed. Refraction, multiply and dither remain ordered.
+    pub weighted_oit: bool,
     /// 透明材质的 Dither 深度预通道。游戏使用它做深度覆盖，但在没有 MSAA
     /// 的离线预览中会产生 screen-door 黑洞，因此默认关闭；需要审计时可显式开启。
     pub dither_depth_prepass: bool,
@@ -209,6 +214,7 @@ impl Default for ModelRenderOptions {
             bg_wind_speed: 1.,
             bg_wind_secondary: [0.; 3],
             vertical_fog_opacity: [1., 0.],
+            vertical_fog_sky: true,
             vertical_fog_tints: [[1.; 3]; 2],
             ambient_visibility: 1.0,
             camera_roll: 0.0,
@@ -229,6 +235,7 @@ impl Default for ModelRenderOptions {
             debug_mode: ModelDebugMode::Final,
             glass_blend_mode: ModelGlassBlendMode::Alpha,
             msaa_samples: 1,
+            weighted_oit: false,
             dither_depth_prepass: false,
         }
     }
@@ -251,6 +258,7 @@ impl ModelRenderOptions {
             bg_wind_secondary: self.bg_wind_secondary.map(|v| if v.is_finite() { v } else { 0. }),
             bg_wind_speed: if self.bg_wind_speed.is_finite() { self.bg_wind_speed } else { 1. },
             vertical_fog_opacity: self.vertical_fog_opacity.map(|v| if v.is_finite() { v.clamp(0., 1.) } else { 0. }),
+            vertical_fog_sky: self.vertical_fog_sky,
             vertical_fog_tints: self.vertical_fog_tints.map(|rgb| rgb.map(|v| if v.is_finite() { v.max(0.) } else { 1. })),
             material_wind: self
                 .material_wind
@@ -317,6 +325,7 @@ impl ModelRenderOptions {
             debug_mode: self.debug_mode,
             glass_blend_mode: self.glass_blend_mode,
             msaa_samples: self.msaa_samples,
+            weighted_oit: self.weighted_oit,
             dither_depth_prepass: self.dither_depth_prepass,
         }
     }

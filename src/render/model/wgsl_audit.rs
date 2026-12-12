@@ -31,6 +31,10 @@ const COMPILED_WGSL_SHADERS: &[(&str, &str)] = &[
         include_str!(concat!(env!("OUT_DIR"), "/model_hardware_dissolve.wgsl")),
     ),
     (
+        "oit.wgsl",
+        include_str!(concat!(env!("OUT_DIR"), "/oit.wgsl")),
+    ),
+    (
         "postprocess.wgsl",
         include_str!(concat!(env!("OUT_DIR"), "/postprocess.wgsl")),
     ),
