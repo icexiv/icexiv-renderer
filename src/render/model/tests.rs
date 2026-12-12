@@ -4624,6 +4624,7 @@ fn test_batch(material_slot: usize, pass: PreparedRenderPass, center: [f32; 3]) 
             runtime_input_requirements: PreparedMaterialRuntimeInputRequirements::default(),
             render_backfaces: true,
         },
+        water_plane: None,
         skin_centers: None,
         transparent_triangles: transparent_triangles.into_iter().collect(),
     }
@@ -6084,4 +6085,4 @@ mod bg_environment_tests;
 
 #[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
 #[path = "material_optics_tests.rs"]
-mod material_optics_tests;
+pub(crate) mod material_optics_tests;

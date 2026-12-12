@@ -128,7 +128,7 @@ pub(crate) fn create_model_pipeline_with_fragment_entry(
     });
     let model_targets = [target.clone(), target];
     let targets = match fragment_entry {
-        "fs_decal_material_seed" => &model_targets[..1],
+        "fs_skin_guide" | "fs_mirror" | "fs_decal_material_seed" => &model_targets[..1],
         _ => &model_targets[..],
     };
     let descriptor = wgpu::RenderPipelineDescriptor {
@@ -149,7 +149,11 @@ pub(crate) fn create_model_pipeline_with_fragment_entry(
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,
             strip_index_format: None,
-            front_face: wgpu::FrontFace::Ccw,
+            front_face: if fragment_entry == "fs_mirror" {
+                wgpu::FrontFace::Cw
+            } else {
+                wgpu::FrontFace::Ccw
+            },
             cull_mode: cull_backfaces.then_some(wgpu::Face::Back),
             polygon_mode: wgpu::PolygonMode::Fill,
             unclipped_depth: false,
@@ -157,8 +161,14 @@ pub(crate) fn create_model_pipeline_with_fragment_entry(
         },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: wgpu::TextureFormat::Depth24Plus,
-            depth_write_enabled: Some(blend_mode.writes_depth()),
-            depth_compare: Some(blend_mode.depth_compare()),
+            depth_write_enabled: Some(
+                fragment_entry != "fs_skin_guide" && blend_mode.writes_depth(),
+            ),
+            depth_compare: Some(if fragment_entry == "fs_skin_guide" {
+                wgpu::CompareFunction::Equal
+            } else {
+                blend_mode.depth_compare()
+            }),
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
         }),

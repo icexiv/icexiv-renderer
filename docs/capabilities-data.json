@@ -1329,8 +1329,8 @@
               "name": "皮肤与面部材质（skin.shpk）",
               "status": "partial",
               "parity": "visual-verified",
-              "summary": "支持脸部第二套 UV 的面妆缩放、平移和镜像、按实例驱动的皱纹法线、分色双瓣表面散射及逆光透射。",
-              "details": "全部 240 个带面妆的原包 PS 仅读红通道，PS0/14 在 TEXCOORD0.zw 上变换 U，PS14 另按副切线符号和实例权重组合遮罩 RGBA 与 Normal2.ba。c0101/c0201 面妆和侧逆光、c0801f0209 皱纹均有同机位 GPU 对照。",
+              "summary": "支持面妆 UV 变换、面部动作驱动六组左右皱纹权重与宿主覆写，双瓣光照和逆光透射后按深度、法线与皮肤覆盖率做双遍分色扩散。",
+              "details": "全部 240 个带面妆的原包 PS 仅读红通道，PS0/14 在 TEXCOORD0.zw 上变换 U，PS14 另按副切线符号和实例权重组合遮罩 RGBA 与 Normal2.ba。c0101/c0201 面妆和侧逆光、c0801f0209 皱纹均有同机位 GPU 对照。1×/4× RTX 已对照 c0101 flash、c0201 laugh、c0801 smile。前两张脸没有皱纹输入，固定姿态时权重开关逐像素相同。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -1343,11 +1343,16 @@
                 "src/render/model/context.rs",
                 "shaders/main.wesl",
                 "shaders/surface.wesl",
-                "shaders/shading.wesl"
+                "shaders/shading.wesl",
+                "src/scene/actor/partial.rs",
+                "src/scene/runtime/actor.rs",
+                "src/render/api.rs",
+                "src/render/model/sss.rs",
+                "shaders/sss.wesl"
               ],
-              "gap": "缺少客户端表情到六组皱纹权重的逐帧驱动与跨像素皮下扩散。",
+              "gap": "原包未确认面骨到六组遮罩的客户端权重曲线与左右约定。屏幕空间扩散核未按客户端光谱和世界尺度标定。",
               "coverage": "原包 570 份材质",
-              "doc": "../verification/skin-water-crystal-materials/",
+              "doc": "../verification/skin-sss-and-water-planar/",
               "contracts": [
                 {
                   "name": "脸部法线 B/A 通道驱动肤色与唇妆遮罩及双瓣高光",
@@ -1364,18 +1369,37 @@
                   "test": "retail_wrinkle_mask_controls_second_face_normal"
                 },
                 {
-                  "name": "缺少客户端表情到六组皱纹权重的逐帧驱动与跨像素皮下扩散。",
+                  "name": "面部局部姿态驱动六组左右权重，取消宿主覆写恢复动作",
+                  "status": "pass",
+                  "test": "wrinkle_pairs_follow_face_locals_and_resume_after_override"
+                },
+                {
+                  "name": "原包表情同姿态下隔离皱纹与跨像素扩散，眼部及头发抽样区保持不变",
+                  "status": "pass",
+                  "test": "retail_expression_diffusion_and_wrinkles_1x_4x"
+                },
+                {
+                  "name": "隐藏皮肤和水体批次不创建对应渲染资源",
+                  "status": "pass",
+                  "test": "hidden_optical_batches_allocate_nothing_1x_4x"
+                },
+                {
+                  "name": "原包未确认面骨到六组遮罩的客户端权重曲线与左右约定。屏幕空间扩散核未按客户端光谱和世界尺度标定。",
                   "status": "gap"
                 }
               ],
               "tests": [
                 "retail_face_paint_transform_and_side_lit_diffusion",
-                "retail_wrinkle_mask_controls_second_face_normal"
+                "retail_wrinkle_mask_controls_second_face_normal",
+                "wrinkle_pairs_follow_face_locals_and_resume_after_override",
+                "retail_expression_diffusion_and_wrinkles_1x_4x",
+                "hidden_optical_batches_allocate_nothing_1x_4x",
+                "retail_30690_standalone_skips_diffusion_and_planar_passes"
               ],
               "knownIssues": [
                 {
                   "id": "skin-expression-and-diffusion",
-                  "summary": "缺少客户端表情到六组皱纹权重的逐帧驱动与跨像素皮下扩散。",
+                  "summary": "原包未确认面骨到六组遮罩的客户端权重曲线与左右约定。屏幕空间扩散核未按客户端光谱和世界尺度标定。",
                   "status": "open"
                 }
               ]
@@ -1786,8 +1810,8 @@
               "name": "水体与河流材质（water.shpk / river.shpk）",
               "status": "partial",
               "parity": "visual-verified",
-              "summary": "支持 1×/4× MSAA 抓帧折射、原包 32 切片水下焦散、深浅吸收、白浪及保守近场屏幕空间反射。",
-              "details": "water PS2 / river PS10 的 3D TEX 按不同相位采样，g_CausticsPower 按原包 MTRL 传递。r2d2 水池与庭院小溪在两个相位及两种 MSAA 下均完成隔离焦散和反射的 RTX 对照。",
+              "summary": "支持 1×/4× MSAA 抓帧折射、32 切片焦散、深浅吸收、白浪、主水面实时平面镜像及近场屏幕空间反射。",
+              "details": "water PS2 / river PS10 的 3D TEX 按不同相位采样，g_CausticsPower 按原包 MTRL 传递。r2d2 水池与庭院小溪在两个相位及两种 MSAA 下均完成隔离焦散和反射的 RTX 对照。全分辨率单采样反射与折射快照共用颜色数组的不同层。屏外及遮挡目标在关闭镜像时的有无对照完全一致，开启镜像后产生随波纹变化的倒影。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -1802,11 +1826,13 @@
                 "shaders/refraction_depth.wesl",
                 "shaders/surface.wesl",
                 "shaders/shading.wesl",
-                "src/render/model/water_decal.rs"
+                "src/render/model/water_decal.rs",
+                "src/render/model/planar_reflection.rs",
+                "shaders/main.wesl"
               ],
-              "gap": "屏幕外、被遮挡或在透明通道绘制的物体不能形成完整实时平面镜像。焦散使用共享河床世界投影和入射光估计。",
+              "gap": "单个主平面不能同时匹配多高度或陡斜河道。镜像仅绘制不透明和镂空批次，透明物体及特效未接入。焦散保留共享投影和入射光估计。",
               "coverage": "原包 1,112 份材质（water 739 / river 373）",
-              "doc": "../verification/skin-water-crystal-materials/",
+              "doc": "../verification/skin-sss-and-water-planar/",
               "contracts": [
                 {
                   "name": "动态双波 +B 法线驱动水下背景抓帧折射（eta=0.75）与视口 resize 稳定（1×/4× MSAA）",
@@ -1824,7 +1850,22 @@
                   "test": "water_reflection_rejects_submerged_receivers_in_1x_and_4x"
                 },
                 {
-                  "name": "屏幕外、被遮挡或在透明通道绘制的物体不能形成完整实时平面镜像。焦散使用共享河床世界投影和入射光估计。",
+                  "name": "水池与庭院小溪在两个相位隔离平面反射贡献",
+                  "status": "pass",
+                  "test": "retail_planar_reflections_1x_4x"
+                },
+                {
+                  "name": "屏外和被遮挡的物体在镜像中可见",
+                  "status": "pass",
+                  "test": "planar_recovers_offscreen_and_occluded_objects_1x_4x"
+                },
+                {
+                  "name": "隐藏皮肤和水体批次不创建对应渲染资源",
+                  "status": "pass",
+                  "test": "hidden_optical_batches_allocate_nothing_1x_4x"
+                },
+                {
+                  "name": "单个主平面不能同时匹配多高度或陡斜河道。镜像仅绘制不透明和镂空批次，透明物体及特效未接入。焦散保留共享投影和入射光估计。",
                   "status": "gap"
                 }
               ],
@@ -1832,12 +1873,16 @@
                 "refraction_gate_matches_only_glass_and_water_in_final_pass",
                 "screen_refraction_water_ripples_underwater_backdrop_and_handles_resize_in_1x_and_4x_msaa",
                 "retail_water_caustics_project_on_captured_beds_at_two_phases",
-                "water_reflection_rejects_submerged_receivers_in_1x_and_4x"
+                "water_reflection_rejects_submerged_receivers_in_1x_and_4x",
+                "retail_planar_reflections_1x_4x",
+                "planar_recovers_offscreen_and_occluded_objects_1x_4x",
+                "hidden_optical_batches_allocate_nothing_1x_4x",
+                "retail_30690_standalone_skips_diffusion_and_planar_passes"
               ],
               "knownIssues": [
                 {
                   "id": "water-reflection-visibility",
-                  "summary": "屏幕外、被遮挡或在透明通道绘制的物体不能形成完整实时平面镜像。焦散使用共享河床世界投影和入射光估计。",
+                  "summary": "单个主平面不能同时匹配多高度或陡斜河道。镜像仅绘制不透明和镂空批次，透明物体及特效未接入。焦散保留共享投影和入射光估计。",
                   "status": "open"
                 }
               ]

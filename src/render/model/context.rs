@@ -22,6 +22,11 @@ mod visibility;
 mod vertical_fog;
 use vertical_fog::VerticalFogPass;
 
+#[path = "planar_reflection.rs"]
+pub(crate) mod planar_reflection;
+#[path = "sss.rs"]
+mod sss;
+
 #[path = "refraction.rs"]
 mod refraction;
 use refraction::RefractionPass;
@@ -650,6 +655,8 @@ pub struct ModelRenderContext {
     grade: Option<grading::GradePass>,
     temporal: lens::TemporalSequence,
     vertical_fog: Option<VerticalFogPass>,
+    diffusion: Option<sss::Diffusion>,
+    mirror: Option<planar_reflection::Mirror>,
     refraction: Option<RefractionPass>,
     refraction_captures: u64,
     water_receiver: Option<WaterDecalReceiver>,
@@ -686,6 +693,8 @@ pub(crate) struct ModelCacheKey {
 
 /// Static GPU resources shared by every instance of the same prepared model.
 pub(crate) struct GpuModelAsset {
+    has_skin: bool,
+    has_water_plane: bool,
     water_caustics: Option<wgpu::TextureView>,
     pub vertex_buffer: wgpu::Buffer,
     pub index_buffer: wgpu::Buffer,
@@ -1980,6 +1989,8 @@ impl ModelRenderContext {
             custom_lut: None,
             temporal: Default::default(),
             vertical_fog: None,
+            diffusion: None,
+            mirror: None,
             refraction: None,
             refraction_captures: 0,
             water_receiver: None,
@@ -2088,6 +2099,8 @@ impl ModelRenderContext {
             precomputed_texture_ids,
         );
         Arc::new(GpuModelAsset {
+            has_skin: draw_batches.iter().any(sss::skin),
+            has_water_plane: draw_batches.iter().any(|b| b.water_plane.is_some()),
             water_caustics,
             vertex_buffer,
             index_buffer,
@@ -3013,6 +3026,26 @@ impl ModelRenderContext {
         let lods: Vec<_> = instances.iter()
             .map(|instance| instance.select_lods(eye, options.lod_override))
             .collect();
+        let plane = planar_reflection::dominant(instances, &lods, options);
+        if let Some(p) = plane {
+            uniform.water_plane = p.to_array();
+        }
+        let mut skin_culls = [false; 2];
+        if options.debug_mode == ModelDebugMode::Final
+            && options.skin_screen_diffusion
+            && options.skin_diffusion_strength > 0.
+        {
+            for (m, lod) in instances
+                .iter()
+                .zip(&lods)
+                .filter(|(m, _)| m.surfaces_visible && m.asset.has_skin)
+            {
+                for b in m.batches_for_lod(lod).filter(|b| sss::skin(b)) {
+                    skin_culls[usize::from(!b.render_backfaces())] = true;
+                }
+            }
+        }
+        let diffuse = skin_culls.contains(&true);
         let has_water_decals = batches.iter().any(|b| b.decal_draw_ranges.iter().any(|r| matches!(r.depth_type, 1 | 2)))
             && instances.iter().zip(&lods).any(|(m, lod)| m.surfaces_visible && m.batches_for_lod(lod).any(receives_water_decals));
         let draws = ordered_vfx_batches(batches, camera_depth_row, has_water_decals);
@@ -3088,9 +3121,10 @@ impl ModelRenderContext {
                     &self.camera_buffer,
                     &self.visibility_buffer,
                     viewport,
+                    plane.is_some(),
                 );
             } else {
-                self.refraction = Some(RefractionPass::new(self, viewport));
+                self.refraction = Some(RefractionPass::new(self, viewport, plane.is_some()));
             }
             self.refraction_captures += 1;
         }
@@ -3185,6 +3219,16 @@ impl ModelRenderContext {
             !filters.is_empty(),
             grade_enabled,
         );
+        if diffuse {
+            let old = self.diffusion.take();
+            self.diffusion = Some(sss::Diffusion::prepare(self, old, viewport, skin_culls));
+        }
+        if plane.is_some() && has_refraction {
+            let old = self.mirror.take();
+            self.mirror = Some(planar_reflection::Mirror::prepare(
+                self, old, viewport, &uniform, instances, &lods,
+            ));
+        }
         let post = self
             .post_process
             .as_ref()
@@ -3322,13 +3366,25 @@ impl ModelRenderContext {
         }
 
         let refraction_pass = self.refraction.as_ref().filter(|_| has_refraction);
+        if let Some(snapshot) = refraction_pass.filter(|_| plane.is_some()) {
+            self.mirror.as_ref().unwrap().draw(
+                &mut encoder,
+                &snapshot.mirror_view(),
+                instances,
+                &lods,
+                auras,
+                dissolves,
+            );
+        }
         {
             let (scene_target, scene_resolve_target) = post.scene_color_target();
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("weapon scene render pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: scene_target,
-                    resolve_target: if has_fog {
+                    resolve_target: if diffuse {
+                        scene_resolve_target
+                    } else if has_fog {
                         None
                     } else if has_refraction {
                         scene_resolve_target
@@ -3478,6 +3534,27 @@ impl ModelRenderContext {
                 }
             }
 
+            if diffuse {
+                drop(render_pass);
+                self.diffusion.as_ref().unwrap().draw(
+                    &mut encoder,
+                    self,
+                    depth_view,
+                    instances,
+                    &lods,
+                    auras,
+                    dissolves,
+                );
+                render_pass = postprocess::load_scene_pass(
+                    &mut encoder,
+                    scene_target,
+                    scene_resolve_target,
+                    depth_view,
+                    false,
+                    Some(post.glare_attachment(wgpu::LoadOp::Load)),
+                );
+                render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
+            }
             if let (Some(fog), Some(depth)) = (&self.vertical_fog, &fog_depth) {
                 drop(render_pass);
                 let mut fog_pass = postprocess::load_scene_pass(
@@ -4135,6 +4212,11 @@ impl ModelRenderContext {
     }
 
     #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+    pub(crate) fn optical_passes(&self) -> (bool, bool) {
+        (self.diffusion.is_some(), self.mirror.is_some())
+    }
+
+    #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
     pub(crate) fn refraction_capture_count(&self) -> u64 {
         self.refraction_captures
     }
@@ -4440,6 +4522,8 @@ impl ModelInstance {
             None,
         );
         self.asset = Arc::new(GpuModelAsset {
+            has_skin: self.asset.has_skin,
+            has_water_plane: self.asset.has_water_plane,
             water_caustics,
             vertex_buffer: self.asset.vertex_buffer.clone(),
             index_buffer: self.asset.index_buffer.clone(),

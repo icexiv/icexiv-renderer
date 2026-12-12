@@ -246,6 +246,20 @@ fn fs_dither_depth(input: VertexOutput) -> FragmentOutput {
 }
 
 @fragment
+fn fs_skin_guide(input: VertexOutput) -> @location(0) vec4<f32> {
+    // Honor the same discard paths (including dissolves) as the surface.
+    let shaded = shade_material(input, false, vec4<f32>(0., 0., 0., -1.));
+    return vec4<f32>(normalize(input.normal), 1. / input.clip_position.w);
+}
+
+@fragment
+fn fs_mirror(input: VertexOutput) -> @location(0) vec4<f32> {
+    let shaded = shade_material(input, false, vec4<f32>(0., 0., 0., -1.));
+    if dot(camera.water_plane, vec4<f32>(input.world_position, 1.)) < 0. { discard; }
+    return vec4<f32>(shaded.color.rgb, 1.);
+}
+
+@fragment
 fn fs_main(input: VertexOutput) -> FragmentOutput {
     return shade_material(input, false, vec4<f32>(0., 0., 0., -1.));
 }

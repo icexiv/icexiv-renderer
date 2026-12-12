@@ -151,6 +151,15 @@ pub(crate) fn flatten_model_with_options_and_skeleton<M: ModelRenderData + ?Size
             index_start,
             index_count: mesh.indices.len() as u32,
             prepared_material,
+            water_plane: (prepared_mesh.prepared_material.shader_family
+                == MaterialShaderFamily::Water)
+                .then(|| {
+                    context::planar_reflection::mesh_plane(
+                        &vertices,
+                        &indices[index_start as usize..],
+                    )
+                })
+                .flatten(),
             skin_centers: None,
             transparent_triangles,
         });
@@ -597,6 +606,7 @@ pub(crate) struct DrawBatch {
     pub(crate) index_count: u32,
     pub(crate) prepared_material: PreparedMaterial,
     pub(crate) transparent_triangles: Vec<TransparentTriangle>,
+    pub(super) water_plane: Option<(glam::Vec3, glam::Vec3)>,
     pub(super) skin_centers: Option<Arc<SkinCenters>>,
 }
 

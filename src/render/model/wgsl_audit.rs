@@ -43,6 +43,10 @@ const COMPILED_WGSL_SHADERS: &[(&str, &str)] = &[
         include_str!(concat!(env!("OUT_DIR"), "/ssao.wgsl")),
     ),
     (
+        "sss.wgsl",
+        include_str!(concat!(env!("OUT_DIR"), "/sss.wgsl")),
+    ),
+    (
         "vertical_fog.wgsl",
         include_str!(concat!(env!("OUT_DIR"), "/vertical_fog.wgsl")),
     ),
