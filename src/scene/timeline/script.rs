@@ -41,8 +41,27 @@ pub struct ActorFrame {
     pub c006: Option<u32>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostCommand {
+    Weapon(tmb::WeaponState),
+    ModelFlagOverride,
+    Linked { reference: u32, parameter: u32 },
+    Combat { parameter: Option<u32> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostCue {
+    pub actor: u16,
+    pub track: u16,
+    pub command: u16,
+    pub start: i64,
+    pub end: i64,
+    pub operation: HostCommand,
+}
+
 #[derive(Default)]
 pub struct Script {
+    cues: Vec<HostCue>,
     sounds: Vec<SoundEvent>,
     parameters: Vec<(i64, u16, i32, ActorParameter)>,
 }
@@ -57,7 +76,18 @@ impl Script {
         let mut result = Self::default();
         for link in t.command_links(16 << 20, 4_000_000)? {
             let e = &t.entries[link.command];
-            if !matches!(&e.tag, b"C063" | b"C006" | b"C068" | b"C093" | b"C094") {
+            if !matches!(
+                &e.tag,
+                b"C043"
+                    | b"C021"
+                    | b"C215"
+                    | b"C011"
+                    | b"C063"
+                    | b"C006"
+                    | b"C068"
+                    | b"C093"
+                    | b"C094"
+            ) {
                 continue;
             }
             let actor = t.actor(link.actor)?;
@@ -79,6 +109,54 @@ impl Script {
                         + i64::from(start),
                 )
                 .context("TMB frame overflow")?;
+            let operation = match &e.tag {
+                b"C043" => Some(HostCommand::Weapon(
+                    tmb::weapon_state(p).map_err(anyhow::Error::msg)?,
+                )),
+                b"C021" | b"C215" => match tmb::decode_command(e.tag, p)
+                    .map_err(anyhow::Error::msg)?
+                    .unwrap()
+                    .operation
+                {
+                    tmb::Operation::LinkedCommand {
+                        reference,
+                        parameter,
+                    } => Some(HostCommand::Linked {
+                        reference,
+                        parameter,
+                    }),
+                    tmb::Operation::ModelFlagOverride { .. } => {
+                        Some(HostCommand::ModelFlagOverride)
+                    }
+                    _ => unreachable!(),
+                },
+                b"C011" => {
+                    ensure!(p.len() == 12, "invalid C011");
+                    Some(HostCommand::Combat { parameter: None })
+                }
+                b"C006" => {
+                    ensure!(p.len() == 16, "invalid C006");
+                    Some(HostCommand::Combat {
+                        parameter: Some(u32::from_le_bytes(p[12..16].try_into()?)),
+                    })
+                }
+                _ => None,
+            };
+            if let Some(operation) = operation {
+                result.cues.push(HostCue {
+                    actor: actor.id,
+                    track: track.id,
+                    command: u16::from_le_bytes(p[..2].try_into()?),
+                    start: frame,
+                    end: frame
+                        .checked_add(i64::from(duration))
+                        .context("host cue overflow")?,
+                    operation,
+                });
+                if &e.tag != b"C006" {
+                    continue;
+                }
+            }
             if &e.tag == b"C063" {
                 let r = t
                     .command_resource(link.command)?
@@ -110,18 +188,36 @@ impl Script {
                 }
             }
         }
+        result.cues.sort_by_key(|c| c.start);
         result.sounds.sort_by_key(|e| e.frame);
         result.parameters.sort_by_key(|p| p.0);
         Ok(result)
     }
 
     pub(super) fn ended(&self, frame: f64) -> bool {
-        self.sounds
-            .last()
-            .is_none_or(|event| event.frame as f64 <= frame)
+        self.cues.iter().all(|cue| cue.end as f64 <= frame)
+            && self
+                .sounds
+                .last()
+                .is_none_or(|event| event.frame as f64 <= frame)
             && self.parameters.iter().all(|(start, _, duration, _)| {
                 *start as f64 + f64::from((*duration).max(0)) <= frame
             })
+    }
+
+    pub fn host_cues(&self) -> &[HostCue] {
+        &self.cues
+    }
+
+    pub fn active_commands(
+        &self,
+        actor: u16,
+        frame: i64,
+    ) -> impl Iterator<Item = HostCommand> + '_ {
+        self.cues
+            .iter()
+            .filter(move |c| c.actor == actor && (c.start..c.end).contains(&frame))
+            .map(|c| c.operation)
     }
 
     pub fn sounds(&self) -> &[SoundEvent] {
@@ -260,4 +356,152 @@ mod tests {
         player.advance_to(1.).unwrap();
         player.visit_sounds(|_| panic!("event after cancellation"));
     }
+}
+
+#[test]
+fn host_commands_rebuild_windows_and_preserve_combat_markers() {
+    use HostCommand::*;
+    use tmb::WeaponState::*;
+    for (tag, fields, expected) in [
+        (b"C043", &[1u32, 0, 0][..], Weapon(Arrow(false))),
+        (b"C043", &[2, 0, 0], Weapon(Arrow(true))),
+        (b"C043", &[3, 0, 0], Weapon(HostItem)),
+        (b"C043", &[5, 0, 0], Weapon(SlotTwo)),
+        (b"C043", &[8, 66230, 1], Weapon(Inline((1 << 32) | 66230))),
+        (
+            b"C021",
+            &[19, 1],
+            Linked {
+                reference: 19,
+                parameter: 1,
+            },
+        ),
+        (b"C215", &[0, 0], ModelFlagOverride),
+        (
+            b"C006",
+            &[100],
+            Combat {
+                parameter: Some(100),
+            },
+        ),
+        (b"C011", &[], Combat { parameter: None }),
+    ] {
+        let size = 106 + fields.len() as u32 * 4;
+        let mut bytes = b"TMLB".to_vec();
+        bytes.extend(size.to_le_bytes());
+        bytes.extend(4u32.to_le_bytes());
+        let words = [&[3u32, 10, 0][..], fields].concat();
+        for (kind, values) in [
+            (b"TMAL", &[size - 26, 1][..]),
+            (b"TMAC", &[1, 0, 0, size - 40, 1]),
+            (b"TMTR", &[2, size - 66, 1, 0]),
+            (tag, &words),
+        ] {
+            bytes.extend(kind);
+            bytes.extend((8 + values.len() as u32 * 4).to_le_bytes());
+            for v in values {
+                bytes.extend(v.to_le_bytes())
+            }
+        }
+        bytes.extend([1, 0, 2, 0, 3, 0]);
+        let script = Script::parse(&bytes, 2, &[]).unwrap();
+        assert_eq!(script.active_commands(1, 12).next(), None);
+        assert_eq!(script.active_commands(1, 2).next(), Some(expected));
+        assert_eq!(script.active_commands(1, 1).next(), None);
+    }
+}
+
+/// Wide layouts use floating-point time and 32-bit links, so never pass
+/// them through the compact script's integer-frame sound cursor.
+#[derive(Debug, PartialEq)]
+pub struct LayoutSound {
+    pub actor: u32,
+    pub track: u32,
+    pub command: tmb::ExtendedSoundStart,
+}
+
+pub fn layout_sounds(bytes: &[u8]) -> Result<Vec<LayoutSound>> {
+    let t = tmb::parse_envelope(bytes).map_err(anyhow::Error::msg)?;
+    t.validate_extended_layout().map_err(anyhow::Error::msg)?;
+    let mut by_id = std::collections::BTreeMap::new();
+    for (i, e) in t.entries.iter().enumerate() {
+        if matches!(&e.tag, b"TMAC" | b"TMTR" | b"C056" | b"C013") {
+            by_id.insert(u32::from_le_bytes(e.payload[8..12].try_into()?), i);
+        }
+    }
+    let links = |i| t.extended_links(i).map_err(anyhow::Error::msg);
+    let mut out = Vec::new();
+    let mut budget = 1_000_000usize;
+    for (i, _) in t
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.tag == *b"TMAL")
+    {
+        for actor in links(i)? {
+            let tracks = links(by_id[&actor])?;
+            budget = budget
+                .checked_sub(tracks.len())
+                .context("wide track budget")?;
+            for track in tracks {
+                let commands = links(by_id[&track])?;
+                budget = budget
+                    .checked_sub(commands.len())
+                    .context("wide command budget")?;
+                for id in commands {
+                    if let Some(command) = t
+                        .extended_sound_start(by_id[&id])
+                        .map_err(anyhow::Error::msg)?
+                    {
+                        ensure!(
+                            command.start.is_finite() && command.duration.is_finite(),
+                            "invalid wide sound time"
+                        );
+                        out.push(LayoutSound {
+                            actor,
+                            track,
+                            command,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| a.command.start.total_cmp(&b.command.start));
+    Ok(out)
+}
+
+#[test]
+fn wide_sound_follows_actor_track_links() {
+    // Reduce 32037725e639161b to the sound branch, actor 3 -> track 5 -> command 7.
+    let mut data = b"TMLB".to_vec();
+    for word in [252u32, 5, 5, 0, 0, 0, 0] {
+        data.extend(word.to_le_bytes());
+    }
+    for (tag, words) in [
+        (b"TMDH", &[0u32, 0, 1, 2, 0, 0x44340000, 1, 0, 0, 0][..]),
+        (b"TMAL", &[0, 0, 144, 1, 0, 0]),
+        (b"TMAC", &[0, 0, 3, 101, 0, 0, 0, 116, 1, 0]),
+        (b"TMTR", &[0, 0, 5, 72, 1, 0]),
+        (b"C056", &[0, 0, 7, 1, 0, 0x3f800000, 64, 0xfaa9, 0, 0]),
+    ] {
+        data.extend(tag);
+        data.extend((8 + 4 * words.len() as u32).to_le_bytes());
+        for word in words {
+            data.extend(word.to_le_bytes());
+        }
+    }
+    for id in [3u32, 5, 7] {
+        data.extend(id.to_le_bytes());
+    }
+    let sounds = layout_sounds(&data).unwrap();
+    assert_eq!(sounds.len(), 1);
+    let s = &sounds[0];
+    assert_eq!(
+        (s.actor, s.track, s.command.id, s.command.binding_word),
+        (3, 5, 7, 0xfaa9)
+    );
+    assert_eq!((s.command.start, s.command.duration), (0., 1.));
+    data[248] = 6;
+    assert!(layout_sounds(&data).is_err());
 }

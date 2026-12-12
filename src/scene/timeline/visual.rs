@@ -405,7 +405,7 @@ fn sample_progress(keys: &[[f32; 5]], frame: f32) -> f32 {
 }
 
 // TMFC key layout in the manifest is [frame, value, incoming slope, outgoing slope, mode].
-fn sample_curve(keys: &[[f32; 5]], frame: f32) -> f32 {
+pub(crate) fn sample_curve(keys: &[[f32; 5]], frame: f32) -> f32 {
     let i = keys.partition_point(|k| k[0] <= frame);
     if i == 0 {
         return keys[0][1];
@@ -510,6 +510,10 @@ mod tests {
         )]);
         for (t, weight) in [(10., 0.), (10.25, 0.5), (11., 1.), (20., 1.), (10., 0.)] {
             assert_eq!(p.visuals.displacement(t), weight);
+            assert_eq!(
+                p.movement_position(t, glam::Vec3::ZERO, glam::Vec3::Z * 12., 2., 0.),
+                Some(glam::Vec3::Z * (weight * 10.))
+            );
         }
     }
 
@@ -558,4 +562,63 @@ mod tests {
             p.reset();
         }
     }
+}
+
+impl super::ActionPlayer {
+    /// Evaluate the latest C117/C177 using the destination supplied by the host.
+    /// Direction is already encoded by the two points, including for retreats.
+    pub fn movement_position(
+        &self,
+        seconds: f64,
+        start: glam::Vec3,
+        target: glam::Vec3,
+        stop: f32,
+        ground_y: f32,
+    ) -> Option<glam::Vec3> {
+        if self.visuals_ended {
+            return None;
+        }
+        let t = self.visual_time(seconds);
+        let progress = self
+            .visuals
+            .active(t)
+            .filter_map(|cue| {
+                let Operation::Move { keys, .. } = &cue.op else {
+                    return None;
+                };
+                let frame = ((t.min(cue.end) - cue.start) * self.visuals.rate) as f32;
+                Some(sample_progress(keys, frame))
+            })
+            .last()?;
+        Some(target_position(start, target, stop, progress, ground_y))
+    }
+}
+
+/// C177 uses a host destination, not the preview's signed unit stride.
+/// The caller supplies the effective stopping distance and current ground Y.
+fn target_position(
+    start: glam::Vec3,
+    target: glam::Vec3,
+    stop: f32,
+    progress: f32,
+    ground_y: f32,
+) -> glam::Vec3 {
+    let delta = target - start;
+    let distance = (delta.length() - stop).max(0.) * progress.clamp(0., 1.);
+    let mut position = start + delta.normalize_or_zero() * distance;
+    position.y = ground_y;
+    position
+}
+
+#[test]
+fn target_progress_preserves_host_ground_and_standoff() {
+    use glam::Vec3;
+    let start = Vec3::new(1., 0., 2.);
+    let target = Vec3::new(4., 0., 6.);
+    assert_eq!(
+        target_position(start, target, 1., 0.5, 7.),
+        Vec3::new(2.2, 7., 3.6)
+    );
+    assert_eq!(target_position(start, target, 0., 20., 0.), target);
+    assert_eq!(target_position(start, start, 1., 1., 0.), start);
 }
