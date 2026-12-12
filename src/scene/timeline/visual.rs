@@ -1,6 +1,7 @@
 //! Absolute-time sampling of actor commands. Endpoints hold until the next
 //! command on the channel, or until the enclosing call or action is removed.
 use super::{Link, Preview, window};
+use crate::scene::CameraState;
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 
@@ -18,6 +19,20 @@ pub struct VisualCommand {
     rename_all_fields = "camelCase"
 )]
 enum Operation {
+    Material {
+        slot: u32,
+        parameter: u32,
+        from: [f32; 4],
+        to: [f32; 4],
+    },
+    Camera {
+        from: CameraState,
+        to: CameraState,
+    },
+    ActorScale {
+        from: [f32; 3],
+        to: [f32; 3],
+    },
     Fade {
         from: f32,
         to: f32,
@@ -149,6 +164,66 @@ impl Default for Appearance {
     }
 }
 
+/// Host-authored channels use the same action clock and C002 scopes as TMB colors.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct DirectorFrame {
+    /// (host material slot, shader constant ID) → linear vector.
+    pub materials: std::collections::BTreeMap<(u32, u32), [f32; 4]>,
+    pub camera: Option<CameraState>,
+    pub actor_scale: Option<[f32; 3]>,
+}
+
+impl super::ActionPlayer {
+    pub fn director_frame(&self, seconds: f64) -> DirectorFrame {
+        let mut frame = DirectorFrame::default();
+        if self.visuals_ended {
+            return frame;
+        }
+        let t = self.visual_time(seconds);
+        for cue in self.visuals.active(t) {
+            let u = cue.progress(t);
+            let mix = |a: f32, b: f32| a * (1. - u) + b * u;
+            match cue.op {
+                Operation::Material {
+                    slot,
+                    parameter,
+                    from,
+                    to,
+                } => {
+                    frame.materials.insert(
+                        (slot, parameter),
+                        std::array::from_fn(|i| mix(from[i], to[i])),
+                    );
+                }
+                Operation::Camera { from: a, to: b } => {
+                    frame.camera = Some(CameraState {
+                        yaw: mix(a.yaw, b.yaw),
+                        pitch: mix(a.pitch, b.pitch),
+                        roll: mix(a.roll, b.roll),
+                        zoom: mix(a.zoom, b.zoom),
+                        pan: std::array::from_fn(|i| mix(a.pan[i], b.pan[i])),
+                    })
+                }
+                Operation::ActorScale { from, to } => {
+                    frame.actor_scale = Some(std::array::from_fn(|i| mix(from[i], to[i])))
+                }
+                _ => {}
+            }
+        }
+        frame
+    }
+}
+
+impl Cue {
+    fn progress(&self, t: f64) -> f32 {
+        if self.end > self.start {
+            ((t - self.start) / (self.end - self.start)).min(1.) as f32
+        } else {
+            1.
+        }
+    }
+}
+
 impl VisualTrack {
     pub fn new(commands: Vec<VisualCommand>, p: &Preview) -> Result<Self> {
         ensure!(commands.len() <= 4096, "visual command budget");
@@ -195,6 +270,16 @@ impl VisualTrack {
                     "invalid movement curve"
                 );
             }
+            match &op {
+                Operation::Camera { from, to } => {
+                    ensure!(from.zoom > 0. && to.zoom > 0., "invalid camera zoom")
+                }
+                Operation::ActorScale { from, to } => ensure!(
+                    from.iter().chain(to).all(|&n| n > 0.),
+                    "invalid actor scale"
+                ),
+                _ => {}
+            }
             let start = origin as f64 / rate;
             let end = (origin + i64::from(duration)) as f64 / rate;
             track.end = track.end.max(end.min(scope_end));
@@ -222,11 +307,7 @@ impl VisualTrack {
         let mut state = Appearance::default();
         let mut opacity = 1.;
         for c in self.active(t) {
-            let u = if c.end > c.start {
-                ((t - c.start) / (c.end - c.start)).min(1.) as f32
-            } else {
-                1.
-            };
+            let u = c.progress(t);
             match &c.op {
                 Operation::Fade { from, to, mask } if mask & slot != 0 => {
                     opacity = (from + (to - from) * u).clamp(0., 1.)
@@ -357,6 +438,36 @@ mod tests {
             .unwrap()
             .0
     }
+    #[test]
+    fn director_samples_material_camera_scale_and_rewind() {
+        let mut player = player(vec![
+            command(
+                2,
+                4,
+                json!({"kind":"material","slot":1,"parameter":42,"from":[1,1,1,0],"to":[0,1,0,1]}),
+            ),
+            command(
+                2,
+                4,
+                json!({"kind":"camera","from":{"yaw":0,"pitch":0,"roll":0,"zoom":1,"pan":[0,0]},"to":{"yaw":2,"pitch":1,"roll":-1,"zoom":3,"pan":[2,4]}}),
+            ),
+            command(
+                2,
+                4,
+                json!({"kind":"actorScale","from":[1,1,1],"to":[2,3,4]}),
+            ),
+        ]);
+        let mid = player.director_frame(4.);
+        assert_eq!(mid.materials[&(1, 42)], [0.5, 1., 0.5, 0.5]);
+        assert_eq!(mid.actor_scale, Some([1.5, 2., 2.5]));
+        assert_eq!(mid.camera.unwrap().pan, [1., 2.]);
+        assert_eq!(player.director_frame(10.).camera.unwrap().zoom, 3.);
+        assert_eq!(player.director_frame(1.), Default::default());
+        assert_eq!(player.director_frame(4.), mid);
+        player.end_commands();
+        assert_eq!(player.director_frame(4.), Default::default());
+    }
+
     #[test]
     fn overlapping_fades_hold_and_resample_through_rewind() {
         let mut p = player(vec![

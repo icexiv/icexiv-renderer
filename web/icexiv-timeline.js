@@ -739,3 +739,30 @@ export class TimelinePanel {
     if (id !== undefined && this._scroller.hasPointerCapture(id)) this._scroller.releasePointerCapture(id);
   }
 }
+
+/**
+ * Consume a wasm decodeScd result and schedule it on the host's audio clock.
+ * Set when to the action's AudioContext epoch plus event.frame / unitsPerSecond.
+ * The host owns the returned node and may stop it on cancellation or seek.
+ */
+export function playScd(context, decoded, when = context.currentTime, destination = context.destination) {
+  try {
+    const { channels, sample_rate: rate, loop_start: start, loop_end: end } = decoded;
+    const first = decoded.channel(0);
+    const buffer = context.createBuffer(channels, first.length, rate);
+    buffer.copyToChannel(first, 0);
+    for (let i = 1; i < channels; i++) buffer.copyToChannel(decoded.channel(i), i);
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    if (start != null && end != null) {
+      source.loop = true;
+      source.loopStart = start / rate;
+      source.loopEnd = end / rate;
+    }
+    source.connect(destination);
+    source.start(when);
+    return source;
+  } finally {
+    decoded.free();
+  }
+}

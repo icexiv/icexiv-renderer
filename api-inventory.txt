@@ -4,6 +4,7 @@
 [src/lib.rs]
 pub mod animation;
 pub mod assets;
+pub mod audio;
 pub mod diagnostics;
 pub mod paths;
 pub mod prelude;
