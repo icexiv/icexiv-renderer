@@ -1,0 +1,61 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Retail SCD OfflineAudioContext regression</title>
+<pre id="result">running</pre>
+<script type="module">
+import init, { decodeScd, mixScd } from "./icexiv_renderer.js";
+import { playScd, setScdListener } from "./icexiv-timeline.js";
+
+const load = async hash => new Uint8Array(await (await fetch(hash + ".scd")).arrayBuffer());
+function stats(samples) {
+  let power = 0, peak = 0;
+  for (const v of samples) {
+    power += v * v;
+    peak = Math.max(peak, Math.abs(v));
+  }
+  if (!Number.isFinite(power)) throw Error("nonfinite PCM");
+  return { peak, rms: Math.sqrt(power / samples.length) };
+}
+async function render(decoded, options) {
+  const ctx = new OfflineAudioContext(2, 96000, 48000);
+  setScdListener(ctx, [0, 0, 0], [0, 0, -1], [0, 1, 0]);
+  playScd(ctx, decoded, 0, ctx.destination, options);
+  const buffer = await ctx.startRendering();
+  return [0, 1].map(i => stats(buffer.getChannelData(i)));
+}
+try {
+  await init();
+  const hca = await load("8692efc6");
+  const jump = await load("2fb75928");
+  const raw = decodeScd(hca, 0, 0);
+  const input = stats(raw.channel(0));
+  const left = await render(raw, { position: [-3, 0, -4], gain: 0.8, pitch: 1.25 });
+  const right = await render(decodeScd(hca, 0, 0), { position: [3, 0, -4], gain: 0.8, pitch: 1.25 });
+  const mix = await render(mixScd(jump, 0, 48000, 96000, 42, 0));
+  const looping = decodeScd(await load("b4cac268"), 0, 0);
+  if (looping.loop_start !== 71 || looping.loop_end !== 18092) throw Error("wrong HCA loop");
+  const loopContext = new OfflineAudioContext(1, 36113, 44100);
+  playScd(loopContext, looping);
+  const repeated = (await loopContext.startRendering()).getChannelData(0);
+  const loop = stats(repeated.subarray(18092));
+  for (let i = 18092; i < repeated.length; i++) {
+    if (Math.abs(repeated[i] - repeated[i - 18021]) > 1e-6) throw Error("loop drift");
+  }
+  if (loop.rms < 0.01) throw Error("silent loop");
+  const expected = (actual, target) => {
+    if (!(Math.abs(actual - target) < 1e-5)) throw Error(`expected ${target}, got ${actual}`);
+  };
+  expected(input.peak, 0.83166516);
+  expected(left[0].rms, 0.00321721);
+  expected(left[1].rms, 0.00160861);
+  expected(right[0].rms, left[1].rms);
+  expected(right[1].rms, left[0].rms);
+  for (const channel of mix) {
+    expected(channel.peak, 0.73900938);
+    expected(channel.rms, 0.14062494);
+  }
+  document.querySelector("pre").textContent = JSON.stringify({ input, left, right, mix, loop }, null, 2);
+} catch (error) {
+  document.querySelector("pre").textContent = String(error) + error.stack;
+}
+</script>
