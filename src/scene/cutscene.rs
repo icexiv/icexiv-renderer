@@ -1,4 +1,5 @@
-//! C049 occurrences and their authored actors inside an individual CUTB timeline.
+//! CUTB timelines and their authored actors.
+pub mod player;
 use super::timeline::{ActionPlayer, BindTarget, Binding, Event, Link, Preview};
 use crate::assets::resource::Resource;
 use anyhow::{Context, Result, anyhow, ensure};
@@ -60,8 +61,7 @@ fn actors(data: &[u8]) -> Result<BTreeMap<u32, Actor>> {
     Ok(actors)
 }
 
-/// Read reachable C049 commands from the CUTB itself. Actor keys are scoped to the cut.
-pub fn effects(data: &[u8]) -> Result<Vec<Effect>> {
+fn sections(data: &[u8]) -> Result<(BTreeMap<u32, Actor>, Vec<&[u8]>)> {
     ensure!(
         data.get(..4) == Some(b"CUTB") && u32_at(data, 4)? as usize == data.len(),
         "invalid CUTB envelope"
@@ -100,7 +100,12 @@ pub fn effects(data: &[u8]) -> Result<Vec<Effect>> {
         }
         at += 16;
     }
-    let actors = actors_by_key.unwrap_or_default();
+    Ok((actors_by_key.unwrap_or_default(), timelines))
+}
+
+/// Read reachable C049 commands from the CUTB itself. Actor keys are scoped to the cut.
+pub fn effects(data: &[u8]) -> Result<Vec<Effect>> {
+    let (actors, timelines) = sections(data)?;
     let mut result = Vec::new();
     for (index, bytes) in timelines.into_iter().enumerate() {
         let sequence = Timeline::parse_sequence(bytes, TimelineLimits::default())?;
@@ -382,3 +387,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+#[path = "cutscene/gpu.rs"]
+mod gpu;

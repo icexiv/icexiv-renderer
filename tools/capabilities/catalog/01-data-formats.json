@@ -219,24 +219,27 @@
           "name": "TMB / TMLB 动作时间线封装",
           "status": "partial",
           "parity": "assembly-verified",
-          "summary": "解析标准与偏移 32 扩展封套、Actor/Track 引用、紧凑命令与宽格式 C056。",
-          "gap": "布局音频宿主、C021/C215 的最终效果和宽 C056 标志及参数的非零语义仍待验证。",
-          "details": "扩展头检查重复计数与保留区。按宽格式偏移解析尾区 u32 ID 链和 40 字节 C056；原有 PAP/紧凑时间线使用各自的载荷布局。",
+          "summary": "解析紧凑与扩展 TMLB，按演员和轨道派发五种 C043 状态、控制命令及宽 C056 声音记录。",
+          "gap": "C021 的下游消费、C215 查询的显示用途、宽 C056 非零参数和实际混音仍待核对。",
+          "details": "紧凑脚本保留 C006/C011 事件与 C021 的关联编号。C043 类型 1、2 控制箭矢属性，3、5、8 分别依赖物品、槽 2 和内嵌模型。宽格式通过 u32 链定位 C056，保留浮点时间。",
           "verification": [
             "源码核对",
             "单元测试",
             "CPU 装配"
           ],
           "coverage": "24,344 份独立 TMLB 全部解码，含 24,338 份标准与 6 份扩展；24,340 份含 TMTR。",
-          "doc": "../verification/parity-100pct-and-tmb-ext/",
+          "doc": "../verification/tmb-cutscene-parity/",
           "tests": [
             "retail_rare_payloads_decode_typed_fields_and_reject_truncation",
-            "retail_tmlb_census_and_six_extended_layouts"
+            "retail_tmlb_census_and_six_extended_layouts",
+            "host_commands_rebuild_windows_and_preserve_combat_markers",
+            "wide_sound_follows_actor_track_links"
           ],
           "code": [
             "icexiv-data/src/tmb.rs",
             "src/assets/formats/tmb.rs",
-            "src/scene/timeline.rs"
+            "src/scene/timeline.rs",
+            "src/scene/timeline/script.rs"
           ]
         },
         {

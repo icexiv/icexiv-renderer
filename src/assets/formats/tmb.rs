@@ -423,3 +423,27 @@ pub fn actor_parameter(
         },
     }))
 }
+
+/// C043 selector. Only the inline variant carries a packed model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WeaponState {
+    Arrow(bool),
+    HostItem,
+    SlotTwo,
+    Inline(u64),
+}
+
+pub fn weapon_state(p: &[u8]) -> Result<WeaponState, &'static str> {
+    if p.len() != 24 {
+        return Err("invalid C043 length");
+    }
+    let selector = u32::from_le_bytes(p[12..16].try_into().unwrap());
+    let model = u64::from_le_bytes(p[16..24].try_into().unwrap());
+    match (selector, model) {
+        (1 | 2, 0) => Ok(WeaponState::Arrow(selector == 2)),
+        (3, 0) => Ok(WeaponState::HostItem),
+        (5, 0) => Ok(WeaponState::SlotTwo),
+        (8, _) => Ok(WeaponState::Inline(model)),
+        _ => Err("unknown C043 state"),
+    }
+}
