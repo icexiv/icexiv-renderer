@@ -470,15 +470,22 @@
           "status": "partial",
           "parity": "runtime-only",
           "summary": "已支持家具 PCB 及按 TerritoryType 加载的地形碰撞射线查询，驱动粒子落地与反弹",
-          "gap": "默认 VFS 缺失 998 件家具的独立 PCB 文件，且尚未支持角色动态胶囊体碰撞",
-          "details": "静态家具碰撞与大地图地形碰撞已接入场景 runtime 的地面/反弹查询接口，供 AVFX 粒子碰撞和 FitGround 绑定使用。",
+          "gap": "默认 VFS 缺失 998 件家具的独立 PCB 文件，角色动态胶囊体尚未接入 AVFX 粒子与 FitGround 查询。",
+          "details": "静态家具碰撞与大地图地形碰撞已接入场景 runtime 的地面/反弹查询接口，供 AVFX 粒子碰撞和 FitGround 绑定使用。启用角色 PHYB 后，Scene::actor_capsules 按角色导出求解后的世界空间胶囊体，ActorCapsule::clearance 支持点到表面的有符号距离查询，Web 可通过 actorClothState 读取。",
           "verification": ["源码核对", "单元测试", "CPU 装配"],
           "coverage": "默认 VFS 存在 998 件家具缺独立 PCB",
           "code": [
             "src/assets/furniture/collision.rs",
             "src/scene/territory.rs",
-            "src/scene/runtime/action.rs"
-          ]
+            "src/scene/runtime/action.rs",
+            "src/scene/runtime/actor.rs",
+            "src/scene/web/commands.rs"
+          ],
+          "tests": [
+            "gpu_cn_cape_tail_and_dynamic_capsules",
+            "swept_capsule_blocks_node_and_moving_arm"
+          ],
+          "doc": "../verification/cloth-physics-complete/"
         }
       ]
     }

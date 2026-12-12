@@ -25,3 +25,11 @@ path = "verification/renderer-sources/formats"
 [[site.mounts]]
 source = "src/scene/timeline"
 path = "verification/renderer-sources/timeline"
+
+[[site.mounts]]
+source = "src/audio/hca"
+path = "verification/renderer-sources/hca"
+
+[[site.mounts]]
+source = "src/scene/cutscene"
+path = "verification/renderer-sources/cutscene"
