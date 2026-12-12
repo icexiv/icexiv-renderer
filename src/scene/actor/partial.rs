@@ -112,6 +112,41 @@ impl PartialRig {
             bones.push((anchor_skin * self.skin_delta(i) * self.bind[i]).to_cols_array());
         }
     }
+    /// Approximate PS14 mask activation from the face rig, before the base
+    /// head transform. Measure motion at the bind pivot, since the translation
+    /// column of a skin matrix alone includes rotation about the model origin.
+    pub(in crate::scene) fn wrinkle_weights(&self) -> [[f32; 2]; 6] {
+        let mut weights = [[0.0f32; 2]; 6];
+        for (i, name) in self.skeleton.bone_names.iter().enumerate() {
+            let Some((stem, suffix)) = name.rsplit_once('_') else {
+                continue;
+            };
+            let side = match suffix {
+                "l" => 0,
+                "r" => 1,
+                _ => continue,
+            };
+            let group = match stem {
+                "j_f_mayu" | "j_f_mmayu" => 0,
+                "j_f_dmiken" | "j_f_miken_01" | "j_f_miken_02" => 1,
+                "j_f_mab" | "j_f_mabup_01" | "j_f_mabdn_01" => 2,
+                "j_f_dmemoto" | "j_f_hoho" | "j_f_shoho" => 3,
+                "j_f_hana" | "j_f_dhoho" => 4,
+                "j_f_dslip" | "j_f_uslip" | "j_f_ulip_01" => 5,
+                _ => continue,
+            };
+            let m = self.skin_delta(i);
+            let pivot = self.bind[i].w_axis.truncate();
+            let travel = m.transform_point3(pivot).distance(pivot);
+            let turn = (m.x_axis - glam::Vec4::X)
+                .length()
+                .max((m.y_axis - glam::Vec4::Y).length());
+            let activation = ((travel * 110. + turn * 1.8) - 0.002).clamp(0., 1.);
+            weights[group][side] = weights[group][side].max(activation);
+        }
+        weights
+    }
+
     pub(in crate::scene) fn skin_delta(&self, bone: usize) -> Mat4 {
         self.action_delta.as_ref().unwrap_or(&self.delta)[bone]
     }

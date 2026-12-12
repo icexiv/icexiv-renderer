@@ -25,6 +25,7 @@ pub(super) fn uses_screen_refraction(batch: &DrawBatch, options: ModelRenderOpti
 fn create_snapshot_targets(
     device: &wgpu::Device,
     viewport: [u32; 2],
+    planar: bool,
 ) -> (wgpu::Texture, wgpu::TextureView, wgpu::TextureView) {
     let size = wgpu::Extent3d {
         width: viewport[0],
@@ -33,15 +34,23 @@ fn create_snapshot_targets(
     };
     let color_texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("screen refraction color snapshot"),
-        size,
+        size: wgpu::Extent3d {
+            depth_or_array_layers: 1 + u32::from(planar),
+            ..size
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: POST_FORMAT,
-        usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::STORAGE_BINDING,
+        usage: wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::STORAGE_BINDING
+            | wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
     });
-    let color_view = color_texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let color_view = color_texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    });
     let depth_texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("screen refraction depth snapshot"),
         size,
@@ -132,7 +141,7 @@ pub(super) struct RefractionPass {
 }
 
 impl RefractionPass {
-    pub(super) fn new(context: &ModelRenderContext, viewport: [u32; 2]) -> Self {
+    pub(super) fn new(context: &ModelRenderContext, viewport: [u32; 2], planar: bool) -> Self {
         let device = &context.device;
         let samples = context.msaa_samples;
         let multisampled = samples > 1;
@@ -158,7 +167,7 @@ impl RefractionPass {
                     ty: wgpu::BindingType::StorageTexture {
                         access: wgpu::StorageTextureAccess::ReadOnly,
                         format: POST_FORMAT,
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
                     },
                     count: None,
                 },
@@ -175,7 +184,8 @@ impl RefractionPass {
             ],
         });
 
-        let (color_texture, color_view, depth_view) = create_snapshot_targets(device, viewport);
+        let (color_texture, color_view, depth_view) =
+            create_snapshot_targets(device, viewport, planar);
         let camera_bind_group = create_camera_bind_group(
             device,
             &camera_layout,
@@ -341,11 +351,14 @@ impl RefractionPass {
         camera_buffer: &wgpu::Buffer,
         visibility_buffer: &wgpu::Buffer,
         viewport: [u32; 2],
+        planar: bool,
     ) {
-        if self.viewport == viewport {
+        if self.viewport == viewport && (self.color_texture.depth_or_array_layers() == 2) == planar
+        {
             return;
         }
-        let (color_texture, color_view, depth_view) = create_snapshot_targets(device, viewport);
+        let (color_texture, color_view, depth_view) =
+            create_snapshot_targets(device, viewport, planar);
         self.camera_bind_group = create_camera_bind_group(
             device,
             &self.camera_layout,
@@ -359,6 +372,16 @@ impl RefractionPass {
         self.viewport = viewport;
     }
 
+    pub(super) fn mirror_view(&self) -> wgpu::TextureView {
+        self.color_texture
+            .create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_array_layer: 1,
+                array_layer_count: Some(1),
+                ..Default::default()
+            })
+    }
+
     pub(super) fn capture(
         &self,
         context: &ModelRenderContext,
@@ -370,7 +393,7 @@ impl RefractionPass {
         encoder.copy_texture_to_texture(
             scene_texture.as_image_copy(),
             self.color_texture.as_image_copy(),
-            self.color_texture.size(),
+            scene_texture.size(),
         );
         let depth_bind_group = context
             .device

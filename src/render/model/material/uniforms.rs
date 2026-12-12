@@ -160,6 +160,7 @@ pub(crate) fn camera_uniform_and_vfx_view(
         bg_wind: [options.bg_wind_secondary[0], options.bg_wind_secondary[1], options.bg_wind_secondary[2], options.bg_wind_speed],
         bg_noise_table: PREVIEW_BG_NOISE,
         env_rotation: options.env_rotation.to_array(),
+        water_plane: [0.; 4],
         material_optics: [options.skin_diffusion_strength, f32::from(options.water_screen_reflections), 0., 0.],
         vertical_fog_instance: std::array::from_fn(|i| {
             let [r, g, b] = options.vertical_fog_tints[i];
@@ -231,6 +232,7 @@ pub(crate) struct CameraUniform {
     pub(crate) vertical_fog_instance: [[f32; 4]; 2],
     pub(crate) env_rotation: [f32; 4],
     pub(crate) material_optics: [f32; 4],
+    pub(crate) water_plane: [f32; 4],
 }
 
 // The SHPK declares cNoiseTables0 without initial data. Pack X (index) and

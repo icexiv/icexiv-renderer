@@ -153,6 +153,10 @@ pub struct ModelRenderOptions {
     pub background_color: Option<[f32; 4]>,
     /// Trace near-field water reflections against the captured opaque scene.
     pub water_screen_reflections: bool,
+    /// Render a mirrored scene for the dominant water plane when reflections are enabled.
+    pub water_planar_reflections: bool,
+    /// Apply the two-pass diffusion filter to visible skin.
+    pub skin_screen_diffusion: bool,
     /// Strength of the broad dermal diffusion lobe (zero to one).
     pub skin_diffusion_strength: f32,
     /// World-to-environment orientation applied to the crystal reflection vector.
@@ -214,6 +218,8 @@ impl Default for ModelRenderOptions {
             camera_roll: 0.0,
             background_color: None,
             water_screen_reflections: true,
+            water_planar_reflections: true,
+            skin_screen_diffusion: true,
             skin_diffusion_strength: 1.,
             env_rotation: glam::Quat::IDENTITY,
             light_yaw: 0.0,
@@ -274,6 +280,8 @@ impl ModelRenderOptions {
                 rgba.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 })
             }),
             water_screen_reflections: self.water_screen_reflections,
+            water_planar_reflections: self.water_planar_reflections,
+            skin_screen_diffusion: self.skin_screen_diffusion,
             skin_diffusion_strength: if self.skin_diffusion_strength.is_finite() { self.skin_diffusion_strength.clamp(0., 1.) } else { 1. },
             env_rotation: if self.env_rotation.is_finite() && self.env_rotation.length_squared() > 1e-8 && self.env_rotation.length_squared().is_finite() {
                 self.env_rotation.normalize()

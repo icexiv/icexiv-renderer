@@ -671,6 +671,9 @@ impl Renderer {
                 state
                     .instance
                     .update_joint_matrices(&self.context, &matrices);
+                if let Some(weights) = entity.actor_wrinkle_weights() {
+                    state.instance.set_wrinkle_weights(&self.context, weights);
+                }
                 state.pose_revision = entity.pose_revision;
             }
         }

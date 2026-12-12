@@ -17,6 +17,7 @@ pub(super) struct ActorRig {
     base_skin: Vec<Mat4>,
     // Each qualified partial joint carries its own anchor in the base skeleton.
     joints: HashMap<String, (usize, usize, Option<(usize, usize)>)>,
+    wrinkle_override: Option<[[f32; 2]; 6]>,
     pub(super) pose_override: Option<SkeletonPose>,
 }
 
@@ -53,6 +54,7 @@ impl ActorRig {
             base_inverse,
             base_skin: Vec::new(),
             joints,
+            wrinkle_override: None,
             pose_override: None,
         };
         rig.pose(skeleton, pose)?;
@@ -126,6 +128,17 @@ fn actor_error(reason: impl std::fmt::Display) -> SceneError {
 }
 
 impl Entity {
+    pub(crate) fn actor_wrinkle_weights(&self) -> Option<[[f32; 2]; 6]> {
+        let actor = self.actor.as_ref()?;
+        actor.wrinkle_override.or_else(|| {
+            actor
+                .partials
+                .iter()
+                .find(|rig| rig.path.contains("/skeleton/face/"))
+                .map(PartialRig::wrinkle_weights)
+        })
+    }
+
     pub(crate) fn actor_joint_matrices(&self, names: &[String]) -> Option<Vec<[f32; 16]>> {
         let rig = self.actor.as_ref()?;
         Some(
@@ -302,6 +315,7 @@ impl Scene {
                 && let Some(previous_actor) = &entity.actor
             {
                 actor.physics.wind = previous_actor.physics.wind;
+                actor.wrinkle_override = previous_actor.wrinkle_override;
                 actor
                     .pose_override
                     .clone_from(&previous_actor.pose_override);
@@ -400,6 +414,18 @@ impl Scene {
         let physics = &mut entity.actor.as_mut().unwrap().physics;
         physics.wind = wind;
         physics.reset();
+        entity.pose_revision += 1;
+        Ok(())
+    }
+
+    /// Override the six wrinkle pairs. Passing None resumes the face animation.
+    pub fn set_actor_wrinkle_weights(
+        &mut self,
+        id: InstanceId,
+        weights: Option<[[f32; 2]; 6]>,
+    ) -> Result<(), SceneError> {
+        let entity = self.actor_entity_mut(id)?;
+        entity.actor.as_mut().unwrap().wrinkle_override = weights;
         entity.pose_revision += 1;
         Ok(())
     }
@@ -555,6 +581,57 @@ mod tests {
         let bind_vertex = Vec3::X + Vec3::Y;
         let expected = pose.transform_point3(glam::Quat::from_rotation_z(0.5) * Vec3::X);
         assert!(skin.transform_point3(bind_vertex).abs_diff_eq(expected, 1e-5));
+    }
+
+    #[test]
+    fn wrinkle_pairs_follow_face_locals_and_resume_after_override() {
+        let mut assets = Assets::new();
+        let mut scene = Scene::new();
+        let base = bones(&["root"]);
+        let path = "test/skeleton/face/rig";
+        let face = bones(&[
+            "root",
+            "j_f_mayu_l",
+            "j_f_dmiken_r",
+            "j_f_mab_l",
+            "j_f_hoho_r",
+            "j_f_hana_l",
+            "j_f_uslip_r",
+        ]);
+        let mut pose = locals(&face);
+        let partial = PartialRig::new(path.into(), face, &base, None, false).unwrap();
+        let actor = scene
+            .spawn(
+                &mut assets,
+                EntitySpec::default(),
+                crate::scene::actor::ActorAssets {
+                    model: crate::scene::empty_model_data(),
+                    skeleton: base,
+                    partials: vec![partial],
+                    options: Default::default(),
+                    bind_points: vec![],
+                    damage_bounds: Default::default(),
+                    vfx_mounts: Default::default(),
+                },
+            )
+            .unwrap();
+        let weights = |s: &Scene| s.entity(actor).unwrap().actor_wrinkle_weights().unwrap();
+        assert_eq!(weights(&scene), [[0.; 2]; 6]);
+        scene
+            .set_actor_wrinkle_weights(actor, Some([[0.25; 2]; 6]))
+            .unwrap();
+        for i in 1..=6 {
+            pose[i * 10] = 0.005;
+        }
+        scene.set_actor_partial_locals(actor, path, &pose).unwrap();
+        assert_eq!(weights(&scene), [[0.25; 2]; 6]);
+        scene.set_actor_wrinkle_weights(actor, None).unwrap();
+        for (i, pair) in weights(&scene).iter().enumerate() {
+            assert!(pair[i % 2] > 0.5);
+            assert_eq!(pair[1 - i % 2], 0.);
+        }
+        scene.clear_actor_partial(actor, path).unwrap();
+        assert_eq!(weights(&scene), [[0.; 2]; 6]);
     }
 
     #[test]

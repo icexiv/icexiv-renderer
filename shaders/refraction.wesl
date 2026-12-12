@@ -7,7 +7,7 @@ import package::world_environment::{weather_fog, weather_sh};
 import package::lighting::{PREVIEW_KEY_COLOR, PREVIEW_AMBIENT_SCALE, hemisphere_irradiance};
 import package::shading::SurfaceShadingResult;
 
-@group(0) @binding(3) var refraction_color: texture_storage_2d<rgba16float, read>;
+@group(0) @binding(3) var refraction_color: texture_storage_2d_array<rgba16float, read>;
 @group(0) @binding(4) var refraction_depth: texture_storage_2d<rg32uint, read>;
 
 struct RefractionTap {
@@ -73,17 +73,17 @@ fn sample_refraction_scene(
     let w_sum = w00 + w10 + w01 + w11;
 
     if w_sum > 0.001 {
-        let c = textureLoad(refraction_color, p00) * w00
-            + textureLoad(refraction_color, p10) * w10
-            + textureLoad(refraction_color, p01) * w01
-            + textureLoad(refraction_color, p11) * w11;
+        let c = textureLoad(refraction_color, p00, 0) * w00
+            + textureLoad(refraction_color, p10, 0) * w10
+            + textureLoad(refraction_color, p01, 0) * w01
+            + textureLoad(refraction_color, p11, 0) * w11;
         let d = (d00 * w00 + d10 * w10 + d01 * w01 + d11 * w11) / w_sum;
         let light = (unpack2x16unorm(receiver00.y) * w00 + unpack2x16unorm(receiver10.y) * w10
             + unpack2x16unorm(receiver01.y) * w01 + unpack2x16unorm(receiver11.y) * w11) / w_sum;
         return RefractionTap(c / w_sum, d, light);
     }
     return RefractionTap(
-        textureLoad(refraction_color, cur_pixel),
+        textureLoad(refraction_color, cur_pixel, 0),
         bitcast<f32>(textureLoad(refraction_depth, cur_pixel).r),
         vec2<f32>(0.),
     );
@@ -120,7 +120,7 @@ fn water_reflection(origin: vec3<f32>, ray: vec3<f32>, dims: vec2<i32>, sky: vec
             let z = bitcast<f32>(textureLoad(refraction_depth, pixel).x);
             let receiver = reconstruct_world_position((vec2<f32>(pixel) + 0.5) / vec2<f32>(dims), z);
             if receiver.y <= origin.y + footprint || distance(receiver, hit) >= 2. * footprint { break; }
-            let color = textureLoad(refraction_color, pixel);
+            let color = textureLoad(refraction_color, pixel, 0);
             return mix(sky, color.rgb, viewport_border_fade(uv) * saturate(color.a));
         }
         near = far;
@@ -141,7 +141,7 @@ fn apply_screen_refraction(
     let border = viewport_border_fade(screen_uv);
     let scene_depth_here = bitcast<f32>(textureLoad(refraction_depth, cur_pixel).r);
     let has_scene_behind = scene_depth_here < 0.999999 && scene_depth_here >= input.clip_position.z - 1e-4;
-    let cur_bg = textureLoad(refraction_color, cur_pixel);
+    let cur_bg = textureLoad(refraction_color, cur_pixel, 0);
 
     if material.glass_optics.z > 0.5 {
         // characterglass.shpk: Snell refraction by 1/IOR displaced across authored thickness,
@@ -259,7 +259,24 @@ fn apply_screen_refraction(
         let with_foam = mix(underwater_rgb, shaded.water_foam_lit, foam);
         let reflection_weight = clamp(material.water_optics.z, 0.0, 1.0)
             * (0.0204 + 0.9796 * pow(1.0 - shaded.normal_view, 5.0));
-        let reflected = water_reflection(input.world_position, reflect(-shaded.view, shaded.normal), dims, shaded.reflected * camera.viewport.w);
+        var reflected = water_reflection(input.world_position, reflect(-shaded.view, shaded.normal), dims, shaded.reflected * camera.viewport.w);
+        if camera.water_plane.y > 0. {
+            let n = camera.water_plane.xyz;
+            let height = dot(camera.water_plane, vec4<f32>(input.world_position, 1.));
+            let mirror_uv = project_world_to_uv(input.world_position - 2. * height * n).xy;
+            let wave = shaded.normal - n;
+            let offset = vec2<f32>(dot(camera.view_right.xyz, wave), -dot(camera.view_up.xyz, wave));
+            let uv = mirror_uv + offset * 0.035;
+            let pixel = uv * vec2<f32>(dims) - 0.5;
+            let base = vec2<i32>(floor(pixel));
+            let f = fract(pixel);
+            let top = mix(textureLoad(refraction_color, base, 1), textureLoad(refraction_color, base + vec2<i32>(1, 0), 1), f.x);
+            let bottom = mix(textureLoad(refraction_color, base + vec2<i32>(0, 1), 1), textureLoad(refraction_color, base + vec2<i32>(1), 1), f.x);
+            let hit = mix(top, bottom, f.y);
+            let edge = min(uv, 1. - uv);
+            let fade = (1. - smoothstep(0.025, 0.12, abs(height))) * smoothstep(0., 0.015, min(edge.x, edge.y));
+            reflected = reflected * (1. - hit.a * fade) + hit.rgb * fade;
+        }
         let water_surface_rgb = mix(with_foam, reflected, reflection_weight)
             + shaded.direct_specular;
 

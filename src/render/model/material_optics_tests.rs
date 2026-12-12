@@ -59,9 +59,18 @@ impl Capture {
         camera: [f32; 4],
         options: ModelRenderOptions,
     ) -> Result<Vec<u8>> {
+        self.draw_models(&[model], camera, options)
+    }
+
+    fn draw_models(
+        &mut self,
+        models: &[&ModelInstance],
+        camera: [f32; 4],
+        options: ModelRenderOptions,
+    ) -> Result<Vec<u8>> {
         let [yaw, pitch, zoom, pan] = camera;
         self.ctx.render_scene(
-            &[model],
+            models,
             &self.target.create_view(&Default::default()),
             &self.depth,
             [SIDE; 2],
@@ -78,7 +87,7 @@ impl Capture {
     }
 }
 
-fn compare(name: &str, before: &[u8], after: &[u8]) -> Result<()> {
+pub(crate) fn compare(name: &str, before: &[u8], after: &[u8]) -> Result<()> {
     let mut changed = 0;
     let mut significant = 0;
     let mut peak = 0;
@@ -350,5 +359,190 @@ fn retail_wrinkle_mask_controls_second_face_normal() -> Result<()> {
         capture.draw(&instance, camera, options)? == baseline,
         "zero expression must restore the base normal"
     );
+    Ok(())
+}
+
+fn region_delta(before: &[u8], after: &[u8], [x0, y0, x1, y1]: [usize; 4]) -> [u32; 3] {
+    let mut sum = [0; 3];
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let i = (y * SIDE as usize + x) * 4;
+            for channel in 0..3 {
+                sum[channel] += u32::from(before[i + channel].abs_diff(after[i + channel]));
+            }
+        }
+    }
+    sum
+}
+
+#[test]
+fn retail_expression_diffusion_and_wrinkles_1x_4x() -> Result<()> {
+    let mut game = game()?;
+    for (race, face_id, clip) in [
+        ("c0101", "f0001", "flash"),
+        ("c0201", "f0001", "laugh"),
+        ("c0801", "f0209", "smile"),
+    ] {
+        let face = mesh(
+            &mut game,
+            &format!("chara/human/{race}/obj/face/{face_id}/model/{race}{face_id}_fac.mdl"),
+        )?;
+        let (sk, matrices, weights) =
+            crate::scene::actor::face::retail_expression(&mut game, race, clip)?;
+        assert!(weights.iter().flatten().any(|&w| w > 0.01));
+        for samples in [1, 4] {
+            let mut capture = Capture::new(samples)?;
+            let mut model = capture.ctx.create_model_with_skeleton(
+                &face,
+                PreparedModelOptions::default().with_enabled_attribute_names(vec![
+                    "atr_mim".into(),
+                    "atr_kao".into(),
+                    "atr_lod".into(),
+                ]),
+                Some(&sk),
+            );
+            let joints = model
+                .joint_names()
+                .iter()
+                .map(|name| {
+                    sk.bone_index(name)
+                        .map_or(crate::assets::IDENTITY_MAT4, |i| matrices[i])
+                })
+                .collect::<Vec<_>>();
+            model.update_joint_matrices(&capture.ctx, &joints);
+            let camera = [0.45, 0.08, 2.3, 0.];
+            let options = ModelRenderOptions {
+                light_yaw: if race == "c0801" { 1.6 } else { 2.4 },
+                bloom: false,
+                ..Default::default()
+            };
+            let off = ModelRenderOptions {
+                skin_screen_diffusion: false,
+                ..options
+            };
+            let neutral = capture.draw(&model, camera, off)?;
+            assert_eq!(capture.ctx.optical_passes(), (false, false));
+            model.set_wrinkle_weights(&capture.ctx, weights);
+            let before = capture.draw(&model, camera, off)?;
+            if race == "c0801" {
+                compare(
+                    &format!("{race}-{clip}-wrinkles-{samples}x"),
+                    &neutral,
+                    &before,
+                )?;
+            } else {
+                assert!(neutral == before);
+            }
+            let after = capture.draw(&model, camera, options)?;
+            assert_eq!(capture.ctx.optical_passes(), (true, false));
+            compare(&format!("{race}-{clip}-sss-{samples}x"), &before, &after)?;
+            if race == "c0201" {
+                // Interior eye region in the fixed 384 px laugh crop.
+                assert_eq!(region_delta(&before, &after, [182, 197, 205, 203]), [0; 3]);
+            }
+            if race == "c0101" {
+                let hair = mesh(
+                    &mut game,
+                    "chara/human/c0101/obj/hair/h0001/model/c0101h0001_hir.mdl",
+                )?;
+                let mut hair = capture.ctx.create_model(
+                    &hair,
+                    PreparedModelOptions::default().with_enabled_attribute_mask(u32::MAX),
+                );
+                let (center, radius) = model.bounds_sphere();
+                hair.set_bounds_sphere(center, radius);
+                let side = [0.98, 0.08, 2.65, 0.];
+                let before = capture.draw_models(&[&model, &hair], side, off)?;
+                let after = capture.draw_models(&[&model, &hair], side, options)?;
+                compare(&format!("hairline-{samples}x"), &before, &after)?;
+                assert_eq!(region_delta(&before, &after, [165, 52, 265, 128]), [0; 3]);
+                for roi in [
+                    [249, 183, 298, 242],
+                    [54, 220, 90, 247],
+                    [106, 225, 185, 273],
+                ] {
+                    let [r, g, b] = region_delta(&before, &after, roi);
+                    assert!(
+                        r > g && g > b && b > 0,
+                        "ear/nose/cheek response at {roi:?}: {r} {g} {b}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn retail_planar_reflections_1x_4x() -> Result<()> {
+    let mut game = game()?;
+    for (name, path, camera) in [
+        (
+            "stream",
+            "bgcommon/hou/outdoor/general/0289/bgparts/gar_b0_m0289.mdl",
+            [0.55, 0.78, 1.85, 0.],
+        ),
+        (
+            "grazing",
+            "bg/ex1/01_roc_r2/dun/r2d2/bgparts/r2d2_a0_stc58.mdl",
+            [0.32, 0.24, 1.35, -0.58],
+        ),
+        (
+            "pool",
+            "bg/ex1/01_roc_r2/dun/r2d2/bgparts/r2d2_a0_stc58.mdl",
+            [0.55, 0.72, 1.45, -0.42],
+        ),
+    ] {
+        let model = mesh(&mut game, path)?;
+        for samples in [1, 4] {
+            let mut capture = Capture::new(samples)?;
+            let instance = capture.ctx.create_model(&model, Default::default());
+            for (i, uv_scroll_time) in [0.35, 1.75].into_iter().enumerate() {
+                let options = ModelRenderOptions {
+                    bloom: false,
+                    uv_scroll_time,
+                    ..Default::default()
+                };
+                let before = capture.draw(
+                    &instance,
+                    camera,
+                    ModelRenderOptions {
+                        water_planar_reflections: false,
+                        ..options
+                    },
+                )?;
+                if i == 0 {
+                    assert_eq!(capture.ctx.optical_passes(), (false, false));
+                }
+                let after = capture.draw(&instance, camera, options)?;
+                assert_eq!(capture.ctx.optical_passes(), (false, true));
+                compare(&format!("{name}-planar-{samples}x-{i}"), &before, &after)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn retail_30690_standalone_skips_diffusion_and_planar_passes() -> Result<()> {
+    let bundle = StandaloneSpec::Equipment {
+        model_main: "131744".into(),
+        model_sub: None,
+        equip_slot_category: 4,
+        race_id: 101,
+        stain_ids: [0; 2],
+        item_id: 30690,
+    }
+    .load(&mut game()?, None)?;
+    for samples in [1, 4] {
+        let mut capture = Capture::new(samples)?;
+        let model = capture
+            .ctx
+            .create_model(&bundle.model, bundle.options.clone());
+        capture.draw(&model, [0.35, 0.08, 1.95, 0.02], Default::default())?;
+        assert!(capture.ctx.cached_model_pipeline_count() > 0);
+        assert_eq!(capture.ctx.cached_refraction_pipeline_count(), 0);
+        assert_eq!(capture.ctx.optical_passes(), (false, false));
+    }
     Ok(())
 }

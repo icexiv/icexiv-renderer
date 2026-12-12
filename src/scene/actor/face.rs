@@ -268,3 +268,30 @@ impl FaceLayer {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
+
+#[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+pub(crate) fn retail_expression(
+    game: &mut crate::assets::SqPackResource,
+    race: &str,
+    name: &str,
+) -> Result<(crate::assets::ModelSkeleton, Vec<[f32; 16]>, [[f32; 2]; 6])> {
+    use crate::assets::{Resource, load_skeleton_from_sklb_bytes};
+    let path = format!("chara/human/{race}/skeleton/face/f0002/skl_{race}f0002.sklb");
+    let sk = load_skeleton_from_sklb_bytes(&game.read(&path)?)?;
+    let base = load_skeleton_from_sklb_bytes(&game.read(&format!(
+        "chara/human/{race}/skeleton/base/b0001/skl_{race}b0001.sklb"
+    ))?)?;
+    let mut rig = super::partial::PartialRig::new(path.clone(), sk.clone(), &base, None, false)?;
+    assert_eq!(rig.wrinkle_weights(), [[0.; 2]; 6]);
+    let bytes = game.read(&format!(
+        "chara/human/{race}/animation/f0002/nonresident/{name}.pap"
+    ))?;
+    let clip = PartialClip::load_face(&path, &sk, &bytes, &format!("cfxf_{name}"))?;
+    rig.sample_action(std::iter::once((&clip, clip.duration(), 1.)))?;
+    let matrices = (0..sk.bone_count())
+        .map(|i| rig.skin_delta(i).to_cols_array())
+        .collect();
+    let weights = rig.wrinkle_weights();
+    eprintln!("{race} {name} {weights:?}");
+    Ok((sk, matrices, weights))
+}

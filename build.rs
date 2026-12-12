@@ -19,6 +19,7 @@ fn main() {
     compiler.set_feature("hardware_dissolve", true);
     compiler.build_artifact(&"package::main".parse().unwrap(), "model_hardware_dissolve");
     compiler.build_artifact(&"package::decal_material_resolve".parse().unwrap(), "decal_material_resolve");
+    compiler.build_artifact(&"package::sss".parse().unwrap(), "sss");
     compiler.build_artifact(&"package::ssao".parse().unwrap(), "ssao");
     compiler.build_artifact(&"package::postprocess".parse().unwrap(), "postprocess");
     compiler.build_artifact(&"package::refraction_depth".parse().unwrap(), "refraction_depth");

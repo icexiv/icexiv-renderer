@@ -683,6 +683,7 @@ fn lazy_pipelines_compile_only_used_variants_and_reuse_cache() -> Result<()> {
         sample_count: 1,
     };
     let outline_key = ModelPipelineKey::Outline { sample_count: 1 };
+    assert_eq!(ctx.optical_passes(), (false, false));
     assert_eq!(ctx.cached_model_pipeline_count(), 1);
     assert!(ctx.has_model_pipeline(opaque_key));
     assert!(!ctx.has_model_pipeline(multiply_key));

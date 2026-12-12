@@ -46,6 +46,7 @@ fn test_draw_batch(
             runtime_input_requirements: PreparedMaterialRuntimeInputRequirements::default(),
             render_backfaces: true,
         },
+        water_plane: None,
         skin_centers: None,
         transparent_triangles: Vec::new(),
     }
@@ -536,6 +537,104 @@ mod gpu_tests {
             textures: vec![checker_texture(), wavy_normal_texture()],
             bounds: ModelBounds::default(),
         }
+    }
+
+    #[test]
+    fn planar_recovers_offscreen_and_occluded_objects_1x_4x() -> anyhow::Result<()> {
+        use crate::render::model::tests::material_optics_tests::compare;
+        let quad = |y: f32, top: f32, z: f32, half: f32, slot| {
+            quad_mesh(
+                [[-half, y, z], [half, y, z], [half, top, z], [-half, top, z]],
+                [0., 0., 1.],
+                [[0., 0.]; 4],
+                slot,
+                "normal",
+            )
+        };
+        for msaa in [1, 4] {
+            let mut ctx = strict_webgpu_context(msaa)?;
+            for (name, lo, hi) in [("offscreen", 0.82, 1.14), ("occluded", 0.24, 0.4)] {
+                let mut scene = build_water_scene(1.);
+                scene.materials[1]
+                    .water_optics
+                    .as_mut()
+                    .unwrap()
+                    .reflection_power = 1.;
+                scene.meshes.pop();
+                if name == "occluded" {
+                    scene.meshes.push(quad(0.34, 0.7, 0., 0.27, 0));
+                }
+                let make = |ctx: &ModelRenderContext, scene: &ModelData| {
+                    let mut instance = ctx.create_model(scene, Default::default());
+                    instance.set_bounds_sphere([0.; 3], 1.);
+                    instance
+                };
+                let control = make(&ctx, &scene);
+                scene.meshes.push(quad(lo, hi, -0.55, 0.2, 2));
+                let object = make(&ctx, &scene);
+                let mut previous = None;
+                for (i, uv_scroll_time) in [0.35, 1.75].into_iter().enumerate() {
+                    let mut draw = |instance: &ModelInstance, water_planar_reflections| {
+                        render_rgba(
+                            &mut ctx,
+                            &[instance],
+                            [384; 2],
+                            0.,
+                            0.65,
+                            1.6,
+                            ModelRenderOptions {
+                                water_planar_reflections,
+                                uv_scroll_time,
+                                bloom: false,
+                                ..Default::default()
+                            },
+                        )
+                    };
+                    let absent = draw(&control, false)?;
+                    let hidden = draw(&object, false)?;
+                    assert!(
+                        absent == hidden,
+                        "{name} source is visible in the main camera"
+                    );
+                    let before = draw(&control, true)?;
+                    let after = draw(&object, true)?;
+                    compare(&format!("{name}-{msaa}x-{i}"), &before, &after)?;
+                    let delta = before
+                        .iter()
+                        .zip(after)
+                        .map(|(a, b)| a.abs_diff(b))
+                        .collect::<Vec<_>>();
+                    if let Some(first) = previous.replace(delta.clone()) {
+                        assert!(first != delta, "stationary reflection");
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn hidden_optical_batches_allocate_nothing_1x_4x() -> anyhow::Result<()> {
+        let mut scene = build_water_scene(1.);
+        scene.materials[2] = flat_material("skin.shpk", [0.8, 0.4, 0.2]);
+        for msaa in [1, 4] {
+            let mut ctx = strict_webgpu_context(msaa)?;
+            let mut hidden = ctx.create_model(&scene, Default::default());
+            hidden.set_surfaces_visible(false);
+            render_rgba(
+                &mut ctx,
+                &[&hidden],
+                [128; 2],
+                0.,
+                0.65,
+                1.6,
+                Default::default(),
+            )?;
+            assert_eq!(ctx.optical_passes(), (false, false));
+            assert_eq!(ctx.refraction_capture_count(), 0);
+            assert_eq!(ctx.cached_model_pipeline_count(), 0);
+        }
+        Ok(())
     }
 
     #[test]
