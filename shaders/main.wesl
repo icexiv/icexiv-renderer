@@ -1,7 +1,8 @@
 import package::alpha::{game_dither_threshold, ordered_dither_threshold, resolve_material_alpha};
 import package::arrays::{neutral_detail_array, resolve_detail_array, resolve_tile_array};
-import package::world_environment::weather_background;
-import package::bindings::{FragmentOutput, VertexInput, VertexOutput, base_color_sampler, base_color_texture, camera, material, normal_sampler, normal_texture, tile_properties_texture, tile_sampler};
+import package::world_environment::{weather_background, retail_background};
+import package::visibility::visibility_words;
+import package::bindings::{FragmentOutput, VertexInput, VertexOutput, base_color_sampler, base_color_texture, camera, mask_texture, emissive_texture, material, normal_sampler, normal_texture, tile_properties_texture, tile_sampler};
 import package::color_table::{sample_color_table_base};
 import package::dissolve::dissolve_at;
 import package::debug::{debug_fragment_output};
@@ -29,6 +30,35 @@ fn vertex_wind(input: VertexInput) -> vec3<f32> {
     let wave = sin(phase) + 0.9 * sin(2.0 * phase + noise);
     let offset = wind * wave * weight;
     return offset * min(1.0, material.movement_shaft.y / max(length(offset), 0.00001));
+}
+
+fn wave_texel(base: u32, side: i32, coord: vec2<i32>) -> vec2<f32> {
+    let p = clamp(coord, vec2<i32>(0), vec2<i32>(side - 1));
+    let i = base + 7u + 2u * u32(p.y * side + p.x);
+    return vec2<f32>(visibility_words[i], visibility_words[i + 1u]);
+}
+
+// bgprop VS14/18. The simulation supplies the time-varying RG vector;
+// the vertex program samples mip 0 and bends about the instance origin.
+fn prop_wave(position: vec3<f32>, weight: f32) -> vec3<f32> {
+    let base = u32(camera.material_optics.z);
+    if base == 0u || material.bg_env_modes.y < 1.5 || weight <= 0. { return vec3<f32>(0.); }
+    let side = i32(visibility_words[base]);
+    let center = vec2<f32>(visibility_words[base+1u], visibility_words[base+2u]);
+    let world = joint_data.world;
+    let sample_pos = mix(world[3].xz, position.xz, visibility_words[base+5u]);
+    let uv = (sample_pos - center) * visibility_words[base+3u] * 0.5 + 0.5;
+    let p = saturate(uv) * f32(side) - 0.5;
+    let i = vec2<i32>(floor(p));
+    let f = fract(p);
+    let rg = mix(mix(wave_texel(base, side, i), wave_texel(base, side, i + vec2<i32>(1, 0)), f.x),
+                 mix(wave_texel(base, side, i + vec2<i32>(0, 1)), wave_texel(base, side, i + 1), f.x), f.y);
+    let magnitude = length(rg);
+    let t = 1. - saturate(magnitude / visibility_words[base+4u]);
+    let angle = (1. - t*t) * 1.04719758;
+    let xz = sin(angle) * rg / (magnitude + 0.00001);
+    let scale = length(vec3<f32>(world[0].y, world[1].y, world[2].y));
+    return vec3<f32>(xz.x, cos(angle) - 1., xz.y) * (weight * scale * visibility_words[base+6u]);
 }
 
 fn surface_vertex(input: VertexInput) -> VertexOutput {
@@ -62,6 +92,9 @@ fn surface_vertex(input: VertexInput) -> VertexOutput {
         let rotation = mat3x3<f32>(normalize(joint_data.world[0].xyz),
             normalize(joint_data.world[1].xyz), normalize(joint_data.world[2].xyz));
         shaft_alignment = saturate(dot(normalize(rotation * ray), sun_ray));
+    }
+    if input.color1.a >= 0. {
+        position = vec4<f32>(position.xyz + prop_wave(position.xyz, input.color1.r), position.w);
     }
     position = vec4<f32>(position.xyz + vertex_wind(input), position.w);
     normal = scene_normal(normal);
@@ -260,6 +293,13 @@ fn fs_mirror(input: VertexOutput) -> @location(0) vec4<f32> {
 }
 
 @fragment
+fn fs_mirror_alpha(input: VertexOutput) -> @location(0) vec4<f32> {
+    let shaded = shade_material(input, false, vec4<f32>(0., 0., 0., -1.));
+    if dot(camera.water_plane, vec4<f32>(input.world_position, 1.)) < 0. { discard; }
+    return shaded.color;
+}
+
+@fragment
 fn fs_main(input: VertexOutput) -> FragmentOutput {
     return shade_material(input, false, vec4<f32>(0., 0., 0., -1.));
 }
@@ -432,12 +472,20 @@ fn vs_weather_sky(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<
     let positions = array<vec2<f32>, 3>(vec2<f32>(-1., -1.), vec2<f32>(3., -1.), vec2<f32>(-1., 3.));
     return vec4<f32>(positions[index], 1., 1.);
 }
-@fragment
-fn fs_weather_sky(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+fn sky_ray(pos: vec4<f32>) -> vec3<f32> {
     let ndc = pos.xy / camera.viewport.xy * vec2<f32>(2., -2.) + vec2<f32>(-1., 1.);
     let far = camera.inverse_view_proj * vec4<f32>(ndc, 1., 1.);
-    let ray = normalize(far.xyz - camera.camera_position.xyz * far.w);
-    return vec4<f32>(weather_background(camera, ray), 1.);
+    return normalize(far.xyz - camera.camera_position.xyz * far.w);
+}
+
+@fragment
+fn fs_weather_sky(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    return vec4<f32>(weather_background(camera, sky_ray(pos)), 1.);
+}
+
+@fragment
+fn fs_retail_sky(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    return vec4<f32>(retail_background(camera, sky_ray(pos), base_color_texture, normal_texture, mask_texture, emissive_texture, base_color_sampler), 1.);
 }
 
 struct WeightedOutput {

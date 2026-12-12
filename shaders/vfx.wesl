@@ -155,7 +155,7 @@ struct VfxVertexOutput {
     @location(11) @interpolate(flat) fresnel_color_end: vec4<f32>,
     // x = AvfxMain.SPFR, y = Ptcl.DsSp. Ordinary paths keep both at zero.
     @location(12) @interpolate(flat) soft_particle_params: vec4<f32>,
-    @location(13) normal_uv: vec2<f32>,
+    @location(13) normal_uv_height: vec3<f32>,
 };
 
 // AVFXTools InitQuad faces local -Z; culling uses counterclockwise front faces.
@@ -344,6 +344,8 @@ fn fill_output(
 ) -> VfxVertexOutput {
     var output: VfxVertexOutput;
     output.clip_position = camera.view_proj * world;
+    // Preserve signed height before AVFX depth offsets change clip-space Z.
+    output.normal_uv_height.z = dot(camera.water_plane, world);
     // 每层基底 UV 按 UvSN 从 4 组基底中选择（网格粒子：逐顶点四组 UV；
     // 四边形：四角恒同）。distortion.zw 打包了四层 UvSet 旋转角
     // （u16×2 量化，见 Rust 侧 pack_uv_rot）。
@@ -867,11 +869,11 @@ fn mesh_output(vertex: VfxMeshVertexInput, instance_index: u32) -> VfxVertexOutp
     output.normal = transformed * vertex.normal.xyz;
     if (vfx_params.flags & 2048u) != 0u {
         let normal_uv_set = (vfx_params.uv_set_sel >> 10u) & 3u;
-        output.normal_uv = move_uv(
+        output.normal_uv_height = vec3<f32>(move_uv(
             instance.normal_uv,
             base_uvs[normal_uv_set],
             instance.normal_params.x,
-        );
+        ), output.normal_uv_height.z);
         output.fresnel_direction_power = vec4<f32>(
             transformed * vertex.tangent.xyz,
             instance.normal_params.y,
@@ -960,7 +962,7 @@ fn particle_base_color(input: VfxVertexOutput) -> vec4<f32> {
     let pixel_uv = input.clip_position.xy / camera.viewport.xy;
     let mesh = (input.distortion_fresnel.x & 0x80000000u) != 0u;
     var distortion_uv = input.uvd;
-    var normal_uv = input.normal_uv;
+    var normal_uv = input.normal_uv_height.xy;
     if mesh {
         let instance_index = (input.distortion_fresnel.x >> 16u) & 0x7FFFu;
         let instance = mesh_instances[instance_index];
@@ -1230,6 +1232,7 @@ fn particle_base_color(input: VfxVertexOutput) -> vec4<f32> {
     );
     let light_world_h = camera.inverse_view_proj * vec4<f32>(light_ndc, 1.0);
     let light_world = light_world_h.xyz / max(light_world_h.w, 1.0e-8);
+    if camera.material_optics.w > 0. && input.normal_uv_height.z < 0. { discard; }
     let incident = effector_irradiance(camera, lighting_normal, light_world, vec2<f32>(1.));
     color = vec4<f32>(color.rgb * (vec3<f32>(1.0) + incident), color.a);
     color *= vfx_params.document_color;

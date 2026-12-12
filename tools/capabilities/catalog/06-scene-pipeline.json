@@ -25,9 +25,9 @@
           "name": "游戏世界光照与天气环境表（ENVB / AMB / IBL）",
           "status": "partial",
           "parity": "visual-verified",
-          "summary": "按区域与天气概率表查询天气，随场景时钟采样日月、环境球谐与程序化云星；两组天气可在同一 ET 时刻混合。",
-          "gap": "地图轨道倾角为预览映射，月相、原版云星纹理、事件强制天气与高频天空反射尚未校准。",
-          "details": "TerritoryType 与 WeatherRate 决定普通天气。ENVB 周期与场景角度驱动日月方向，轨 0、2、12、13 和 AMB 分别提供日月颜色、云强度、星层强度、双层雾及球谐辐照。白银乡晴空到薄雾在四个时刻作 GPU 对照。",
+          "summary": "支持区域天气、事件 owner 覆写、日月光、可选原包云星与月面纹理、月相和按世界坐标混合局部环境球谐。",
+          "gap": "局部探针体积、天气槽、事件 owner 和月相角由宿主提供。轨道与天空投影仍为预览映射，尚缺逐像素多区域切换和实时高频预滤波反射。",
+          "details": "TerritoryType 与 WeatherRate 决定普通天气。ENVB 周期与场景角度驱动日月方向，轨 0、2、12、13 和 AMB 分别提供日月颜色、云强度、星层强度、双层雾及球谐辐照。白银乡晴空到薄雾在四个时刻作 GPU 对照。按轨 2 的双索引载入顶云和侧云，星图与月面独立采样，缺包时回到程序化天空。局部 AMB 与指定 LVB 环境按采样点到包围盒面的距离平滑混合。",
           "verification": [
             "源码核对",
             "单元测试",
@@ -40,9 +40,11 @@
             "shaders/shading.wesl",
             "src/scene/world_environment/ambient.rs",
             "src/scene/world_environment/region.rs",
-            "src/scene/runtime.rs"
+            "src/scene/runtime.rs",
+            "src/scene/world_environment/probes.rs",
+            "src/render/model/environment.rs"
           ],
-          "doc": "../verification/world-env-and-skinned-sort/",
+          "doc": "../verification/bgprop-water-env/",
           "contracts": [
             {
               "name": "原包 AMB 全量语料",
@@ -63,13 +65,29 @@
               "name": "真实区域天气过渡与云星消融",
               "status": "pass",
               "test": "gpu_shirogane_weather_transition_and_celestial_sky"
+            },
+            {
+              "name": "白银乡昼夜、事件天气、月相、局部 AMB 与 ENVB 过渡",
+              "status": "pass",
+              "test": "retail_cloud_stars_moon_and_probe_transition"
+            },
+            {
+              "name": "边界权重在盒内连续衰减",
+              "status": "pass",
+              "test": "probe_box_smoothly_fades_inside_faces"
+            },
+            {
+              "name": "局部探针体积、天气槽、事件 owner 和月相角由宿主提供。轨道与天空投影仍为预览映射，尚缺逐像素多区域切换和实时高频预滤波反射。",
+              "status": "gap"
             }
           ],
           "tests": [
             "retail_ambient_inventory_decodes_every_phase",
             "cyclic_weather_samples_key_and_ambient_across_midnight",
             "weather_transition_fades_absent_fog_without_moving_the_layer",
-            "gpu_shirogane_weather_transition_and_celestial_sky"
+            "gpu_shirogane_weather_transition_and_celestial_sky",
+            "retail_cloud_stars_moon_and_probe_transition",
+            "probe_box_smoothly_fades_inside_faces"
           ],
           "knownIssues": [
             {

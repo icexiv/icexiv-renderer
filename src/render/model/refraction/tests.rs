@@ -540,6 +540,135 @@ mod gpu_tests {
     }
 
     #[test]
+    fn retail_gauze_and_avfx_planar_clipping_1x_4x() -> anyhow::Result<()> {
+        use crate::assets::{
+            Resource, SqPackResource,
+            avfx::{AvfxFile, ParticleType, decode_atex_rgba},
+            avfx_sim::VfxRuntime,
+        };
+        use crate::render::model::tests::material_optics_tests::compare;
+        use crate::scene::standalone::StandaloneSpec;
+        use glam::{Mat4, Vec3};
+        let mut game = SqPackResource::from_existing(std::env::var("XIV_GAME_DIR")?);
+        let mut gauze = StandaloneSpec::Equipment {
+            model_main: (6242 | (1 << 16)).to_string(),
+            model_sub: None,
+            equip_slot_category: 4,
+            race_id: 101,
+            stain_ids: [0; 2],
+            item_id: 0,
+        }
+        .load(&mut game, None)?;
+        gauze.model.meshes.retain(|m| {
+            gauze.model.materials[m.material_slot]
+                .shader_package_name
+                .as_deref()
+                == Some("charactertransparency.shpk")
+        });
+        assert!(!gauze.model.meshes.is_empty());
+        let file = AvfxFile::parse(&game.read("vfx/ws/wax_ws_s15/eff/wax_ws_s15c3x.avfx")?)?;
+        let mut quads = Vec::new();
+        VfxRuntime::new(&file).sample(1., &mut quads);
+        let mut glow = quads
+            .into_iter()
+            .find(|q| q.particle_type == Some(ParticleType::Powder))
+            .unwrap();
+        let textures = file
+            .texture_paths
+            .iter()
+            .map(|p| {
+                game.read(p)
+                    .ok()
+                    .and_then(|b| decode_atex_rgba(&b))
+                    .as_ref()
+                    .map(VfxTextureInput::from)
+            })
+            .collect::<Vec<_>>();
+        assert!(textures[glow.texture_indexes[0] as usize].is_some());
+        glow.size = [0.15; 2];
+        glow.parent_basis = crate::assets::VFX_IDENTITY_BASIS;
+        for samples in [1, 4] {
+            let mut ctx = strict_webgpu_context(samples)?;
+            let mut scene = build_water_scene(0.12);
+            scene.materials[0] = flat_material("bg.shpk", [0.015, 0.02, 0.03]);
+            scene.meshes.pop();
+            scene.materials[1]
+                .water_optics
+                .as_mut()
+                .unwrap()
+                .reflection_power = 1.;
+            let mut pool = ctx.create_model(&scene, Default::default());
+            pool.set_bounds_sphere([0.; 3], 1.);
+            let mut veil = ctx.create_model(&gauze.model, gauze.options.clone());
+            let (center, radius) = veil.bounds_sphere();
+            veil.set_bounds_sphere([0.; 3], 1.);
+            let mut particles = ctx.create_vfx_particles(&textures, &[]);
+            let target = test_support::create_target_texture(
+                ctx.device(),
+                384,
+                384,
+                wgpu::TextureFormat::Rgba8UnormSrgb,
+            );
+            let depth = test_support::create_depth_texture(ctx.device(), 384, 384, samples)
+                .create_view(&Default::default());
+            let draw = |ctx: &mut ModelRenderContext,
+                        models: &[&ModelInstance],
+                        vfx: Option<&VfxParticles>,
+                        enabled| {
+                ctx.render_scene(
+                    models,
+                    &target.create_view(&Default::default()),
+                    &depth,
+                    [384; 2],
+                    0.,
+                    0.47,
+                    1.6,
+                    [0.; 2],
+                    ModelRenderOptions {
+                        water_planar_reflections: enabled,
+                        bloom: false,
+                        ..Default::default()
+                    },
+                    vfx,
+                    &[],
+                    &[],
+                );
+                test_support::read_texture_rgba(ctx, &target, 384, 384).map_err(anyhow::Error::msg)
+            };
+            let empty = draw(&mut ctx, &[&pool], None, true)?;
+            for y in [1.05, -0.65] {
+                let world = Mat4::from_translation(Vec3::new(-0.15, y, -0.85))
+                    * Mat4::from_scale(Vec3::splat(0.18 / radius))
+                    * Mat4::from_translation(-Vec3::from(center));
+                veil.set_world(&ctx, &world.to_cols_array());
+                // Keep the particle's authored color, depth bias, blend mode and ATEX.
+                let cluster: Vec<_> = (0..12)
+                    .map(|i| {
+                        let mut q = glow.clone();
+                        let angle = i as f32 * std::f32::consts::TAU / 12.;
+                        q.position = [0.15 + 0.055 * angle.cos(), y + 0.055 * angle.sin(), -0.85];
+                        q
+                    })
+                    .collect();
+                particles.update(&ctx, &cluster);
+                let models = [&pool, &veil];
+                let control = draw(&mut ctx, &[&pool], None, false)?;
+                let hidden = draw(&mut ctx, &models, Some(&particles), false)?;
+                assert!(control == hidden, "main camera sees source at {y}");
+                let cloth = draw(&mut ctx, &models, None, true)?;
+                let both = draw(&mut ctx, &models, Some(&particles), true)?;
+                if y > 0. {
+                    compare(&format!("gauze-{samples}x"), &empty, &cloth)?;
+                    compare(&format!("avfx-{samples}x"), &cloth, &both)?;
+                } else {
+                    assert!(empty == cloth && cloth == both, "submerged mirror leak");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn planar_recovers_offscreen_and_occluded_objects_1x_4x() -> anyhow::Result<()> {
         use crate::render::model::tests::material_optics_tests::compare;
         let quad = |y: f32, top: f32, z: f32, half: f32, slot| {

@@ -1810,8 +1810,8 @@
               "name": "水体与河流材质（water.shpk / river.shpk）",
               "status": "partial",
               "parity": "visual-verified",
-              "summary": "支持 1×/4× MSAA 抓帧折射、32 切片焦散、深浅吸收、白浪、主水面实时平面镜像及近场屏幕空间反射。",
-              "details": "water PS2 / river PS10 的 3D TEX 按不同相位采样，g_CausticsPower 按原包 MTRL 传递。r2d2 水池与庭院小溪在两个相位及两种 MSAA 下均完成隔离焦散和反射的 RTX 对照。全分辨率单采样反射与折射快照共用颜色数组的不同层。屏外及遮挡目标在关闭镜像时的有无对照完全一致，开启镜像后产生随波纹变化的倒影。",
+              "summary": "支持 1×/4× MSAA 抓帧折射、32 切片焦散、深浅吸收、白浪、近场屏幕空间反射及含半透明模型和 AVFX 粒子的主平面镜像。",
+              "details": "water PS2 / river PS10 的 3D TEX 按不同相位采样，g_CausticsPower 按原包 MTRL 传递。r2d2 水池与庭院小溪在两个相位及两种 MSAA 下均完成隔离焦散和反射的 RTX 对照。全分辨率单采样反射与折射快照共用颜色数组的不同层。屏外及遮挡目标在关闭镜像时的有无对照完全一致，开启镜像后产生随波纹变化的倒影。镜像相机独立排序半透明三角形，AVFX 在深度偏移前求水面有符号距离。e6242 纱衣和原包 Powder 在主相机不可见时仍有倒影，沉入水下后差异为零。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -1828,11 +1828,13 @@
                 "shaders/shading.wesl",
                 "src/render/model/water_decal.rs",
                 "src/render/model/planar_reflection.rs",
-                "shaders/main.wesl"
+                "shaders/main.wesl",
+                "shaders/vfx.wesl",
+                "src/render/model/context.rs"
               ],
-              "gap": "单个主平面不能同时匹配多高度或陡斜河道。镜像仅绘制不透明和镂空批次，透明物体及特效未接入。焦散保留共享投影和入射光估计。",
+              "gap": "单个主平面无法覆盖多高度或陡斜河道。镜像排除屏幕拷贝和投影贴花，软粒子使用普通深度测试，焦散仍采用共享投影和入射光估计。",
               "coverage": "原包 1,112 份材质（water 739 / river 373）",
-              "doc": "../verification/skin-sss-and-water-planar/",
+              "doc": "../verification/bgprop-water-env/",
               "contracts": [
                 {
                   "name": "动态双波 +B 法线驱动水下背景抓帧折射（eta=0.75）与视口 resize 稳定（1×/4× MSAA）",
@@ -1865,7 +1867,12 @@
                   "test": "hidden_optical_batches_allocate_nothing_1x_4x"
                 },
                 {
-                  "name": "单个主平面不能同时匹配多高度或陡斜河道。镜像仅绘制不透明和镂空批次，透明物体及特效未接入。焦散保留共享投影和入射光估计。",
+                  "name": "1×/4× 镜像绘制透明纱衣与发光粒子并裁去水下片段",
+                  "status": "pass",
+                  "test": "retail_gauze_and_avfx_planar_clipping_1x_4x"
+                },
+                {
+                  "name": "单个主平面无法覆盖多高度或陡斜河道。镜像排除屏幕拷贝和投影贴花，软粒子使用普通深度测试，焦散仍采用共享投影和入射光估计。",
                   "status": "gap"
                 }
               ],
@@ -1877,12 +1884,13 @@
                 "retail_planar_reflections_1x_4x",
                 "planar_recovers_offscreen_and_occluded_objects_1x_4x",
                 "hidden_optical_batches_allocate_nothing_1x_4x",
-                "retail_30690_standalone_skips_diffusion_and_planar_passes"
+                "retail_30690_standalone_skips_diffusion_and_planar_passes",
+                "retail_gauze_and_avfx_planar_clipping_1x_4x"
               ],
               "knownIssues": [
                 {
                   "id": "water-reflection-visibility",
-                  "summary": "单个主平面不能同时匹配多高度或陡斜河道。镜像仅绘制不透明和镂空批次，透明物体及特效未接入。焦散保留共享投影和入射光估计。",
+                  "summary": "单个主平面无法覆盖多高度或陡斜河道。镜像排除屏幕拷贝和投影贴花，软粒子使用普通深度测试，焦散仍采用共享投影和入射光估计。",
                   "status": "open"
                 }
               ]
@@ -2263,8 +2271,8 @@
               "name": "顶点风动位移（VertexMovement）与 AO / SSAO 遮罩",
               "status": "partial",
               "parity": "visual-verified",
-              "summary": "BG 与 bgprop 按 COLOR1.r/g/b、风向、相位和第二组位移向量摆动，角色保留既有风动和材质 SSAO。",
-              "details": "BG VS11 与 bgprop VS7 的场景键为 ApplyWavingAnim。红通道控制正弦振幅，绿通道控制相位，蓝通道控制独立方向的位移。",
+              "summary": "BG 与 bgprop 支持 COLOR1 风动，bgprop 可读取动态 RG 波场弯曲顶点，角色保留风动与材质 SSAO。",
+              "details": "BG VS11 与 bgprop VS7 的场景键为 ApplyWavingAnim。红通道控制正弦振幅，绿通道控制相位，蓝通道控制独立方向的位移。bgprop VS14/18 以 COLOR1.r 和世界变换 Y 行长度缩放位移，RG 模长经二次缓出映射到 60°。庭院道具 0117 用两帧受控输入验证。",
               "verification": [
                 "源码核对",
                 "GPU 渲染",
@@ -2277,8 +2285,8 @@
                 "shaders/skinning.wesl",
                 "src/render/model/visibility.rs"
               ],
-              "gap": "实时天气的风场与原生实例相位仍需宿主提供；bgprop 的动态波纹置换未验证。",
-              "doc": "../verification/bg-noise-env-shaders/",
+              "gap": "实时风场、动态波场帧、实例相位及波纹选程仍需宿主提供，未还原客户端波场生成与历史帧。",
+              "doc": "../verification/bgprop-water-env/",
               "contracts": [
                 {
                   "name": "原包树木同机位在两个时间点产生不同像素",
@@ -2286,12 +2294,18 @@
                   "test": "retail_bg_waving_changes_with_phase"
                 },
                 {
-                  "name": "实时天气的风场与原生实例相位仍需宿主提供；bgprop 的动态波纹置换未验证。",
+                  "name": "庭院道具动态波场改变像素，清空波场后恢复静止帧",
+                  "status": "pass",
+                  "test": "retail_bgprop_dynamic_field_phases"
+                },
+                {
+                  "name": "实时风场、动态波场帧、实例相位及波纹选程仍需宿主提供，未还原客户端波场生成与历史帧。",
                   "status": "gap"
                 }
               ],
               "tests": [
-                "retail_bg_waving_changes_with_phase"
+                "retail_bg_waving_changes_with_phase",
+                "retail_bgprop_dynamic_field_phases"
               ],
               "knownIssues": [
                 {
@@ -4240,8 +4254,8 @@
               "name": "游戏世界光照与天气环境表（ENVB / AMB / IBL）",
               "status": "partial",
               "parity": "visual-verified",
-              "summary": "按区域与天气概率表查询天气，随场景时钟采样日月、环境球谐与程序化云星；两组天气可在同一 ET 时刻混合。",
-              "details": "TerritoryType 与 WeatherRate 决定普通天气。ENVB 周期与场景角度驱动日月方向，轨 0、2、12、13 和 AMB 分别提供日月颜色、云强度、星层强度、双层雾及球谐辐照。白银乡晴空到薄雾在四个时刻作 GPU 对照。",
+              "summary": "支持区域天气、事件 owner 覆写、日月光、可选原包云星与月面纹理、月相和按世界坐标混合局部环境球谐。",
+              "details": "TerritoryType 与 WeatherRate 决定普通天气。ENVB 周期与场景角度驱动日月方向，轨 0、2、12、13 和 AMB 分别提供日月颜色、云强度、星层强度、双层雾及球谐辐照。白银乡晴空到薄雾在四个时刻作 GPU 对照。按轨 2 的双索引载入顶云和侧云，星图与月面独立采样，缺包时回到程序化天空。局部 AMB 与指定 LVB 环境按采样点到包围盒面的距离平滑混合。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -4254,10 +4268,12 @@
                 "shaders/shading.wesl",
                 "src/scene/world_environment/ambient.rs",
                 "src/scene/world_environment/region.rs",
-                "src/scene/runtime.rs"
+                "src/scene/runtime.rs",
+                "src/scene/world_environment/probes.rs",
+                "src/render/model/environment.rs"
               ],
-              "gap": "地图轨道倾角为预览映射，月相、原版云星纹理、事件强制天气与高频天空反射尚未校准。",
-              "doc": "../verification/world-env-and-skinned-sort/",
+              "gap": "局部探针体积、天气槽、事件 owner 和月相角由宿主提供。轨道与天空投影仍为预览映射，尚缺逐像素多区域切换和实时高频预滤波反射。",
+              "doc": "../verification/bgprop-water-env/",
               "contracts": [
                 {
                   "name": "原包 AMB 全量语料",
@@ -4278,13 +4294,29 @@
                   "name": "真实区域天气过渡与云星消融",
                   "status": "pass",
                   "test": "gpu_shirogane_weather_transition_and_celestial_sky"
+                },
+                {
+                  "name": "白银乡昼夜、事件天气、月相、局部 AMB 与 ENVB 过渡",
+                  "status": "pass",
+                  "test": "retail_cloud_stars_moon_and_probe_transition"
+                },
+                {
+                  "name": "边界权重在盒内连续衰减",
+                  "status": "pass",
+                  "test": "probe_box_smoothly_fades_inside_faces"
+                },
+                {
+                  "name": "局部探针体积、天气槽、事件 owner 和月相角由宿主提供。轨道与天空投影仍为预览映射，尚缺逐像素多区域切换和实时高频预滤波反射。",
+                  "status": "gap"
                 }
               ],
               "tests": [
                 "retail_ambient_inventory_decodes_every_phase",
                 "cyclic_weather_samples_key_and_ambient_across_midnight",
                 "weather_transition_fades_absent_fog_without_moving_the_layer",
-                "gpu_shirogane_weather_transition_and_celestial_sky"
+                "gpu_shirogane_weather_transition_and_celestial_sky",
+                "retail_cloud_stars_moon_and_probe_transition",
+                "probe_box_smoothly_fades_inside_faces"
               ],
               "knownIssues": [
                 {

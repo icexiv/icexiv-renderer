@@ -44,11 +44,12 @@ pub(crate) fn create_sky_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     camera_layout: &wgpu::BindGroupLayout,
+    layers: Option<&wgpu::BindGroupLayout>,
     msaa_samples: u32,
 ) -> wgpu::RenderPipeline {
     let sky_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("world sky"),
-        bind_group_layouts: &[Some(camera_layout)],
+        bind_group_layouts: &[Some(camera_layout), layers][..1 + usize::from(layers.is_some())],
         immediate_size: 0,
     });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -62,7 +63,7 @@ pub(crate) fn create_sky_pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: Some("fs_weather_sky"),
+            entry_point: Some(if layers.is_some() { "fs_retail_sky" } else { "fs_weather_sky" }),
             targets: &[
                 Some(POST_FORMAT.into()),
                 Some(wgpu::ColorTargetState {
@@ -129,7 +130,7 @@ pub(crate) fn create_model_pipeline_with_fragment_entry(
     let model_targets = [target.clone(), target];
     let oit_targets;
     let targets = match fragment_entry {
-        "fs_skin_guide" | "fs_mirror" | "fs_decal_material_seed" => &model_targets[..1],
+        "fs_skin_guide" | "fs_mirror" | "fs_mirror_alpha" | "fs_decal_material_seed" => &model_targets[..1],
         "fs_oit" => {
             let reveal = wgpu::BlendComponent {
                 src_factor: wgpu::BlendFactor::Zero,
@@ -163,7 +164,7 @@ pub(crate) fn create_model_pipeline_with_fragment_entry(
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,
             strip_index_format: None,
-            front_face: if fragment_entry == "fs_mirror" {
+            front_face: if fragment_entry.starts_with("fs_mirror") {
                 wgpu::FrontFace::Cw
             } else {
                 wgpu::FrontFace::Ccw

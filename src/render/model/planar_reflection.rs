@@ -68,6 +68,10 @@ pub(super) struct Mirror {
     depth: wgpu::TextureView,
     viewport: [u32; 2],
     pipelines: [Option<SurfacePipeline>; 2],
+    alpha: [Option<SurfacePipeline>; 2],
+    indices: Option<wgpu::Buffer>,
+    transparent: Vec<SceneTransparentDraw>,
+    depth_row: [f32; 4],
 }
 impl Mirror {
     pub(super) fn prepare(
@@ -116,6 +120,10 @@ impl Mirror {
                 depth: depth(),
                 viewport,
                 pipelines: [None, None],
+                alpha: [None, None],
+                indices: None,
+                transparent: Vec::new(),
+                depth_row: [0.; 4],
             }
         });
         if pass.viewport != viewport {
@@ -139,6 +147,59 @@ impl Mirror {
         }
         // Screen-space AO belongs to the main camera only.
         u.visibility_layout[3] = 0;
+        u.material_optics[3] = 1.;
+        pass.depth_row = preview_camera_depth_row(&u);
+        // Keep the main camera's transparent index streams intact. Pack only
+        // reflected triangles in back-to-front order into a single reusable buffer.
+        let sorted =
+            sorted_scene_transparent_triangles(instances, lods, -Vec3::from_slice(&u.view_dir));
+        pass.transparent.clear();
+        let mut indices = Vec::new();
+        for mut draw in sorted.draws {
+            let b = &instances[draw.instance_index].asset.draw_batches[draw.batch_index];
+            if b.prepared_material.shader_family == MaterialShaderFamily::Water
+                || !b.draw_role.renders_in_main_pass()
+                || b.prepared_material.shader_family == MaterialShaderFamily::CharacterOcclusion
+            {
+                continue;
+            }
+            let cull = !b.render_backfaces();
+            pass.alpha[cull as usize].get_or_insert_with(|| {
+                create_model_pipeline_with_fragment_entry(
+                    device,
+                    ctx.model_shader.as_ref().unwrap(),
+                    &ctx.model_pipeline_layout,
+                    "mirror alpha",
+                    ModelPipelineBlend::Alpha,
+                    "fs_mirror_alpha",
+                    cull,
+                    1,
+                )
+            });
+            let start = draw.index_start as usize;
+            draw.index_start = indices.len() as u32;
+            indices.extend_from_slice(
+                &sorted.indices[draw.instance_index][start..start + draw.index_count as usize],
+            );
+            pass.transparent.push(draw);
+        }
+        if !indices.is_empty() {
+            let bytes = bytemuck::cast_slice(&indices);
+            if pass
+                .indices
+                .as_ref()
+                .is_none_or(|b| b.size() < bytes.len() as u64)
+            {
+                pass.indices = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("mirror transparent indices"),
+                    size: bytes.len() as u64,
+                    usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }));
+            }
+            ctx.queue
+                .write_buffer(pass.indices.as_ref().unwrap(), 0, bytes);
+        }
         ctx.queue
             .write_buffer(&pass.camera, 0, bytemuck::bytes_of(&u));
         for (m, lod) in instances
@@ -168,6 +229,9 @@ impl Mirror {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
+        ctx: &ModelRenderContext,
+        batches: &[&VfxParticles],
+        scene: &wgpu::BindGroup,
         instances: &[&ModelInstance],
         lods: &[FrameLod],
         auras: &[&WeaponVfxAuraResource],
@@ -208,6 +272,41 @@ impl Mirror {
                     .unwrap()
                     .draw(&mut pass, (i, m), b, None, auras, dissolves, &mut None);
             }
+        }
+        for d in &self.transparent {
+            let m = instances[d.instance_index];
+            let b = &m.asset.draw_batches[d.batch_index];
+            pass.set_vertex_buffer(0, m.asset.vertex_buffer.slice(..));
+            pass.set_index_buffer(
+                self.indices.as_ref().unwrap().slice(..),
+                wgpu::IndexFormat::Uint32,
+            );
+            self.alpha[usize::from(!b.render_backfaces())]
+                .as_ref()
+                .unwrap()
+                .draw(
+                    &mut pass,
+                    (d.instance_index, m),
+                    b,
+                    Some(d.index_start..d.index_start + d.index_count),
+                    auras,
+                    dissolves,
+                    &mut None,
+                );
+        }
+        // The main scene depth and screen copies are unavailable in this view.
+        // Soft particles use the ordinary depth-tested variant.
+        for (i, item) in ordered_vfx_batches(batches, self.depth_row, false) {
+            if match item {
+                VfxDrawItem::Quad(r) => r.screen_copy,
+                VfxDrawItem::Mesh(r) => r.screen_copy,
+                VfxDrawItem::Polyline(r) => r.screen_copy,
+                VfxDrawItem::Decal(..) => true,
+            } {
+                continue;
+            }
+            pass.set_bind_group(2, scene, &[]);
+            ctx.draw_vfx_item(&mut pass, i, batches[i], item, Some(&self.group));
         }
     }
 }
