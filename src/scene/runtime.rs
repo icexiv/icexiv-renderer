@@ -5,6 +5,7 @@
 //! resource and can be constructed or advanced without a renderer.
 
 mod actor;
+pub use actor::ActorCapsule;
 mod effects;
 mod motion;
 

@@ -17,36 +17,79 @@ fn gpu_cn_long_hair_and_dress_turn() -> Result<()> {
     }
     std::thread::Builder::new()
         .stack_size(16 << 20)
-        .spawn(turn)?
+        .spawn(|| turn("dress"))?
         .join()
         .unwrap()
 }
-fn turn() -> Result<()> {
+
+#[test]
+fn gpu_cn_cape_tail_and_dynamic_capsules() -> Result<()> {
+    if std::env::var("XIV_ALLOW_GPU_TESTS").as_deref() != Ok("1") {
+        return Ok(());
+    }
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(|| {
+            turn("cape")?;
+            turn("tail")
+        })?
+        .join()
+        .unwrap()
+}
+
+struct Capture(SqPackResource);
+impl Resource for Capture {
+    fn exists(&mut self, path: &str) -> bool {
+        self.0.exists(path)
+    }
+    fn read(&mut self, path: &str) -> icexiv_renderer::assets::storage::resource::Result<Vec<u8>> {
+        let b = self.0.read(path)?;
+        if let Some(root) = std::env::var_os("CLOTH_WEB_INPUT") {
+            let file = std::path::PathBuf::from(root).join(path);
+            std::fs::create_dir_all(file.parent().unwrap())?;
+            std::fs::write(file, &b)?;
+        }
+        Ok(b)
+    }
+}
+fn turn(sample: &str) -> Result<()> {
+    let tail = sample == "tail";
+    let cape = sample == "cape";
+    let race = if tail { "0801" } else { "0201" };
     let dir = std::env::var("XIV_GAME_DIR")?;
-    let mut game = SqPackResource::from_existing(&dir);
+    let mut game = Capture(SqPackResource::from_existing(&dir));
     let customize = CharacterCustomize {
-        race: 1,
+        race: if tail { 4 } else { 1 },
         gender: 1,
         age: 1,
         height: 50,
-        tribe: 1,
+        tribe: if tail { 7 } else { 1 },
         head: 1,
-        hair: 212,
+        hair: if sample == "dress" { 212 } else { 1 },
+        ear_muscle_tail_size: 50,
         ..Default::default()
     };
-    let req = DressedCharacterLoadRequest::new(customize, "actor").with_equipment(vec![
-        DressedEquipmentPiece {
-            item_id: 7540,
-            item_name: "Spring Dress".into(),
-            model_main: 65677,
+    let req = DressedCharacterLoadRequest::new(customize, "actor").with_equipment(if tail {
+        vec![]
+    } else {
+        vec![DressedEquipmentPiece {
+            item_id: if cape { 0 } else { 7540 },
+            item_name: sample.into(),
+            model_main: if cape { 65536 + 622 } else { 65677 },
             model_sub: 0,
             equip_slot_category: 4,
             stain_ids: [0; 2],
-        },
-    ]);
+        }]
+    });
     let actor = ActorAssets::load(&mut game, &req)?;
     ensure!(
-        actor.model.meshes.iter().any(|m| m.path.contains("e0141")),
+        actor.model.meshes.iter().any(|m| m.path.contains(if tail {
+            "t0001_til"
+        } else if cape {
+            "e0622"
+        } else {
+            "e0141"
+        })),
         "equipment absent"
     );
     let pap = game.read("chara/human/c0201/animation/a0001/bt_common/resident/idle.pap")?;
@@ -132,8 +175,16 @@ fn turn() -> Result<()> {
         .scene
         .spawn(&mut player.assets, EntitySpec::default(), actor)?;
     let mut sheet = image::RgbaImage::new(SIDE * 4, SIDE * 2);
-    let body =
-        Phyb::parse(&game.read("chara/human/c0201/skeleton/base/b0001/phy_c0201b0001.phyb")?)?;
+    let body = Phyb::parse(&game.read(&format!(
+        "chara/human/c{race}/skeleton/base/b0001/phy_c{race}b0001.phyb"
+    ))?)?;
+    let top = if cape {
+        Some(Phyb::parse(&game.read(
+            "chara/human/c0201/skeleton/top/t0622/phy_c0201t0622.phyb",
+        )?)?)
+    } else {
+        None
+    };
     let mut clearance = f32::INFINITY;
     let mut checked = 0;
     let mut contacts = 0;
@@ -162,6 +213,81 @@ fn turn() -> Result<()> {
                 let matrices = icexiv_renderer::assets::world_matrices(&base, &pose);
                 let joint =
                     |name: &str| Mat4::from_cols_array(&matrices[base.bone_index(name).unwrap()]);
+                let world = entity.world_transform;
+                let capsules: Vec<_> = player
+                    .scene
+                    .actor_capsules()
+                    .filter(|(id, _)| *id == actor)
+                    .map(|(_, c)| c)
+                    .collect();
+                ensure!(!capsules.is_empty());
+                let mut gap = f32::INFINITY;
+                if let Some(top) = &top {
+                    let c = &top.colliders[0];
+                    let Shape::Capsule {
+                        end_bone,
+                        end_offset,
+                    } = &c.shape
+                    else {
+                        anyhow::bail!("cloak capsule")
+                    };
+                    let start = (world * joint(&c.bone)).transform_point3(c.offset);
+                    let end = (world * joint(end_bone)).transform_point3(*end_offset);
+                    let cap = capsules
+                        .iter()
+                        .find(|cap| {
+                            cap.start.distance(start) < 1e-4
+                                && cap.end.distance(end) < 1e-4
+                                && (cap.radius - c.radius).abs() < 1e-5
+                        })
+                        .context("world cloak capsule")?;
+                    let (path, part) = entity
+                        .actor_partial_rigs()
+                        .find(|(p, _)| p.contains("/top/"))
+                        .context("cape")?;
+                    let rest = |sk: &icexiv_renderer::assets::ModelSkeleton| {
+                        icexiv_renderer::assets::world_matrices(
+                            sk,
+                            &icexiv_renderer::assets::SkeletonPose::rest_pose(sk),
+                        )
+                    };
+                    let bind = rest(part);
+                    let base_bind = rest(&base);
+                    for chain in &top.simulators[0].chains {
+                        let node = &chain.nodes[1];
+                        ensure!(node.mask & 1 != 0);
+                        let i = part.bone_index(&node.bone).context("cape node")?;
+                        let mut parent = i;
+                        while base.bone_index(&part.bone_names[parent]).is_none() {
+                            parent = usize::try_from(part.parent_indices[parent])?;
+                        }
+                        let anchor = &part.bone_names[parent];
+                        let skin = joint(anchor)
+                            * Mat4::from_cols_array(&base_bind[base.bone_index(anchor).unwrap()])
+                                .inverse();
+                        let p = (world
+                            * entity.cloth_correction(Some(path), i).unwrap()
+                            * skin
+                            * Mat4::from_cols_array(&bind[i]))
+                        .w_axis
+                        .truncate();
+                        gap = gap.min(cap.clearance(p) - node.radius);
+                    }
+                    ensure!(gap >= -1e-4, "cape penetration {gap}");
+                } else if tail {
+                    for name in ["n_sippo_c", "n_sippo_d", "n_sippo_e"] {
+                        let i = base.bone_index(name).context("tail node")?;
+                        let p = (world * entity.cloth_correction(None, i).unwrap() * joint(name))
+                            .w_axis
+                            .truncate();
+                        for cap in &capsules {
+                            gap = gap.min(cap.clearance(p));
+                        }
+                    }
+                }
+                if tick % 12 == 0 {
+                    eprintln!("{sample} tick {tick} gap {gap}");
+                }
                 for sim in body.simulators.iter().filter(|s| s.group == 2) {
                     for chain in &sim.chains {
                         for node in chain.nodes.iter().skip(1).filter(|p| !p.bone.is_empty()) {
@@ -236,15 +362,25 @@ fn turn() -> Result<()> {
                     .filter(|(_, n)| n.starts_with("j_sk_"))
                     .map(|(i, _)| angle(None, i))
                     .fold(0., f32::max);
-                let (path, hair) = entity
-                    .actor_partial_rigs()
-                    .find(|(p, _)| p.contains("/hair/"))
-                    .context("hair")?;
-                let hair = (0..hair.bone_count())
-                    .map(|i| angle(Some(path), i))
-                    .fold(0., f32::max);
-                eprintln!("{path} tick {tick} skirt={skirt} hair={hair} contacts={contacts}");
-                ensure!(skirt > 0.1 && hair > 0.1 && skirt < 100. && hair < 100.);
+                let swing = if tail {
+                    base.bone_names
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, n)| n.starts_with("n_sippo"))
+                        .map(|(i, _)| angle(None, i))
+                        .fold(0., f32::max)
+                } else {
+                    let (path, part) = entity
+                        .actor_partial_rigs()
+                        .find(|(p, _)| p.contains(if cape { "/top/" } else { "/hair/" }))
+                        .context("missing partial")?;
+                    eprintln!("{path}");
+                    (0..part.bone_count())
+                        .map(|i| angle(Some(path), i))
+                        .fold(0., f32::max)
+                };
+                eprintln!("{sample} tick {tick} skirt={skirt} swing={swing} contacts={contacts}");
+                ensure!(skirt > 0.1 && swing > 0.1 && skirt < 100. && swing < 100.);
             }
             player.draw(2.8, 0., 3.2, 0., false)?;
             let frame = image::RgbaImage::from_raw(SIDE, SIDE, pixels()?).unwrap();
@@ -254,13 +390,17 @@ fn turn() -> Result<()> {
                     .enumerate_pixels()
                     .filter(|(i, j, p)| p.0[..3] != sheet.get_pixel(x + i, *j).0[..3])
                     .count();
-                eprintln!("pixels {changed}");
+                eprintln!("{sample} pixels {changed}");
                 ensure!(changed > 200);
             }
             image::imageops::replace(&mut sheet, &frame, x.into(), (pass * SIDE).into());
         }
     }
-    if let Ok(out) = std::env::var("CLOTH_OUT") {
+    if sample != "dress" {
+        if let Ok(dir) = std::env::var("CLOTH_DIR") {
+            sheet.save(format!("{dir}/{sample}.png"))?;
+        }
+    } else if let Ok(out) = std::env::var("CLOTH_OUT") {
         sheet.save(out)?;
     }
     eprintln!("leg checks {checked} clearance {clearance}");
@@ -268,6 +408,7 @@ fn turn() -> Result<()> {
     eprintln!("max step {peak_step} degrees");
     ensure!(contacts > 0 && peak_step < 30.);
     player.scene.set_actor_cloth(actor, None)?;
+    ensure!(player.scene.actor_capsules().next().is_none());
     player.draw(2.8, 0., 3.2, 0., false)?;
     let restored = image::RgbaImage::from_raw(SIDE, SIDE, pixels()?).unwrap();
     ensure!(restored == image::imageops::crop_imm(&sheet, SIDE * 3, 0, SIDE, SIDE).to_image());

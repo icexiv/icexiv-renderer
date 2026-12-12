@@ -112,6 +112,9 @@ pub(super) enum Command {
         entity: String,
         path: String,
     },
+    ActorClothState {
+        entity: String,
+    },
     SetActorCloth {
         entity: String,
         wind: Option<[f32; 3]>,
@@ -431,6 +434,17 @@ impl SceneViewportEngine {
                 return Ok(
                     json!({"names":rig.bone_names, "rest":super::assembly::rest_locals(rig)}),
                 );
+            }
+            Command::ActorClothState { entity } => {
+                let id = world.id(&entity)?;
+                let e = world.scene.entity(id).unwrap();
+                let nodes = e.cloth_nodes().map(|(bone, p, radius, angle)| {
+                    json!({"bone":bone, "position":p.to_array(), "localRadius":radius, "angle":angle})
+                }).collect::<Vec<_>>();
+                let capsules = world.scene.actor_capsules().filter(|(owner, _)| *owner == id)
+                    .map(|(_, c)| json!({"start":c.start.to_array(), "end":c.end.to_array(), "radius":c.radius}))
+                    .collect::<Vec<_>>();
+                return Ok(json!({"nodes":nodes, "capsules":capsules, "contacts":e.cloth_contacts()}));
             }
             Command::SetActorCloth { entity, wind } => {
                 world.scene.set_actor_cloth(world.id(&entity)?, wind.map(glam::Vec3::from_array))?;

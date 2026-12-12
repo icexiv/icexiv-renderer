@@ -432,9 +432,9 @@
           "name": "布料、披风与长发动态物理（Havok 柔体）",
           "status": "partial",
           "parity": "visual-verified",
-          "summary": "可选的 PHYB 骨骼链物理驱动长发和裙摆，响应惯性、重力与风场。",
-          "gap": "未实现 Havok 顶点布料、链间联解、自碰撞、连续碰撞及平面与椭球碰撞，披风、尾巴与 Web 画面尚未单独验证。",
-          "details": "国服角色包 10,138 条匹配记录解析通过。原生与 WASM 共用 Verlet 求解器和球体、胶囊体约束，默认关闭。RTX 上以 c0201 长发与 Spring Dress 转身四帧验证蒙皮变化及腿部间隙。",
+          "summary": "可选的 PHYB 骨骼链物理驱动长发、裙摆、披风和尾巴，支持链间弹簧及动态胶囊体查询。",
+          "gap": "尚未实现 Havok 顶点布料、网格自碰撞和内侧约束。连续检测限于球体与线性扫掠胶囊，未验证与客户端逐帧数值一致。",
+          "details": "国服 10,138 条匹配记录含 176 个平面、170 个椭球和 522 条弹簧。原生与 WASM 共用 120 Hz Verlet、六轮距离与碰撞投影，默认关闭。RTX Vulkan 和 Chromium WebGPU 分别验证 c0201 e0622 披风与 c0801 t0001 尾巴的转身四帧。尾链来自基础骨架，原包未启用尾链碰撞。",
           "verification": [
             "源码核对",
             "单元测试",
@@ -447,15 +447,25 @@
             "src/scene/runtime/actor.rs",
             "tests/phyb.rs",
             "tests/cloth.rs",
-            "docs/verification/cloth-physics/README.md"
+            "docs/verification/cloth-physics/README.md",
+            "src/scene/web/commands.rs",
+            "web/icexiv-viewport.js",
+            "tools/check-cloth.cjs",
+            "docs/verification/cloth-physics-complete/README.md"
           ],
-          "doc": "../verification/cloth-physics/",
+          "doc": "../verification/cloth-physics-complete/",
           "tests": [
             "cn_phyb_corpus_decodes",
             "phyb_rejects_truncated_and_wrapping_offsets",
             "verlet_converges_and_resets_after_teleport",
             "capsule_and_sphere_push_out_only_masked_nodes",
-            "gpu_cn_long_hair_and_dress_turn"
+            "gpu_cn_long_hair_and_dress_turn",
+            "cn_phyb_collision_layout_and_masks",
+            "plane_and_ellipsoid_follow_rotated_joint",
+            "inter_chain_spring_respects_fixed_roots_and_asymmetry",
+            "coupled_verlet_reduces_separation_and_preserves_lengths",
+            "swept_capsule_blocks_node_and_moving_arm",
+            "gpu_cn_cape_tail_and_dynamic_capsules"
           ],
           "contracts": [
             {
@@ -484,14 +494,44 @@
               "test": "gpu_cn_long_hair_and_dress_turn"
             },
             {
-              "name": "未实现 Havok 顶点布料、链间联解、自碰撞、连续碰撞及平面与椭球碰撞，披风、尾巴与 Web 画面尚未单独验证。",
+              "name": "核对原包平面、椭球、掩码与弹簧索引",
+              "status": "pass",
+              "test": "cn_phyb_collision_layout_and_masks"
+            },
+            {
+              "name": "旋转骨骼局部平面与椭球推离",
+              "status": "pass",
+              "test": "plane_and_ellipsoid_follow_rotated_joint"
+            },
+            {
+              "name": "弹簧分离拉伸与压缩并保留固定根",
+              "status": "pass",
+              "test": "inter_chain_spring_respects_fixed_roots_and_asymmetry"
+            },
+            {
+              "name": "双链联解收敛并保持段长",
+              "status": "pass",
+              "test": "coupled_verlet_reduces_separation_and_preserves_lengths"
+            },
+            {
+              "name": "高速节点与移动胶囊相向穿越检测",
+              "status": "pass",
+              "test": "swept_capsule_blocks_node_and_moving_arm"
+            },
+            {
+              "name": "实包披风与尾巴 GPU 四帧、动态胶囊查询及关闭复原",
+              "status": "pass",
+              "test": "gpu_cn_cape_tail_and_dynamic_capsules"
+            },
+            {
+              "name": "尚未实现 Havok 顶点布料、网格自碰撞和内侧约束。连续检测限于球体与线性扫掠胶囊，未验证与客户端逐帧数值一致。",
               "status": "gap"
             }
           ],
           "knownIssues": [
             {
               "id": "cloth-mesh-and-collision",
-              "summary": "未实现 Havok 顶点布料、链间联解、自碰撞、连续碰撞及平面与椭球碰撞，披风、尾巴与 Web 画面尚未单独验证。",
+              "summary": "尚未实现 Havok 顶点布料、网格自碰撞和内侧约束。连续检测限于球体与线性扫掠胶囊，未验证与客户端逐帧数值一致。",
               "status": "open"
             }
           ]
