@@ -2,6 +2,7 @@
 //! The offline importer uses `icexiv_data::tmb`; the pinned playback library is
 //! a different revision. Only decoded command records cross that boundary.
 pub mod visual;
+pub mod script;
 mod condition;
 pub(crate) mod surfaces;
 pub use condition::ConditionInputs;
@@ -449,6 +450,9 @@ struct Live {
     repeat_offset: f64,
 }
 pub struct ActionPlayer {
+    script: script::Script,
+    script_rate: f64,
+    sound_cursor: usize,
     visuals: visual::VisualTrack,
     visual_loop: Option<[f64; 2]>,
     visuals_ended: bool,
@@ -770,6 +774,9 @@ impl ActionPlayer {
         Ok((
             Self {
                 visual_loop: config.loop_range,
+                script: Default::default(),
+                script_rate: config.units_per_second,
+                sound_cursor: 0,
                 visuals,
                 visuals_ended: false,
                 summon_transitions: Vec::new(),
@@ -807,6 +814,7 @@ impl ActionPlayer {
 
     pub fn reset(&mut self) {
         self.visuals_ended = false;
+        self.sound_cursor = 0;
         self.controllers.reset();
         self.live.clear();
         self.environment.reset();
@@ -1094,7 +1102,8 @@ impl ActionPlayer {
     pub fn finished(&self) -> bool {
         self.next == self.cues.len()
             && self.live.is_empty()
-            && (self.visuals_ended || self.time >= self.visuals.end)
+            && (self.visuals_ended || (self.time >= self.visuals.end
+                && self.script.ended(self.time * self.script_rate)))
     }
     /// Monotonic seconds; callers advance at a fixed simulation cadence.
     pub fn advance_to(&mut self, seconds: f64) -> Result<()> {

@@ -347,3 +347,79 @@ impl Envelope<'_> {
         Ok(())
     }
 }
+
+/// Compact actor commands. The caller supplies the owning file and the tail
+/// boundary so an entry-relative vector cannot alias another command.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ActorParameter {
+    C006(u32),
+    Color { from: [f32; 4], to: [f32; 4] },
+    Fade { from: f32, to: f32, mask: u32 },
+}
+
+pub fn actor_parameter(
+    entry: &Entry<'_>,
+    file: &[u8],
+    tail_start: usize,
+) -> Result<Option<ActorParameter>, &'static str> {
+    let p = entry.payload;
+    let size = match &entry.tag {
+        b"C006" => 16,
+        b"C068" => 28,
+        b"C093" => 32,
+        b"C094" => 24,
+        _ => return Ok(None),
+    };
+    if p.len() != size {
+        return Err("unexpected TMB parameter size");
+    }
+    fn word(b: &[u8], at: usize) -> Result<u32, &'static str> {
+        Ok(u32::from_le_bytes(
+            *b.get(at..)
+                .and_then(|v| v.first_chunk())
+                .ok_or("short TMB parameter")?,
+        ))
+    }
+    fn scalar(b: &[u8], at: usize) -> Result<f32, &'static str> {
+        let v = f32::from_bits(word(b, at)?);
+        v.is_finite().then_some(v).ok_or("nonfinite TMB parameter")
+    }
+    let indirect = |at| {
+        let offset = word(p, at)? as usize;
+        entry
+            .offset
+            .checked_add(8)
+            .and_then(|n| n.checked_add(offset))
+            .filter(|&n| n >= tail_start)
+            .and_then(|n| file.get(n..))
+            .ok_or("invalid TMB parameter offset")
+    };
+    let color = |at| {
+        if word(p, at + 4)? != 4 {
+            return Err("invalid TMB color length");
+        }
+        let b = indirect(at)?;
+        Ok([scalar(b, 0)?, scalar(b, 4)?, scalar(b, 8)?, scalar(b, 12)?])
+    };
+    Ok(Some(match &entry.tag {
+        b"C006" => ActorParameter::C006(word(p, 12)?),
+        b"C094" => {
+            let mut mask = 15;
+            if word(p, 20)? != 0 {
+                let b = indirect(20)?;
+                if word(b, 0)? != 0 {
+                    mask = word(b, 4)?;
+                }
+            }
+            ActorParameter::Fade {
+                from: scalar(p, 12)?,
+                to: scalar(p, 16)?,
+                mask,
+            }
+        }
+        _ => ActorParameter::Color {
+            from: color(12)?,
+            to: color(20)?,
+        },
+    }))
+}

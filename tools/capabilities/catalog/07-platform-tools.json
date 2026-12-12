@@ -145,15 +145,33 @@
         {
           "id": "plat.audio",
           "name": "游戏音频解码与播放（SCD 音效 / 音乐）",
-          "status": "missing",
+          "status": "partial",
           "parity": "runtime-only",
-          "summary": "尚未集成 FFXIV .scd 音频格式解码与原生/Web Audio 播放后端",
-          "gap": "不支持解析 .scd 音频容器及播放动作/技能音效（C063）与环境背景音",
-          "details": "当前渲染器专注视觉画面输出，音频播放列为后续独立能力模块。",
-          "verification": ["源码核对"],
+          "summary": "原生与 WASM 可解析 Win32 SCD，解码 PCM16、MS-ADPCM 与 Ogg Vorbis，并按 C063 帧事件交给宿主或 Web Audio 播放。",
+          "gap": "733 个 HCA 音轨只识别不解码。未实现客户端 Track 指令混音、随机选层、3D 空间音频、跨库路由和原生声卡输出。",
+          "details": "按 Sound 路由定位 Track 与 Wave，输出交错 f32 和半开帧循环区间。ActionPlayer 按时间推进派发事件，浏览器使用 AudioBufferSourceNode 调度。Chromium 离线回读确认真实技能触发前静音、触发后有波形。",
+          "verification": ["源码核对", "单元测试", "CPU 装配"],
+          "coverage": "国服 109,589 个 SCD、224,119 个槽，其中 MS-ADPCM 163,986、Vorbis 3,386、HCA 733、空槽 56,014。支持的编码占非空槽 99.56%，抽样解码 33 轨，PCM16 仅合成验证。",
           "code": [
-            "icexiv-data/src/tmb.rs"
-          ]
+            "src/assets/formats/scd.rs",
+            "src/audio/mod.rs",
+            "src/audio/vorbis.rs",
+            "src/audio/web.rs",
+            "src/scene/timeline/script.rs",
+            "web/icexiv-timeline.js"
+          ],
+          "tests": [
+            "scd_pcm16_routes_and_rejects_truncation",
+            "scd_group_routes_skip_selection_and_bus_descriptors",
+            "scd_ms_adpcm_predictors_and_channel_order",
+            "scd_rejects_empty_hca_and_invalid_vorbis",
+            "retail_scd_census",
+            "retail_c063_to_wave_and_actor_parameters",
+            "c063_dispatch_crosses_frames_once_and_resets",
+            "c063_reads_linked_delay_route_and_binding",
+            "web/audio.test.mjs"
+          ],
+          "doc": "../verification/audio-scd-and-tmb/"
         }
       ]
     }

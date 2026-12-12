@@ -4,6 +4,7 @@ pub mod imc;
 pub mod mdl;
 pub(crate) mod pcb;
 pub mod phyb;
+pub mod scd;
 pub mod stm;
 pub mod tex;
 pub mod tmb;

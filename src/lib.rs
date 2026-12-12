@@ -5,6 +5,7 @@
 
 pub mod animation;
 pub mod assets;
+pub mod audio;
 mod color;
 pub mod diagnostics;
 pub mod paths;
