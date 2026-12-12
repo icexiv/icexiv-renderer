@@ -1,5 +1,6 @@
-//! Eorzea-time sampling of map weather, AMB lighting and procedural sky.
+//! Eorzea-time sampling of map weather, AMB lighting and sky layers.
 pub mod ambient;
+mod probes;
 mod region;
 use self::ambient::{AmbientPhases, AmbientTable};
 use crate::assets::{AsyncResource, Resource, SyncResource};
@@ -9,6 +10,7 @@ use icexiv_data::{
     envb::{self, ColorIntensity, Envb, GlobalLighting, HeightFog},
     lvb,
 };
+pub use probes::LocalProbe;
 pub use region::RegionWeather;
 
 const SKYLIGHT: &str = "bgcommon/nature/sky/ambient/skylight.amb";
@@ -35,6 +37,10 @@ pub struct WeatherLighting {
     pub lunar_altitude_radians: f32,
     pub is_day: bool,
     pub(crate) sky_phase: f32,
+    pub cloud_ids: [u32; 2],
+    pub(crate) cloud_mix: f32,
+    pub(crate) moon_phase: f32,
+    full_key: Vec3,
     pub(crate) cloud_cover: f32,
     pub(crate) star_brightness: f32,
     pub(crate) key: Vec3,
@@ -46,6 +52,18 @@ pub struct WeatherLighting {
     pub(crate) grade_saturation: f32,
     pub(crate) grade_gamma: f32,
     pub height_fog: Option<WeatherFog>,
+}
+
+impl WeatherLighting {
+    /// Angle in radians from full moon. ENVB track 0 supplies the full-moon radiance.
+    pub fn with_moon_phase(mut self, radians: f32) -> Result<Self> {
+        ensure!(radians.is_finite(), "invalid moon phase");
+        if !self.is_day {
+            self.key = self.full_key * (0.5 + 0.5 * radians.cos());
+        }
+        self.moon_phase = radians;
+        Ok(self)
+    }
 }
 
 /// ENVB track 13 world fog in the same coordinate system as the scene.
@@ -334,12 +352,17 @@ impl WorldEnvironment {
             a.moon_direction
         };
         a.key = a.key.lerp(b.key, w);
+        a.full_key = a.key;
         a.sh = std::array::from_fn(|i| a.sh[i].lerp(b.sh[i], w));
         a.ambient_fill = a.ambient_fill.lerp(b.ambient_fill, w);
         a.ambient_scale = mix(a.ambient_scale, b.ambient_scale, w);
         a.grade_gain = a.grade_gain.lerp(b.grade_gain, w);
         a.grade_saturation = mix(a.grade_saturation, b.grade_saturation, w);
         a.grade_gamma = mix(a.grade_gamma, b.grade_gamma, w);
+        if w >= 0.5 {
+            a.cloud_ids = b.cloud_ids;
+            a.cloud_mix = b.cloud_mix;
+        }
         a.cloud_cover = mix(a.cloud_cover, b.cloud_cover, w);
         a.star_brightness = mix(a.star_brightness, b.star_brightness, w);
         a.height_fog = WeatherFog::blend(a.height_fog, b.height_fog, w);
@@ -366,8 +389,23 @@ impl WorldEnvironment {
             .sample((phase * 86400.) as f32)
             .context("invalid AMB phase")?;
         let sh = std::array::from_fn(|i| Vec3::from_array(std::array::from_fn(|c| coeff[c][i])));
+        let mut cloud_ids = [0; 2];
+        let mut cloud_mix = 0.;
         let cloud_cover = self.cloud.as_ref().map_or(0., |keys| {
             let (a, b, w) = keys.span(self.cycle, seconds);
+            let key = if w < 0.5 { a } else { b };
+            cloud_ids = [key.primary, key.secondary];
+            let primary = if key.primary == 0 {
+                0.
+            } else {
+                key.primary_intensity.max(0.)
+            };
+            let secondary = if key.secondary == 0 {
+                0.
+            } else {
+                key.secondary_intensity.max(0.)
+            };
+            cloud_mix = secondary / (primary + secondary).max(0.00001);
             let coverage = |c: envb::Cloud| {
                 let primary = if c.primary != 0 {
                     c.primary_intensity
@@ -390,6 +428,9 @@ impl WorldEnvironment {
         });
         let mut sample = WeatherLighting {
             sky_phase: phase as f32,
+            cloud_ids,
+            cloud_mix,
+            moon_phase: 0.,
             star_brightness,
             cloud_cover,
             sun_direction: solar,
@@ -399,6 +440,7 @@ impl WorldEnvironment {
             is_day: solar.y >= 0.,
             direction,
             key,
+            full_key: key,
             sh,
             ambient_scale: mix(a.ambient_scale, b.ambient_scale, w).max(0.),
             ambient_fill: (radiance(a.extra_ambient) * a.extra_ambient_weight)

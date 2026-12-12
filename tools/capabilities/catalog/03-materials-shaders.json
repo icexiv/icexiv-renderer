@@ -512,9 +512,9 @@
           "name": "水体与河流材质（water.shpk / river.shpk）",
           "status": "partial",
           "parity": "visual-verified",
-          "summary": "支持 1×/4× MSAA 抓帧折射、32 切片焦散、深浅吸收、白浪、主水面实时平面镜像及近场屏幕空间反射。",
-          "gap": "单个主平面不能同时匹配多高度或陡斜河道。镜像仅绘制不透明和镂空批次，透明物体及特效未接入。焦散保留共享投影和入射光估计。",
-          "details": "water PS2 / river PS10 的 3D TEX 按不同相位采样，g_CausticsPower 按原包 MTRL 传递。r2d2 水池与庭院小溪在两个相位及两种 MSAA 下均完成隔离焦散和反射的 RTX 对照。全分辨率单采样反射与折射快照共用颜色数组的不同层。屏外及遮挡目标在关闭镜像时的有无对照完全一致，开启镜像后产生随波纹变化的倒影。",
+          "summary": "支持 1×/4× MSAA 抓帧折射、32 切片焦散、深浅吸收、白浪、近场屏幕空间反射及含半透明模型和 AVFX 粒子的主平面镜像。",
+          "gap": "单个主平面无法覆盖多高度或陡斜河道。镜像排除屏幕拷贝和投影贴花，软粒子使用普通深度测试，焦散仍采用共享投影和入射光估计。",
+          "details": "water PS2 / river PS10 的 3D TEX 按不同相位采样，g_CausticsPower 按原包 MTRL 传递。r2d2 水池与庭院小溪在两个相位及两种 MSAA 下均完成隔离焦散和反射的 RTX 对照。全分辨率单采样反射与折射快照共用颜色数组的不同层。屏外及遮挡目标在关闭镜像时的有无对照完全一致，开启镜像后产生随波纹变化的倒影。镜像相机独立排序半透明三角形，AVFX 在深度偏移前求水面有符号距离。e6242 纱衣和原包 Powder 在主相机不可见时仍有倒影，沉入水下后差异为零。",
           "verification": [
             "源码核对",
             "单元测试",
@@ -532,9 +532,11 @@
             "shaders/shading.wesl",
             "src/render/model/water_decal.rs",
             "src/render/model/planar_reflection.rs",
-            "shaders/main.wesl"
+            "shaders/main.wesl",
+            "shaders/vfx.wesl",
+            "src/render/model/context.rs"
           ],
-          "doc": "../verification/skin-sss-and-water-planar/",
+          "doc": "../verification/bgprop-water-env/",
           "contracts": [
             {
               "name": "动态双波 +B 法线驱动水下背景抓帧折射（eta=0.75）与视口 resize 稳定（1×/4× MSAA）",
@@ -567,7 +569,12 @@
               "test": "hidden_optical_batches_allocate_nothing_1x_4x"
             },
             {
-              "name": "单个主平面不能同时匹配多高度或陡斜河道。镜像仅绘制不透明和镂空批次，透明物体及特效未接入。焦散保留共享投影和入射光估计。",
+              "name": "1×/4× 镜像绘制透明纱衣与发光粒子并裁去水下片段",
+              "status": "pass",
+              "test": "retail_gauze_and_avfx_planar_clipping_1x_4x"
+            },
+            {
+              "name": "单个主平面无法覆盖多高度或陡斜河道。镜像排除屏幕拷贝和投影贴花，软粒子使用普通深度测试，焦散仍采用共享投影和入射光估计。",
               "status": "gap"
             }
           ],
@@ -579,12 +586,13 @@
             "retail_planar_reflections_1x_4x",
             "planar_recovers_offscreen_and_occluded_objects_1x_4x",
             "hidden_optical_batches_allocate_nothing_1x_4x",
-            "retail_30690_standalone_skips_diffusion_and_planar_passes"
+            "retail_30690_standalone_skips_diffusion_and_planar_passes",
+            "retail_gauze_and_avfx_planar_clipping_1x_4x"
           ],
           "knownIssues": [
             {
               "id": "water-reflection-visibility",
-              "summary": "单个主平面不能同时匹配多高度或陡斜河道。镜像仅绘制不透明和镂空批次，透明物体及特效未接入。焦散保留共享投影和入射光估计。",
+              "summary": "单个主平面无法覆盖多高度或陡斜河道。镜像排除屏幕拷贝和投影贴花，软粒子使用普通深度测试，焦散仍采用共享投影和入射光估计。",
               "status": "open"
             }
           ]
@@ -915,9 +923,9 @@
           "name": "顶点风动位移（VertexMovement）与 AO / SSAO 遮罩",
           "status": "partial",
           "parity": "visual-verified",
-          "summary": "BG 与 bgprop 按 COLOR1.r/g/b、风向、相位和第二组位移向量摆动，角色保留既有风动和材质 SSAO。",
-          "gap": "实时天气的风场与原生实例相位仍需宿主提供；bgprop 的动态波纹置换未验证。",
-          "details": "BG VS11 与 bgprop VS7 的场景键为 ApplyWavingAnim。红通道控制正弦振幅，绿通道控制相位，蓝通道控制独立方向的位移。",
+          "summary": "BG 与 bgprop 支持 COLOR1 风动，bgprop 可读取动态 RG 波场弯曲顶点，角色保留风动与材质 SSAO。",
+          "gap": "实时风场、动态波场帧、实例相位及波纹选程仍需宿主提供，未还原客户端波场生成与历史帧。",
+          "details": "BG VS11 与 bgprop VS7 的场景键为 ApplyWavingAnim。红通道控制正弦振幅，绿通道控制相位，蓝通道控制独立方向的位移。bgprop VS14/18 以 COLOR1.r 和世界变换 Y 行长度缩放位移，RG 模长经二次缓出映射到 60°。庭院道具 0117 用两帧受控输入验证。",
           "verification": [
             "源码核对",
             "GPU 渲染",
@@ -930,9 +938,10 @@
             "shaders/skinning.wesl",
             "src/render/model/visibility.rs"
           ],
-          "doc": "../verification/bg-noise-env-shaders/",
+          "doc": "../verification/bgprop-water-env/",
           "tests": [
-            "retail_bg_waving_changes_with_phase"
+            "retail_bg_waving_changes_with_phase",
+            "retail_bgprop_dynamic_field_phases"
           ],
           "contracts": [
             {
@@ -941,7 +950,12 @@
               "test": "retail_bg_waving_changes_with_phase"
             },
             {
-              "name": "实时天气的风场与原生实例相位仍需宿主提供；bgprop 的动态波纹置换未验证。",
+              "name": "庭院道具动态波场改变像素，清空波场后恢复静止帧",
+              "status": "pass",
+              "test": "retail_bgprop_dynamic_field_phases"
+            },
+            {
+              "name": "实时风场、动态波场帧、实例相位及波纹选程仍需宿主提供，未还原客户端波场生成与历史帧。",
               "status": "gap"
             }
           ],

@@ -543,7 +543,135 @@ fn retail_30690_standalone_skips_diffusion_and_planar_passes() -> Result<()> {
         assert!(capture.ctx.cached_model_pipeline_count() > 0);
         assert_eq!(capture.ctx.cached_refraction_pipeline_count(), 0);
         assert!(!capture.ctx.has_oit_resources());
+        assert!(capture.ctx.unused_environment_resources());
         assert_eq!(capture.ctx.optical_passes(), (false, false));
     }
+    Ok(())
+}
+
+#[test]
+fn retail_bgprop_dynamic_field_phases() -> Result<()> {
+    let mut game = game()?;
+    let mut capture = Capture::new(1)?;
+    let prop = mesh(
+        &mut game,
+        "bgcommon/hou/outdoor/general/0117/bgparts/gar_b0_m0117.mdl",
+    )?;
+    assert!(prop.meshes.iter().any(|m| {
+        prop.materials[m.material_slot]
+            .shader_package_name
+            .as_deref()
+            == Some("bgprop.shpk")
+            && m.vertices
+                .iter()
+                .any(|v| v.color1.is_some_and(|c| c[0] > 0.))
+    }));
+    let model = capture.ctx.create_model(&prop, Default::default());
+    let camera = [0.45, 0.15, 2.3, 0.];
+    let still = capture.draw(&model, camera, Default::default())?;
+    let mut frames = Vec::new();
+    for phase in [0., std::f32::consts::PI] {
+        let field: Vec<_> = (0..64)
+            .map(|i| [0.25 * (phase + (i % 8) as f32 * 0.2).cos(), 0.])
+            .collect();
+        capture
+            .ctx
+            .set_dynamic_wave(8, [0.; 2], 5., 1., 1., 3., &field)?;
+        frames.push(capture.draw(&model, camera, Default::default())?);
+    }
+    compare("prop-phases", &frames[0], &frames[1])?;
+    capture
+        .ctx
+        .set_dynamic_wave(0, [0.; 2], 0., 0., 0., 0., &[])?;
+    assert!(still == capture.draw(&model, camera, Default::default())?);
+    Ok(())
+}
+
+#[test]
+fn retail_cloud_stars_moon_and_probe_transition() -> Result<()> {
+    use crate::scene::world_environment::{LocalProbe, RegionWeather};
+    use glam::Vec3;
+    let mut game = game()?;
+    let source = crate::assets::SyncResource::new(&mut game);
+    let region = pollster::block_on(RegionWeather::lookup(&source, 641, 1400))?;
+    let clear = pollster::block_on(region.environment(&source, Some(1)))?;
+    let fog = pollster::block_on(region.environment(&source, None))?;
+    let cloudy = pollster::block_on(region.environment(&source, Some(7)))?;
+    let probes = [
+        LocalProbe::from_environment(fog, -Vec3::X, Vec3::splat(2.), 2.)?,
+        LocalProbe::from_environment(cloudy, Vec3::X, Vec3::splat(2.), 2.)?,
+    ];
+    let mut capture = Capture::new(1)?;
+    let prop = mesh(
+        &mut game,
+        "bgcommon/hou/outdoor/general/0117/bgparts/gar_b0_m0117.mdl",
+    )?;
+    let mut model = capture.ctx.create_model(&prop, Default::default());
+    model.set_surfaces_visible(false);
+    let opts = |weather| ModelRenderOptions {
+        weather: Some(weather),
+        bloom: false,
+        ..Default::default()
+    };
+    for (name, seconds, camera) in [
+        ("cloud", 43200., [0., -0.45, 2.5, 0.]),
+        ("stars", 0., [std::f32::consts::PI, -0.84, 2.5, 0.]),
+    ] {
+        let w = clear.sample(seconds)?;
+        eprintln!(
+            "sky {name} {:?} {} {} {:?}",
+            w.cloud_ids, w.cloud_cover, w.star_brightness, w.direction
+        );
+        let mut fallback = Capture::new(1)?;
+        let mut baseline = fallback.ctx.create_model(&prop, Default::default());
+        baseline.set_surfaces_visible(false);
+        let before = fallback.draw(&baseline, camera, opts(w))?;
+        assert!(capture.ctx.load_weather_sky(&mut game, w));
+        let after = capture.draw(&model, camera, opts(w))?;
+        compare(name, &before, &after)?;
+        if seconds == 0. {
+            let crescent = capture.draw(&model, camera, opts(w.with_moon_phase(2.)?))?;
+            compare("phase", &after, &crescent)?;
+        }
+    }
+    model.set_surfaces_visible(true);
+    let mut frames = Vec::new();
+    for x in [-1., 0., 1.] {
+        let sample = clear.sample_at(43200., Vec3::X * x, &probes)?;
+        frames.push(capture.draw(&model, [0.45, 0.15, 2.3, 0.], opts(sample))?);
+    }
+    compare("probes-left", &frames[0], &frames[1])?;
+    compare("probes-right", &frames[1], &frames[2])?;
+    let mut dat = std::fs::File::open(
+        std::path::PathBuf::from(std::env::var("XIV_GAME_DIR")?)
+            .join("sqpack/ffxiv/020000.win32.dat0"),
+    )?;
+    let mut local = Vec::new();
+    for (offset, center) in [(7090552576, -Vec3::X), (7091974784, Vec3::X)] {
+        let bytes =
+            crate::assets::sqpack::read_entry(crate::assets::Platform::Win32, &mut dat, offset)?;
+        local.push(LocalProbe::from_amb(
+            &bytes,
+            1,
+            center,
+            Vec3::splat(2.),
+            2.,
+        )?);
+    }
+    let mut samples = Vec::new();
+    for x in [-1., 0., 1.] {
+        let w = clear.sample_at(43200., Vec3::X * x, &local)?;
+        samples.push(w);
+        frames.push(capture.draw(&model, [0.45, 0.15, 2.3, 0.], opts(w))?);
+    }
+    for i in 0..9 {
+        assert!(samples[1].sh[i].abs_diff_eq(samples[0].sh[i].lerp(samples[2].sh[i], 0.5), 0.0001));
+    }
+    assert_eq!(
+        clear.sample_at(43200., Vec3::X * 3., &local)?,
+        clear.sample(43200.)?
+    );
+    compare("amb-left", &frames[3], &frames[4])?;
+    compare("amb-right", &frames[4], &frames[5])?;
     Ok(())
 }

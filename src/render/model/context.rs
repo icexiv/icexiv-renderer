@@ -25,6 +25,8 @@ mod oit;
 mod vertical_fog;
 use vertical_fog::VerticalFogPass;
 
+#[path = "environment.rs"]
+mod environment;
 #[path = "planar_reflection.rs"]
 pub(crate) mod planar_reflection;
 #[path = "sss.rs"]
@@ -625,7 +627,8 @@ pub struct ModelRenderContext {
     model_shader: Option<wgpu::ShaderModule>,
     model_pipeline_layout: wgpu::PipelineLayout,
     model_pipelines: HashMap<ModelPipelineKey, SurfacePipeline>,
-    sky_pipelines: HashMap<u32, wgpu::RenderPipeline>,
+    sky_textures: Option<environment::SkyTextures>,
+    sky_pipelines: HashMap<(u32, bool), wgpu::RenderPipeline>,
     post_shader: Option<wgpu::ShaderModule>,
     post_pipeline_layout: wgpu::PipelineLayout,
     blur_pipeline: Option<SurfacePipeline>,
@@ -634,6 +637,7 @@ pub struct ModelRenderContext {
     camera_buffer: wgpu::Buffer,
     bg_noise_table: [[u32; 4]; 128],
     camera_bind_group: wgpu::BindGroup,
+    wave_field: Vec<f32>,
     visibility_buffer: wgpu::Buffer,
     visibility: Option<visibility::VisibilityPass>,
     point_shadow_pass: Option<point_shadow::PointShadowPass>,
@@ -648,6 +652,7 @@ pub struct ModelRenderContext {
     post_bind_group_layout: wgpu::BindGroupLayout,
     vfx_shader: Option<wgpu::ShaderModule>,
     vfx_pipeline_layout: wgpu::PipelineLayout,
+    mirror_vfx: HashMap<VfxSoftPipelineKey, wgpu::RenderPipeline>,
     vfx_pipelines: HashMap<VfxSoftPipelineKey, wgpu::RenderPipeline>,
     parallel_mask_pipelines: HashMap<(VfxBlendMode, usize, bool), wgpu::RenderPipeline>,
     vfx_depth_copy_pipeline: Option<wgpu::RenderPipeline>,
@@ -1959,6 +1964,7 @@ impl ModelRenderContext {
             model_shader: None,
             model_pipeline_layout: pipeline_layout,
             model_pipelines: HashMap::new(),
+            sky_textures: None,
             sky_pipelines: HashMap::new(),
             post_shader: None,
             post_pipeline_layout,
@@ -1968,6 +1974,7 @@ impl ModelRenderContext {
             camera_buffer,
             bg_noise_table: CLIENT_BG_NOISE,
             camera_bind_group,
+            wave_field: Vec::new(),
             visibility_buffer,
             visibility: None,
             point_shadow_pass: None,
@@ -1983,6 +1990,7 @@ impl ModelRenderContext {
             post_bind_group_layout,
             vfx_shader: None,
             vfx_pipeline_layout,
+            mirror_vfx: HashMap::new(),
             vfx_pipelines: HashMap::new(),
             parallel_mask_pipelines: HashMap::new(),
             vfx_depth_copy_pipeline: None,
@@ -2251,15 +2259,16 @@ impl ModelRenderContext {
         self.model_pipelines.insert(key, pipeline);
     }
 
-    fn ensure_sky_pipeline(&mut self) {
+    fn ensure_sky_pipeline(&mut self, options: ModelRenderOptions) {
+        let textured = self.sky_layers(options).is_some();
         let samples = self.msaa_samples;
-        if self.sky_pipelines.contains_key(&samples) {
+        if self.sky_pipelines.contains_key(&(samples, textured)) {
             return;
         }
         self.ensure_model_shader();
         let shader = self.model_shader.as_ref().expect("model shader initialized");
-        let pipeline = create_sky_pipeline(&self.device, shader, &self.camera_layout, samples);
-        self.sky_pipelines.insert(samples, pipeline);
+        let pipeline = create_sky_pipeline(&self.device, shader, &self.camera_layout, self.sky_layers(options).map(|s| &s.layout), samples);
+        self.sky_pipelines.insert((samples, textured), pipeline);
     }
 
     fn ensure_blur_pipeline(&mut self) {
@@ -2360,7 +2369,7 @@ impl ModelRenderContext {
     ) {
         let sample_count = self.msaa_samples;
         if options.weather.is_some() && options.background_color.is_none() {
-            self.ensure_sky_pipeline();
+            self.ensure_sky_pipeline(options);
         }
         let dedicated_lightshaft = lightshaft_uses_dedicated_pipeline(options.debug_mode);
         for (index, &instance) in instances.iter().enumerate() {
@@ -2495,7 +2504,7 @@ impl ModelRenderContext {
         ));
     }
 
-    fn prepare_vfx_pipelines(&mut self, vfx: &VfxParticles) {
+    fn prepare_vfx_pipelines(&mut self, vfx: &VfxParticles, mirror: bool) {
         let mut standard = Vec::new();
         let mut soft = Vec::new();
         let mut decals = Vec::new();
@@ -2559,15 +2568,23 @@ impl ModelRenderContext {
         if !standard.is_empty() || !soft.is_empty() {
             self.ensure_vfx_shader();
         }
+        if mirror {
+            for &key in standard.iter().chain(&soft) {
+                if !self.mirror_vfx.contains_key(&key) {
+                    let pipeline = self.create_vfx_pipeline_for_key(key, false, true);
+                    self.mirror_vfx.insert(key, pipeline);
+                }
+            }
+        }
         for key in standard {
             if !self.vfx_pipelines.contains_key(&key) {
-                let pipeline = self.create_vfx_pipeline_for_key(key, false);
+                let pipeline = self.create_vfx_pipeline_for_key(key, false, false);
                 self.vfx_pipelines.insert(key, pipeline);
             }
         }
         for key in soft {
             if !self.vfx_soft_pipelines.contains_key(&key) {
-                let pipeline = self.create_vfx_pipeline_for_key(key, true);
+                let pipeline = self.create_vfx_pipeline_for_key(key, true, false);
                 self.vfx_soft_pipelines.insert(key, pipeline);
             }
         }
@@ -2721,6 +2738,7 @@ impl ModelRenderContext {
         &self,
         key: VfxSoftPipelineKey,
         soft: bool,
+        mirror: bool,
     ) -> wgpu::RenderPipeline {
         let quad_buffers = [GpuVfxQuad::LAYOUT];
         let mesh_buffers = [GpuVfxMeshVertex::LAYOUT, GpuVfxMeshVertex::MORPH_LAYOUT];
@@ -2785,12 +2803,13 @@ impl ModelRenderContext {
                 }),
                 primitive: wgpu::PrimitiveState {
                     topology,
+                    front_face: if mirror { wgpu::FrontFace::Cw } else { wgpu::FrontFace::Ccw },
                     cull_mode,
                     ..Default::default()
                 },
                 depth_stencil: Some(vfx_depth_state(key.depth_mode)),
                 multisample: wgpu::MultisampleState {
-                    count: self.msaa_samples,
+                    count: if mirror { 1 } else { self.msaa_samples },
                     ..Default::default()
                 },
                 multiview_mask: None,
@@ -2798,8 +2817,8 @@ impl ModelRenderContext {
             })
     }
 
-    fn vfx_pipeline(&self, key: VfxSoftPipelineKey, soft: bool) -> &wgpu::RenderPipeline {
-        let map = if soft {
+    fn vfx_pipeline(&self, key: VfxSoftPipelineKey, soft: bool, mirror: bool) -> &wgpu::RenderPipeline {
+        let map = if mirror { &self.mirror_vfx } else if soft {
             &self.vfx_soft_pipelines
         } else {
             &self.vfx_pipelines
@@ -2814,8 +2833,9 @@ impl ModelRenderContext {
         index: usize,
         vfx: &'pass VfxParticles,
         item: VfxDrawItem,
+        mirror_camera: Option<&wgpu::BindGroup>,
     ) {
-        let camera = self.light_cameras.group(index, vfx, item.draw_order()).unwrap_or(&self.camera_bind_group);
+        let camera = mirror_camera.or_else(|| self.light_cameras.group(index, vfx, item.draw_order())).unwrap_or(&self.camera_bind_group);
         render_pass.set_bind_group(0, camera, &[]);
         match item {
             VfxDrawItem::Quad(range) => {
@@ -2829,7 +2849,7 @@ impl ModelRenderContext {
                             cull_index: 0,
                             depth_mode: range.depth_mode,
                         },
-                        range.soft_particle,
+                        range.soft_particle, mirror_camera.is_some(),
                     );
                     render_pass.set_pipeline(pipeline);
                     render_pass.draw(
@@ -2845,7 +2865,7 @@ impl ModelRenderContext {
                                 cull_index,
                                 depth_mode: range.depth_mode,
                             },
-                            range.soft_particle,
+                            range.soft_particle, mirror_camera.is_some(),
                         )
                     };
                     if range.double_group.is_some() {
@@ -2873,7 +2893,7 @@ impl ModelRenderContext {
                         cull_index: vfx_cull_index(range.cull_mode),
                         depth_mode: range.depth_mode,
                     },
-                    range.soft_particle,
+                    range.soft_particle, mirror_camera.is_some(),
                 );
                 render_pass.set_pipeline(pipeline);
                 render_pass.set_bind_group(1, &vfx.bind_groups[range.group], &[]);
@@ -2902,7 +2922,7 @@ impl ModelRenderContext {
                             cull_index,
                             depth_mode: range.depth_mode,
                         },
-                        range.soft_particle,
+                        range.soft_particle, mirror_camera.is_some(),
                     )
                 };
                 if range.cull_mode == 3 {
@@ -2938,7 +2958,7 @@ impl ModelRenderContext {
         render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
         for &(i, item) in draws {
             if item.segment() == VfxDrawSegment::Regular {
-                self.draw_vfx_item(render_pass, i, batches[i], item);
+                self.draw_vfx_item(render_pass, i, batches[i], item, None);
             }
         }
     }
@@ -3151,7 +3171,7 @@ impl ModelRenderContext {
             }
         }
         for b in batches {
-            self.prepare_vfx_pipelines(b);
+            self.prepare_vfx_pipelines(b, plane.is_some() && has_refraction);
         }
         let mut material_draws = Vec::new();
         if batches.iter().any(|b| b.decal_draw_ranges.iter().any(VfxDecalDrawRange::draws_into_main_gbuffer))
@@ -3385,6 +3405,7 @@ impl ModelRenderContext {
             self.mirror.as_ref().unwrap().draw(
                 &mut encoder,
                 &snapshot.mirror_view(),
+                self, batches, &scene_copy_bind_group,
                 instances,
                 &lods,
                 auras,
@@ -3438,9 +3459,11 @@ impl ModelRenderContext {
 
             render_pass.set_bind_group(0, &self.camera_bind_group, &[]);
             if options.weather.is_some() && options.background_color.is_none() {
+                let layers = self.sky_layers(options);
+                if let Some(sky) = layers { render_pass.set_bind_group(1, &sky.group, &[]); }
                 render_pass.set_pipeline(
                     self.sky_pipelines
-                        .get(&self.msaa_samples)
+                        .get(&(self.msaa_samples, layers.is_some()))
                         .expect("sky pipeline prepared"),
                 );
                 render_pass.draw(0..3, 0..1);
@@ -4048,7 +4071,7 @@ impl ModelRenderContext {
                         &[],
                     );
                     for &(i, item) in &draws[start..end] {
-                        self.draw_vfx_item(&mut render_pass, i, batches[i], item);
+                        self.draw_vfx_item(&mut render_pass, i, batches[i], item, None);
                     }
                     start = end;
                 }
@@ -4253,6 +4276,12 @@ impl ModelRenderContext {
                 key,
                 ModelPipelineKey::Surface { blend: ModelPipelineBlend::Weighted, .. }
             ))
+    }
+
+    #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+    pub(crate) fn unused_environment_resources(&self) -> bool {
+        self.wave_field.capacity() == 0 && self.sky_textures.is_none() && self.sky_pipelines.capacity() == 0
+            && self.mirror.is_none() && self.mirror_vfx.capacity() == 0
     }
 
     #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]

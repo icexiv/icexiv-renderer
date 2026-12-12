@@ -74,3 +74,31 @@ fn weather_background(frame: Camera, ray: vec3<f32>) -> vec3<f32> {
     let cloud_color = (sky * 0.55 + frame.weather_key.rgb * 0.24) * (0.6 + noise);
     return mix(sky + vec3<f32>(stars), cloud_color, cloud);
 }
+
+fn retail_background(frame: Camera, ray: vec3<f32>, cloud_a: texture_2d<f32>,
+    cloud_b: texture_2d<f32>, star_map: texture_2d<f32>, moon_map: texture_2d<f32>, sky_sampler: sampler) -> vec3<f32> {
+    let angle = frame.weather_sh[0].w * 6.2831853;
+    let horizon = smoothstep(-0.06, 0.12, ray.y);
+    let cloud_uv = ray.xz / (0.3 + max(0., ray.y)) + vec2<f32>(cos(angle), sin(angle));
+    let a = textureSampleLevel(cloud_a, sky_sampler, cloud_uv, 0.);
+    let side_uv = vec2<f32>(atan2(ray.z, ray.x) / 6.2831853 + frame.weather_sh[0].w,
+        clamp(1. - ray.y, 0.001, 0.999));
+    let b = textureSampleLevel(cloud_b, sky_sampler, side_uv, 0.);
+    let cloud = mix(a, b, frame.weather_sh[4].w);
+    let star_uv = vec2<f32>(atan2(ray.z, ray.x) / 6.2831853 + frame.weather_sh[0].w,
+        0.5 - asin(clamp(ray.y, -1., 1.)) / 3.14159265);
+    let stars = textureSampleLevel(star_map, sky_sampler, star_uv, 0.).rgb * frame.weather_sh[2].w;
+    let sky = weather_sky(frame, ray, 0.);
+    var light = sky + stars * horizon;
+    let axis = frame.light_dir.xyz;
+    if frame.weather_sh[5].w > 0. && dot(axis, ray) > 0.99 {
+        let right = normalize(cross(axis, vec3<f32>(1., 0., 0.)));
+        let xy = vec2<f32>(dot(right, ray), dot(cross(right, axis), ray)) / 0.04;
+        let phase = frame.weather_sh[3].w;
+        let lit = xy.x * sin(phase) + sqrt(max(0., 1. - dot(xy, xy))) * cos(phase);
+        let moon = textureSampleLevel(moon_map, sky_sampler, xy * 0.5 + 0.5, 0.).rgb;
+        light += moon * smoothstep(0., 0.05, lit) * (1. - smoothstep(0.95, 1., length(xy))) * horizon;
+    }
+    let cloud_light = sky * 0.55 + frame.weather_key.rgb * cloud.b;
+    return mix(light, cloud_light, cloud.a * frame.weather_sh[1].w * horizon);
+}

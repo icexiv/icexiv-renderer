@@ -15,7 +15,7 @@ pub(super) fn buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
 pub(super) fn layout_entry() -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding: 2,
-        visibility: wgpu::ShaderStages::FRAGMENT,
+        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
         ty: wgpu::BindingType::Buffer {
             ty: wgpu::BufferBindingType::Storage { read_only: true },
             has_dynamic_offset: false,
@@ -314,7 +314,10 @@ pub(super) struct VisibilityPass {
 impl VisibilityPass {
     fn new(context: &mut ModelRenderContext) -> Self {
         context.ensure_model_shader();
-        let shader = context.model_shader.as_ref().expect("model shader initialized");
+        let shader = context
+            .model_shader
+            .as_ref()
+            .expect("model shader initialized");
         let device = &context.device;
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("visibility casters"),
@@ -512,6 +515,51 @@ impl VisibilityPass {
     }
 }
 
+impl ModelRenderContext {
+    /// Supply one frame of the bgprop DynamicWave RG field in world XZ.
+    /// The square spans center ± radius. An empty frame disables displacement.
+    /// Default SHPK sampling scale and amplitude are 1 and 3 respectively.
+    pub fn set_dynamic_wave(
+        &mut self,
+        side: u32,
+        center: [f32; 2],
+        radius: f32,
+        saturation: f32,
+        scale: f32,
+        amplitude: f32,
+        rg: &[[f32; 2]],
+    ) -> anyhow::Result<()> {
+        if rg.is_empty() {
+            self.wave_field.clear();
+            return Ok(());
+        }
+        anyhow::ensure!(
+            side <= 1024
+                && rg.len() == side as usize * side as usize
+                && radius > 0.
+                && saturation > 0.
+                && radius.recip().is_finite()
+                && [center[0], center[1], radius, saturation, scale, amplitude]
+                    .iter()
+                    .all(|x| x.is_finite())
+                && rg.iter().flatten().all(|x| x.is_finite()),
+            "invalid dynamic wave field"
+        );
+        self.wave_field.clear();
+        self.wave_field.extend([
+            side as f32,
+            center[0],
+            center[1],
+            radius.recip(),
+            saturation,
+            scale,
+            amplitude,
+        ]);
+        self.wave_field.extend_from_slice(bytemuck::cast_slice(rg));
+        Ok(())
+    }
+}
+
 pub(super) fn prepare(
     ctx: &mut ModelRenderContext,
     camera: &mut CameraUniform,
@@ -521,12 +569,10 @@ pub(super) fn prepare(
     options: ModelRenderOptions,
 ) {
     let targets = Targets::new(viewport, options);
-    if !targets.shadows && targets.ao.is_none() {
-        return;
-    }
-    if targets.bytes() > ctx.visibility_buffer.size() {
+    let required = targets.bytes() + 4 * ctx.wave_field.len() as u64;
+    if required > ctx.visibility_buffer.size() {
         // Groups keep resource handles, so refresh every consumer of the shared buffer.
-        ctx.visibility_buffer = buffer(&ctx.device, targets.bytes());
+        ctx.visibility_buffer = buffer(&ctx.device, required);
         ctx.camera_bind_group = camera_group(
             &ctx.device,
             &ctx.camera_layout,
@@ -547,6 +593,19 @@ pub(super) fn prepare(
         ctx.point_shadow_pass = None;
         ctx.material_decals = None;
         ctx.refraction = None;
+        ctx.mirror = None;
+    }
+    if !ctx.wave_field.is_empty() {
+        // Aligned buffer offsets stay exactly representable at WebGPU storage limits.
+        camera.material_optics[2] = (targets.bytes() / 4) as f32;
+        ctx.queue.write_buffer(
+            &ctx.visibility_buffer,
+            targets.bytes(),
+            bytemuck::cast_slice(&ctx.wave_field),
+        );
+    }
+    if !targets.shadows && targets.ao.is_none() {
+        return;
     }
     if ctx.visibility.is_none() {
         ctx.visibility = Some(VisibilityPass::new(ctx));

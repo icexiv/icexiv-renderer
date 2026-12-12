@@ -400,7 +400,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
                     f32::from(bg.noise_layers)
                 }
             }),
-            f32::from(matches!(material.shader_package_name.as_deref(), Some("bg.shpk" | "bgprop.shpk"))),
+            match material.shader_package_name.as_deref() { Some("bgprop.shpk") => 2., Some("bg.shpk") => 1., _ => 0. },
             f32::from(material.lightshaft_type == crate::render::MaterialLightShaftType::Type1),
             f32::from(material.mask_texture.is_some()),
         ],

@@ -173,6 +173,9 @@ pub(crate) fn camera_uniform_and_vfx_view(
             sh[0][3] = w.sky_phase;
             sh[1][3] = w.cloud_cover;
             sh[2][3] = w.star_brightness;
+            sh[3][3] = w.moon_phase;
+            sh[4][3] = w.cloud_mix;
+            sh[5][3] = f32::from(!w.is_day);
             sh
         }).unwrap_or_default(),
         weather_fog: fog.map(|f| [f.density, f.height, f.height_falloff, f.start_distance]).unwrap_or_default(),

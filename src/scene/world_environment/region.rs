@@ -20,6 +20,23 @@ async fn sheet_page(source: &impl AsyncResource, sheet: &str, id: u32) -> Result
 }
 
 impl RegionWeather {
+    /// Select a forced event owner without changing the forecast or its ET clock.
+    /// Passing None restores the scheduled owner.
+    pub async fn environment(
+        &self,
+        source: &impl AsyncResource,
+        event_owner: Option<u32>,
+    ) -> Result<super::WorldEnvironment> {
+        super::WorldEnvironment::from_lvb_async(
+            source,
+            &self.lvb,
+            0,
+            0,
+            event_owner.unwrap_or(self.weather_id),
+        )
+        .await
+    }
+
     pub async fn lookup(
         source: &impl AsyncResource,
         territory: u32,
