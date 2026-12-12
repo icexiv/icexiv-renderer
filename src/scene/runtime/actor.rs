@@ -175,6 +175,12 @@ impl Entity {
         actor.physics.corrections.get(index).copied()
     }
 
+    /// Bone name, world position, local radius and correction angle in radians
+    /// for each bound PHYB joint in simulator order. Empty when disabled.
+    pub fn cloth_nodes(&self) -> impl Iterator<Item = (&str, glam::Vec3, f32, f32)> {
+        self.actor.iter().flat_map(|actor| actor.physics.nodes())
+    }
+
     /// Number of contact projections in the last fixed step.
     pub fn cloth_contacts(&self) -> usize {
         self.actor.as_ref().map_or(0, |a| a.physics.contacts)
@@ -187,7 +193,30 @@ impl Entity {
     }
 }
 
+/// A PHYB capsule after the most recent simulation tick, in world units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ActorCapsule {
+    pub start: glam::Vec3,
+    pub end: glam::Vec3,
+    pub radius: f32,
+}
+
+impl ActorCapsule {
+    /// Signed distance from a world point to the capsule surface.
+    pub fn clearance(self, point: glam::Vec3) -> f32 {
+        let axis = self.end - self.start;
+        let t = ((point - self.start).dot(axis) / axis.length_squared().max(1e-12)).clamp(0., 1.);
+        point.distance(self.start + axis * t) - self.radius
+    }
+}
+
 impl Scene {
+    /// Disabled and reset actors have no cached contacts or capsules.
+    pub fn actor_capsules(&self) -> impl Iterator<Item = (InstanceId, ActorCapsule)> + '_ {
+        self.entities().iter().filter_map(|e| Some((e.id, &e.actor.as_ref()?.physics)))
+            .flat_map(|(id, physics)| physics.capsules.iter().copied().map(move |c| (id, c)))
+    }
+
     /// Install any assembled [`EntityBundle`] (actor, weapon, equipment, monster,
     /// furniture, chocobo, or mesh) into the scene graph.
     ///

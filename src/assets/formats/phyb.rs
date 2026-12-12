@@ -153,9 +153,9 @@ impl Phyb {
                             },
                         ),
                         1 => (
-                            64,
+                            100,
                             Shape::Ellipsoid {
-                                axes: [vec3(r, 76)?, vec3(r, 88)?, vec3(r, 100)?],
+                                axes: [vec3(r, 64)?, vec3(r, 76)?, vec3(r, 88)?],
                             },
                         ),
                         2 => (
@@ -230,6 +230,15 @@ impl Phyb {
             }
             let mut springs = Vec::new();
             for p in records(b, word(s, 64), s[6] as usize, 16)? {
+                for k in [0, 2] {
+                    let chain = chains
+                        .get(short(p, k) as usize)
+                        .context("invalid PHYB spring chain")?;
+                    ensure!(
+                        (short(p, k + 4) as usize) < chain.nodes.len(),
+                        "invalid PHYB spring node"
+                    );
+                }
                 springs.push(Spring {
                     chains: [short(p, 0), short(p, 2)],
                     nodes: [short(p, 4), short(p, 6)],
