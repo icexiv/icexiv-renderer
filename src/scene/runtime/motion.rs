@@ -79,6 +79,9 @@ impl Scene {
         if !seconds.is_finite() || seconds < 0. {
             return Err(SceneError::InvalidDelta);
         }
+        for entity in &mut self.entities {
+            if let Some(actor) = &mut entity.actor { actor.physics.reset(); }
+        }
         self.motion_origin = self.clock.host_tick as f64 / 60. - seconds;
         self.evaluate_motion(assets)?;
         self.refresh_collision();
@@ -102,7 +105,9 @@ impl Scene {
         if duration.is_some_and(|t| !t.is_finite() || t <= 0.) {
             return Err(SceneError::InvalidMotion { entity: owner.0.to_string(), reason: "invalid actor motion duration".into() });
         }
-        self.entity_mut(owner).unwrap().duration = duration;
+        let entity = self.entity_mut(owner).unwrap();
+        entity.actor.as_mut().unwrap().physics.reset();
+        entity.duration = duration;
         self.actor_samplers.insert(owner, Box::new(sampler));
         self.revision += 1;
         Ok(())
@@ -160,6 +165,7 @@ impl Scene {
         } else {
             return Err(invalid("entity has no motion source"));
         }
+        if let Some(actor) = &mut entity.actor { actor.physics.reset(); }
         entity.motion.time = Some(if entity.motion.paused.unwrap_or(false) || synced {
             0.
         } else {

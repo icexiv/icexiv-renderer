@@ -193,6 +193,9 @@ impl Scene {
                 id: owner.0.to_string(),
             });
         }
+        if let Some(actor) = self.entity_mut(owner).and_then(|e| e.actor.as_mut()) {
+            actor.physics.reset();
+        }
         self.clear_action_displacement(owner);
         player.environment = self.particles.borrowed();
         player.attach_scene_ground(self.ground.clone());
@@ -353,6 +356,9 @@ impl Scene {
 
     /// Immediately discard an action and its timeline props.
     pub fn stop_action(&mut self, owner: InstanceId) {
+        if let Some(actor) = self.entity_mut(owner).and_then(|e| e.actor.as_mut()) {
+            actor.physics.reset();
+        }
         self.clear_action_displacement(owner);
         self.actions.remove(&owner);
         let props: Vec<_> = self

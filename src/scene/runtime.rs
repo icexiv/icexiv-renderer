@@ -498,6 +498,7 @@ impl Scene {
             return Err(SceneError::MissingSkeletonForAnimation);
         }
         if let Some(actor) = &mut entity.actor {
+            actor.physics.reset();
             actor.pose_override = None;
         }
         entity.animation = animation.map(|binding| AnimationState { binding, time: 0. });
@@ -599,6 +600,11 @@ impl Scene {
             let entity = &mut self.entities[index];
             entity.action_offset = parent_offset + offset;
             entity.world_transform = entity.action_placement.map_or(world, |placement| world * placement);
+            if let Some(actor) = &mut entity.actor
+                && actor.simulate(self.clock.host_tick, entity.world_transform)
+            {
+                entity.pose_revision += 1;
+            }
         }
         Ok(())
     }

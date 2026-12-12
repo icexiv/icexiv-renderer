@@ -326,6 +326,7 @@ export class IcexivViewport extends HTMLElement {
   endEntityActionCommands(entity: string): Promise<void>;
   actorPartialRigs(entity: string): Promise<string[]>;
   actorPartialSkeleton(entity: string, path: string): Promise<{names: string[]; rest: Float32Array}>;
+  setActorCloth(entity: string, wind: [number, number, number] | null): Promise<void>;
   setActorPartialPose(entity: string, path: string, locals: Float32Array): Promise<void>;
   setActorPartialClip(entity: string, path: string, pap: Uint8Array, name: string, looping?: boolean): Promise<number>;
   clearActorPartial(entity: string, path: string): Promise<void>;
