@@ -1,5 +1,7 @@
 //! Little-endian SEDBSSCF. All table entries are absolute file offsets.
+mod track;
 use anyhow::{Context, Result, ensure};
+pub use track::{Command, Parameter};
 
 pub struct Scd<'a> {
     pub number: u16,
@@ -173,7 +175,11 @@ impl Sound {
                 tail = split(tail, half(tail, 2)? as usize)?.1;
             }
         }
-        let stride = if matches!(b[3], 4 | 12 | 13) { 8 } else { 4 };
+        let stride = if matches!(b[3], 2 | 4 | 12 | 13) {
+            8
+        } else {
+            4
+        };
         let routes = (0..b[0] as usize)
             .map(|i| {
                 Ok(Route {

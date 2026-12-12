@@ -31,13 +31,42 @@ pub fn decode_scd(bytes: &[u8], sound: usize, route: usize) -> Result<SoundBuffe
     let audio = Scd::parse(bytes)
         .and_then(|s| s.wave_for(sound, route)?.decode())
         .map_err(|e| JsError::new(&e.to_string()))?;
-    Ok(SoundBuffer {
-        sample_rate: audio.sample_rate,
-        channels: audio.channels,
-        loop_start: audio.loop_start,
-        loop_end: audio.loop_end,
-        samples: audio.samples_f32,
-    })
+    Ok(audio.into())
+}
+
+/// Render a bounded Track program. Use the same trigger ordinal and seed as native.
+#[wasm_bindgen(js_name=mixScd)]
+pub fn mix_scd(
+    bytes: &[u8],
+    sound: usize,
+    rate: u32,
+    frames: usize,
+    seed: u32,
+    trigger: usize,
+) -> Result<SoundBuffer, JsError> {
+    let mix = super::mix::Mix {
+        sample_rate: rate,
+        frames,
+        seed,
+        trigger,
+        spatial: Default::default(),
+    };
+    Scd::parse(bytes)
+        .and_then(|s| mix.render(&s, sound))
+        .map(Into::into)
+        .map_err(|e| JsError::new(&e.to_string()))
+}
+
+impl From<super::DecodedAudio> for SoundBuffer {
+    fn from(audio: super::DecodedAudio) -> Self {
+        Self {
+            sample_rate: audio.sample_rate,
+            channels: audio.channels,
+            loop_start: audio.loop_start,
+            loop_end: audio.loop_end,
+            samples: audio.samples_f32,
+        }
+    }
 }
 
 #[wasm_bindgen(js_name=tmbSounds)]

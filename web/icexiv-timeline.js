@@ -745,7 +745,7 @@ export class TimelinePanel {
  * Set when to the action's AudioContext epoch plus event.frame / unitsPerSecond.
  * The host owns the returned node and may stop it on cancellation or seek.
  */
-export function playScd(context, decoded, when = context.currentTime, destination = context.destination) {
+export function playScd(context, decoded, when = context.currentTime, destination = context.destination, options = {}) {
   try {
     const { channels, sample_rate: rate, loop_start: start, loop_end: end } = decoded;
     const first = decoded.channel(0);
@@ -759,10 +759,47 @@ export function playScd(context, decoded, when = context.currentTime, destinatio
       source.loopStart = start / rate;
       source.loopEnd = end / rate;
     }
-    source.connect(destination);
+    const { gain, pitch, position, pan } = options;
+    if (pitch != null) source.playbackRate.setValueAtTime(pitch, when);
+    let tail = source;
+    if (gain != null) {
+      const volume = context.createGain();
+      volume.gain.setValueAtTime(gain, when);
+      tail.connect(volume);
+      tail = volume;
+    }
+    if (position) {
+      const panner = context.createPanner();
+      panner.panningModel = "equalpower";
+      panner.distanceModel = "inverse";
+      panner.refDistance = 1;
+      panner.rolloffFactor = 1;
+      setVector(panner, "position", position, when);
+      tail.connect(panner);
+      tail = panner;
+    } else if (pan != null) {
+      const stereo = context.createStereoPanner();
+      stereo.pan.setValueAtTime(pan, when);
+      tail.connect(stereo);
+      tail = stereo;
+    }
+    tail.connect(destination);
     source.start(when);
     return source;
   } finally {
     decoded.free();
   }
+}
+
+function setVector(node, name, xyz, when) {
+  for (const [i, axis] of ["X", "Y", "Z"].entries()) {
+    node[name + axis].setValueAtTime(xyz[i], when);
+  }
+}
+
+/** Set the shared world-space listener once per camera update. */
+export function setScdListener(context, position, forward, up, when = context.currentTime) {
+  setVector(context.listener, "position", position, when);
+  setVector(context.listener, "forward", forward, when);
+  setVector(context.listener, "up", up, when);
 }

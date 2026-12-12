@@ -50,9 +50,9 @@
     "supportedRate": 75.2
   },
   "parityCounts": {
-    "assembly-verified": 54,
+    "assembly-verified": 55,
     "visual-verified": 73,
-    "runtime-only": 6,
+    "runtime-only": 5,
     "total": 133
   },
   "supportedParityCounts": {
@@ -4685,9 +4685,9 @@
         "supportedRate": 85.7
       },
       "parityCounts": {
-        "assembly-verified": 2,
+        "assembly-verified": 3,
         "visual-verified": 4,
-        "runtime-only": 1,
+        "runtime-only": 0,
         "total": 7
       },
       "supportedParityCounts": {
@@ -4835,9 +4835,9 @@
             "supportedRate": 66.7
           },
           "parityCounts": {
-            "assembly-verified": 0,
+            "assembly-verified": 1,
             "visual-verified": 2,
-            "runtime-only": 1,
+            "runtime-only": 0,
             "total": 3
           },
           "supportedParityCounts": {
@@ -4892,9 +4892,9 @@
               "id": "plat.audio",
               "name": "游戏音频解码与播放（SCD 音效 / 音乐）",
               "status": "partial",
-              "parity": "runtime-only",
-              "summary": "原生与 WASM 可解析 Win32 SCD，解码 PCM16、MS-ADPCM 与 Ogg Vorbis，并按 C063 帧事件交给宿主或 Web Audio 播放。",
-              "details": "按 Sound 路由定位 Track 与 Wave，输出交错 f32 和半开帧循环区间。ActionPlayer 按时间推进派发事件，浏览器使用 AudioBufferSourceNode 调度。Chromium 离线回读确认真实技能触发前静音、触发后有波形。",
+              "parity": "assembly-verified",
+              "summary": "原生与 WASM 共享 PCM16、MS-ADPCM、Vorbis、HCA 解码和 Track 混音，支持确定性选层、立体声空间定位及 Web Audio 调度。",
+              "details": "全量核对 Sound 类型与 Track 指令布局。按种子、组和触发序号选层，按输出帧执行延迟、渐变、变调、循环和声像。Chromium OfflineAudioContext 验证真实 HCA 左右定位及双层 Jump 技能混音。二进制验证覆盖原包结构与解码，未与客户端总线逐样本对照。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -4902,20 +4902,32 @@
               ],
               "code": [
                 "src/assets/formats/scd.rs",
+                "src/assets/formats/scd/track.rs",
+                "src/audio/hca/mod.rs",
+                "src/audio/hca/decoder.rs",
+                "src/audio/mix.rs",
                 "src/audio/mod.rs",
                 "src/audio/vorbis.rs",
                 "src/audio/web.rs",
                 "src/scene/timeline/script.rs",
                 "web/icexiv-timeline.js"
               ],
-              "gap": "733 个 HCA 音轨只识别不解码。未实现客户端 Track 指令混音、随机选层、3D 空间音频、跨库路由和原生声卡输出。",
-              "coverage": "国服 109,589 个 SCD、224,119 个槽，其中 MS-ADPCM 163,986、Vorbis 3,386、HCA 733、空槽 56,014。支持的编码占非空槽 99.56%，抽样解码 33 轨，PCM16 仅合成验证。",
-              "doc": "../verification/audio-scd-and-tmb/",
+              "gap": "原生输出交错 PCM，未接实时声卡。跨库和嵌套路由、复杂 DSP、客户端随机与轮播策略仍未完整还原。",
+              "coverage": "109,589 个 SCD、210,734 条 Track。168,105 / 168,105 个非空槽均输出有限 PCM，其中 MS-ADPCM 163,986 轨、Vorbis 3,386 轨、HCA 733 轨。504 轨 MS-ADPCM 和 1 轨 HCA 输出静音。HCA 逐帧通过 CRC，PCM16 仅合成验证。",
+              "doc": "../verification/audio-hca-mix/",
               "tests": [
                 "scd_pcm16_routes_and_rejects_truncation",
                 "scd_group_routes_skip_selection_and_bus_descriptors",
                 "scd_ms_adpcm_predictors_and_channel_order",
                 "scd_rejects_empty_hca_and_invalid_vorbis",
+                "scd_vorbis_mask_length_requires_valid_eos_crc",
+                "hca_single_band_ciphers_crc_and_loop_trim",
+                "scd_seed_cycle_group_selection",
+                "scd_track_delay_pitch_ramp_and_loop",
+                "scd_spatial_listener_rotation_and_distance",
+                "retail_hca_census",
+                "retail_all_nonempty_waves",
+                "retail_scd_seeded_mix",
                 "retail_scd_census",
                 "retail_c063_to_wave_and_actor_parameters",
                 "c063_dispatch_crosses_frames_once_and_resets",
