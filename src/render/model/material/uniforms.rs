@@ -158,7 +158,7 @@ pub(crate) fn camera_uniform_and_vfx_view(
         visibility_layout: [0; 4],
         occlusion_params: [0.; 4],
         bg_wind: [options.bg_wind_secondary[0], options.bg_wind_secondary[1], options.bg_wind_secondary[2], options.bg_wind_speed],
-        bg_noise_table: PREVIEW_BG_NOISE,
+        bg_noise_table: CLIENT_BG_NOISE,
         env_rotation: options.env_rotation.to_array(),
         water_plane: [0.; 4],
         material_optics: [options.skin_diffusion_strength, f32::from(options.water_screen_reflections), 0., 0.],
@@ -176,7 +176,7 @@ pub(crate) fn camera_uniform_and_vfx_view(
             sh
         }).unwrap_or_default(),
         weather_fog: fog.map(|f| [f.density, f.height, f.height_falloff, f.start_distance]).unwrap_or_default(),
-        weather_fog_color: fog.map(|f| f.color.extend(0.).to_array()).unwrap_or_default(),
+        weather_fog_color: fog.map(|f| f.color.extend(f32::from(options.vertical_fog_sky)).to_array()).unwrap_or_default(),
         weather_fog_second: fog.map(|f| [f.density * f.second_density_percent,
             f.height + f.second_height_delta, f.second_height_falloff, f.directional_start_distance]).unwrap_or_default(),
         weather_fog_scatter: fog.map(|f| f.directional_color.extend(f.directional_exponent).to_array()).unwrap_or_default(),
@@ -235,21 +235,154 @@ pub(crate) struct CameraUniform {
     pub(crate) water_plane: [f32; 4],
 }
 
-// The SHPK declares cNoiseTables0 without initial data. Pack X (index) and
-// Y (float bits) from two adjacent registers into each uniform vector.
-pub(crate) const PREVIEW_BG_NOISE: [[u32; 4]; 128] = {
-    let mut rows = [[0; 4]; 128];
-    let mut i = 0;
-    while i < 256 {
-        let p = (i * (34 * i + 1) + 71) & 255;
-        let n = (i * 97) & 255;
-        let amplitude = ((n * (34 * n + 1) + 71) & 255) as f32 / 255.;
-        rows[i / 2][2 * (i % 2)] = p as u32;
-        rows[i / 2][2 * (i % 2) + 1] = amplitude.to_bits();
-        i += 1;
+// cNoiseTables0.xy, CN 2026.11.25. Pack two registers per uniform vector.
+// Extraction and hashes: docs/verification/oit-and-noise-fog-lut.
+pub(crate) const CLIENT_BG_NOISE: [[u32; 4]; 128] = [
+    [225, 0x3eaec15d, 155, 0x3e9bcd39],
+    [210, 0x3f01b104, 108, 0x3e9e353c],
+    [175, 0x3dff51fd, 199, 0x3e20a13f],
+    [221, 0x3f2dc15c, 144, 0x3f16e92d],
+    [203, 0x3f6effde, 116, 0x3f27f550],
+    [70, 0x3f45cd8b, 213, 0x3ed9f1b5],
+    [69, 0x3ec97192, 158, 0x3ecf21a0],
+    [33, 0x3d32216b, 252, 0x3eb9f575],
+    [5, 0x3ede45bd, 82, 0x3ed2f5a6],
+    [173, 0x3f106321, 133, 0x3ec16184],
+    [222, 0x3d41c186, 139, 0x3ee575cb],
+    [174, 0x3e954929, 27, 0x3e98e132],
+    [9, 0x3e0f011e, 71, 0x3ddcb1bf],
+    [90, 0x3f7f25ff, 246, 0x3f26314c],
+    [75, 0x3e0d491c, 130, 0x3f1ef53e],
+    [91, 0x3f755fea, 191, 0x3e3c317b],
+    [169, 0x3f009b01, 138, 0x3f7009e0],
+    [2, 0x3f55c9ac, 151, 0x3f674dcf],
+    [194, 0x3f4ddf9b, 235, 0x3df5a1e6],
+    [81, 0x3f1ced3a, 7, 0x3f54f3aa],
+    [25, 0x3f06390d, 113, 0x3f123d25],
+    [228, 0x3d314156, 159, 0x3ea97d54],
+    [205, 0x3e6a29d5, 253, 0x3e0a6916],
+    [134, 0x3ef0e5e3, 142, 0x3e76d9ed],
+    [248, 0x3e8dcd1c, 65, 0x3f184330],
+    [224, 0x3eeb99d8, 217, 0x3f1f2f3e],
+    [22, 0x3f386d70, 121, 0x3f1a6d36],
+    [229, 0x3e06790a, 63, 0x3ec2a187],
+    [89, 0x3f0bbd18, 103, 0x3f13d728],
+    [96, 0x3f19c733, 104, 0x3f102520],
+    [156, 0x3f6bddd8, 17, 0x3f16172c],
+    [201, 0x3ee351c7, 129, 0x3f191f33],
+    [36, 0x3f199d33, 8, 0x3f435b86],
+    [165, 0x3f14d929, 110, 0x3e86310e],
+    [237, 0x3e0e011c, 117, 0x3e8d611c],
+    [231, 0x3efc91fa, 56, 0x3f28eb52],
+    [132, 0x3db15161, 211, 0x3ec5ad8d],
+    [152, 0x3e2f995f, 20, 0x3f7e65fd],
+    [181, 0x3f4d439b, 111, 0x3f1f793f],
+    [239, 0x3f36c96d, 218, 0x3ecfc99e],
+    [170, 0x3d4d8193, 163, 0x3f1d013b],
+    [51, 0x3f77d7f0, 172, 0x3f2c4f58],
+    [157, 0x3d354160, 47, 0x3f16d72e],
+    [80, 0x3e03c90b, 212, 0x3d1a212e],
+    [176, 0x3d9ee144, 250, 0x3de181c5],
+    [87, 0x3f329d66, 49, 0x3f7401e8],
+    [99, 0x3ed269a3, 242, 0x3cea81e9],
+    [136, 0x3f361f6d, 189, 0x3ce501e2],
+    [162, 0x3f113522, 115, 0x3e6da1d8],
+    [44, 0x3f243148, 43, 0x3f7291e5],
+    [124, 0x3f30a561, 94, 0x3e42b184],
+    [150, 0x3f6027c1, 16, 0x3f27df50],
+    [141, 0x3dfd41fa, 247, 0x3f5753ae],
+    [32, 0x3e3e497c, 10, 0x3f13fb28],
+    [198, 0x3f5eafbe, 223, 0x3f58bbb2],
+    [255, 0x3db3916a, 72, 0x3e2a4152],
+    [53, 0x3d9e513f, 131, 0x3f3f437e],
+    [84, 0x3eff9dff, 57, 0x3f0c2118],
+    [220, 0x3e6299c4, 197, 0x3d486199],
+    [58, 0x3f1aef37, 50, 0x3f0e7b1e],
+    [208, 0x3e03b107, 11, 0x3f46338d],
+    [241, 0x3ea9e955, 28, 0x3f6fd3e0],
+    [3, 0x3f012902, 192, 0x3f013f02],
+    [62, 0x3eae215d, 202, 0x3f7c3df9],
+    [18, 0x3df191de, 215, 0x3ee785d1],
+    [153, 0x3f711fe3, 24, 0x3edb85b6],
+    [76, 0x3e9a2d33, 41, 0x3f15392a],
+    [15, 0x3f58d5b1, 179, 0x3f4edf9e],
+    [39, 0x3f6b81d6, 46, 0x3eaa8156],
+    [55, 0x3e15b12e, 6, 0x3e1e313d],
+    [128, 0x3ef13de4, 167, 0x3f70f1e1],
+    [23, 0x3edf85c0, 188, 0x3e7339e9],
+    [106, 0x3eed11d9, 34, 0x3f6e9bdd],
+    [187, 0x3efe0dfb, 140, 0x3e2ad956],
+    [164, 0x3f3c3179, 73, 0x3f481190],
+    [112, 0x3ed3c9a8, 182, 0x3f20e941],
+    [244, 0x3f5fc1bf, 195, 0x3e96dd2d],
+    [227, 0x3f142329, 13, 0x3f09ab14],
+    [35, 0x3ec31187, 77, 0x3f3a6575],
+    [196, 0x3ee1a1c4, 185, 0x3ec6d18d],
+    [26, 0x3f3f677f, 200, 0x3e3ff181],
+    [226, 0x3ee1e9c3, 119, 0x3da5f146],
+    [31, 0x3dc55186, 123, 0x3ea9c553],
+    [168, 0x3cd48197, 125, 0x3f02fb06],
+    [249, 0x3f0a8316, 68, 0x3f6a2fd4],
+    [183, 0x3e130128, 230, 0x3f332f66],
+    [177, 0x3f6ce3d9, 135, 0x3e4aa993],
+    [160, 0x3e0c191a, 180, 0x3f3daf7c],
+    [12, 0x3dbf217e, 1, 0x3f429985],
+    [243, 0x3edd9dbb, 148, 0x3eb83d6f],
+    [102, 0x3eb38166, 166, 0x3f3e017d],
+    [38, 0x3f7023e0, 238, 0x3eb3f169],
+    [251, 0x3e8a4914, 37, 0x3d5741b6],
+    [240, 0x3f0b7118, 126, 0x3f2f9b5f],
+    [64, 0x3f002500, 74, 0x3f115722],
+    [161, 0x3f27af50, 40, 0x3f0fbf20],
+    [184, 0x3f3ba177, 149, 0x3f5ba3b8],
+    [171, 0x3e040109, 178, 0x3e3e597a],
+    [101, 0x3ef65deb, 66, 0x3ef07de2],
+    [29, 0x3f0fe71f, 59, 0x3f114523],
+    [146, 0x3f557fab, 61, 0x3e97612e],
+    [254, 0x3e99bd33, 107, 0x3dc77194],
+    [42, 0x3f554baa, 86, 0x3d83c105],
+    [154, 0x3dc4818a, 4, 0x3e50f1a5],
+    [236, 0x3f22b145, 232, 0x3ef599ea],
+    [120, 0x3f5075a1, 21, 0x3f5c69b9],
+    [233, 0x3de951d3, 209, 0x3d2ea169],
+    [45, 0x3dbfd17f, 98, 0x3e6af9d8],
+    [193, 0x3d5ec1c2, 114, 0x3daea15b],
+    [78, 0x3ebc657a, 19, 0x3e5eb9bc],
+    [206, 0x3f1acd35, 14, 0x3d4a218c],
+    [118, 0x3e1fe140, 127, 0x3e7131e5],
+    [48, 0x3e06c10d, 79, 0x3f0a4914],
+    [147, 0x3cd281ad, 85, 0x3f6e59dd],
+    [30, 0x3e11c920, 207, 0x3e3f6182],
+    [219, 0x3e0ba117, 54, 0x3e3b2979],
+    [88, 0x3eda89b6, 234, 0x3f5753ae],
+    [190, 0x3f45198b, 122, 0x3e0b7916],
+    [95, 0x3d9d3141, 67, 0x3e13a125],
+    [143, 0x3f40b181, 109, 0x3f0f8d1f],
+    [137, 0x3f09bb13, 214, 0x3f7ec7fd],
+    [145, 0x3e35296a, 93, 0x3e9f4d3e],
+    [92, 0x3eb47969, 100, 0x3f735be8],
+    [245, 0x3ea77550, 0, 0x3e312960],
+    [216, 0x3f3ee57e, 186, 0x3db0e164],
+    [60, 0x3e5ee1bd, 83, 0x3f5ffdc1],
+    [105, 0x3f37516f, 97, 0x3eb5b56a],
+    [204, 0x3f26014c, 52, 0x3f0c2318],
+];
+
+#[test]
+fn client_noise_table_matches_upload() {
+    let mut seen = [false; 256];
+    let mut hash = 0xcbf29ce484222325u64;
+    for row in CLIENT_BG_NOISE {
+        for pair in row.chunks_exact(2) {
+            assert!(!std::mem::replace(&mut seen[pair[0] as usize], true));
+            assert!((0.0..1.0).contains(&f32::from_bits(pair[1])));
+        }
+        for byte in row.into_iter().flat_map(u32::to_le_bytes) {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+        }
     }
-    rows
-};
+    assert_eq!(hash, 0x94534b0f0b779ead);
+}
 
 impl CameraUniform {
     pub(crate) fn up(&self) -> [f32; 3] {

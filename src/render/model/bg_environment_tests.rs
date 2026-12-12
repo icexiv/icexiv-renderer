@@ -200,3 +200,47 @@ fn retail_lightshaft_type1_sun_direction_and_color() -> Result<()> {
         &render("shaft-warm", &model, options(weather))?,
     )
 }
+
+#[test]
+fn retail_vertical_fog_sky_lut_day_and_night() -> Result<()> {
+    let mut game = source()?;
+    let model = load_exact_model(
+        &mut game,
+        "bg/ex1/01_roc_r2/dun/r2d1/bgplate/0098.mdl".into(),
+        Default::default(),
+        1,
+    )?;
+    for (scenario, weather_id, time) in [("day", 4, 61200.), ("night", 1, 0.)] {
+        let weather = WorldEnvironment::from_lvb(
+            &mut game,
+            "bg/ffxiv/est_e1/hou/e1h1/level/e1h1.lvb",
+            0,
+            0,
+            weather_id,
+        )?
+        .sample(time)?;
+        println!(
+            "{scenario} {:?} {:?}",
+            weather.direction, weather.height_fog
+        );
+        ensure!(weather.height_fog.is_some());
+        for msaa_samples in [1, 4] {
+            let mut options = ModelRenderOptions {
+                weather: Some(weather),
+                vertical_fog_opacity: [0.35, 0.8],
+                vertical_fog_sky: false,
+                msaa_samples,
+                ..Default::default()
+            };
+            let name = format!("fog-{scenario}-{msaa_samples}x");
+            let before = render(&format!("{name}-before"), &model, options)?;
+            options.vertical_fog_sky = true;
+            differs(
+                &name,
+                &before,
+                &render(&format!("{name}-sky"), &model, options)?,
+            )?;
+        }
+    }
+    Ok(())
+}

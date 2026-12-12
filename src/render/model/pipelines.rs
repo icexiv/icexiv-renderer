@@ -127,8 +127,22 @@ pub(crate) fn create_model_pipeline_with_fragment_entry(
         write_mask: blend_mode.color_write_mask(),
     });
     let model_targets = [target.clone(), target];
+    let oit_targets;
     let targets = match fragment_entry {
         "fs_skin_guide" | "fs_mirror" | "fs_decal_material_seed" => &model_targets[..1],
+        "fs_oit" => {
+            let reveal = wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::OneMinusSrc,
+                operation: wgpu::BlendOperation::Add,
+            };
+            oit_targets = [model_targets[0].clone(), Some(wgpu::ColorTargetState {
+                format: wgpu::TextureFormat::R8Unorm,
+                blend: Some(wgpu::BlendState { color: reveal, alpha: reveal }),
+                write_mask: wgpu::ColorWrites::RED,
+            }), model_targets[1].clone()];
+            &oit_targets[..]
+        },
         _ => &model_targets[..],
     };
     let descriptor = wgpu::RenderPipelineDescriptor {
@@ -240,6 +254,7 @@ pub(crate) enum ModelPipelineBlend {
     DitherDepth,
     VerticalFog,
     VerticalFogDepth,
+    Weighted,
     Alpha,
     DitherAlpha,
     Multiply,
@@ -344,6 +359,7 @@ impl ModelPipelineKey {
                 blend: ModelPipelineBlend::VerticalFogDepth,
                 ..
             } => "vertical fog depth",
+            Self::Surface { blend: ModelPipelineBlend::Weighted, .. } => "weighted transparency",
             Self::Outline { .. } => "weapon outline pipeline",
         }
     }
@@ -376,7 +392,7 @@ impl ModelPipelineBlend {
                     operation: wgpu::BlendOperation::Add,
                 },
             }),
-            ModelPipelineBlend::Additive => Some(wgpu::BlendState {
+            ModelPipelineBlend::Weighted | ModelPipelineBlend::Additive => Some(wgpu::BlendState {
                 color: wgpu::BlendComponent {
                     src_factor: wgpu::BlendFactor::One,
                     dst_factor: wgpu::BlendFactor::One,
@@ -407,6 +423,7 @@ impl ModelPipelineBlend {
 
     pub(crate) fn fragment_entry(self) -> &'static str {
         match self {
+            ModelPipelineBlend::Weighted => "fs_oit",
             ModelPipelineBlend::DitherDepth => "fs_dither_depth",
             _ => "fs_main",
         }

@@ -1,9 +1,11 @@
-import package::world_environment::weather_fog;
+import package::world_environment::{weather_fog, weather_sky};
 import package::bindings::{FragmentOutput, VertexInput, camera, material, mask_texture, mask_sampler};
 import package::skinning::joint_data;
 
 @group(3) @binding(0) var scene_depth: texture_depth_2d;
 @group(3) @binding(1) var scene_depth_ms: texture_depth_multisampled_2d;
+
+@group(3) @binding(2) var<uniform> fog_weights: array<vec4f, 64>;
 
 struct FogVertex {
     @builtin(position) position: vec4<f32>,
@@ -26,6 +28,38 @@ fn vs_main(input: VertexInput) -> FogVertex {
     return FogVertex(camera.view_proj * world, vec4<f32>(world.y, length(input.position.xz), input.color.a, joint_data.bg_environment.w),
         vec4<f32>(near, far) * scroll.z - round(2. * scroll.xy).xyxy * time,
         (near + far) * (0.5 * scroll.z) - round(scroll.xy) * time, world.xyz);
+}
+
+// PS0/PS5: t2.r sets a lower bound on extinction, t2.g blends the sky
+// into the ambient fog tint. Reconstruct t1 from the ENVB sky projection.
+fn sky_fog(color: vec3f, position: vec3f) -> vec3f {
+    let fog = camera.weather_fog;
+    if camera.weather_fog_color.w == 0. { return weather_fog(camera, color, position); }
+    if fog.x <= 0. { return color; }
+    let delta = position - camera.camera_position.xyz;
+    let range = max(length(delta), 1e-4);
+    let ray = delta / range;
+    let view_z = -dot(delta, camera.view_dir.xyz);
+    let optical = max(view_z - fog.w, 0.) * 0.01 * fog.x;
+    let coord = min(optical * (63. / 8.), 63.);
+    let i = u32(coord);
+    let weights = mix(fog_weights[i].rg, fog_weights[min(i + 1u, 63u)].rg, fract(coord));
+    let second = camera.weather_fog_second;
+    let density = 0.01 * (fog.x * exp2(clamp((fog.y - position.y) * fog.z * 0.01, -32., 32.))
+        + second.x * exp2(clamp((second.y - position.y) * second.z * 0.01, -32., 32.)));
+    let height_weight = 1. - exp(-density * max(range - fog.w, 0.));
+    let directional = 1. - exp(-density * max(range - max(second.w, fog.w), 0.));
+    let scatter = camera.weather_fog_scatter;
+    let cosine = clamp(dot(ray, camera.light_dir.xyz), -1., 1.);
+    let phase = pow(max(cosine, 0.), max(scatter.w, 1.));
+    let h = (1.075 * ray.y - 0.075) * 1.274e7;
+    let path = sqrt(h * h + 4.07936e11) - h;
+    let ambient = camera.weather_fog_color.rgb;
+    let air = ambient + vec3f(0.0596831031 * (1. + cosine * cosine) * (1. - exp2(-1e-5 * path)))
+        + scatter.rgb * camera.weather_key.rgb * phase * directional;
+    let sky = mix(ambient, weather_sky(camera, ray, 0.), weights.g);
+    return mix(color, mix(max(sky, vec3f(0.)), max(air, vec3f(0.)), height_weight),
+        max(height_weight, weights.r));
 }
 
 fn fog_layer(input: FogVertex, depth: f32) -> vec4<f32> {
@@ -67,7 +101,7 @@ fn fog_layer(input: FogVertex, depth: f32) -> vec4<f32> {
         alpha *= input.height_radius_alpha.z;
     }
     if camera.options.w == 13. { return material.debug_color; }
-    return vec4<f32>(weather_fog(camera, color, input.world_position), alpha);
+    return vec4<f32>(sky_fog(color, input.world_position), alpha);
 }
 
 @fragment

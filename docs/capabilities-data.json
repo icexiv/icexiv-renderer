@@ -4394,8 +4394,8 @@
               "name": "透明通道分层与特效排序",
               "status": "partial",
               "parity": "visual-verified",
-              "summary": "可见 LOD 的透明与玻璃三角形按当前帧蒙皮和实例变换后的视深稳定地跨实例排序。",
-              "details": "静态网格沿用预计算中心。骨架网格按照实际顶点位置、归一化权重预计算三角形的各关节贡献，再用当前实例调色板和世界矩阵求中心。e6242 纱衣大幅转身时与独立逐顶点参考逐像素一致。",
+              "summary": "可见 LOD 的透明与玻璃三角形按当前帧蒙皮和实例变换后的视深稳定排序。普通相交透明面可选逐像素加权混合，支持 1× 和 4× MSAA。",
+              "details": "静态网格沿用预计算中心。骨架网格按照实际顶点位置、归一化权重预计算三角形的各关节贡献，再用当前实例调色板和世界矩阵求中心。e6242 纱衣大幅转身时与独立逐顶点参考逐像素一致。 weighted_oit 默认关闭。开启且存在普通透明绘制时才构建累积、透射率与辉光目标，逐样本合成后再绘制加法和 AVFX。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -4404,10 +4404,13 @@
               "code": [
                 "src/render/model/instance.rs",
                 "src/render/model/context.rs",
-                "src/render/model/pipelines.rs"
+                "src/render/model/pipelines.rs",
+                "src/render/model/oit.rs",
+                "shaders/main.wesl",
+                "shaders/oit.wesl"
               ],
-              "gap": "真正相交的三角形在不同像素的前后关系可能不同，仍需拆面或逐像素 OIT。",
-              "doc": "../verification/world-env-and-skinned-sort/",
+              "gap": "WBOIT 近似透射颜色，不能精确重建逐像素有序混合。折射、乘法遮挡和抖动深度绘制分隔累积区间，跨区间仍依赖中心排序。",
+              "doc": "../verification/oit-and-noise-fog-lut/",
               "contracts": [
                 {
                   "name": "实例变换与等深稳定性",
@@ -4423,17 +4426,23 @@
                   "name": "纱衣转身蒙皮中心与逐顶点参考",
                   "status": "pass",
                   "test": "gpu_posed_gauze_depth_matches_deformed_vertex_reference"
+                },
+                {
+                  "name": "双层与三层交叉薄纱反序、原包纱衣、特殊透明分段和懒建",
+                  "status": "pass",
+                  "test": "gpu_weighted_oit_crossing_gauze_and_lazy_allocation"
                 }
               ],
               "tests": [
                 "transformed_transparency_depth_preserves_source_order_on_ties",
                 "gpu_transparent_layers_reverse_with_view_and_retail_gauze",
-                "gpu_posed_gauze_depth_matches_deformed_vertex_reference"
+                "gpu_posed_gauze_depth_matches_deformed_vertex_reference",
+                "gpu_weighted_oit_crossing_gauze_and_lazy_allocation"
               ],
               "knownIssues": [
                 {
                   "id": "intersecting-triangles",
-                  "summary": "相交几何的逐像素可见性不能由单一三角形中心确定。",
+                  "summary": "加权颜色与精确逐像素排序存在偏差，特殊透明绘制两侧的相交面仍分段排序。",
                   "status": "open"
                 }
               ]

@@ -24,6 +24,7 @@ fn main() {
     compiler.build_artifact(&"package::postprocess".parse().unwrap(), "postprocess");
     compiler.build_artifact(&"package::refraction_depth".parse().unwrap(), "refraction_depth");
     compiler.build_artifact(&"package::vertical_fog".parse().unwrap(), "vertical_fog");
+    compiler.build_artifact(&"package::oit".parse().unwrap(), "oit");
     compiler.build_artifact(&"package::vfx".parse().unwrap(), "vfx");
     compiler.build_artifact(&"package::vfx_decal_1x".parse().unwrap(), "vfx_decal_1x");
     compiler.build_artifact(&"package::vfx_decal_4x".parse().unwrap(), "vfx_decal_4x");
