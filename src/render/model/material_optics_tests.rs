@@ -947,3 +947,73 @@ fn retail_skin_kernel_matches_profile_zero() -> Result<()> {
     assert!(values.next().is_none());
     Ok(())
 }
+
+#[test]
+fn retail_skin_alpha_cutout_1x_4x() -> Result<()> {
+    let mut game = game()?;
+    for samples in [1, 4] {
+        let mut capture = Capture::new(samples)?;
+        for (race, id, zoom) in [
+            ("c0801", "f0209", 1.65),
+            ("c0101", "f0001", 3.0),
+            ("c0201", "f0001", 3.0),
+        ] {
+            let mut face = mesh(
+                &mut game,
+                &format!("chara/human/{race}/obj/face/{id}/model/{race}{id}_fac.mdl"),
+            )?;
+            let index = face.meshes[0].material_index as usize;
+            assert_eq!(face.materials[index].alpha_mode, MaterialAlphaMode::Mask);
+            assert_eq!(face.materials[index].alpha_threshold, 0.5);
+            let mut draw = |data: &LoadedModel, skin_screen_diffusion| {
+                let instance = capture.ctx.create_model(
+                    data,
+                    PreparedModelOptions::default().with_enabled_attribute_mask(u32::MAX),
+                );
+                capture.draw(
+                    &instance,
+                    [0.15, 0.08, zoom, 0.],
+                    ModelRenderOptions {
+                        light_yaw: 1.6,
+                        skin_screen_diffusion,
+                        bloom: false,
+                        ..Default::default()
+                    },
+                )
+            };
+            let after = draw(&face, true)?;
+            // Reproduce the old forced-opaque path on the exact same geometry.
+            face.materials[index].alpha_mode = MaterialAlphaMode::Opaque;
+            let before = draw(&face, true)?;
+            compare(&format!("{race}{id}-{samples}x"), &before, &after)?;
+            if id == "f0209" {
+                // Isolate the fragment decision from diffusion across adjacent pixels.
+                let opaque = draw(&face, false)?;
+                face.materials[index].alpha_mode = MaterialAlphaMode::Mask;
+                let clipped = draw(&face, false)?;
+                // Independent reference without the last 180 nose/cheek triangles.
+                let indices = &mut face.meshes[0].indices;
+                assert_eq!(indices.len(), 9852);
+                indices.truncate(9852 - 180 * 3);
+                let base = draw(&face, true)?;
+                compare(&format!("spots-{samples}x"), &base, &after)?;
+                let bare_face = draw(&face, false)?;
+                let mut restored = 0;
+                let mut retained = 0;
+                let delta = |x: &[u8], y: &[u8]| (0..3).map(|i| x[i].abs_diff(y[i])).max().unwrap();
+                for ((old, new), bare) in opaque.chunks_exact(4)
+                    .zip(clipped.chunks_exact(4))
+                    .zip(bare_face.chunks_exact(4))
+                {
+                    if delta(old, bare) >= 8 {
+                        restored += usize::from(delta(new, bare) <= 2);
+                        retained += usize::from(delta(old, new) <= 2);
+                    }
+                }
+                eprintln!("{samples}x restored={restored} retained={retained}");
+                assert!(restored > 7000 && (100..400).contains(&retained));
+            }
+        }
+    }
+    Ok(())
+}

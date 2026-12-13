@@ -5,7 +5,7 @@ pub(super) fn skin(b: &DrawBatch) -> bool {
     b.prepared_material.shader_family == MaterialShaderFamily::Skin
         && b.draw_role.renders_in_main_pass()
         && b.index_count > 0
-        && b.pass() == PreparedRenderPass::Opaque
+        && matches!(b.pass(), PreparedRenderPass::Opaque | PreparedRenderPass::Cutout)
 }
 struct Targets {
     scene: wgpu::TextureView,

@@ -98,16 +98,16 @@
           "name": "皮肤与面部材质（skin.shpk）",
           "status": "partial",
           "parity": "visual-verified",
-          "summary": "支持面妆、专用表情骨驱动的六对皱纹与原包 profile 0 分色扩散。",
+          "summary": "支持漫反射 Alpha 裁剪、面妆、专用表情骨驱动的六对皱纹与原包 profile 0 分色扩散。",
           "gap": "当前在合成 HDR 上按整像素采样，缺少客户端独立漫反射缓冲及其他 profile 的同机位对照。",
-          "details": "局部平移和缩放逐分量减一，按右、左写入，副切线符号选侧。PS14 组合遮罩 RGBA 和 Normal2.ba。水平、垂直各 17 点，按投影、视深与深度差调节。RTX 1×/4× 覆盖 c0801 angry_wrk、c0101 flash 和 c0201 laugh。",
+          "details": "正阈值开启 ApplyAlphaClip，主通道与 SSS 保留 A ≥ T，阴影使用独立阈值。局部平移和缩放逐分量减一，按右、左写入，副切线符号选侧。PS14 组合遮罩 RGBA 和 Normal2.ba。水平、垂直各 17 点，按投影、视深与深度差调节。RTX 1×/4× 覆盖 c0801 angry_wrk、c0101 flash 和 c0201 laugh。",
           "verification": [
             "源码核对",
             "单元测试",
             "CPU 装配",
             "GPU 渲染"
           ],
-          "coverage": "原包 570 份材质",
+          "coverage": "原包 570 份材质，513 份阈值为正",
           "code": [
             "src/render/model/material_optics_tests.rs",
             "src/assets/loaders/material.rs",
@@ -122,8 +122,18 @@
             "src/render/model/sss.rs",
             "shaders/sss.wesl"
           ],
-          "doc": "../verification/skin-fog-shaft-stockings/",
+          "doc": "../verification/skin-alpha-cutout/",
           "contracts": [
+            {
+              "name": "由正阈值派生皮肤 Alpha Cutout，文件标志 0x01 与 0x0d 均可开启",
+              "status": "pass",
+              "test": "skin_clip_is_derived_from_threshold_independently_of_mtrl_flags"
+            },
+            {
+              "name": "维斯纳鼻梁底脸露出且斑点保留，玩家脸疤痕按漫反射 Alpha 裁剪（1×/4×）",
+              "status": "pass",
+              "test": "retail_skin_alpha_cutout_1x_4x"
+            },
             {
               "name": "逐项核对 SPM 记录与原包半精度核的 36 个通道值",
               "status": "pass",

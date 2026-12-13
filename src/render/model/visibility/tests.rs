@@ -110,7 +110,7 @@ fn resize_visibility_targets_at_webgpu_binding_limits() -> anyhow::Result<()> {
         );
         assert!(ctx.visibility_buffer.size() >= pass.targets.bytes());
     }
-    // Render a hair card with both endpoint alpha values through both depth passes.
+    // Test hair and skin endpoints plus the inclusive skin cutoff and separate shadow threshold.
     // Read the actual R32 map bytes after the forward frame, including row padding.
     use crate::render::{
         model::tests::{test_mesh, test_texture},
@@ -121,19 +121,26 @@ fn resize_visibility_targets_at_webgpu_binding_limits() -> anyhow::Result<()> {
         .create_view(&Default::default());
     let depth = test_support::create_depth_texture(ctx.device(), 91, 73, 4)
         .create_view(&Default::default());
-    for alpha in [0, 255] {
+    for (skin, alpha) in [(false, 0), (false, 255), (true, 0), (true, 128), (true, 255)] {
         let mut material = fallback_material();
-        material.shader_package_name = Some("hair.shpk".into());
         material.alpha_mode = MaterialAlphaMode::Mask;
-        material.alpha_threshold = 0.5;
-        material.normal_texture = Some(0);
-        let mut normal = test_texture(crate::render::ModelTextureKind::Normal);
-        normal.rgba = vec![128, 128, 255, alpha];
+        material.alpha_threshold = 128. / 255.;
+        material.shadow_alpha_threshold = 0.75;
+        let mut texture = if skin {
+            material.shader_package_name = Some("skin.shpk".into());
+            material.base_color_texture = Some(0);
+            test_texture(crate::render::ModelTextureKind::BaseColor)
+        } else {
+            material.shader_package_name = Some("hair.shpk".into());
+            material.normal_texture = Some(0);
+            test_texture(crate::render::ModelTextureKind::Normal)
+        };
+        texture.rgba = vec![128, 128, 255, alpha];
         let data = crate::render::ModelData {
             bounds: Default::default(),
             meshes: vec![test_mesh("normal", 0.)],
             materials: vec![material],
-            textures: vec![normal],
+            textures: vec![texture],
         };
         let model = ctx.create_model(&data, Default::default());
         let options = ModelRenderOptions {
@@ -156,9 +163,9 @@ fn resize_visibility_targets_at_webgpu_binding_limits() -> anyhow::Result<()> {
             &[],
         );
         let visibility = ctx.visibility.as_ref().unwrap();
-        for map in [
-            &visibility.shadow.as_ref().unwrap().texture,
-            &visibility.ambient.as_ref().unwrap().depth.texture,
+        for (map, expected) in [
+            (&visibility.shadow.as_ref().unwrap().texture, alpha == 255),
+            (&visibility.ambient.as_ref().unwrap().depth.texture, alpha >= 128),
         ] {
             let bytes = test_support::read_texture_rgba(&ctx, map, map.width(), map.height())?;
             let coverage = bytes
@@ -167,8 +174,8 @@ fn resize_visibility_targets_at_webgpu_binding_limits() -> anyhow::Result<()> {
                 .count();
             assert_eq!(
                 coverage > 0,
-                alpha != 0,
-                "alpha={alpha} width={}",
+                expected,
+                "skin={skin} alpha={alpha} width={}",
                 map.width()
             );
         }

@@ -618,6 +618,7 @@ pub(super) fn prepare(
         for (i, (buffer, _)) in pass.cameras.iter().enumerate() {
             let mut shadow_camera = *camera;
             shadow_camera.view_proj = camera.cascade_projection[i];
+            shadow_camera.occlusion_params[3] = 1.;
             ctx.queue
                 .write_buffer(buffer, 0, bytemuck::bytes_of(&shadow_camera));
         }

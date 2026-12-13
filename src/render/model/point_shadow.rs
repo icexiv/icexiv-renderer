@@ -122,7 +122,14 @@ impl PointShadowPass {
                             let is_character = batch.model_path.starts_with("chara/");
                             let is_map = batch.model_path.starts_with("bg/") || batch.model_path.starts_with("bgcommon/");
                             if !(if class == 0 { is_map } else { is_character }) || batch.index_count < 3 { continue; }
-                            if batch.draw_role != ModelMeshDrawRole::ShadowOnly && !(batch.draw_role.renders_in_main_pass() && batch.pass() == PreparedRenderPass::Opaque) { continue; }
+                            let casts = batch.pass() == PreparedRenderPass::Opaque
+                                || (batch.pass() == PreparedRenderPass::Cutout
+                                    && batch.prepared_material.shader_family == MaterialShaderFamily::Skin);
+                            if batch.draw_role != ModelMeshDrawRole::ShadowOnly
+                                && !(batch.draw_role.renders_in_main_pass() && casts)
+                            {
+                                continue;
+                            }
                             pass.set_bind_group(1, &model.asset.material_bind_groups[batch.material_bind_group_index].group, &[]);
                             pass.draw_indexed(batch.index_start..batch.index_start + batch.index_count, 0, 0..1);
                         }

@@ -3303,6 +3303,19 @@ fn alpha_test_only_masks_supported_shader_packages() {
 }
 
 #[test]
+fn skin_clip_is_derived_from_threshold_independently_of_mtrl_flags() {
+    for flags in [1, 0x0d] {
+        for has_alpha in [false, true] {
+            let textures = WeaponTextureSet { has_alpha, ..Default::default() };
+            let mode = |t| weapon_material_alpha_mode("skin.shpk", flags, &textures, false, t);
+            assert_eq!(mode(None), MaterialAlphaMode::Opaque);
+            assert_eq!(mode(Some(0.)), MaterialAlphaMode::Opaque);
+            assert_eq!(mode(Some(0.5)), MaterialAlphaMode::Mask);
+        }
+    }
+}
+
+#[test]
 fn character_nonzero_alpha_threshold_enables_cutout_without_translucency_flag() {
     let texture_set = WeaponTextureSet::default();
     for package in ["character.shpk", "characterlegacy.shpk", "characterinc.shpk"] {
@@ -3320,10 +3333,9 @@ fn character_nonzero_alpha_threshold_enables_cutout_without_translucency_flag() 
             MaterialAlphaMode::Blend
         );
     }
-    // Skin and stockings remain opaque even if g_AlphaThreshold is present.
     assert_eq!(
-        weapon_material_alpha_mode("skin.shpk", 0, &texture_set, false, Some(0.5)),
-        MaterialAlphaMode::Opaque
+        weapon_material_alpha_mode("hair.shpk", 0x0d, &texture_set, false, Some(0.5)),
+        MaterialAlphaMode::Mask
     );
     assert_eq!(
         weapon_material_alpha_mode("characterstockings.shpk", 0, &texture_set, false, Some(0.5)),

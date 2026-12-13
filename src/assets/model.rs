@@ -2580,7 +2580,12 @@ pub fn prepared_material_alpha_policy(
             | MaterialShaderFamily::CharacterTattoo
             | MaterialShaderFamily::CharacterOcclusion
     );
-    let source = if matches!(shader_family, MaterialShaderFamily::Water) {
+    let source = if shader_family == MaterialShaderFamily::Skin {
+        match material.alpha_mode {
+            MaterialAlphaMode::Mask => PreparedAlphaSource::BaseColorAlpha,
+            _ => PreparedAlphaSource::Opaque,
+        }
+    } else if matches!(shader_family, MaterialShaderFamily::Water) {
         PreparedAlphaSource::MaterialTransparency
     } else if matches!(shader_family, MaterialShaderFamily::CharacterStockings) {
         PreparedAlphaSource::Opaque
@@ -3276,6 +3281,14 @@ fn prepared_render_pass(
     draw_role: ModelMeshDrawRole,
     shader_family: MaterialShaderFamily,
 ) -> PreparedRenderPass {
+    // Keep depth writes for lips and internal mouth surfaces even on imported
+    // models that inferred Blend from unused transparent atlas texels.
+    if shader_family == MaterialShaderFamily::Skin {
+        return match material.map(|m| m.alpha_mode) {
+            Some(MaterialAlphaMode::Mask) => PreparedRenderPass::Cutout,
+            _ => PreparedRenderPass::Opaque,
+        };
+    }
     if draw_role == ModelMeshDrawRole::VerticalFog
         && shader_family == MaterialShaderFamily::VerticalFog
     {

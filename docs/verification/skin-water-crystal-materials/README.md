@@ -43,7 +43,7 @@ PS14 将 mask B 经 tile 调制或直通写入 o1.z，并将 shader type 索引�
 | [c0201f0001 · 面妆 UV](c0201-paint.png) | 15,182 | 252 | 23 |
 | [c0101f0001 · 侧逆光散射](c0101-diffusion.png) | 80,601 | 5,571 | 13 |
 | [c0201f0001 · 侧逆光散射](c0201-diffusion.png) | 80,724 | 9,351 | 12 |
-| [c0801f0209 · 皱纹权重](c0801-wrinkle.png) | 44,274 | 394 | 34 |
+| [c0801f0209 · 皱纹权重](c0801-wrinkle.png) | 47,136 | 477 | 34 |
 
 两张 Midlander 脸使用原包 `chara/common/texture/decal_face/_decal_26.tex` 与同一组测试肤色、面妆颜色。面妆对照将单位 UV 变为缩放 (−1, 0.9)、偏移 (1, 0.04)。散射对照单独将 broad lobe 权重从 0 调至 1，侧逆光 yaw 固定为 2.4。皱纹对照将六对权重从全零改为 (0.8, 0.2)。
 

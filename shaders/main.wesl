@@ -196,6 +196,9 @@ fn fs_point_shadow(input: VertexOutput) -> @location(0) f32 {
     let z = input.clip_position.z;
     let stored = min(1., z + fwidth(z) + 0.000001);
     apply_actor_coverage(input);
+    if material.skin_optics.x > 0.5 && resolve_surface_pass_flags().is_mask {
+        clip_skin_shadow(input);
+    }
     return stored;
 }
 
@@ -269,15 +272,30 @@ fn depth_alpha(input: VertexOutput) -> f32 {
     );
 }
 
+// skin PS34 uses the shadow threshold and vertex alpha, unlike PS44.
+fn clip_skin_shadow(input: VertexOutput) {
+    let uv = resolve_uv(input, material.uv_sources0.x, material.uv_scroll_masks0.x);
+    let alpha = textureSampleBias(base_color_texture, base_color_sampler, uv, resolve_texture_mip_bias()).a;
+    if alpha * input.color.a < material.alpha_params.z { discard; }
+}
+
+// Only translucent hair uses screen-door coverage. Skin keeps equality.
+fn clip_mask(alpha: f32, pixel: vec2<f32>) {
+    if alpha < material.render.w &&
+        (material.family_params.w <= 0.5 || alpha <= ordered_dither_threshold(pixel)) { discard; }
+}
+
 @fragment
 fn fs_visibility_depth(input: VertexOutput) -> @location(0) f32 {
     apply_actor_coverage(input);
     _ = dissolve_at(input);
     if resolve_surface_pass_flags().is_crest_fallback { discard; }
     if material.render.z > 0.5 && material.render.z < 1.5 {
-        let alpha = depth_alpha(input);
-        if alpha < material.render.w &&
-            (material.family_params.w <= 0.5 || alpha <= ordered_dither_threshold(input.clip_position.xy)) { discard; }
+        if camera.occlusion_params.w > 0.5 && material.skin_optics.x > 0.5 {
+            clip_skin_shadow(input);
+            return input.clip_position.z;
+        }
+        clip_mask(depth_alpha(input), input.clip_position.xy);
     }
     return input.clip_position.z;
 }
@@ -364,15 +382,7 @@ fn fs_refract(input: VertexOutput) -> FragmentOutput {
     if pass_flags.is_crest_fallback {
         discard;
     }
-    if pass_flags.is_mask && surface.alpha < material.render.w {
-        if material.family_params.w > 0.5 {
-            if surface.alpha <= ordered_dither_threshold(input.clip_position.xy) {
-                discard;
-            }
-        } else {
-            discard;
-        }
-    }
+    if pass_flags.is_mask { clip_mask(surface.alpha, input.clip_position.xy); }
     if pass_flags.uses_alpha && surface.alpha < 0.01 && material.movement_shaft.w < 0.0 && material.glass_optics.z < 0.5 && material.feature_params.y < 0.5 {
         discard;
     }
@@ -418,6 +428,7 @@ fn shade_material(input: VertexOutput, seed_decal: bool, projected: vec4<f32>) -
         // Bg packages copy their specular map blue channel to GBuffer1.z.
         if material.feature_params.w > 0.5 { surface.properties.x *= projected.a; }
     }
+    if pass_flags.is_mask { clip_mask(surface.alpha, input.clip_position.xy); }
     if !seed_decal && camera.options.w > 0.5 {
         return debug_fragment_output(
             input,
@@ -436,17 +447,6 @@ fn shade_material(input: VertexOutput, seed_decal: bool, projected: vec4<f32>) -
     }
     if pass_flags.is_crest_fallback {
         discard;
-    }
-    if pass_flags.is_mask && surface.alpha < material.render.w {
-        if material.family_params.w > 0.5 {
-            // hair.shpk：alpha-to-coverage 近似——固定阈值会把发丝边缘渐变带
-            // 整片削碎（敖龙刘海实证），按 4x4 screen-door 抖动保留软边缘。
-            if surface.alpha <= ordered_dither_threshold(input.clip_position.xy) {
-                discard;
-            }
-        } else {
-            discard;
-        }
     }
     // A clear pane can still reflect at grazing angles. Evaluate its optical alpha in Final.
     let subshader = u32(round(material.character_subshader.x));

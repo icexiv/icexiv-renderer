@@ -1,0 +1,385 @@
+ps,pass,ApplyAlphaClip,diffuse_texture,alpha_rule
+0,0x03ac862e,0,t1,rgb
+1,0x6006067f,0,t1,scale
+2,0x955c0b73,0,,none
+3,0xc885bbd3,0,t3,scale
+4,0xe412a2d4,0,,none
+5,0xe412a2d4,0,,none
+6,0x03ac862e,0,t1,rgb
+7,0x6006067f,0,t1,scale
+8,0x955c0b73,0,,none
+9,0xc885bbd3,0,t3,scale
+10,0x03ac862e,0,t1,rgb
+11,0x6006067f,0,t1,scale
+12,0x955c0b73,0,,none
+13,0xc885bbd3,0,t3,scale
+14,0x03ac862e,0,t1,rgb
+15,0x6006067f,0,t1,scale
+16,0xc885bbd3,0,t3,scale
+17,0x03ac862e,0,t1,rgb
+18,0x6006067f,0,t1,scale
+19,0x955c0b73,0,,none
+20,0xc885bbd3,0,t3,scale
+21,0x955c0b73,0,,none
+22,0xc885bbd3,0,t1,scale
+23,0x955c0b73,0,,none
+24,0xc885bbd3,0,t1,scale
+25,0x955c0b73,0,,none
+26,0xc885bbd3,0,t1,scale
+27,0xc885bbd3,0,t1,scale
+28,0x955c0b73,0,,none
+29,0xc885bbd3,0,t1,scale
+30,0x03ac862e,1,t1,A >= T
+31,0x6006067f,1,t1,A >= 16/255 + scale
+32,0x955c0b73,1,,1 >= T
+33,0xc885bbd3,1,t3,1/255 <= A < T + scale
+34,0xe412a2d4,1,t0,A * vertex.a >= shadowT
+35,0xe412a2d4,1,t0,A * vertex.a >= shadowT
+36,0x03ac862e,1,t1,A >= T
+37,0x6006067f,1,t1,A >= 16/255 + scale
+38,0x955c0b73,1,,1 >= T
+39,0xc885bbd3,1,t3,1/255 <= A < T + scale
+40,0x03ac862e,1,t1,A >= T
+41,0x6006067f,1,t1,A >= 16/255 + scale
+42,0x955c0b73,1,,1 >= T
+43,0xc885bbd3,1,t3,1/255 <= A < T + scale
+44,0x03ac862e,1,t1,A >= T
+45,0x6006067f,1,t1,A >= 16/255 + scale
+46,0xc885bbd3,1,t3,1/255 <= A < T + scale
+47,0x03ac862e,1,t1,A >= T
+48,0x6006067f,1,t1,A >= 16/255 + scale
+49,0x955c0b73,1,,1 >= T
+50,0xc885bbd3,1,t3,1/255 <= A < T + scale
+51,0x955c0b73,1,,1 >= T
+52,0xc885bbd3,1,t1,1/255 <= A < T + scale
+53,0x955c0b73,1,,1 >= T
+54,0xc885bbd3,1,t1,1/255 <= A < T + scale
+55,0x955c0b73,1,,1 >= T
+56,0xc885bbd3,1,t1,1/255 <= A < T + scale
+57,0xc885bbd3,1,t1,1/255 <= A < T + scale
+58,0x955c0b73,1,,1 >= T
+59,0xc885bbd3,1,t1,1/255 <= A < T + scale
+60,0x03ac862e,0,t2,rgb
+61,0x6006067f,0,t2,scale
+62,0x955c0b73,0,,none
+63,0xc885bbd3,0,t4,scale
+64,0xe412a2d4,0,,none
+65,0xe412a2d4,0,,none
+66,0x03ac862e,0,t2,rgb
+67,0x6006067f,0,t2,scale
+68,0x955c0b73,0,,none
+69,0xc885bbd3,0,t4,scale
+70,0x03ac862e,0,t2,rgb
+71,0x6006067f,0,t2,scale
+72,0x955c0b73,0,,none
+73,0xc885bbd3,0,t4,scale
+74,0x03ac862e,0,t2,rgb
+75,0x6006067f,0,t2,scale
+76,0xc885bbd3,0,t4,scale
+77,0x03ac862e,0,t2,rgb
+78,0x6006067f,0,t2,scale
+79,0x955c0b73,0,,none
+80,0xc885bbd3,0,t4,scale
+81,0x955c0b73,0,,none
+82,0xc885bbd3,0,t2,scale
+83,0x955c0b73,0,,none
+84,0xc885bbd3,0,t2,scale
+85,0x955c0b73,0,,none
+86,0xc885bbd3,0,t2,scale
+87,0xc885bbd3,0,t2,scale
+88,0x955c0b73,0,,none
+89,0xc885bbd3,0,t2,scale
+90,0x03ac862e,1,t2,A >= T
+91,0x6006067f,1,t2,A >= 16/255 + scale
+92,0x955c0b73,1,,1 >= T
+93,0xc885bbd3,1,t4,1/255 <= A < T + scale
+94,0xe412a2d4,1,t1,A * vertex.a >= shadowT
+95,0xe412a2d4,1,t1,A * vertex.a >= shadowT
+96,0x03ac862e,1,t2,A >= T
+97,0x6006067f,1,t2,A >= 16/255 + scale
+98,0x955c0b73,1,,1 >= T
+99,0xc885bbd3,1,t4,1/255 <= A < T + scale
+100,0x03ac862e,1,t2,A >= T
+101,0x6006067f,1,t2,A >= 16/255 + scale
+102,0x955c0b73,1,,1 >= T
+103,0xc885bbd3,1,t4,1/255 <= A < T + scale
+104,0x03ac862e,1,t2,A >= T
+105,0x6006067f,1,t2,A >= 16/255 + scale
+106,0xc885bbd3,1,t4,1/255 <= A < T + scale
+107,0x03ac862e,1,t2,A >= T
+108,0x6006067f,1,t2,A >= 16/255 + scale
+109,0x955c0b73,1,,1 >= T
+110,0xc885bbd3,1,t4,1/255 <= A < T + scale
+111,0x955c0b73,1,,1 >= T
+112,0xc885bbd3,1,t2,1/255 <= A < T + scale
+113,0x955c0b73,1,,1 >= T
+114,0xc885bbd3,1,t2,1/255 <= A < T + scale
+115,0x955c0b73,1,,1 >= T
+116,0xc885bbd3,1,t2,1/255 <= A < T + scale
+117,0xc885bbd3,1,t2,1/255 <= A < T + scale
+118,0x955c0b73,1,,1 >= T
+119,0xc885bbd3,1,t2,1/255 <= A < T + scale
+120,0x03ac862e,0,t1,rgb
+121,0x6006067f,0,t1,scale
+122,0x955c0b73,0,,none
+123,0xc885bbd3,0,t3,scale
+124,0xe412a2d4,0,,none
+125,0xe412a2d4,0,,none
+126,0x03ac862e,0,t1,rgb
+127,0x6006067f,0,t1,scale
+128,0x955c0b73,0,,none
+129,0xc885bbd3,0,t3,scale
+130,0x03ac862e,0,t1,rgb
+131,0x6006067f,0,t1,scale
+132,0x955c0b73,0,,none
+133,0xc885bbd3,0,t3,scale
+134,0x03ac862e,0,t1,rgb
+135,0x6006067f,0,t1,scale
+136,0xc885bbd3,0,t3,scale
+137,0x03ac862e,0,t1,rgb
+138,0x6006067f,0,t1,scale
+139,0x955c0b73,0,,none
+140,0xc885bbd3,0,t3,scale
+141,0x955c0b73,0,,none
+142,0xc885bbd3,0,t1,scale
+143,0x955c0b73,0,,none
+144,0xc885bbd3,0,t1,scale
+145,0x955c0b73,0,,none
+146,0xc885bbd3,0,t1,scale
+147,0xc885bbd3,0,t1,scale
+148,0x955c0b73,0,,none
+149,0xc885bbd3,0,t1,scale
+150,0x03ac862e,1,t1,A >= T
+151,0x6006067f,1,t1,A >= 16/255 + scale
+152,0x955c0b73,1,,1 >= T
+153,0xc885bbd3,1,t3,1/255 <= A < T + scale
+154,0xe412a2d4,1,t0,A * vertex.a >= shadowT
+155,0xe412a2d4,1,t0,A * vertex.a >= shadowT
+156,0x03ac862e,1,t1,A >= T
+157,0x6006067f,1,t1,A >= 16/255 + scale
+158,0x955c0b73,1,,1 >= T
+159,0xc885bbd3,1,t3,1/255 <= A < T + scale
+160,0x03ac862e,1,t1,A >= T
+161,0x6006067f,1,t1,A >= 16/255 + scale
+162,0x955c0b73,1,,1 >= T
+163,0xc885bbd3,1,t3,1/255 <= A < T + scale
+164,0x03ac862e,1,t1,A >= T
+165,0x6006067f,1,t1,A >= 16/255 + scale
+166,0xc885bbd3,1,t3,1/255 <= A < T + scale
+167,0x03ac862e,1,t1,A >= T
+168,0x6006067f,1,t1,A >= 16/255 + scale
+169,0x955c0b73,1,,1 >= T
+170,0xc885bbd3,1,t3,1/255 <= A < T + scale
+171,0x955c0b73,1,,1 >= T
+172,0xc885bbd3,1,t1,1/255 <= A < T + scale
+173,0x955c0b73,1,,1 >= T
+174,0xc885bbd3,1,t1,1/255 <= A < T + scale
+175,0x955c0b73,1,,1 >= T
+176,0xc885bbd3,1,t1,1/255 <= A < T + scale
+177,0xc885bbd3,1,t1,1/255 <= A < T + scale
+178,0x955c0b73,1,,1 >= T
+179,0xc885bbd3,1,t1,1/255 <= A < T + scale
+180,0x03ac862e,0,t2,rgb
+181,0x6006067f,0,t2,scale
+182,0x955c0b73,0,,none
+183,0xc885bbd3,0,t4,scale
+184,0xe412a2d4,0,,none
+185,0xe412a2d4,0,,none
+186,0x03ac862e,0,t2,rgb
+187,0x6006067f,0,t2,scale
+188,0x955c0b73,0,,none
+189,0xc885bbd3,0,t4,scale
+190,0x03ac862e,0,t2,rgb
+191,0x6006067f,0,t2,scale
+192,0x955c0b73,0,,none
+193,0xc885bbd3,0,t4,scale
+194,0x03ac862e,0,t2,rgb
+195,0x6006067f,0,t2,scale
+196,0xc885bbd3,0,t4,scale
+197,0x03ac862e,0,t2,rgb
+198,0x6006067f,0,t2,scale
+199,0x955c0b73,0,,none
+200,0xc885bbd3,0,t4,scale
+201,0x955c0b73,0,,none
+202,0xc885bbd3,0,t2,scale
+203,0x955c0b73,0,,none
+204,0xc885bbd3,0,t2,scale
+205,0x955c0b73,0,,none
+206,0xc885bbd3,0,t2,scale
+207,0xc885bbd3,0,t2,scale
+208,0x955c0b73,0,,none
+209,0xc885bbd3,0,t2,scale
+210,0x03ac862e,1,t2,A >= T
+211,0x6006067f,1,t2,A >= 16/255 + scale
+212,0x955c0b73,1,,1 >= T
+213,0xc885bbd3,1,t4,1/255 <= A < T + scale
+214,0xe412a2d4,1,t1,A * vertex.a >= shadowT
+215,0xe412a2d4,1,t1,A * vertex.a >= shadowT
+216,0x03ac862e,1,t2,A >= T
+217,0x6006067f,1,t2,A >= 16/255 + scale
+218,0x955c0b73,1,,1 >= T
+219,0xc885bbd3,1,t4,1/255 <= A < T + scale
+220,0x03ac862e,1,t2,A >= T
+221,0x6006067f,1,t2,A >= 16/255 + scale
+222,0x955c0b73,1,,1 >= T
+223,0xc885bbd3,1,t4,1/255 <= A < T + scale
+224,0x03ac862e,1,t2,A >= T
+225,0x6006067f,1,t2,A >= 16/255 + scale
+226,0xc885bbd3,1,t4,1/255 <= A < T + scale
+227,0x03ac862e,1,t2,A >= T
+228,0x6006067f,1,t2,A >= 16/255 + scale
+229,0x955c0b73,1,,1 >= T
+230,0xc885bbd3,1,t4,1/255 <= A < T + scale
+231,0x955c0b73,1,,1 >= T
+232,0xc885bbd3,1,t2,1/255 <= A < T + scale
+233,0x955c0b73,1,,1 >= T
+234,0xc885bbd3,1,t2,1/255 <= A < T + scale
+235,0x955c0b73,1,,1 >= T
+236,0xc885bbd3,1,t2,1/255 <= A < T + scale
+237,0xc885bbd3,1,t2,1/255 <= A < T + scale
+238,0x955c0b73,1,,1 >= T
+239,0xc885bbd3,1,t2,1/255 <= A < T + scale
+240,0x955c0b73,0,,none
+241,0xc885bbd3,0,t3,scale
+242,0x955c0b73,0,,none
+243,0xc885bbd3,0,t3,scale
+244,0x955c0b73,0,,none
+245,0xc885bbd3,0,t3,scale
+246,0xc885bbd3,0,t3,scale
+247,0x955c0b73,0,,none
+248,0xc885bbd3,0,t3,scale
+249,0x955c0b73,0,,none
+250,0xc885bbd3,0,t1,scale
+251,0x955c0b73,0,,none
+252,0xc885bbd3,0,t1,scale
+253,0x955c0b73,0,,none
+254,0xc885bbd3,0,t1,scale
+255,0xc885bbd3,0,t1,scale
+256,0x955c0b73,0,,none
+257,0xc885bbd3,0,t1,scale
+258,0x955c0b73,1,,1 >= T
+259,0xc885bbd3,1,t3,1/255 <= A < T + scale
+260,0x955c0b73,1,,1 >= T
+261,0xc885bbd3,1,t3,1/255 <= A < T + scale
+262,0x955c0b73,1,,1 >= T
+263,0xc885bbd3,1,t3,1/255 <= A < T + scale
+264,0xc885bbd3,1,t3,1/255 <= A < T + scale
+265,0x955c0b73,1,,1 >= T
+266,0xc885bbd3,1,t3,1/255 <= A < T + scale
+267,0x955c0b73,1,,1 >= T
+268,0xc885bbd3,1,t1,1/255 <= A < T + scale
+269,0x955c0b73,1,,1 >= T
+270,0xc885bbd3,1,t1,1/255 <= A < T + scale
+271,0x955c0b73,1,,1 >= T
+272,0xc885bbd3,1,t1,1/255 <= A < T + scale
+273,0xc885bbd3,1,t1,1/255 <= A < T + scale
+274,0x955c0b73,1,,1 >= T
+275,0xc885bbd3,1,t1,1/255 <= A < T + scale
+276,0x955c0b73,0,,none
+277,0xc885bbd3,0,t4,scale
+278,0x955c0b73,0,,none
+279,0xc885bbd3,0,t4,scale
+280,0x955c0b73,0,,none
+281,0xc885bbd3,0,t4,scale
+282,0xc885bbd3,0,t4,scale
+283,0x955c0b73,0,,none
+284,0xc885bbd3,0,t4,scale
+285,0x955c0b73,0,,none
+286,0xc885bbd3,0,t2,scale
+287,0x955c0b73,0,,none
+288,0xc885bbd3,0,t2,scale
+289,0x955c0b73,0,,none
+290,0xc885bbd3,0,t2,scale
+291,0xc885bbd3,0,t2,scale
+292,0x955c0b73,0,,none
+293,0xc885bbd3,0,t2,scale
+294,0x955c0b73,1,,1 >= T
+295,0xc885bbd3,1,t4,1/255 <= A < T + scale
+296,0x955c0b73,1,,1 >= T
+297,0xc885bbd3,1,t4,1/255 <= A < T + scale
+298,0x955c0b73,1,,1 >= T
+299,0xc885bbd3,1,t4,1/255 <= A < T + scale
+300,0xc885bbd3,1,t4,1/255 <= A < T + scale
+301,0x955c0b73,1,,1 >= T
+302,0xc885bbd3,1,t4,1/255 <= A < T + scale
+303,0x955c0b73,1,,1 >= T
+304,0xc885bbd3,1,t2,1/255 <= A < T + scale
+305,0x955c0b73,1,,1 >= T
+306,0xc885bbd3,1,t2,1/255 <= A < T + scale
+307,0x955c0b73,1,,1 >= T
+308,0xc885bbd3,1,t2,1/255 <= A < T + scale
+309,0xc885bbd3,1,t2,1/255 <= A < T + scale
+310,0x955c0b73,1,,1 >= T
+311,0xc885bbd3,1,t2,1/255 <= A < T + scale
+312,0x955c0b73,0,,none
+313,0xc885bbd3,0,t3,scale
+314,0x955c0b73,0,,none
+315,0xc885bbd3,0,t3,scale
+316,0x955c0b73,0,,none
+317,0xc885bbd3,0,t3,scale
+318,0xc885bbd3,0,t3,scale
+319,0x955c0b73,0,,none
+320,0xc885bbd3,0,t3,scale
+321,0x955c0b73,0,,none
+322,0xc885bbd3,0,t1,scale
+323,0x955c0b73,0,,none
+324,0xc885bbd3,0,t1,scale
+325,0x955c0b73,0,,none
+326,0xc885bbd3,0,t1,scale
+327,0xc885bbd3,0,t1,scale
+328,0x955c0b73,0,,none
+329,0xc885bbd3,0,t1,scale
+330,0x955c0b73,1,,1 >= T
+331,0xc885bbd3,1,t3,1/255 <= A < T + scale
+332,0x955c0b73,1,,1 >= T
+333,0xc885bbd3,1,t3,1/255 <= A < T + scale
+334,0x955c0b73,1,,1 >= T
+335,0xc885bbd3,1,t3,1/255 <= A < T + scale
+336,0xc885bbd3,1,t3,1/255 <= A < T + scale
+337,0x955c0b73,1,,1 >= T
+338,0xc885bbd3,1,t3,1/255 <= A < T + scale
+339,0x955c0b73,1,,1 >= T
+340,0xc885bbd3,1,t1,1/255 <= A < T + scale
+341,0x955c0b73,1,,1 >= T
+342,0xc885bbd3,1,t1,1/255 <= A < T + scale
+343,0x955c0b73,1,,1 >= T
+344,0xc885bbd3,1,t1,1/255 <= A < T + scale
+345,0xc885bbd3,1,t1,1/255 <= A < T + scale
+346,0x955c0b73,1,,1 >= T
+347,0xc885bbd3,1,t1,1/255 <= A < T + scale
+348,0x955c0b73,0,,none
+349,0xc885bbd3,0,t4,scale
+350,0x955c0b73,0,,none
+351,0xc885bbd3,0,t4,scale
+352,0x955c0b73,0,,none
+353,0xc885bbd3,0,t4,scale
+354,0xc885bbd3,0,t4,scale
+355,0x955c0b73,0,,none
+356,0xc885bbd3,0,t4,scale
+357,0x955c0b73,0,,none
+358,0xc885bbd3,0,t2,scale
+359,0x955c0b73,0,,none
+360,0xc885bbd3,0,t2,scale
+361,0x955c0b73,0,,none
+362,0xc885bbd3,0,t2,scale
+363,0xc885bbd3,0,t2,scale
+364,0x955c0b73,0,,none
+365,0xc885bbd3,0,t2,scale
+366,0x955c0b73,1,,1 >= T
+367,0xc885bbd3,1,t4,1/255 <= A < T + scale
+368,0x955c0b73,1,,1 >= T
+369,0xc885bbd3,1,t4,1/255 <= A < T + scale
+370,0x955c0b73,1,,1 >= T
+371,0xc885bbd3,1,t4,1/255 <= A < T + scale
+372,0xc885bbd3,1,t4,1/255 <= A < T + scale
+373,0x955c0b73,1,,1 >= T
+374,0xc885bbd3,1,t4,1/255 <= A < T + scale
+375,0x955c0b73,1,,1 >= T
+376,0xc885bbd3,1,t2,1/255 <= A < T + scale
+377,0x955c0b73,1,,1 >= T
+378,0xc885bbd3,1,t2,1/255 <= A < T + scale
+379,0x955c0b73,1,,1 >= T
+380,0xc885bbd3,1,t2,1/255 <= A < T + scale
+381,0xc885bbd3,1,t2,1/255 <= A < T + scale
+382,0x955c0b73,1,,1 >= T
+383,0xc885bbd3,1,t2,1/255 <= A < T + scale

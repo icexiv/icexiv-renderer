@@ -50,6 +50,7 @@
     - [动态胶囊体、PCB 碰撞与 EID 挂点](verification/pcb-capsule-avfx-collision/README.md)
     - [国服 C043、CUTB 真实演员与 C063 音视验证](verification/tmb-c043-cutscene-actors/README.md)
     - [国服皮肤、垂直雾、光柱与丝袜材质验证](verification/skin-fog-shaft-stockings/README.md)
+    - [皮肤 Alpha 裁剪与维斯纳雀斑覆层](verification/skin-alpha-cutout/README.md)
     - [地图局部光照、地形接缝与 SCD 路由](verification/lvb-probes-terrain-audio/README.md)
 - [特效](effects.md)
   - [AVFX 能力与诊断](avfx-capabilities.md)

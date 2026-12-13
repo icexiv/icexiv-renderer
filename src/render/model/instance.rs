@@ -57,15 +57,7 @@ pub(crate) fn flatten_model_with_options_and_skeleton<M: ModelRenderData + ?Size
         if prepared_mesh.mesh_hidden {
             continue;
         }
-        let mut prepared_material = prepared_mesh.prepared_material;
-        if matches!(prepared_material.shader_family, MaterialShaderFamily::Skin) {
-            // skin.shpk writes opaque G-buffer surfaces, including lip regions.
-            // Routing face skin through the transparent pass disables depth
-            // writes, allowing overlapping internal surfaces such as the
-            // inner mouth/gums/teeth to blend over the lips during animations.
-            prepared_material.render_pass = PreparedRenderPass::Opaque;
-            prepared_material.alpha_policy.source = PreparedAlphaSource::Opaque;
-        }
+        let prepared_material = prepared_mesh.prepared_material;
         if !prepared_mesh.renders_in_main_pass
             && !prepared_material
                 .render_pass

@@ -41,6 +41,8 @@
 
 ### 皮肤图像
 
+下表的 c0801 smile 为修复前的历史记录。当前回归改用 [angry_wrk 和雀斑覆层对照](../skin-alpha-cutout/README.md)。
+
 `retail_expression_diffusion_and_wrinkles_1x_4x` 固定表情。扩散只切换 `skin_screen_diffusion`，保留双瓣表面光照。皱纹对照关闭扩散，只将六对权重由零改为表中值。c0101 与 c0201 普通脸无皱纹输入，权重开关逐像素一致。前两张脸侧逆光 yaw 2.4，c0801 侧光 1.6。
 
 | 对照 | 1× | 4× |

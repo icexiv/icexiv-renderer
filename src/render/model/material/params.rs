@@ -898,7 +898,7 @@ pub(crate) fn material_family_params(material: &ModelMaterial) -> [f32; 4] {
         } else {
             0.0
         },
-        if material_is_hair_family(material) {
+        if material_is_hair_family(material) && material.alpha_mode != MaterialAlphaMode::Mask {
             1.0
         } else {
             0.0
@@ -1259,7 +1259,7 @@ pub(crate) fn render_mode_value_for_pass(
 }
 
 /// render.z 编码：
-/// - skin.shpk 恒为不透明表面，按 Opaque 编码。
+/// - skin.shpk 只允许写深度的 Opaque 或 Mask。
 /// - hair.shpk 的 Blend 按 Mask（alpha clip）编码——配合数据层同规则
 ///   （hair Blend → Cutout pass），使 WGSL 按 MTRL alpha_threshold 丢弃
 ///   发丝间隙（true blend 会透出头皮鳞片/皮肤纹理，敖龙前额鳞片透出实证）。
@@ -1268,7 +1268,7 @@ pub(crate) fn alpha_mode_value_for_pass(
     prepared_material: PreparedMaterial,
 ) -> f32 {
     if matches!(prepared_material.shader_family, MaterialShaderFamily::Skin) {
-        return alpha_mode_value(MaterialAlphaMode::Opaque);
+        return f32::from(prepared_material.render_pass == PreparedRenderPass::Cutout);
     }
     if matches!(prepared_material.shader_family, MaterialShaderFamily::Hair)
         && matches!(material.alpha_mode, MaterialAlphaMode::Blend)

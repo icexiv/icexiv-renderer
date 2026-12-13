@@ -16,6 +16,8 @@
 
 ## 皮肤
 
+维斯纳的四张图已按 [皮肤 Alpha 裁剪](../skin-alpha-cutout/README.md) 更新。皱纹计算在 PS44 中保留，PS14 对应关闭裁剪的变体。
+
 - RVA `276759`、`276850–276a7e`、`2f3200` 对应专用骨与变换读取。按 `j_f_wrinkle_a_r`、`j_f_wrinkle_a_l` 顺序取混合后的局部平移 xyz 和缩放 xyz，各减 1。没有对应骨的一侧为零。PS14 用 `saturate((-B.w, B.w))` 选侧，六个乘积取最大后才饱和。单测单侧交错写入到 1.5，同时移动眉骨，验证排序、无提前截断和覆写恢复。
 - `c0801f0209_fac` 配 `f0210/angry_wrk.pap` 末帧，两侧均约为 `[1,1,1,0,0.965692,0]`。两侧相同的原包姿态不能单独证明左右顺序。c0101 flash 与 c0201 laugh 使用 f0002，六对均零，固定姿态下开关皱纹逐像素一致。
 - RVA `2c3dcf` 绑定核，`2c4d83`、`2d4563` 加载 `common/graphics/texture/-sss_kernel_ssst.tex`。RVA `27c3c5` 附近的参数与 `common/graphics/chara_shader_param.spm` 对应。样本 skin PS14 的 cb0[2].w 为类型 1，SPM 记录 `0x1e0` 的 ProfileID、Width、Power、UseSubSurfaceRate 为 0、0.5、1、0。测试从原包读取 SPM 和 32×64 RGBA16F 的第 0 行第 13 至 21 列，核对 WGSL 全部 36 个值。
@@ -77,10 +79,10 @@ Type0 用 s1d4_u2_shaf1，Type1 用 com_lightshaft_00。固定黑底、白色主
 | [hairline-4x](hairline-4x.png) | 26006 | 1123 | 33 |
 | [c0201-laugh-sss-1x](c0201-laugh-sss-1x.png) | 48961 | 2454 | 53 |
 | [c0201-laugh-sss-4x](c0201-laugh-sss-4x.png) | 48604 | 2343 | 52 |
-| [c0801-angry_wrk-wrinkles-1x](c0801-angry_wrk-wrinkles-1x.png) | 26760 | 923 | 31 |
-| [c0801-angry_wrk-sss-1x](c0801-angry_wrk-sss-1x.png) | 55079 | 3322 | 42 |
-| [c0801-angry_wrk-wrinkles-4x](c0801-angry_wrk-wrinkles-4x.png) | 26901 | 874 | 34 |
-| [c0801-angry_wrk-sss-4x](c0801-angry_wrk-sss-4x.png) | 54534 | 2951 | 41 |
+| [c0801-angry_wrk-wrinkles-1x](c0801-angry_wrk-wrinkles-1x.png) | 25775 | 899 | 37 |
+| [c0801-angry_wrk-sss-1x](c0801-angry_wrk-sss-1x.png) | 52359 | 2754 | 42 |
+| [c0801-angry_wrk-wrinkles-4x](c0801-angry_wrk-wrinkles-4x.png) | 25911 | 872 | 37 |
+| [c0801-angry_wrk-sss-4x](c0801-angry_wrk-sss-4x.png) | 51806 | 2562 | 41 |
 | [fog-day-down](fog-day-down.png) | 22886 | 4279 | 11 |
 | [fog-day-ramp](fog-day-ramp.png) | 22886 | 22886 | 107 |
 | [fog-day-level](fog-day-level.png) | 1751 | 1743 | 11 |

@@ -1281,6 +1281,15 @@ pub(super) fn weapon_material_alpha_mode(
 ) -> MaterialAlphaMode {
     const ENABLE_TRANSLUCENCY: u32 = 0x10;
     let shader = shader_package_name.to_ascii_lowercase();
+    // The client derives ApplyAlphaClip from the constant, not MTRL flags bit 2.
+    // A diffuse atlas with unused transparent texels must never imply skin blending.
+    if material_shader_family(Some(&shader)) == MaterialShaderFamily::Skin {
+        return if material_alpha_threshold.is_some_and(|t| t > 0.0) {
+            MaterialAlphaMode::Mask
+        } else {
+            MaterialAlphaMode::Opaque
+        };
+    }
     if shader.contains("glass") {
         MaterialAlphaMode::Glass
     } else if shader.contains("transparency") {
@@ -1314,6 +1323,7 @@ fn character_alpha_threshold_cutout_applies(
             | crate::assets::model::MaterialShaderFamily::CharacterScroll
             | crate::assets::model::MaterialShaderFamily::CharacterTattoo
             | crate::assets::model::MaterialShaderFamily::CharacterOcclusion
+            | crate::assets::model::MaterialShaderFamily::Hair
     ) && material_alpha_threshold.is_some_and(|threshold| threshold > 0.0)
 }
 
