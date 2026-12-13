@@ -91,20 +91,25 @@
         },
         {
           "id": "avfx.collision",
-          "name": "粒子表面碰撞反弹（PCB / 地形）",
+          "name": "粒子表面碰撞反弹（PCB / 地形 / 角色胶囊体）",
           "status": "partial",
-          "parity": "runtime-only",
-          "summary": "支持按运动线段查询 PCB 与场景三角形，执行销毁、反射及吸附响应。",
-          "gap": "碰撞查询需要宿主提供场景射线或 PCB。原包未检出已启用的运动预推进碰撞组合，该组合用确定性控制样本覆盖。",
-          "details": "粒子出生的每个非空运动子步都会更新射线起点，立即应用销毁、吸附或反射速度。Quad 与 Windmill 保留空更新。",
-          "verification": ["源码核对", "单元测试", "CPU 装配"],
+          "parity": "visual-verified",
+          "summary": "支持按运动线段查询 PCB、场景三角形和角色动态胶囊体，执行销毁、反射及吸附响应。",
+          "gap": "碰撞依赖宿主提供表面。国服原包未检出 Coll=1 或启用的运动预推进碰撞组合，反弹和预推进使用受控样本。",
+          "details": "粒子出生的每个非空运动子步都会更新射线起点，立即应用销毁、吸附或反射速度。Quad 与 Windmill 保留空更新。RTX Vulkan 原档销毁两帧变化 14,513、11,525 个像素，单字段受控反射在家具 PCB 上变化 178、61 个像素，在运动角色胶囊体上变化 189、65 个像素。",
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
           "code": [
+            "src/scene/runtime/capsule.rs",
+            "src/render/api/retail_effects/contact.rs",
             "crates/avfx/src/sim/trace.rs",
             "crates/avfx/src/sim/playback.rs",
             "src/scene/timeline/ground.rs"
           ],
-          "coverage": "88 份 AVFX 含碰撞定义，6 份原包与家具 PCB 联测",
+          "coverage": "88 份 AVFX 含碰撞定义（60 个销毁、53 个吸附），6 份原包与家具 PCB 联测",
           "tests": [
+            "gpu_cn_pcb_and_moving_capsule_particle_contacts",
+            "moving_capsule_reflects_particle_before_pcb_and_filters_owner",
+            "fit_ground_uses_foreign_capsule_and_skips_own",
             "prewarm_reflection_changes_the_next_birth_substep_and_replays",
             "retail_particles_query_furniture_collision_during_staged_updates",
             "swept_particle_collisions_retire_or_snap_at_the_native_segment_hit"
@@ -119,7 +124,7 @@
           "knownIssues": [
             {"id": "birth-reflection", "status": "fixed", "summary": "出生运动子步已保留命中点和反射速度。"}
           ],
-          "doc": "../verification/avfx-bindings-collision/README"
+          "doc": "../verification/pcb-capsule-avfx-collision/"
         }
       ]
     },

@@ -201,6 +201,9 @@ pub struct ActorCapsule {
     pub radius: f32,
 }
 
+#[path = "capsule.rs"]
+mod capsule;
+
 impl ActorCapsule {
     /// Signed distance from a world point to the capsule surface.
     pub fn clearance(self, point: glam::Vec3) -> f32 {
@@ -210,11 +213,18 @@ impl ActorCapsule {
     }
 }
 
+impl Entity {
+    pub(super) fn capsule_source(&self) -> Option<(InstanceId, &[ActorCapsule])> {
+        let shapes = &self.actor.as_ref()?.physics.capsules;
+        (!shapes.is_empty()).then_some((self.id, shapes))
+    }
+}
+
 impl Scene {
     /// Disabled and reset actors have no cached contacts or capsules.
     pub fn actor_capsules(&self) -> impl Iterator<Item = (InstanceId, ActorCapsule)> + '_ {
-        self.entities().iter().filter_map(|e| Some((e.id, &e.actor.as_ref()?.physics)))
-            .flat_map(|(id, physics)| physics.capsules.iter().copied().map(move |c| (id, c)))
+        self.entities().iter().filter_map(Entity::capsule_source)
+            .flat_map(|(id, shapes)| shapes.iter().copied().map(move |c| (id, c)))
     }
 
     /// Install any assembled [`EntityBundle`] (actor, weapon, equipment, monster,
@@ -441,9 +451,11 @@ impl Scene {
         if wind.is_some_and(|w| !w.is_finite()) { return Err(actor_error("invalid wind")); }
         let entity = self.actor_entity_mut(id)?;
         let physics = &mut entity.actor.as_mut().unwrap().physics;
+        let had_capsules = !physics.capsules.is_empty();
         physics.wind = wind;
         physics.reset();
         entity.pose_revision += 1;
+        if had_capsules { self.refresh_collision(); }
         Ok(())
     }
 

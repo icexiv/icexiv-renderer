@@ -174,12 +174,10 @@ impl Scene {
     }
 
     pub(super) fn refresh_collision(&self) {
-        self.ground.update(
-            self.entities
-                .iter()
-                .filter(|e| e.visible)
-                .filter_map(|e| Some((e.collision.as_ref()?, e.world_transform))),
-        );
+        self.ground.refresh(self.entities.iter().filter(|e| e.visible).map(|e| {
+            let mesh = e.collision.as_ref().map(|mesh| (mesh, e.world_transform));
+            (mesh, e.capsule_source())
+        }));
     }
 
     pub fn play_action(
@@ -198,7 +196,7 @@ impl Scene {
         }
         self.clear_action_displacement(owner);
         player.environment = self.particles.borrowed();
-        player.attach_scene_ground(self.ground.clone());
+        player.attach_scene_ground(&self.ground, owner);
         player.reset();
         self.actions.insert(
             owner,

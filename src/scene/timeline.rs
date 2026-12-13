@@ -482,8 +482,14 @@ impl ActionPlayer {
         for cue in &mut self.cues { cue.target_count = 0; }
     }
 
-    pub(super) fn attach_scene_ground(&mut self, scene: Arc<ground::SceneGround>) {
-        Arc::make_mut(&mut self.ground).scene = Some(scene);
+    pub(super) fn attach_scene_ground(
+        &mut self,
+        scene: &Arc<ground::SceneGround>,
+        owner: super::runtime::InstanceId,
+    ) {
+        if self.assets.iter().any(|a| a.file.uses_scene_collision()) {
+            Arc::make_mut(&mut self.ground).scene = Some(scene.excluding(owner));
+        }
     }
 
     pub(crate) fn has_binding(&self, target: BindTarget) -> bool {
