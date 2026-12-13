@@ -2157,7 +2157,7 @@ impl ModelRenderContext {
             0,
             bytemuck::bytes_of(&JointStorageHeader {
                 count: joint_count as u32,
-                _pad: [0; 3],
+                lightshaft: [0xffffff, 1f32.to_bits(), 0],
                 world: crate::assets::IDENTITY_MAT4,
                 plate_edge: [[0.; 4]; 3],
                 modulation: [1.; 4],
@@ -4434,10 +4434,10 @@ impl ModelInstance {
         }
     }
 
-    /// Six negative/positive side weight pairs for the skin normal2 permutation.
+    /// Six right/left (negative/positive bitangent) weight pairs for the skin normal2 permutation.
     pub fn set_wrinkle_weights(&self, ctx: &ModelRenderContext, weights: [[f32; 2]; 6]) {
         let weights =
-            weights.map(|pair| pair.map(|v| if v.is_finite() { v.clamp(0., 1.) } else { 0. }));
+            weights.map(|pair| pair.map(|v| if v.is_finite() { v } else { 0. }));
         ctx.queue.write_buffer(
             &self.joint_buffer,
             std::mem::offset_of!(JointStorageHeader, wrinkle_weights) as u64,
@@ -4450,6 +4450,26 @@ impl ModelInstance {
         let values = [gain, phase, secondary_gain].map(|v| if v.is_finite() { v } else { 0. });
         ctx.queue.write_buffer(&self.joint_buffer,
             std::mem::offset_of!(JointStorageHeader, bg_environment) as u64, bytemuck::bytes_of(&values));
+    }
+
+    /// Supply the RGB bytes and intensity of a lightshaft instance. The far
+    /// distance controls the eighth-power fade. None keeps unbounded previews.
+    pub fn set_lightshaft_instance(
+        &self,
+        ctx: &ModelRenderContext,
+        rgb: [u8; 3],
+        intensity: f32,
+        far_distance: Option<f32>,
+    ) {
+        let [r, g, b] = rgb;
+        let gain = if intensity.is_finite() { intensity.max(0.) } else { 1. };
+        let far = far_distance.filter(|v| v.is_finite() && *v > 0.).unwrap_or(0.);
+        let words = [u32::from_le_bytes([r, g, b, 0]), gain.to_bits(), far.to_bits()];
+        ctx.queue.write_buffer(
+            &self.joint_buffer,
+            std::mem::offset_of!(JointStorageHeader, lightshaft) as u64,
+            bytemuck::bytes_of(&words),
+        );
     }
 
     /// Scale this instance's vertical fog layers. Zero skips both mesh submissions.

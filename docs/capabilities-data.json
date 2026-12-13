@@ -50,8 +50,8 @@
     "supportedRate": 75.2
   },
   "parityCounts": {
-    "assembly-verified": 55,
-    "visual-verified": 74,
+    "assembly-verified": 54,
+    "visual-verified": 75,
     "runtime-only": 4,
     "total": 133
   },
@@ -1203,8 +1203,8 @@
         "supportedRate": 76.7
       },
       "parityCounts": {
-        "assembly-verified": 13,
-        "visual-verified": 17,
+        "assembly-verified": 12,
+        "visual-verified": 18,
         "runtime-only": 0,
         "total": 30
       },
@@ -1227,8 +1227,8 @@
             "supportedRate": 83.3
           },
           "parityCounts": {
-            "assembly-verified": 9,
-            "visual-verified": 3,
+            "assembly-verified": 8,
+            "visual-verified": 4,
             "runtime-only": 0,
             "total": 12
           },
@@ -1342,8 +1342,8 @@
               "name": "皮肤与面部材质（skin.shpk）",
               "status": "partial",
               "parity": "visual-verified",
-              "summary": "支持面妆 UV 变换、面部动作驱动六组左右皱纹权重与宿主覆写，双瓣光照和逆光透射后按深度、法线与皮肤覆盖率做双遍分色扩散。",
-              "details": "全部 240 个带面妆的原包 PS 仅读红通道，PS0/14 在 TEXCOORD0.zw 上变换 U，PS14 另按副切线符号和实例权重组合遮罩 RGBA 与 Normal2.ba。c0101/c0201 面妆和侧逆光、c0801f0209 皱纹均有同机位 GPU 对照。1×/4× RTX 已对照 c0101 flash、c0201 laugh、c0801 smile。前两张脸没有皱纹输入，固定姿态时权重开关逐像素相同。",
+              "summary": "支持面妆、专用表情骨驱动的六对皱纹与原包 profile 0 分色扩散。",
+              "details": "局部平移和缩放逐分量减一，按右、左写入，副切线符号选侧。PS14 组合遮罩 RGBA 和 Normal2.ba。水平、垂直各 17 点，按投影、视深与深度差调节。RTX 1×/4× 覆盖 c0801 angry_wrk、c0101 flash 和 c0201 laugh。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -1351,6 +1351,7 @@
                 "GPU 渲染"
               ],
               "code": [
+                "src/render/model/material_optics_tests.rs",
                 "src/assets/loaders/material.rs",
                 "src/render/model/material/params.rs",
                 "src/render/model/context.rs",
@@ -1363,10 +1364,15 @@
                 "src/render/model/sss.rs",
                 "shaders/sss.wesl"
               ],
-              "gap": "原包未确认面骨到六组遮罩的客户端权重曲线与左右约定。屏幕空间扩散核未按客户端光谱和世界尺度标定。",
+              "gap": "当前在合成 HDR 上按整像素采样，缺少客户端独立漫反射缓冲及其他 profile 的同机位对照。",
               "coverage": "原包 570 份材质",
-              "doc": "../verification/skin-sss-and-water-planar/",
+              "doc": "../verification/skin-fog-shaft-stockings/",
               "contracts": [
+                {
+                  "name": "逐项核对 SPM 记录与原包半精度核的 36 个通道值",
+                  "status": "pass",
+                  "test": "retail_skin_kernel_matches_profile_zero"
+                },
                 {
                   "name": "脸部法线 B/A 通道驱动肤色与唇妆遮罩及双瓣高光",
                   "status": "pass"
@@ -1397,11 +1403,12 @@
                   "test": "hidden_optical_batches_allocate_nothing_1x_4x"
                 },
                 {
-                  "name": "原包未确认面骨到六组遮罩的客户端权重曲线与左右约定。屏幕空间扩散核未按客户端光谱和世界尺度标定。",
+                  "name": "当前在合成 HDR 上按整像素采样，缺少客户端独立漫反射缓冲及其他 profile 的同机位对照。",
                   "status": "gap"
                 }
               ],
               "tests": [
+                "retail_skin_kernel_matches_profile_zero",
                 "retail_face_paint_transform_and_side_lit_diffusion",
                 "retail_wrinkle_mask_controls_second_face_normal",
                 "wrinkle_pairs_follow_face_locals_and_resume_after_override",
@@ -1412,7 +1419,7 @@
               "knownIssues": [
                 {
                   "id": "skin-expression-and-diffusion",
-                  "summary": "原包未确认面骨到六组遮罩的客户端权重曲线与左右约定。屏幕空间扩散核未按客户端光谱和世界尺度标定。",
+                  "summary": "当前在合成 HDR 上按整像素采样，缺少客户端独立漫反射缓冲及其他 profile 的同机位对照。",
                   "status": "open"
                 }
               ]
@@ -1545,9 +1552,9 @@
               "id": "material.shpk.characterstockings",
               "name": "丝袜与透肤织物（characterstockings.shpk）",
               "status": "partial",
-              "parity": "assembly-verified",
-              "summary": "支持 TileOrb Alpha 织物透孔、掠射菲涅尔增厚、双层透肤公式与穿戴者肤色（含单件预览回退）混合",
-              "details": "按原包 DXBC（VS12/PS1/PS2）在不透明通道内完成丝袜与底层肤色（(1-blend)^2 透射、皮肤粗糙度与环绕散射）混合，着装时自动承接角色 SkinColor，单件预览提供暖中性默认肤色并在 e0170 上完成深浅肤色 GPU 对照。",
+              "parity": "visual-verified",
+              "summary": "支持透孔、掠射增厚和双层透肤，着装时用 UV2 读取穿戴者身体的漫反射、法线与遮罩。",
+              "details": "材质组复用 11、15、16，AB 色表保留在存储缓冲。PS1 以法线 B 混肤色、遮罩 RG 调制高光和粗糙度，按透射率平方叠加底层。敖龙女 c1401 穿 e0170 已验证三贴图和 UV2 的独立响应。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -1555,6 +1562,9 @@
                 "GPU 渲染"
               ],
               "code": [
+                "src/render/model/material_optics_tests.rs",
+                "src/render/model/material/bind_groups.rs",
+                "shaders/main.wesl",
                 "src/assets/loaders/chara.rs",
                 "src/assets/loaders/outfit.rs",
                 "src/render/model/material/params.rs",
@@ -1562,21 +1572,27 @@
                 "shaders/surface.wesl",
                 "shaders/shading.wesl"
               ],
-              "gap": "丝袜透肤按穿戴者肤色均匀透出，暂未叠加角色底层身体皮肤细节贴图（受 WebGPU 16 纹理槽上限约束）",
+              "gap": "未覆盖底层额外 TileOrb、贴花与多身体材质选择。缺少同模型身体三贴图或槽冲突时回退到肤色。",
               "coverage": "原包 53 份材质",
-              "doc": "../verification/chara-subshaders/",
+              "doc": "../verification/skin-fog-shaft-stockings/",
               "contracts": [
+                {
+                  "name": "完整角色 1×/4× 分别隔离身体贴图和 UV2 坐标",
+                  "status": "pass",
+                  "test": "retail_stockings_body_maps_uv2"
+                },
                 {
                   "name": "TileOrb.a 织物透孔、掠射菲涅尔与 (1-blend)^2 双层肤色透射对齐 DXBC",
                   "status": "pass",
                   "test": "gpu_character_stockings_skin_transmission_and_tile_orb_alpha"
                 },
                 {
-                  "name": "透肤通道叠加底层角色身体皮肤贴图细节（受 16 纹理槽约束暂缺）",
+                  "name": "未覆盖底层额外 TileOrb、贴花与多身体材质选择。缺少同模型身体三贴图或槽冲突时回退到肤色。",
                   "status": "gap"
                 }
               ],
               "tests": [
+                "retail_stockings_body_maps_uv2",
                 "character_subshader_params_and_channels_match_dxbc_contracts",
                 "gpu_character_stockings_skin_transmission_and_tile_orb_alpha"
               ]
@@ -1964,23 +1980,31 @@
               "name": "垂直雾效网格（verticalfog.shpk）",
               "status": "partial",
               "parity": "visual-verified",
-              "summary": "双遍雾网格支持有符号厚度、天气雾色、实例强度与附加层的多通道流动噪声。",
-              "details": "VS4/PS5 使用投影 UV 和两次噪声采样，分别由 B 和 RG 调制。近远实例色与两层不透明度可设置，实例强度为零时跳过颜色和深度提交。PS0 和 PS5 按 RG 权重混合 ENVB 天空、双层高度雾和主光散射，支持 1× 与 4× MSAA。",
+              "summary": "双遍雾网格支持有符号厚度、实例强度、附加层噪声、视线高度抑制和 ENVB 距离雾。",
+              "details": "PS0/PS5 使用客户端高度雾路径，按视深解析计算截断线性 R，G 为零。ENVB 轨 13 的斜率乘 0.001，双层密度乘 0.01，衰减乘 0.05。0098 地图板验证昼夜和三种视角。",
               "verification": [
                 "源码核对",
                 "GPU 渲染",
                 "单元测试"
               ],
               "code": [
+                "src/render/model/material_optics_tests.rs",
+                "src/scene/world_environment.rs",
+                "src/render/model/material/uniforms.rs",
                 "src/assets/loaders/material.rs",
                 "src/render/model/vertical_fog.rs",
                 "src/render/model/options.rs",
                 "shaders/vertical_fog.wesl"
               ],
-              "gap": "天空由场景 SH 重建，雾权重使用估算曲线，客户端逐帧天空缓冲、LUT 标定和视线高度抑制仍未复现。",
+              "gap": "未接入非高度雾的第二段权重及逐帧天空缓冲，解析计算未模拟 RG16F 查表量化与远端截断。",
               "coverage": "原包 307 份材质",
-              "doc": "../verification/oit-and-noise-fog-lut/",
+              "doc": "../verification/skin-fog-shaft-stockings/",
               "contracts": [
+                {
+                  "name": "昼夜俯视、平视、仰视及单独距离雾响应",
+                  "status": "pass",
+                  "test": "retail_vertical_fog_view_angles"
+                },
                 {
                   "name": "原包地图板附加层随时间改变，双层关闭时雾消失",
                   "status": "pass",
@@ -1997,11 +2021,12 @@
                   "test": "retail_vertical_fog_sky_lut_day_and_night"
                 },
                 {
-                  "name": "天空由场景 SH 重建，雾权重使用估算曲线，客户端逐帧天空缓冲、LUT 标定和视线高度抑制仍未复现。",
+                  "name": "未接入非高度雾的第二段权重及逐帧天空缓冲，解析计算未模拟 RG16F 查表量化与远端截断。",
                   "status": "gap"
                 }
               ],
               "tests": [
+                "retail_vertical_fog_view_angles",
                 "retail_vertical_fog_layer_changes_with_time",
                 "retail_fog_over_controlled_receivers",
                 "retail_vertical_fog_sky_lut_day_and_night"
@@ -2009,7 +2034,7 @@
               "knownIssues": [
                 {
                   "id": "verticalfog-sky-lut",
-                  "summary": "天空由场景 SH 重建，雾权重使用估算曲线，客户端逐帧天空缓冲、LUT 标定和视线高度抑制仍未复现。",
+                  "summary": "未接入非高度雾的第二段权重及逐帧天空缓冲，解析计算未模拟 RG16F 查表量化与远端截断。",
                   "status": "open"
                 }
               ]
@@ -2019,23 +2044,31 @@
               "name": "体积光柱材质（lightshaft.shpk）",
               "status": "partial",
               "parity": "visual-verified",
-              "summary": "Type1 按太阳射线重定位光束、旋转视角衰减法线，并将主光颜色乘入双贴图加色输出。",
-              "details": "VS0/VS1 共用 PS0，Type1 额外读取射线和两个场景参数寄存器。控制实验分别改变主光方向与颜色。",
+              "summary": "Type0/Type1 共用亮度、实例 RGB 和八次方距离衰减，Type1 另按太阳射线重定位并乘日照颜色。",
+              "details": "公共亮度按已适应亮度开平方、乘 0.7 后限制到 0.1 至 2，关闭时为 1。实例色按低字节红通道解包。两类原包光柱均隔离验证公共亮度、色调与消隐距离。",
               "verification": [
                 "源码核对",
                 "GPU 渲染",
                 "单元测试"
               ],
               "code": [
+                "src/render/model/material_optics_tests.rs",
+                "src/render/model/context.rs",
+                "shaders/skinning.wesl",
                 "src/assets/loaders/material.rs",
                 "src/render/model/material/uniforms.rs",
                 "shaders/main.wesl",
                 "shaders/shading.wesl"
               ],
-              "gap": "客户端逐帧公共亮度和实例颜色来源尚未逐帧比对。",
+              "gap": "亮度历史和实例参数由宿主提供，未自动同步客户端曝光历史及场景实例更新，缺少同机位 HDR 对照。",
               "coverage": "原包 1,921 份材质",
-              "doc": "../verification/bg-noise-env-shaders/",
+              "doc": "../verification/skin-fog-shaft-stockings/",
               "contracts": [
+                {
+                  "name": "两类光柱响应公共亮度、实例色与距离，独立于预览主光强度",
+                  "status": "pass",
+                  "test": "retail_lightshaft_common_and_instance"
+                },
                 {
                   "name": "真实 Type1 房屋光柱分别响应太阳方向与日照 RGB",
                   "status": "pass",
@@ -2047,18 +2080,19 @@
                   "test": "material_lightshaft_params_preserve_shader_inputs"
                 },
                 {
-                  "name": "客户端逐帧公共亮度和实例颜色来源尚未逐帧比对。",
+                  "name": "亮度历史和实例参数由宿主提供，未自动同步客户端曝光历史及场景实例更新，缺少同机位 HDR 对照。",
                   "status": "gap"
                 }
               ],
               "tests": [
+                "retail_lightshaft_common_and_instance",
                 "retail_lightshaft_type1_sun_direction_and_color",
                 "material_lightshaft_params_preserve_shader_inputs"
               ],
               "knownIssues": [
                 {
                   "id": "lightshaft-exposure",
-                  "summary": "亮度沿用预览主光强度，实例色来自模型调制，尚无游戏同机位 HDR 标定。",
+                  "summary": "亮度历史和实例参数由宿主提供，未自动同步客户端曝光历史及场景实例更新，缺少同机位 HDR 对照。",
                   "status": "open"
                 }
               ]

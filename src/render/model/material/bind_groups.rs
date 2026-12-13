@@ -262,6 +262,24 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
             let bytes = 8 + u64::from(texture.width) * u64::from(texture.height) * 8;
             texture.width >= 2 && texture.height != 0 && bytes <= device.limits().max_storage_buffer_binding_size
         }));
+    // Stockings PS1 has no sphere lookup. A stored AB ramp also frees binding
+    // 15. Keep the three maps atomic and never borrow a face or tail material.
+    let underlay = if prepared_material.shader_family == MaterialShaderFamily::CharacterStockings
+        && storage_colorset && material.multi_map_texture.is_none()
+        && !prepared_material.feature_flags.uses_secondary_maps
+    {
+        model.materials().iter().find_map(|body| {
+            if body.shader_package_name.as_deref() != Some("skin.shpk")
+                || !body.path.as_deref()?.contains("/obj/body/") {
+                return None;
+            }
+            let maps = [body.base_color_texture?, body.normal_texture?, body.mask_texture?];
+            maps.iter().all(|&i| model.textures().get(i).is_some())
+                .then_some((maps, body.shader_diffuse_color))
+        })
+    } else {
+        None
+    };
     let crest = material.crest_texture.filter(|&i| model.textures().get(i).is_some());
     let housing_crest = crest.filter(|_| material.shader_package_name.as_deref() == Some("bgcrestchange.shpk"));
     let stored_ramp = colorset.filter(|_| storage_colorset && colorset_params[0] != 0.0);
@@ -317,7 +335,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         .multi_map_texture
         .and_then(|i| model.textures().get(i))
         .is_some();
-    let free_multi_slot = wrinkle_mask.is_none()
+    let free_multi_slot = underlay.is_none() && wrinkle_mask.is_none()
         && !has_multi_map
         && toon_ramp.is_none()
         && scroll_catchlight.is_none();
@@ -517,7 +535,10 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         water_wave_scale: optics.wave_scale,
         water_flow: [optics.wave_speed[0], optics.wave_speed[1], f32::from(river), optics.sea_wave_scale],
         skin_optics: [
-            f32::from(prepared_material.shader_family == MaterialShaderFamily::Skin),
+            // Negative distinguishes a skin underlay even when its tint is black.
+            if underlay.is_some() { -1. } else {
+                f32::from(prepared_material.shader_family == MaterialShaderFamily::Skin)
+            },
             material.lip_roughness_scale,
             f32::from(wrinkle_maps.is_some()),
             f32::from(material.decal_color_mode == crate::render::MaterialDecalColorMode::Rgba),
@@ -591,12 +612,16 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         iris_ring_color: iris_params.1,
         iris_ring_a: iris_params.2,
         iris_ring_b: iris_params.3,
-        character_subshader: material_character_subshader_params(
-            material,
-            prepared_material,
-            scroll_catchlight.is_some(),
-            reflection_catchlight.is_some(),
-        ),
+        character_subshader: if let Some((_, [r, g, b, _])) = underlay {
+            [2., r, g, b]
+        } else {
+            material_character_subshader_params(
+                material,
+                prepared_material,
+                scroll_catchlight.is_some(),
+                reflection_catchlight.is_some(),
+            )
+        },
         scroll_slot0: material_character_scroll_slot(material.character_scroll_slot0),
         scroll_slot1: material_character_scroll_slot(material.character_scroll_slot1),
     };
@@ -978,7 +1003,10 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     };
     let sphere_binding_index =
         sphere_binding_texture.filter(|&index| model.textures().get(index).is_some());
-    let (sphere_key, sphere_label) = if uses_secondary_maps {
+    let (sphere_key, sphere_label) = if let Some(([index, _, _], _)) = underlay {
+        (MaterialTextureKey::Mipped { index, semantic: RgbaMipSemantic::LinearData },
+            "stockings raw skin diffuse".to_owned())
+    } else if uses_secondary_maps {
         sphere_binding_index.map_or_else(
             || {
                 (
@@ -1089,16 +1117,23 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         &index_label,
     )
     .create_view(&wgpu::TextureViewDescriptor::default());
-    let colorset_diffuse_texture_view = colorset
-        .filter(|_| !storage_colorset && !material_face_decal)
-        .map(|(index, texture)| {
-            cached_material_texture(
-                device, queue, model.textures(), texture_cache,
-                MaterialTextureKey::FloatRamp { index, neutral: [1.0; 4].map(f32::to_bits) },
-                &format!("weapon colorset diffuse ramp texture {}", texture.path),
-            ).create_view(&Default::default())
-        });
-    let (multi_map_key, multi_map_label) = multi_map_index
+    let colorset_diffuse_texture_view = if let Some(([_, index, _], _)) = underlay {
+        Some(cached_material_texture(
+            device, queue, model.textures(), texture_cache,
+            MaterialTextureKey::Mipped { index, semantic: RgbaMipSemantic::PackedNormalRg },
+            "stockings skin normal",
+        ).create_view(&Default::default()))
+    } else {
+        colorset.filter(|_| !storage_colorset && !material_face_decal)
+            .map(|(index, texture)| {
+                cached_material_texture(
+                    device, queue, model.textures(), texture_cache,
+                    MaterialTextureKey::FloatRamp { index, neutral: [1.0; 4].map(f32::to_bits) },
+                    &format!("weapon colorset diffuse ramp texture {}", texture.path),
+                ).create_view(&Default::default())
+            })
+    };
+    let (multi_map_key, multi_map_label) = underlay.map(|([_, _, mask], _)| mask).or(multi_map_index)
         .and_then(|index| model.textures().get(index).map(|texture| (index, texture)))
         .map(|(index, texture)| {
             if scroll_catchlight == Some(index) {
@@ -1285,7 +1320,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     use MaterialBinding::{Buffer, Sampler, Texture};
     let material_bind_group = MaterialBindings::new(
         device, layout,
-        [noise_slot, distortion_slot], storage_colorset,
+        [noise_slot, distortion_slot], storage_colorset && underlay.is_none(),
         [
             Buffer(uniform_buffer),
             Texture(texture_view),

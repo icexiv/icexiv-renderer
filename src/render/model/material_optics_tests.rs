@@ -378,18 +378,18 @@ fn region_delta(before: &[u8], after: &[u8], [x0, y0, x1, y1]: [usize; 4]) -> [u
 #[test]
 fn retail_expression_diffusion_and_wrinkles_1x_4x() -> Result<()> {
     let mut game = game()?;
-    for (race, face_id, clip) in [
-        ("c0101", "f0001", "flash"),
-        ("c0201", "f0001", "laugh"),
-        ("c0801", "f0209", "smile"),
+    for (race, face_id, rig_id, clip) in [
+        ("c0101", "f0001", "f0002", "flash"),
+        ("c0201", "f0001", "f0002", "laugh"),
+        ("c0801", "f0209", "f0210", "angry_wrk"),
     ] {
         let face = mesh(
             &mut game,
             &format!("chara/human/{race}/obj/face/{face_id}/model/{race}{face_id}_fac.mdl"),
         )?;
         let (sk, matrices, weights) =
-            crate::scene::actor::face::retail_expression(&mut game, race, clip)?;
-        assert!(weights.iter().flatten().any(|&w| w > 0.01));
+            crate::scene::actor::face::retail_expression(&mut game, race, rig_id, clip)?;
+        assert_eq!(weights.iter().flatten().any(|&w| w > 0.01), race == "c0801");
         for samples in [1, 4] {
             let mut capture = Capture::new(samples)?;
             let mut model = capture.ctx.create_model_with_skeleton(
@@ -673,5 +673,277 @@ fn retail_cloud_stars_moon_and_probe_transition() -> Result<()> {
     );
     compare("amb-left", &frames[3], &frames[4])?;
     compare("amb-right", &frames[4], &frames[5])?;
+    Ok(())
+}
+
+#[test]
+fn retail_stockings_body_maps_uv2() -> Result<()> {
+    use crate::assets::{
+        CharacterCustomize,
+        loaders::{DressedCharacterLoadRequest, DressedEquipmentPiece},
+    };
+    let mut game = game()?;
+    let customize = CharacterCustomize {
+        race: 6,
+        gender: 1,
+        tribe: 11,
+        age: 1,
+        head: 1,
+        hair: 1,
+        height: 50,
+        ..Default::default()
+    };
+    let legs = DressedEquipmentPiece {
+        item_id: 0,
+        item_name: "e0170".into(),
+        model_main: 65536 + 170,
+        model_sub: 0,
+        equip_slot_category: 7,
+        stain_ids: [0; 2],
+    };
+    let actor = crate::scene::actor::ActorAssets::load(
+        &mut game,
+        &DressedCharacterLoadRequest::new(customize, "stockings").with_equipment(vec![legs]),
+    )?;
+    let mut model = actor.model;
+    let slot = model
+        .materials
+        .iter()
+        .position(|m| m.shader_package_name.as_deref() == Some("characterstockings.shpk"))
+        .unwrap();
+    assert!(model.meshes.iter().any(|m| {
+        m.material_slot == slot
+            && m.vertices
+                .iter()
+                .any(|v| v.uv2[0] > 1. && v.flow0.is_some())
+    }));
+    for samples in [1, 4] {
+        let mut capture = Capture::new(samples)?;
+        let options = ModelRenderOptions {
+            bloom: false,
+            ..Default::default()
+        };
+        let camera = [0.45, 0.05, 2., 0.];
+        let mut dressed = capture.ctx.create_model(&model, actor.options.clone());
+        let after = capture.draw(&dressed, camera, options)?;
+        // Only disqualify the body as a donor. Its own draws and skin color stay intact.
+        let paths: Vec<_> = model
+            .materials
+            .iter_mut()
+            .map(|m| {
+                if m.path.as_deref().is_some_and(|p| p.contains("/obj/body/")) {
+                    m.path.take()
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let flat = capture.ctx.create_model(&model, actor.options.clone());
+        let before = capture.draw(&flat, camera, options)?;
+        compare(&format!("c1401-e0170-{samples}x"), &before, &after)?;
+        for (mat, path) in model.materials.iter_mut().zip(paths) {
+            if path.is_some() {
+                mat.path = path;
+            }
+        }
+        // Collapse only the fabric's second UVs, keeping all three maps bound.
+        let mut control = model.clone();
+        for part in control
+            .meshes
+            .iter_mut()
+            .filter(|m| m.material_slot == slot)
+        {
+            for v in &mut part.vertices {
+                v.uv2 = [0.; 2];
+            }
+        }
+        let mut constant = capture.ctx.create_model(&control, actor.options.clone());
+        let (mut center, _) = dressed.bounds_sphere();
+        center[1] = 0.66;
+        constant.set_bounds_sphere(center, 0.36);
+        dressed.set_bounds_sphere(center, 0.36);
+        let close = camera;
+        let before = capture.draw(&constant, close, options)?;
+        let after = capture.draw(&dressed, close, options)?;
+        compare(&format!("c1401-uv2-{samples}x"), &before, &after)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn retail_lightshaft_common_and_instance() -> Result<()> {
+    let mut game = game()?;
+    let mut weather = WorldEnvironment::from_lvb(
+        &mut game,
+        "bg/ffxiv/sea_s1/twn/s1t1/level/s1t1.lvb",
+        0,
+        0,
+        1,
+    )?
+    .sample(21660.)?;
+    weather.height_fog = None;
+    weather.key = glam::Vec3::ONE;
+    weather.direction = -glam::Vec3::Z;
+    let options = ModelRenderOptions {
+        weather: Some(weather),
+        background_color: Some([0., 0., 0., 1.]),
+        bloom: false,
+        ..Default::default()
+    };
+    let mut capture = Capture::new(1)?;
+    for (name, path) in [
+        (
+            "type0",
+            "bg/ffxiv/sea_s1/dun/s1d4/bgparts/s1d4_u2_shaf1.mdl",
+        ),
+        (
+            "type1",
+            "bgcommon/hou/common/lightshaft/bgparts/com_lightshaft_00.mdl",
+        ),
+    ] {
+        let model = mesh(&mut game, path)?;
+        let shaft = capture.ctx.create_model(&model, Default::default());
+        let camera = [0.4, 0.65, 3., 0.];
+        let before = capture.draw(&shaft, camera, options)?;
+        let studio = capture.draw(
+            &shaft,
+            camera,
+            ModelRenderOptions {
+                key_light_intensity: 0.1,
+                ..options
+            },
+        )?;
+        assert!(
+            studio == before,
+            "shaft brightness must be independent of the studio light"
+        );
+        let dim = capture.draw(
+            &shaft,
+            camera,
+            ModelRenderOptions {
+                adapted_luminance: Some(0.25),
+                ..options
+            },
+        )?;
+        compare(&format!("shaft-{name}-common"), &before, &dim)?;
+        shaft.set_lightshaft_instance(&capture.ctx, [255, 64, 32], 1., None);
+        let warm = capture.draw(&shaft, camera, options)?;
+        compare(&format!("shaft-{name}-rgb"), &before, &warm)?;
+        shaft.set_lightshaft_instance(&capture.ctx, [255, 64, 32], 1., Some(0.01));
+        let far = capture.draw(&shaft, camera, options)?;
+        compare(&format!("shaft-{name}-fade"), &warm, &far)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn retail_vertical_fog_view_angles() -> Result<()> {
+    let mut game = game()?;
+    let mut capture = Capture::new(1)?;
+    let plate = mesh(&mut game, "bg/ex1/01_roc_r2/dun/r2d1/bgplate/0098.mdl")?;
+    let model = capture.ctx.create_model(&plate, Default::default());
+    for (name, id, time) in [("day", 4, 61200.), ("night", 1, 0.)] {
+        let weather = WorldEnvironment::from_lvb(
+            &mut game,
+            "bg/ffxiv/est_e1/hou/e1h1/level/e1h1.lvb",
+            0,
+            0,
+            id,
+        )?
+        .sample(time)?;
+        let expected = if id == 4 {
+            [20., 3., 600.]
+        } else {
+            [100., 0.5, 700.]
+        };
+        assert_eq!(weather.height_fog.unwrap().distance.to_array(), expected);
+        let options = ModelRenderOptions {
+            weather: Some(weather),
+            vertical_fog_opacity: [0.35, 0.8],
+            vertical_fog_sky: true,
+            bloom: false,
+            ..Default::default()
+        };
+        for (angle, pitch) in [("down", 0.65), ("level", 0.), ("up", -0.1)] {
+            let camera = [0.4, pitch, 3., if pitch < 0. { 0.4 } else { 0. }];
+            let before = capture.draw(
+                &model,
+                camera,
+                ModelRenderOptions {
+                    vertical_fog_sky: false,
+                    ..options
+                },
+            )?;
+            let after = capture.draw(&model, camera, options)?;
+            compare(&format!("fog-{name}-{angle}"), &before, &after)?;
+            if name == "day" && angle == "down" {
+                // Isolate PS0 max(R, H) by zeroing only the two height densities.
+                let mut isolated = weather;
+                let fog = isolated.height_fog.as_mut().unwrap();
+                fog.density = 0.;
+                fog.second_density_percent = 0.;
+                let ramp = capture.draw(
+                    &model,
+                    camera,
+                    ModelRenderOptions {
+                        weather: Some(isolated),
+                        ..options
+                    },
+                )?;
+                let mut no_ramp = isolated;
+                no_ramp.height_fog.as_mut().unwrap().distance_opacity = 0.;
+                let control = capture.draw(
+                    &model,
+                    camera,
+                    ModelRenderOptions {
+                        weather: Some(no_ramp),
+                        ..options
+                    },
+                )?;
+                compare("fog-day-ramp", &control, &ramp)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn retail_skin_kernel_matches_profile_zero() -> Result<()> {
+    let mut game = game()?;
+    let spm = game.read("common/graphics/chara_shader_param.spm")?;
+    let profile = &spm[0x1e0..0x1f0];
+    for (value, expected) in
+        profile
+            .chunks_exact(4)
+            .zip([0u32, 0.5f32.to_bits(), 1f32.to_bits(), 0])
+    {
+        assert_eq!(u32::from_le_bytes(value.try_into()?), expected);
+    }
+    let tex = game.read("common/graphics/texture/-sss_kernel_ssst.tex")?;
+    let header = icexiv_data::tex::Tex::parse(&tex)?;
+    assert_eq!((header.width(), header.height()), (32, 64));
+    let kernel = include_str!("../../../shaders/sss.wesl")
+        .split_once("const KERNEL")
+        .unwrap()
+        .1
+        .split_once(");")
+        .unwrap()
+        .0;
+    let mut values = kernel.lines().skip(1).flat_map(|line| {
+        line.trim()
+            .strip_prefix("vec4<f32>(")
+            .unwrap()
+            .strip_suffix("),")
+            .unwrap()
+            .split(',')
+            .map(|s| s.trim().parse::<f32>().unwrap())
+    });
+    for word in tex[80 + 13 * 8..80 + 22 * 8].chunks_exact(2) {
+        assert_eq!(
+            values.next(),
+            Some(half::f16::from_le_bytes(word.try_into()?).to_f32())
+        );
+    }
+    assert!(values.next().is_none());
     Ok(())
 }

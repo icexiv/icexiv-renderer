@@ -22,7 +22,7 @@ impl Targets {
     ) -> Self {
         let [width, height] = viewport;
         let device = &ctx.device;
-        let guide = create_post_texture_view(device, "skin guide", width, height);
+        let guide = create_post_texture_view(device, "skin coverage, projection and view depth", width, height);
         let intermediate = create_post_texture_view(device, "horizontal diffusion", width, height);
         let msaa = (ctx.msaa_samples > 1).then(|| {
             device
@@ -134,7 +134,7 @@ impl Diffusion {
                         device,
                         ctx.model_shader.as_ref().unwrap(),
                         &ctx.model_pipeline_layout,
-                        "skin guide",
+                        "skin coverage, projection and view depth",
                         ModelPipelineBlend::Opaque,
                         "fs_skin_guide",
                         i == 1,

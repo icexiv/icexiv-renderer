@@ -120,7 +120,9 @@ pub(crate) fn camera_uniform_and_vfx_view(
     let uniform = CameraUniform {
         view_proj: view_proj.to_cols_array_2d(),
         inverse_view_proj: view_proj.inverse().to_cols_array_2d(),
-        light_dir: [light.x, light.y, light.z, 0.0],
+        // Client RVA 278db2..278e83, MAIN common parameter upload at 2799fa.
+        light_dir: [light.x, light.y, light.z, options.adapted_luminance
+            .map_or(1., |l| (l.sqrt() * 0.7).clamp(0.1, 2.))],
         view_dir: [view_dir.x, view_dir.y, view_dir.z, 0.0],
         camera_position: [eye.x, eye.y, eye.z, 1.0],
         view_right: [right.x, right.y, right.z, 0.0],
@@ -176,10 +178,20 @@ pub(crate) fn camera_uniform_and_vfx_view(
             sh[3][3] = w.moon_phase;
             sh[4][3] = w.cloud_mix;
             sh[5][3] = f32::from(!w.is_day);
+            if let Some(f) = fog {
+                // RVA 0715bd..0715f7. Height fog uses only the first distance ramp.
+                sh[6][3] = f.distance_opacity;
+                sh[7][3] = f.distance.x;
+                sh[8][3] = f.distance.y * 0.001;
+            }
             sh
         }).unwrap_or_default(),
         weather_fog: fog.map(|f| [f.density, f.height, f.height_falloff, f.start_distance]).unwrap_or_default(),
-        weather_fog_color: fog.map(|f| f.color.extend(f32::from(options.vertical_fog_sky)).to_array()).unwrap_or_default(),
+        // A negative W selects the general fog path. VerticalFog uses the
+        // independent second density, including when the first layer is clear.
+        weather_fog_color: fog.map(|f| f.color.extend(
+            if options.vertical_fog_sky { f.second_density_percent } else { -1. }
+        ).to_array()).unwrap_or_default(),
         weather_fog_second: fog.map(|f| [f.density * f.second_density_percent,
             f.height + f.second_height_delta, f.second_height_falloff, f.directional_start_distance]).unwrap_or_default(),
         weather_fog_scatter: fog.map(|f| f.directional_color.extend(f.directional_exponent).to_array()).unwrap_or_default(),
@@ -407,7 +419,7 @@ pub(crate) struct PostUniform {
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct JointStorageHeader {
     pub(crate) count: u32,
-    pub(crate) _pad: [u32; 3],
+    pub(crate) lightshaft: [u32; 3],
     pub(crate) world: [f32;16],
     pub(crate) plate_edge: [[f32; 4]; 3],
     pub(crate) modulation: [f32;4],

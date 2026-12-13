@@ -589,9 +589,9 @@ fn resolve_lightshaft_color(
     vertex_color: vec4<f32>,
 ) -> vec4<f32> {
     if material.movement_shaft.w >= 0.0 {
-        var illumination = vec3<f32>(1.);
+        var illumination = vec3<f32>(camera.light_dir.w);
         if material.bg_env_modes.z > 0.5 {
-            illumination = select(vec3<f32>(1.), camera.weather_key.rgb, camera.weather_key.w > 0.) * camera.viewport.z;
+            illumination *= select(vec3<f32>(1.), camera.weather_key.rgb, camera.weather_key.w > 0.);
         }
         return vec4<f32>(primary * secondary * material.lightshaft_color.rgb * vertex_color.a * illumination, 0.0);
     }

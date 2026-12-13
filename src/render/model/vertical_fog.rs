@@ -4,7 +4,6 @@ use super::*;
 pub(super) struct VerticalFogPass {
     depth_layout: wgpu::BindGroupLayout,
     depth_binding: u32,
-    weights: wgpu::Buffer,
     color: SurfacePipeline,
     depth: SurfacePipeline,
 }
@@ -24,16 +23,6 @@ impl VerticalFogPass {
                         sample_type: wgpu::TextureSampleType::Depth,
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
                     },
                     count: None,
                 },
@@ -90,20 +79,7 @@ impl VerticalFogPass {
             true,
             context.msaa_samples,
         );
-        // Normalize the LUT domain to optical depth [0, 8]. The native curve
-        // isn't stored in SHPK. Approximate R with Beer attenuation and G with
-        // a faster sky transition. The two products are evaluated separately.
-        let lut: [[f32; 4]; 64] = std::array::from_fn(|i| {
-            let depth = 8. * i as f32 / 63.;
-            [1. - (-depth).exp(), 1. - (-2. * depth).exp(), 0., 0.]
-        });
-        let weights = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("vertical fog RG weights"),
-            contents: bytemuck::cast_slice(&lut),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
         Self {
-            weights,
             depth_layout,
             depth_binding,
             color,
@@ -123,10 +99,6 @@ impl VerticalFogPass {
                 wgpu::BindGroupEntry {
                     binding: self.depth_binding,
                     resource: wgpu::BindingResource::TextureView(depth),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: self.weights.as_entire_binding(),
                 },
             ],
         })
