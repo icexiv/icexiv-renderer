@@ -209,6 +209,8 @@ export default `
   gap: 0.5rem;
 }
 
+.parity-overview { margin-top: 0.75rem; }
+
 .parity-head {
   display: flex;
   flex-wrap: wrap;

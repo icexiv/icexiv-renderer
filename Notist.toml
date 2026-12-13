@@ -27,8 +27,8 @@ source = "src/scene/timeline"
 path = "verification/renderer-sources/timeline"
 
 [[site.mounts]]
-source = "src/audio/hca"
-path = "verification/renderer-sources/hca"
+source = "src/audio"
+path = "verification/renderer-sources/audio"
 
 [[site.mounts]]
 source = "src/scene/cutscene"

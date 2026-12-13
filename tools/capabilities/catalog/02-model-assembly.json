@@ -436,17 +436,14 @@
           "name": "河面与地形额外顶点通道（TEXCOORD2 / TEXCOORD5）",
           "status": "partial",
           "parity": "visual-verified",
-          "summary": "已解码并驱动河面白浪遮罩（TEXCOORD2）与地形板块边缘衔接位移（TEXCOORD5）",
-          "gap": "GPU 位移与白浪路径已实测通过，但地形板块邻接系数仍需由宿主外部传入，尚未接入完整大地图流式邻接",
-          "details": "在 RTX 与 llvmpipe 及 WebGPU 上分别验证了河面 TEXCOORD2 蓝通道白浪控制与地形板块 TEXCOORD5 边缘位移（与独立 CPU 求值零误差）。",
+          "summary": "河面白浪使用 TEXCOORD2，地形 TEXCOORD5 可按 TERA 网格与驻留 LOD 自动计算四边衔接系数。",
+          "gap": "仍需提供驻留板块和 LOD，扩边宽度及法向偏置待客户端核对，尚缺完整大地图流式调度。",
+          "details": "原包 r2f1 共 207 块，0185 LOD0 与 0186 LOD2 在 RTX Vulkan 五个视角的背景露出共减少 20 像素。保留河面白浪及地形位移 CPU 对照。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
           "coverage": "原包 TEXCOORD2 1,655 份 / TEXCOORD5 20,690 份",
-          "code": [
-            "src/assets/formats/mdl/geometry.rs",
-            "shaders/surface.wesl",
-            "shaders/skinning.wesl"
-          ],
-          "doc": "../verification/mdl-extra-uv/"
+          "code": ["src/assets/formats/mdl/geometry.rs", "shaders/surface.wesl", "shaders/skinning.wesl", "src/assets/formats/tera.rs", "src/render/model/terrain_river_tests.rs"],
+          "doc": "../verification/lvb-probes-terrain-audio/",
+          "tests": ["retail_river_and_terrain_vertex_inputs", "tera_sparse_residency_and_lod_edges", "gpu_terrain_stream_neighbors"]
         },
         {
           "id": "assembly.eid_attach",

@@ -181,7 +181,20 @@ export default class CapabilityDashboard extends HTMLElement {
     }
     hero.append(kpiGrid);
 
-    // 1b. Anti-False-Green Parity Progress Strip (for green 'supported' items)
+    if (ap.total > 0) {
+      const overview = el("div", "parity-head parity-overview");
+      const verified = ap["assembly-verified"] + ap["visual-verified"];
+      overview.append(
+        el("span", "parity-title", `全库已实证 ${verified}/${ap.total}`),
+        el(
+          "span",
+          "parity-summary",
+          PARITY_ORDER.map((id) => `${PARITY_META[id].shortLabel} ${ap[id]}`).join(" · "),
+        ),
+      );
+      hero.append(overview);
+    }
+
     if (sp.total > 0) {
       const parityPanel = el("div", "parity-panel");
       const pHead = el("div", "parity-head");
