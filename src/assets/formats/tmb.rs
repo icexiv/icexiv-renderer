@@ -447,3 +447,37 @@ pub fn weapon_state(p: &[u8]) -> Result<WeaponState, &'static str> {
         _ => Err("unknown C043 state"),
     }
 }
+
+impl Operation {
+    /// Compact C056/C057 only. CN 192a4f1 / 192a4c4 truncate to a signed
+    /// 64-bit integer, then pass the low 32 bits in EDX. No unit is inferred.
+    pub fn layout_sound_argument(&self) -> Option<u32> {
+        let (Self::SoundStart { parameter } | Self::SoundStop { parameter }) = *self else {
+            return None;
+        };
+        // CVTTSS2SI produces the integer indefinite value for invalid input.
+        let bound = -(i64::MIN as f32);
+        Some(if (-bound..bound).contains(&parameter) {
+            parameter as i64 as u32
+        } else {
+            0
+        })
+    }
+}
+
+#[test]
+fn compact_layout_sound_truncates_before_dispatch() {
+    for (value, expected) in [
+        (1.75, 1),
+        (-1.75, u32::MAX),
+        (4294967296., 0),
+        (f32::NAN, 0),
+    ] {
+        for op in [
+            Operation::SoundStart { parameter: value },
+            Operation::SoundStop { parameter: value },
+        ] {
+            assert_eq!(op.layout_sound_argument(), Some(expected));
+        }
+    }
+}

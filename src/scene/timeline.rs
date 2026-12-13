@@ -3,6 +3,7 @@
 //! a different revision. Only decoded command records cross that boundary.
 pub mod visual;
 pub mod script;
+pub mod weapon;
 mod condition;
 pub(crate) mod surfaces;
 pub use condition::ConditionInputs;
@@ -451,6 +452,7 @@ struct Live {
 }
 pub struct ActionPlayer {
     script: script::Script,
+    script_actor: Option<u16>,
     script_rate: f64,
     sound_cursor: usize,
     visuals: visual::VisualTrack,
@@ -775,6 +777,7 @@ impl ActionPlayer {
             Self {
                 visual_loop: config.loop_range,
                 script: Default::default(),
+                script_actor: None,
                 script_rate: config.units_per_second,
                 sound_cursor: 0,
                 visuals,
@@ -1088,7 +1091,14 @@ impl ActionPlayer {
         if self.visuals_ended {
             Default::default()
         } else {
-            self.visuals.appearance(self.visual_time(t), slot)
+            let mut state = self.visuals.appearance(self.visual_time(t), slot);
+            if let Some(actor) = self.script_actor {
+                let rgba = self.script.actor_frame(actor, slot, t * self.script_rate).rgba;
+                for (value, factor) in state.rgba.iter_mut().zip(rgba) {
+                    *value *= factor;
+                }
+            }
+            state
         }
     }
     /// Dispatch the current C031 snapshot to the host, once per active target.
