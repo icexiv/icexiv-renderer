@@ -190,8 +190,8 @@
           "name": "武器显隐切换与情感道具窗口（C043 / C198）",
           "status": "partial",
           "parity": "visual-verified",
-          "summary": "支持 C198 和 C043 类型 8 挂件窗口，按轨道输出五种 C043 状态，实测类型 1 隐藏箭矢。",
-          "details": "在同一 c0101 右手挂点比较 decifer_start 的 w1916 [10,34) 与 rol025 的 w0694 [1,86)。每个窗口两端分别比对可见性及完整 RGBA。 rol023 第 13 至 18 帧前隐藏 w0601 的 atr_arrow，首尾复位。",
+          "summary": "C198 与 C043 常规组五类状态均有原包 GPU 对照，可按宿主装备切换主副手、背部和腰部挂点。",
+          "details": "类型 1/2 单独切换 atr_arrow，3 按 Item.ModelMain 显示物品，5 清槽，8 按内嵌模型开窗。类型 2、5 在命令结束后保持，倒拖重建。实测胡桃面包、弓、剑盾及双持。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
           "coverage": "原包 C043 158 份 / C198 32 份",
           "code": [
@@ -202,15 +202,18 @@
             "tests/anim_tmb_parity.rs",
             "docs/verification/anim-tmb-parity/README.md",
             "src/scene/timeline/script.rs",
-            "src/scene/cutscene/gpu.rs"
+            "src/scene/cutscene/gpu.rs",
+            "src/scene/timeline/weapon.rs"
           ],
-          "gap": "类型 2、3、5 缺少 GPU 对照，副手及背负挂点尚未映射。",
-          "doc": "../verification/tmb-cutscene-parity/",
+          "gap": "另一宿主组的模型路由和嵌套引用计数尚未复现，清槽后是否背负由宿主决定。",
+          "doc": "../verification/tmb-c043-cutscene-actors/",
           "tests": [
             "retail_prop_windows_hide_and_restore_meshes",
             "c043_type8_payload_decodes_loop_prop_window",
             "host_commands_rebuild_windows_and_preserve_combat_markers",
-            "retail_cutscene_shots_placements_and_arrow"
+            "retail_cutscene_shots_placements_and_arrow",
+            "retail_npc_pap_weapons_and_spatial_audio",
+            "c043_latched_selectors_and_host_windows_seek"
           ],
           "contracts": [
             {
@@ -229,14 +232,24 @@
               "test": "retail_cutscene_shots_placements_and_arrow"
             },
             {
-              "name": "类型 2、3、5 缺少 GPU 对照，副手及背负挂点尚未映射。",
+              "name": "类型 2、3、5 的原包像素及六个挂点切换",
+              "status": "pass",
+              "test": "retail_npc_pap_weapons_and_spatial_audio"
+            },
+            {
+              "name": "类型 2、5 持续状态与物品窗口倒拖",
+              "status": "pass",
+              "test": "c043_latched_selectors_and_host_windows_seek"
+            },
+            {
+              "name": "另一宿主组的模型路由和嵌套引用计数尚未复现，清槽后是否背负由宿主决定。",
               "status": "gap"
             }
           ],
           "knownIssues": [
             {
-              "id": "c043-other-types",
-              "summary": "类型 2、3、5 缺少 GPU 对照，副手及背负挂点尚未映射。",
+              "id": "c043-host-groups",
+              "summary": "另一宿主组的模型路由和嵌套引用计数尚未复现，清槽后是否背负由宿主决定。",
               "status": "open"
             }
           ]
@@ -246,19 +259,21 @@
           "name": "过场动画特效与 NPC 提取（CUTB / C049）",
           "status": "partial",
           "parity": "visual-verified",
-          "summary": "按所选 CTTL 采样 C004 镜头曲线、C018 多演员站位、C010/C002 动作和 C048 文本触发，保留 C049 与 NPC 解析。",
-          "gap": "分支选择、完整镜头节点合成、NPC 根运动与 PAP 绑定、字幕停留时间由宿主处理。",
-          "details": "按本地帧推进、跨帧补发和倒拖。RTX 对照使用 c0101 与预览相机。",
+          "summary": "按 CTTL 采样镜头与站位，将真实 ENpcBase 装配绑定到 C010 指定的 PAP，保留 C049 特效及 C048 触发。",
+          "gap": "宿主仍需选分支、身体轨和 PAP 文件。完整镜头节点、动作层混合及客户端字幕实际停留时间未还原。",
+          "details": "实测 1012525 和 1013879 的装束、动作、切镜与走位。按 n_throw 累加位移，C018 重置基准。字幕预览估计显示至下一条对白或 CTTL 结束。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
           "code": [
             "src/scene/cutscene.rs",
             "src/scene/cutscene/player.rs",
-            "src/scene/cutscene/gpu.rs"
+            "src/scene/cutscene/gpu.rs",
+            "src/scene/cutscene/binding.rs"
           ],
-          "doc": "../verification/tmb-cutscene-parity/",
+          "doc": "../verification/tmb-c043-cutscene-actors/",
           "tests": [
             "retail_camera_cuts_and_dialogue_seek",
-            "retail_cutscene_shots_placements_and_arrow"
+            "retail_cutscene_shots_placements_and_arrow",
+            "retail_npc_pap_weapons_and_spatial_audio"
           ],
           "coverage": "扫描 4,013 个 CUTB。clsarm60010 与 clsgld60010 两条 CTTL 实测切镜、走位与对白。"
         },
@@ -266,19 +281,21 @@
           "id": "anim.tmb_audio_combat",
           "name": "音效播放、受击结算与镜头/材质命令（C063 / C011 / C006 等）",
           "status": "partial",
-          "parity": "runtime-only",
-          "summary": "C063 定位声音，C006 与 C011 派发战斗事件。CUTB 采样 C004 镜头及 C018 缩放。",
-          "gap": "未实现战斗结算、空间混音或完整镜头节点合成。C006 尾字段 100 的用途仍未核实。",
-          "details": "沿紧凑 TMLB 的演员和轨道链接调度，支持条件轨显式选择、跨帧补发和重置。script_frame 输出演员 RGBA 与 C006 原值，director_frame 采样宿主提供的材质向量、角色缩放和 CameraState。",
-          "verification": ["源码核对", "单元测试", "CPU 装配"],
-          "coverage": "国服独立 TMLB 中 C063 17,375 条，启用全部条件轨后可达事件 17,174 个。两条技能在第 2 和第 6 帧解出非静音波形。C006 3,525 条均为 100，C068 共 4 条。",
+          "parity": "visual-verified",
+          "summary": "C063 触发原包 SCD 空间混音，C068/C093/C094 驱动演员颜色与可见性，联合验证 CUTB 镜头切换。C006/C011 派发战斗事件。",
+          "gap": "未还原服务器战斗结算、C006 尾字段 100 的单位、全部音源绑定模式或完整镜头节点合成。",
+          "details": "三份独立 TMB 各自同时提供声音和演员参数。宿主对齐 C004 镜头，按演员采样外观并验证 48 kHz 双声道波形、RGBA 像素差和隐身背景。",
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
+          "coverage": "国服独立 TMLB 中 C063 17,375 条，启用全部条件轨后可达事件 17,174 个。三份联合样本在第 21、1、2 帧触发并混出有限非静音立体声。C006 3,525 条均为 100，C068 共 4 条。",
           "code": [
             "src/assets/formats/tmb.rs",
             "src/scene/timeline.rs",
             "src/scene/timeline/script.rs",
             "src/scene/timeline/visual.rs",
             "src/audio/mod.rs",
-            "src/scene/cutscene/player.rs"
+            "src/scene/cutscene/player.rs",
+            "src/audio/mix.rs",
+            "src/scene/cutscene/gpu.rs"
           ],
           "tests": [
             "c063_reads_linked_delay_route_and_binding",
@@ -286,9 +303,10 @@
             "retail_c063_to_wave_and_actor_parameters",
             "director_samples_material_camera_scale_and_rewind",
             "host_commands_rebuild_windows_and_preserve_combat_markers",
-            "retail_camera_cuts_and_dialogue_seek"
+            "retail_camera_cuts_and_dialogue_seek",
+            "retail_npc_pap_weapons_and_spatial_audio"
           ],
-          "doc": "../verification/tmb-cutscene-parity/"
+          "doc": "../verification/tmb-c043-cutscene-actors/"
         },
         {
           "id": "anim.tmb_fade_color",
@@ -369,9 +387,9 @@
           "name": "低频 TMB 的朝向、布局、音频与控制命令",
           "status": "partial",
           "parity": "assembly-verified",
-          "summary": "C021 派发关联编号，C215 输出模型查询覆盖窗口，宽 C056 按演员、轨道和命令链接输出声音事件。保留 C178 转向与布局派发。",
+          "summary": "C021 派发关联编号，C215 查询并合并模型位，紧凑 C056/057 转换整数参数，宽 C056 沿链接派发。保留 C178 转向与布局命令。",
           "gap": "C021、C215 的最终效果待核。布局世界及音频宿主尚未接入，宽 C056 的标志行为与非零参数语义待核。",
-          "details": "208 份 C178 均引用单通道 TMFC；客户端把进度乘以宿主角差并加起始朝向。C018 为布局 TRS，C056/057 启停布局声音，C058/059 启动及触发布局 VFX，C083/084 查询及停止共享组，C104 控制布局权重和激活，C194 通知客户端 QTE 界面，C215 在窗口内覆盖角色模型查询。",
+          "details": "208 份 C178 均引用单通道 TMFC；客户端把进度乘以宿主角差并加起始朝向。C018 为布局 TRS，C056/057 启停布局声音，C058/059 启动及触发布局 VFX，C083/084 查询及停止共享组，C104 控制布局权重和激活，C194 通知客户端 QTE 界面，C215 在窗口内覆盖角色模型查询。 C215 窗口内查询为真，退出后读取模型 +0x1a 的位 3。紧凑布局声音截断浮点值并取低 32 位。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
           "coverage": "59 个索引、1,803,008 条记录、24,344 份独立 TMLB；C178 共 208 份，其余每种紧凑布局 2 至 6 份，扩展封套另含 1 份 C056。",
           "code": [
@@ -383,7 +401,7 @@
             "docs/verification/anim-tmb-parity/README.md",
             "src/scene/timeline/script.rs"
           ],
-          "doc": "../verification/tmb-cutscene-parity/",
+          "doc": "../verification/tmb-c043-cutscene-actors/",
           "tests": [
             "retail_rare_payloads_decode_typed_fields_and_reject_truncation",
             "retail_layout_cues_follow_actor_time_and_rewind",
@@ -391,7 +409,9 @@
             "retail_facing_progress_turns_host_actor",
             "retail_tmlb_census_and_six_extended_layouts",
             "host_commands_rebuild_windows_and_preserve_combat_markers",
-            "wide_sound_follows_actor_track_links"
+            "wide_sound_follows_actor_track_links",
+            "model_query_override_preserves_model_bit_on_exit",
+            "compact_layout_sound_truncates_before_dispatch"
           ],
           "contracts": [
             {
@@ -418,6 +438,16 @@
               "name": "六份扩展封套的引用链与 40 字节 C056 字段",
               "status": "pass",
               "test": "retail_tmlb_census_and_six_extended_layouts"
+            },
+            {
+              "name": "C215 覆盖和原始模型位回退",
+              "status": "pass",
+              "test": "model_query_override_preserves_model_bit_on_exit"
+            },
+            {
+              "name": "紧凑 C056/057 参数截断",
+              "status": "pass",
+              "test": "compact_layout_sound_truncates_before_dispatch"
             },
             {
               "name": "布局实例解析、共享组等待和音频执行依赖场景宿主。宽 C056 的标志行为与非零参数语义待核。",

@@ -1,4 +1,4 @@
-//! Local CTTL clock. Branch selection and binding of named PAP clips belong to the host.
+//! Local CTTL clock. Branch selection belongs to the host.
 use super::{Actor, sections, u32_at};
 use crate::{
     assets::formats::tmb::{Operation, decode_command},
@@ -64,10 +64,21 @@ impl Camera {
     }
 }
 
+#[derive(Debug)]
+pub struct Subtitle<'a> {
+    pub text_id: &'a str,
+    pub start: i32,
+    pub end: i32,
+}
+
 #[derive(Debug, Default)]
 pub struct Frame<'a> {
+    pub time: f64,
+    /// Preview estimate until the next text trigger or end of this CTTL.
+    pub subtitle: Option<Subtitle<'a>>,
     pub camera: Option<Camera>,
     pub actors: BTreeMap<u32, Transform>,
+    pub(super) placed_at: BTreeMap<u32, i32>,
     pub active: Vec<(&'a Event, f32)>,
     pub crossed: Vec<&'a Event>,
 }
@@ -272,7 +283,34 @@ impl CutscenePlayer {
         Ok(self.sample(frame, Some(previous)))
     }
     fn sample(&self, frame: f64, previous: Option<f64>) -> Frame<'_> {
-        let mut out = Frame::default();
+        let mut out = Frame {
+            time: frame,
+            ..Default::default()
+        };
+        if frame < f64::from(self.duration_frames) {
+            let mut dialogue = self
+                .events
+                .iter()
+                .filter_map(|e| match &e.cue {
+                    Cue::Dialogue { text_id } => Some((e.start, text_id.as_str())),
+                    _ => None,
+                })
+                .peekable();
+            while let Some((start, text_id)) =
+                dialogue.next_if(|(start, _)| f64::from(*start) <= frame)
+            {
+                let end = dialogue
+                    .peek()
+                    .map_or(i32::from(self.duration_frames), |d| {
+                        d.0.min(i32::from(self.duration_frames))
+                    });
+                out.subtitle = Some(Subtitle {
+                    text_id,
+                    start,
+                    end,
+                });
+            }
+        }
         for e in self
             .events
             .iter()
@@ -283,6 +321,7 @@ impl CutscenePlayer {
             }
             if let Cue::Placement(pose) = e.cue {
                 out.actors.insert(e.actor.key, pose);
+                out.placed_at.insert(e.actor.key, e.start);
             }
             if frame >= f64::from(e.end) {
                 continue;
@@ -358,6 +397,17 @@ mod tests {
             assert_ne!(a[&0xff000008].translation, b[&0xff000008].translation);
             assert_eq!(player.duration_frames(), if index == 8 { 310 } else { 225 });
             let first_text = if index == 8 { 158. } else { 30. };
+            let next = if index == 8 { 270 } else { 65 };
+            assert!(player.seek(first_text - 0.5)?.subtitle.is_none());
+            let held = player.seek(first_text + 2.)?.subtitle.unwrap();
+            assert_eq!((held.start, held.end), (first_text as i32, next));
+            assert_eq!(player.seek(next as f64)?.subtitle.unwrap().start, next);
+            assert!(
+                player
+                    .seek(player.duration_frames() as f64)?
+                    .subtitle
+                    .is_none()
+            );
             player.seek(0.)?;
             assert!(
                 !player

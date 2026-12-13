@@ -1,5 +1,6 @@
 //! CUTB timelines and their authored actors.
 pub mod player;
+pub mod binding;
 use super::timeline::{ActionPlayer, BindTarget, Binding, Event, Link, Preview};
 use crate::assets::resource::Resource;
 use anyhow::{Context, Result, anyhow, ensure};

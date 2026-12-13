@@ -26,6 +26,16 @@ pub struct SoundEvent {
 }
 
 impl SoundEvent {
+    /// Render the triggered sound with the host's listener gains and variation.
+    pub fn mix(
+        &self,
+        source: &mut impl crate::assets::Resource,
+        mix: crate::audio::mix::Mix,
+    ) -> Result<DecodedAudio> {
+        let bytes = source.read(&self.path)?;
+        mix.render(&Scd::parse(&bytes)?, self.sound_index as usize)
+    }
+
     /// A sound can have several routes. The host selects the variation or layer.
     pub fn decode(&self, bytes: &[u8], route: usize) -> Result<DecodedAudio> {
         Scd::parse(bytes)?
@@ -220,6 +230,14 @@ impl Script {
             .map(|c| c.operation)
     }
 
+    /// CN 9066a0. C215 forces a true query result, otherwise the model
+    /// row's byte at +0x1a supplies bit 3. The display consumer is unknown.
+    pub fn model_query(&self, actor: u16, frame: i64, model_flags: Option<u8>) -> bool {
+        self.active_commands(actor, frame)
+            .any(|op| op == HostCommand::ModelFlagOverride)
+            || model_flags.is_some_and(|value| value & 8 != 0)
+    }
+
     pub fn sounds(&self) -> &[SoundEvent] {
         &self.sounds
     }
@@ -262,8 +280,15 @@ impl Script {
 impl ActionPlayer {
     /// Bind before advancing. Replacing a script restarts its event cursor.
     pub fn set_script(&mut self, script: Script) {
+        self.script_actor = None;
         self.script = script;
         self.sound_cursor = 0;
+    }
+
+    /// Modulate the scene owner and its attachments by this TMAC's color and fade.
+    pub fn set_actor_script(&mut self, script: Script, actor: u16) {
+        self.set_script(script);
+        self.script_actor = Some(actor);
     }
 
     /// Drain every crossed C063 once, including frame zero and skipped frames.
@@ -504,4 +529,54 @@ fn wide_sound_follows_actor_track_links() {
     assert_eq!((s.command.start, s.command.duration), (0., 1.));
     data[248] = 6;
     assert!(layout_sounds(&data).is_err());
+}
+
+#[test]
+fn model_query_override_preserves_model_bit_on_exit() {
+    let mut script = Script::default();
+    script.cues.push(HostCue {
+        actor: 2,
+        track: 3,
+        command: 7,
+        start: 5,
+        end: 9,
+        operation: HostCommand::ModelFlagOverride,
+    });
+    assert!(script.model_query(2, 5, None));
+    assert!(!script.model_query(3, 5, None));
+    assert!(!script.model_query(2, 9, Some(4)));
+    assert!(script.model_query(2, 9, Some(8)));
+    assert!(!script.model_query(2, 4, None));
+}
+
+#[test]
+fn c043_latched_selectors_and_host_windows_seek() {
+    use tmb::WeaponState::*;
+    let mut script = Script::default();
+    for (start, op) in [
+        (1, Arrow(false)),
+        (4, Arrow(true)),
+        (6, HostItem),
+        (8, SlotTwo),
+        (11, Inline(77)),
+    ] {
+        script.cues.push(HostCue {
+            actor: 2,
+            track: 3,
+            command: start as u16,
+            start,
+            end: start + 2,
+            operation: HostCommand::Weapon(op),
+        });
+    }
+    let sample = |t| script.weapon_frame(2, t, Some(42));
+    assert_eq!(sample(1).arrow, Some(false));
+    assert_eq!(sample(3).arrow, Some(true));
+    assert_eq!(sample(6).arrow, Some(true));
+    assert_eq!(sample(6).slot_two, Some(42));
+    assert_eq!(script.weapon_frame(2, 6, None).slot_two, None);
+    assert_eq!(sample(10).slot_two, Some(0));
+    assert_eq!(sample(11).slot_two, Some(77));
+    assert_eq!(sample(13).slot_two, Some(0));
+    assert_eq!(sample(0), Default::default());
 }
