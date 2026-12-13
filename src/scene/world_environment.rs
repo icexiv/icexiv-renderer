@@ -10,7 +10,7 @@ use icexiv_data::{
     envb::{self, ColorIntensity, Envb, GlobalLighting, HeightFog},
     lvb,
 };
-pub use probes::LocalProbe;
+pub use probes::{LocalProbe, ProbeBinding};
 pub use region::RegionWeather;
 
 const SKYLIGHT: &str = "bgcommon/nature/sky/ambient/skylight.amb";

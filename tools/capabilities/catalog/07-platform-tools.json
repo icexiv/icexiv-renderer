@@ -147,12 +147,15 @@
           "name": "游戏音频解码与播放（SCD 音效 / 音乐）",
           "status": "partial",
           "parity": "assembly-verified",
-          "summary": "原生与 WASM 共享 PCM16、MS-ADPCM、Vorbis、HCA 解码和 Track 混音，支持确定性选层、立体声空间定位及 Web Audio 调度。",
-          "gap": "原生输出交错 PCM，未接实时声卡。跨库和嵌套路由、复杂 DSP、客户端随机与轮播策略仍未完整还原。",
-          "details": "全量核对 Sound 类型与 Track 指令布局。按种子、组和触发序号选层，按输出帧执行延迟、渐变、变调、循环和声像。Chromium OfflineAudioContext 验证真实 HCA 左右定位及双层 Jump 技能混音。二进制验证覆盖原包结构与解码，未与客户端总线逐样本对照。",
+          "summary": "原生与 WASM 共享 PCM16、MS-ADPCM、Vorbis、HCA 解码与混音，支持按库号路由、嵌套触发、加权组去重、总线增益与双二阶滤波。",
+          "gap": "原包未检出异库目标，跨库仅合成验证。不重复策略开关、客户端随机序列、部分轮播、滤波标定与复杂 DSP 仍有缺口。原生仅输出 PCM。",
+          "details": "原包 1,168 条 External、168 条 InnerSound、40 条 Filter。Chromium 离线回读真实 60/40 权重组、嵌套触发和两组滤波参数，验证 RMS 与频谱变化。保留延迟、渐变、变调、循环、声像与 Web Audio 定位。未与客户端总线逐样本对照。",
           "verification": ["源码核对", "单元测试", "CPU 装配"],
           "coverage": "109,589 个 SCD、210,734 条 Track。168,105 / 168,105 个非空槽均输出有限 PCM，其中 MS-ADPCM 163,986 轨、Vorbis 3,386 轨、HCA 733 轨。504 轨 MS-ADPCM 和 1 轨 HCA 输出静音。HCA 逐帧通过 CRC，PCM16 仅合成验证。",
           "code": [
+            "src/audio/dsp.rs",
+            "src/audio/audit.rs",
+            "web/audio-routing.html",
             "src/assets/formats/scd.rs",
             "src/assets/formats/scd/track.rs",
             "src/audio/hca/mod.rs",
@@ -165,6 +168,10 @@
             "web/icexiv-timeline.js"
           ],
           "tests": [
+            "scd_cross_bank_nested_timing_and_cycles",
+            "scd_weighted_no_repeat_excludes_entire_layer_group",
+            "scd_client_selection_replaces_repeat_with_largest_delta",
+            "biquad_bands_preserve_channel_isolation",
             "scd_pcm16_routes_and_rejects_truncation",
             "scd_group_routes_skip_selection_and_bus_descriptors",
             "scd_ms_adpcm_predictors_and_channel_order",
@@ -183,7 +190,7 @@
             "c063_reads_linked_delay_route_and_binding",
             "web/audio.test.mjs"
           ],
-          "doc": "../verification/audio-hca-mix/"
+          "doc": "../verification/lvb-probes-terrain-audio/"
         }
       ]
     }

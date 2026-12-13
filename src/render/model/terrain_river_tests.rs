@@ -15,7 +15,7 @@ fn load_fixture(game: &mut SqPackResource, path: &str) -> Result<crate::assets::
     let (lod, mesh, vertex, index, expected_declaration, expected_bytes) = match path {
         STREAM => (0, 1, 0, 2, (1, 40, 13), [0x94, 0x38, 0x7e, 0xc2]),
         PLATE => (1, 9, 12, 5, (2, 0, 8), [255, 0, 0, 0]),
-        _ => anyhow::bail!("unknown fixture {path}"),
+        _ => return load_plate(game, path, &mdl),
     };
     let element = mdl
         .declaration(mesh)?
@@ -37,6 +37,13 @@ fn load_fixture(game: &mut SqPackResource, path: &str) -> Result<crate::assets::
         "LOD{lod} mesh{mesh} vertex{vertex} TEXCOORD{index} at {offset}: {expected_bytes:02x?} -> {:?}",
         &decoded[..4]
     );
+    load_plate(game, path, &mdl)
+}
+fn load_plate(
+    game: &mut SqPackResource,
+    path: &str,
+    mdl: &icexiv_data::mdl::Mdl<'_>,
+) -> Result<crate::assets::LoadedModel> {
     let mut materials = std::collections::HashMap::new();
     for i in 0..mdl.material_count() {
         let name = std::str::from_utf8(mdl.material(i)?)?.to_owned();
@@ -382,5 +389,112 @@ fn check_plate_lods(
     assert_eq!(renderer.stats().asset_cache_misses, 1);
     assert!(changed(&neutral_frames[0], &neutral_frames[1]) > 20);
     assert!(changed(&neutral_frames[1], &neutral_frames[2]) > 20);
+    Ok(())
+}
+#[test]
+fn gpu_terrain_stream_neighbors() -> Result<()> {
+    let mut game = SqPackResource::from_existing(std::env::var("XIV_GAME_DIR")?);
+    use crate::assets::formats::tera::TerrainGrid;
+    use crate::prelude::{Assets, Camera, EntitySpec, RenderFrame, Renderer, Scene};
+    test_support::require_gpu_test_opt_in().map_err(anyhow::Error::msg)?;
+    let grid = TerrainGrid::parse(&game.read(&PLATE.replace("0186.mdl", "terrain.tera"))?)?;
+    assert_eq!(
+        (grid.cells().len(), grid.plate_size(), grid.cells()[186]),
+        (207, 128, (3, 3))
+    );
+    let loaded = [(185, 0), (186, 2)];
+    let edges = grid.edges(&loaded)?;
+    assert_eq!(edges[1].x, [-2., 0., 0., 0.]);
+    let mut assets = Assets::new();
+    let mut scene = Scene::new();
+    let mut ids = Vec::new();
+    for (idx, lod) in loaded {
+        let mut plate = load_fixture(&mut game, &PLATE.replace("0186", &format!("{idx:04}")))?;
+        let mut present = [false; 4];
+        for vertex in plate.meshes.iter().flat_map(|m| &m.vertices) {
+            if let Some(weights) = vertex.texcoord5 {
+                for (channel, weight) in weights.into_iter().enumerate() {
+                    if weight > 0. {
+                        let [x, _, z] = vertex.position;
+                        assert!(([-x, z, x, -z][channel] - 64.).abs() < 0.01);
+                        present[channel] = true;
+                    }
+                }
+            }
+        }
+        eprintln!("plate {idx} edges {present:?}");
+        plate.meshes.retain(|m| m.lod.level == lod);
+        assert!(!plate.meshes.is_empty());
+        for m in &mut plate.meshes {
+            m.lod = Default::default();
+        }
+        ids.push(scene.add_entity(EntitySpec {
+            transform: glam::Mat4::from_translation(
+                grid.center(idx).unwrap() - grid.center(186).unwrap(),
+            ),
+            model: assets.insert_model(plate.into_asset()),
+            ..Default::default()
+        })?);
+    }
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
+    eprintln!("terrain {:?}", adapter.get_info());
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: ModelRenderContext::required_limits(adapter.limits()),
+        ..Default::default()
+    }))?;
+    let side = 512;
+    let target = test_support::create_target_texture(
+        &device,
+        side,
+        side,
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+    );
+    let mut renderer = Renderer::new(device, queue, target.format(), Default::default())?;
+    let mut filled = 0;
+    for (angle, yaw) in [0., 0.7, -0.7, 1.5, -1.5].into_iter().enumerate() {
+        let mut frames = Vec::new();
+        for auto in [false, true] {
+            for (&id, &edge) in ids.iter().zip(&edges) {
+                scene.entity_mut(id).unwrap().terrain_plate_edges =
+                    if auto { edge } else { Default::default() };
+            }
+            renderer.render(
+                &target.create_view(&Default::default()),
+                &scene,
+                &assets,
+                RenderFrame {
+                    viewport: [side; 2],
+                    camera: Camera {
+                        yaw,
+                        pitch: 0.72,
+                        zoom: 2.4,
+                        ..Default::default()
+                    },
+                    options: ModelRenderOptions {
+                        debug_mode: ModelDebugMode::Uv0,
+                        ..Default::default()
+                    },
+                },
+            )?;
+            frames.push(test_support::read_texture_rgba(
+                renderer.context(),
+                &target,
+                side,
+                side,
+            )?);
+        }
+        record_comparison(&format!("neighbors{angle}"), &frames[0], &frames[1], side)?;
+        let delta = changed(&frames[0], &frames[1]);
+        let background = &frames[0][..4];
+        let holes = frames
+            .iter()
+            .map(|f| f.chunks_exact(4).filter(|p| *p == background).count())
+            .collect::<Vec<_>>();
+        eprintln!("neighbor delta {delta} background {holes:?}");
+        assert!(delta > 10 && holes[1] <= holes[0]);
+        filled += holes[0] - holes[1];
+    }
+    assert!(filled > 0);
     Ok(())
 }

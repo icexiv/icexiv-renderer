@@ -988,3 +988,68 @@ fn gpu_client_noise_table_changes_retail_bg() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn gpu_map_local_probe_transitions() -> Result<()> {
+    use crate::scene::world_environment::RegionWeather;
+    let capture = Capture::new()?;
+    let mut game = SqPackResource::from_existing(std::env::var("XIV_GAME_DIR")?);
+    let mut renderer = capture.renderer(&retail_gauze(&mut game)?);
+    for id in [641, 128] {
+        let source = crate::assets::SyncResource::new(&mut game);
+        let region = pollster::block_on(RegionWeather::lookup(&source, id, 0))?;
+        let env = pollster::block_on(region.environment(&source, Some(1)))?;
+        let probes = pollster::block_on(region.local_probes(&source, Some(1)))?;
+        eprintln!("{} probes {}", region.lvb, probes.len());
+        assert_eq!(probes.len(), if id == 641 { 4 } else { 46 });
+        let binding = probes[0].binding().unwrap();
+        assert_eq!(binding.slot, 0);
+        assert_eq!(binding.location, if id == 641 { 6922767 } else { 3876627 });
+        assert!(
+            binding
+                .amb
+                .ends_with(&format!("evl{}.amb", binding.location))
+        );
+        assert!(binding.envb.ends_with(".envb"));
+        let rain = pollster::block_on(region.local_probes(&source, Some(7)))?;
+        assert_eq!(rain[0].binding().unwrap().slot, 4);
+        let p = &probes[0];
+        eprintln!(
+            "center {:?} shape {:?}",
+            p.point(glam::Vec3::ZERO),
+            p.shape()
+        );
+        let mut frames = Vec::new();
+        for (name, w) in [("outside", 0.), ("half", 0.5), ("inside", 1.)] {
+            let mut lo = 0.;
+            let mut hi = 1.1;
+            for _ in 0..22 {
+                let mid = (lo + hi) * 0.5;
+                if p.weight(p.point(glam::Vec3::X * mid)) > w {
+                    lo = mid
+                } else {
+                    hi = mid
+                }
+            }
+            let pos = p.point(glam::Vec3::X * hi);
+            assert!((p.weight(pos) - w).abs() < 0.001);
+            let sample = env.sample_at(43200., pos, &probes)?;
+            frames.push(capture.render(
+                &mut renderer,
+                0.,
+                ModelRenderOptions {
+                    weather: Some(sample),
+                    ..Default::default()
+                },
+                &format!("probe-{id}-{name}"),
+            )?);
+        }
+        let counts = [
+            changed(&frames[0], &frames[1]),
+            changed(&frames[1], &frames[2]),
+        ];
+        eprintln!("probe {id} delta {counts:?}");
+        assert!(counts.iter().all(|&v| v > 100));
+    }
+    Ok(())
+}

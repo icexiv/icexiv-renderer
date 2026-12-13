@@ -25,15 +25,17 @@
           "name": "游戏世界光照与天气环境表（ENVB / AMB / IBL）",
           "status": "partial",
           "parity": "visual-verified",
-          "summary": "支持区域天气、事件 owner 覆写、日月光、可选原包云星与月面纹理、月相和按世界坐标混合局部环境球谐。",
-          "gap": "局部探针体积、天气槽、事件 owner 和月相角由宿主提供。轨道与天空投影仍为预览映射，尚缺逐像素多区域切换和实时高频预滤波反射。",
-          "details": "TerritoryType 与 WeatherRate 决定普通天气。ENVB 周期与场景角度驱动日月方向，轨 0、2、12、13 和 AMB 分别提供日月颜色、云强度、星层强度、双层雾及球谐辐照。白银乡晴空到薄雾在四个时刻作 GPU 对照。按轨 2 的双索引载入顶云和侧云，星图与月面独立采样，缺包时回到程序化天空。局部 AMB 与指定 LVB 环境按采样点到包围盒面的距离平滑混合。",
+          "summary": "支持区域天气、显式事件覆盖、日月光和原包云星月面，可按地图自动关联局部探针并混合球谐。",
+          "gap": "事件来源、月相和跨层优先级尚未还原。轨道、天空投影与探针衰减距离为预览映射，尚缺逐像素跨区切换和高频预滤波反射。",
+          "details": "TerritoryType 与 WeatherRate 决定普通天气。ENVB 轨 0、2、12、13 和 AMB 提供日月光、云星、双层雾与球谐。按世界采样点到局部体积边缘的距离平滑混合九项球谐，归一化重叠权重。RTX Vulkan 回读两张地图的区外、半权与区内光照。",
           "verification": [
             "源码核对",
             "单元测试",
             "GPU 渲染"
           ],
           "code": [
+            "src/assets/formats/lvb.rs",
+            "src/render/model/pipeline_visual_tests.rs",
             "src/scene/world_environment.rs",
             "src/render/model/material/uniforms.rs",
             "shaders/world_environment.wesl",
@@ -44,7 +46,7 @@
             "src/scene/world_environment/probes.rs",
             "src/render/model/environment.rs"
           ],
-          "doc": "../verification/bgprop-water-env/",
+          "doc": "../verification/lvb-probes-terrain-audio/",
           "contracts": [
             {
               "name": "原包 AMB 全量语料",
@@ -77,11 +79,29 @@
               "test": "probe_box_smoothly_fades_inside_faces"
             },
             {
-              "name": "局部探针体积、天气槽、事件 owner 和月相角由宿主提供。轨道与天空投影仍为预览映射，尚缺逐像素多区域切换和实时高频预滤波反射。",
+              "name": "SGB 内嵌层引用及非法指针",
+              "status": "pass",
+              "test": "sgb_embedded_envset_and_location_offsets"
+            },
+            {
+              "name": "旋转盒、圆柱与椭球权重",
+              "status": "pass",
+              "test": "rotated_probe_shape_distances"
+            },
+            {
+              "name": "两张原包地图的局部探针过渡",
+              "status": "pass",
+              "test": "gpu_map_local_probe_transitions"
+            },
+            {
+              "name": "事件来源、月相和跨层优先级尚未还原。轨道、天空投影与探针衰减距离为预览映射，尚缺逐像素跨区切换和高频预滤波反射。",
               "status": "gap"
             }
           ],
           "tests": [
+            "sgb_embedded_envset_and_location_offsets",
+            "rotated_probe_shape_distances",
+            "gpu_map_local_probe_transitions",
             "retail_ambient_inventory_decodes_every_phase",
             "cyclic_weather_samples_key_and_ambient_across_midnight",
             "weather_transition_fades_absent_fog_without_moving_the_layer",
