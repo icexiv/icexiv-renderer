@@ -459,7 +459,7 @@ impl Scene {
         Ok(())
     }
 
-    /// Override the six wrinkle pairs. Passing None resumes the face animation.
+    /// Override the six [right, left] wrinkle pairs. Passing None resumes the face animation.
     pub fn set_actor_wrinkle_weights(
         &mut self,
         id: InstanceId,
@@ -630,15 +630,10 @@ mod tests {
         let mut scene = Scene::new();
         let base = bones(&["root"]);
         let path = "test/skeleton/face/rig";
-        let face = bones(&[
-            "root",
-            "j_f_mayu_l",
-            "j_f_dmiken_r",
-            "j_f_mab_l",
-            "j_f_hoho_r",
-            "j_f_hana_l",
-            "j_f_uslip_r",
-        ]);
+        let mut face = bones(&["root", "j_f_wrinkle_a_l", "j_f_wrinkle_a_r", "j_f_mayu_l"]);
+        for bone in &mut face.rest_pose[1..3] {
+            bone.translation = [1.; 3];
+        }
         let mut pose = locals(&face);
         let partial = PartialRig::new(path.into(), face, &base, None, false).unwrap();
         let actor = scene
@@ -662,14 +657,15 @@ mod tests {
         scene
             .set_actor_wrinkle_weights(actor, Some([[0.25; 2]; 6]))
             .unwrap();
-        for i in 1..=6 {
-            pose[i * 10] = 0.005;
+        pose[30] = 1.; // Unrelated eyebrow motion has no effect.
+        for (i, component) in [0, 1, 2, 7, 8, 9].into_iter().enumerate() {
+            pose[(2 - i % 2) * 10 + component] += (i + 1) as f32 * 0.25;
         }
         scene.set_actor_partial_locals(actor, path, &pose).unwrap();
         assert_eq!(weights(&scene), [[0.25; 2]; 6]);
         scene.set_actor_wrinkle_weights(actor, None).unwrap();
         for (i, pair) in weights(&scene).iter().enumerate() {
-            assert!(pair[i % 2] > 0.5);
+            assert_eq!(pair[i % 2], (i + 1) as f32 * 0.25);
             assert_eq!(pair[1 - i % 2], 0.);
         }
         scene.clear_actor_partial(actor, path).unwrap();

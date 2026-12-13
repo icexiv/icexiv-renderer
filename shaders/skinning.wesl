@@ -5,9 +5,9 @@
 // vs_main/vs_outline 跳过蒙皮分支，渲染与非蒙皮路径逐位一致。
 struct JointData {
     count: u32,
-    pad0: u32,
-    pad1: u32,
-    pad2: u32,
+    shaft_rgb: u32,
+    shaft_gain: f32,
+    shaft_far: f32,
     world: mat4x4<f32>,
     plate_edge_x: vec4<f32>,
     plate_edge_z: vec4<f32>,

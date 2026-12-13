@@ -21,7 +21,7 @@ pub(in crate::scene) struct PartialRig {
     inverse: Vec<Mat4>,
     delta: Vec<Mat4>,
     local_pose: Option<SkeletonPose>,
-    action_delta: Option<Vec<Mat4>>,
+    action_delta: Option<(Vec<Mat4>, [[f32; 2]; 6])>,
     playback: Option<(Arc<PartialClip>, u64, bool)>,
 }
 impl PartialRig {
@@ -112,43 +112,29 @@ impl PartialRig {
             bones.push((anchor_skin * self.skin_delta(i) * self.bind[i]).to_cols_array());
         }
     }
-    /// Approximate PS14 mask activation from the face rig, before the base
-    /// head transform. Measure motion at the bind pivot, since the translation
-    /// column of a skin matrix alone includes rotation about the model origin.
-    pub(in crate::scene) fn wrinkle_weights(&self) -> [[f32; 2]; 6] {
-        let mut weights = [[0.0f32; 2]; 6];
-        for (i, name) in self.skeleton.bone_names.iter().enumerate() {
-            let Some((stem, suffix)) = name.rsplit_once('_') else {
-                continue;
-            };
-            let side = match suffix {
-                "l" => 0,
-                "r" => 1,
-                _ => continue,
-            };
-            let group = match stem {
-                "j_f_mayu" | "j_f_mmayu" => 0,
-                "j_f_dmiken" | "j_f_miken_01" | "j_f_miken_02" => 1,
-                "j_f_mab" | "j_f_mabup_01" | "j_f_mabdn_01" => 2,
-                "j_f_dmemoto" | "j_f_hoho" | "j_f_shoho" => 3,
-                "j_f_hana" | "j_f_dhoho" => 4,
-                "j_f_dslip" | "j_f_uslip" | "j_f_ulip_01" => 5,
-                _ => continue,
-            };
-            let m = self.skin_delta(i);
-            let pivot = self.bind[i].w_axis.truncate();
-            let travel = m.transform_point3(pivot).distance(pivot);
-            let turn = (m.x_axis - glam::Vec4::X)
-                .length()
-                .max((m.y_axis - glam::Vec4::Y).length());
-            let activation = ((travel * 110. + turn * 1.8) - 0.002).clamp(0., 1.);
-            weights[group][side] = weights[group][side].max(activation);
+    // Client RVA 276850 reads the blended local transform, before skinning.
+    // PS14 applies saturation only after taking the maximum of the six products.
+    fn wrinkle_channels(&self, pose: Option<&SkeletonPose>) -> [[f32; 2]; 6] {
+        let mut weights = [[0.; 2]; 6];
+        for (side, name) in ["j_f_wrinkle_a_r", "j_f_wrinkle_a_l"].iter().enumerate() {
+            let Some(i) = self.skeleton.bone_index(name) else { continue };
+            let trs = pose.and_then(|p| p.transform(i)).unwrap_or(self.skeleton.rest_pose[i]);
+            for (group, v) in trs.translation.into_iter().chain(trs.scale).enumerate() {
+                weights[group][side] = v - 1.;
+            }
         }
         weights
     }
 
+    pub(in crate::scene) fn wrinkle_weights(&self) -> [[f32; 2]; 6] {
+        self.action_delta.as_ref().map_or_else(
+            || self.wrinkle_channels(self.local_pose.as_ref()),
+            |(_, weights)| *weights,
+        )
+    }
+
     pub(in crate::scene) fn skin_delta(&self, bone: usize) -> Mat4 {
-        self.action_delta.as_ref().unwrap_or(&self.delta)[bone]
+        self.action_delta.as_ref().map_or(&self.delta, |(delta, _)| delta)[bone]
     }
 
     pub(in crate::scene) fn set_locals(&mut self, trs: &[f32]) -> Result<()> {
@@ -200,7 +186,7 @@ impl PartialRig {
         for (clip, time, weight) in samples {
             pose = clip.sample_over(pose, time, weight)?;
         }
-        self.action_delta = Some(self.pose_delta(&pose)?);
+        self.action_delta = Some((self.pose_delta(&pose)?, self.wrinkle_channels(Some(&pose))));
         Ok(true)
     }
 

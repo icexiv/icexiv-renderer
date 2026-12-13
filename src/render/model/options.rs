@@ -140,6 +140,8 @@ pub struct ModelRenderOptions {
     pub bg_wind_speed: f32,
     /// Secondary world-space displacement vector, weighted by COLOR1.b.
     pub bg_wind_secondary: [f32; 3],
+    /// Already adapted luminance for g_CommonParameter[3].x. None disables adaptation.
+    pub adapted_luminance: Option<f32>,
     /// VerticalFog base and auxiliary layer instance strengths (g_Parameter[1,2].w).
     pub vertical_fog_opacity: [f32; 2],
     /// Use ENVB sky and distance weights on vertical fog surfaces.
@@ -217,6 +219,7 @@ impl Default for ModelRenderOptions {
             material_wind: [0.; 3],
             bg_wind_speed: 1.,
             bg_wind_secondary: [0.; 3],
+            adapted_luminance: None,
             vertical_fog_opacity: [1., 0.],
             vertical_fog_sky: true,
             vertical_fog_tints: [[1.; 3]; 2],
@@ -263,6 +266,7 @@ impl ModelRenderOptions {
             bloom_strength: self.bloom_strength.clamp(0.0, 2.0),
             bg_wind_secondary: self.bg_wind_secondary.map(|v| if v.is_finite() { v } else { 0. }),
             bg_wind_speed: if self.bg_wind_speed.is_finite() { self.bg_wind_speed } else { 1. },
+            adapted_luminance: self.adapted_luminance.filter(|x| x.is_finite() && *x >= 0.),
             vertical_fog_opacity: self.vertical_fog_opacity.map(|v| if v.is_finite() { v.clamp(0., 1.) } else { 0. }),
             vertical_fog_sky: self.vertical_fog_sky,
             vertical_fog_tints: self.vertical_fog_tints.map(|rgb| rgb.map(|v| if v.is_finite() { v.max(0.) } else { 1. })),

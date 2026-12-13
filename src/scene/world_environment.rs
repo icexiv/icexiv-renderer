@@ -19,7 +19,7 @@ const SKYLIGHT: &str = "bgcommon/nature/sky/ambient/skylight.amb";
 pub struct WorldEnvironment {
     cycle: f32,
     lighting: Keys<GlobalLighting>,
-    fog: Option<Keys<HeightFog>>,
+    fog: Option<Keys<(HeightFog, Vec3)>>,
     tone: Option<Keys<envb::ToneMapping>>,
     sky: AmbientPhases,
     latitude: f32,
@@ -69,6 +69,9 @@ impl WeatherLighting {
 /// ENVB track 13 world fog in the same coordinate system as the scene.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WeatherFog {
+    /// Track 13 offsets 8, 12 and 16. Start, slope per thousand, secondary start.
+    pub distance: Vec3,
+    pub distance_opacity: f32,
     pub color: Vec3,
     pub density: f32,
     pub height: f32,
@@ -84,10 +87,12 @@ pub struct WeatherFog {
 
 impl WeatherFog {
     fn blend(a: Option<Self>, b: Option<Self>, w: f32) -> Option<Self> {
-        let clear = |fog: Self| Self { density: 0., ..fog };
+        let clear = |fog: Self| Self { density: 0., distance_opacity: 0., ..fog };
         let a = a.or_else(|| b.map(clear))?;
         let b = b.unwrap_or_else(|| clear(a));
         Some(Self {
+            distance: a.distance.lerp(b.distance, w),
+            distance_opacity: mix(a.distance_opacity, b.distance_opacity, w),
             color: a.color.lerp(b.color, w),
             directional_color: a.directional_color.lerp(b.directional_color, w),
             density: mix(a.density, b.density, w),
@@ -106,8 +111,10 @@ impl WeatherFog {
         })
     }
 
-    fn interpolate(a: HeightFog, b: HeightFog, w: f32) -> Self {
+    fn interpolate((a, da): (HeightFog, Vec3), (b, db): (HeightFog, Vec3), w: f32) -> Self {
         Self {
+            distance: da.lerp(db, w),
+            distance_opacity: mix(a.color.rgba[3] as f32, b.color.rgba[3] as f32, w) / 255.,
             second_density_percent: mix(a.second_density_percent, b.second_density_percent, w)
                 .max(0.),
             second_height_delta: mix(a.second_height_delta, b.second_height_delta, w),
@@ -306,7 +313,14 @@ impl WorldEnvironment {
                         track,
                         |t, i| {
                             let v = t.height_fog(i)?;
-                            Ok((v.seconds, v))
+                            // height_fog checked the complete 88-byte V700 record.
+                            let at = t.key_offset(i)? + 8;
+                            let distance = Vec3::from_array(std::array::from_fn(|j| {
+                                let offset = at + 4 * j;
+                                f32::from_le_bytes(envb[offset..offset + 4].try_into().unwrap())
+                            }));
+                            anyhow::ensure!(distance.is_finite(), "invalid distance fog");
+                            Ok((v.seconds, (v, distance)))
                         },
                         cycle,
                     )?)
@@ -465,7 +479,7 @@ impl WorldEnvironment {
         };
         if let Some(fog) = &self.fog {
             let (a, b, w) = fog.span(self.cycle, seconds);
-            if a.update_height_fog {
+            if a.0.update_height_fog {
                 sample.height_fog = Some(WeatherFog::interpolate(a, b, w));
             }
         }
@@ -516,7 +530,7 @@ mod tests {
             directional_exponent: 9.,
             ..a
         };
-        let mid = WeatherFog::interpolate(a, b, 0.5);
+        let mid = WeatherFog::interpolate((a, Vec3::ZERO), (b, Vec3::ONE), 0.5);
         assert_eq!(mid.second_density_percent, 0.4);
         assert_eq!(
             (mid.second_height_delta, mid.second_height_falloff),
@@ -532,6 +546,8 @@ mod tests {
     #[test]
     fn weather_transition_fades_absent_fog_without_moving_the_layer() {
         let fog = WeatherFog {
+            distance: Vec3::ZERO,
+            distance_opacity: 1.,
             color: Vec3::ONE,
             density: 2.,
             height: 12.,

@@ -592,11 +592,36 @@ fn resolve_surface_state(
             stock_blend = clamp(raw_alpha + fresnel * clamp(raw_alpha * 3.333333, 0.0, 1.0), 0.0, 1.0);
         }
         let inv = 1.0 - stock_blend;
-        let skin_rgb = material.character_skin.rgb;
+        var skin_rgb = material.character_skin.rgb;
+        var skin_normal = geometric_normal;
+        var roughness = 0.55;
+        let tint = material.character_subshader.yzw;
+        if material.skin_optics.x < 0. && inv > 0. {
+            // VS2 o3.w/o4.w = TEXCOORD1.xy. PS1 squares raw diffuse and
+            // vertex color. Normal B gates customization, mask RG drives PBR.
+            let uv = input.uv23.xy;
+            let d = textureSampleLevel(sphere_properties_texture, normal_sampler, uv, 0.).rgb;
+            let n = textureSampleLevel(colorset_diffuse_texture, normal_sampler, uv, 0.);
+            let m = textureSampleLevel(multi_map_texture, normal_sampler, uv, 0.);
+            let vertex = input.flow1.rgb;
+            let albedo = d * tint;
+            skin_rgb = albedo * albedo * vertex.g * mix(vec3<f32>(1.), skin_rgb, n.b);
+            roughness = m.g;
+            out.mask = mix(vec3<f32>(m.r * vertex.b, m.gb), out.mask, stock_blend);
+            // The second packed tangent frame arrives in the MDL flow channel.
+            let frame = input.flow0;
+            let b = frame.xyz / max(length(frame.xyz), 1e-6);
+            let t = cross(b, geometric_normal) * frame.w;
+            if camera.options.x > 0.5 && dot(t, t) > 0.0001 {
+                let xy = n.rg - 0.5;
+                let z = sqrt(max(0.25 - dot(xy, xy), 1e-6));
+                skin_normal = normalize(normalize(t) * xy.x + b * xy.y + geometric_normal * z);
+            }
+        }
         out.base = stock_blend * out.base + inv * inv * skin_rgb;
-        out.normal = normalize(mix(geometric_normal, out.normal, stock_blend));
+        out.normal = normalize(mix(skin_normal, out.normal, stock_blend));
         out.properties.x = mix(0.0, out.properties.x, stock_blend);
-        out.properties.y = mix(0.55, out.properties.y, stock_blend);
+        out.properties.y = mix(roughness, out.properties.y, stock_blend);
         out.material_specular = mix(vec3<f32>(0.04), out.material_specular, stock_blend);
         out.emissive *= stock_blend;
         out.emissive_texture_term *= stock_blend;
@@ -807,7 +832,7 @@ fn resolve_extra_properties(input: VertexOutput, color_table_weight: f32) -> Ext
     var extra: ExtraProperties;
     let has_tile = material.extra_properties.x > 0.5;
     let has_sheen = material.extra_properties.y > 0.5;
-    let has_sphere = material.extra_properties.z > 0.5;
+    let has_sphere = material.extra_properties.z > 0.5 && material.character_subshader.x != 2.;
     let has_tile_matrix = material.extra_properties.w > 0.5;
     extra.flags = vec4<f32>(
         select(0.0, 1.0, has_tile),

@@ -79,7 +79,7 @@ fn surface_vertex(input: VertexInput) -> VertexOutput {
         bitangent = skinned.bitangent;
     }
     var shaft_alignment = 1.;
-    let sun_ray = -camera.light_dir.xyz;
+    let sun_ray = select(camera.light_dir.xyz, -camera.light_dir.xyz, camera.light_dir.y >= 0.);
     let ray = material.lightshaft_ray.xyz;
     let type1 = material.bg_env_modes.z > 0.5 && dot(ray, ray) > 1e-10;
     if type1 {
@@ -114,6 +114,17 @@ fn surface_vertex(input: VertexInput) -> VertexOutput {
     out.flow0 = input.flow0;
     out.flow1 = input.flow1;
     let debug_flow = camera.options.w == 26. || camera.options.w == 27.;
+    if material.character_subshader.x == 2. && !debug_flow {
+        // Stockings VS2 carries a second packed bitangent for the skin UVs.
+        var frame = input.flow0.xyz * 2. - 1.;
+        if joint_data.count > 0u {
+            frame = skin_vertex(vec4<f32>(input.position, 1.), input.normal, frame,
+                input.joints, input.weights0, input.weights1).bitangent;
+        }
+        let world_frame = (joint_data.world * vec4<f32>(frame, 0.)).xyz;
+        out.flow0 = vec4<f32>(world_frame / max(length(world_frame), 1e-6), input.flow0.w * 2. - 1.);
+        out.flow1 = vec4<f32>(input.color.rgb * input.color.rgb, input.color.a);
+    }
     if material.crystal_params.y > 0.5 && !debug_flow {
         out.flow0 = joint_data.crystal_emission;
         out.flow1.x = joint_data.crystal_gain.x;
@@ -137,6 +148,7 @@ fn surface_vertex(input: VertexInput) -> VertexOutput {
     out.normal1 = normalize(scene_normal(input.normal1));
     out.bitangent1 = vec4<f32>((joint_data.world * vec4<f32>(input.bitangent1.xyz,0.0)).xyz,input.bitangent1.w);
     out.color1 = vec4<f32>(input.color1.rgb, abs(input.color1.a));
+    out.modulation = joint_data.modulation;
     if material.movement_shaft.w >= 0.0 {
         let rotation = mat3x3<f32>(normalize(joint_data.world[0].xyz),
             normalize(joint_data.world[1].xyz), normalize(joint_data.world[2].xyz));
@@ -159,11 +171,17 @@ fn surface_vertex(input: VertexInput) -> VertexOutput {
         let facing = dot(face_normal, camera.view_dir.xyz);
         let angle = mix(facing * facing, 1.0, material.movement_shaft.z);
         let distance_to_instance = distance(camera.camera_position.xyz, joint_data.world[3].xyz);
+        // Client RVA 2ae268..2ae326 and 2ae4b7. The low byte is red.
+        var gain = joint_data.shaft_gain;
+        if joint_data.shaft_far > 0. {
+            gain *= 1. - pow(saturate(distance_to_instance / joint_data.shaft_far), 8.);
+        }
+        let rgb = unpack4x8unorm(joint_data.shaft_rgb).rgb;
+        out.modulation = vec4<f32>(out.modulation.rgb * rgb * gain, out.modulation.a);
         out.color.a *= angle * clamp(distance_to_instance * material.movement_shaft.w - 1.0, 0.0, 1.0);
     }
     out.world_position = position.xyz;
     out.model_position = input.position;
-    out.modulation = joint_data.modulation;
     return out;
 }
 
@@ -282,7 +300,9 @@ fn fs_dither_depth(input: VertexOutput) -> FragmentOutput {
 fn fs_skin_guide(input: VertexOutput) -> @location(0) vec4<f32> {
     // Honor the same discard paths (including dissolves) as the surface.
     let shaded = shade_material(input, false, vec4<f32>(0., 0., 0., -1.));
-    return vec4<f32>(normalize(input.normal), 1. / input.clip_position.w);
+    // Row lengths remove the view rotation from the perspective projection.
+    let rows = transpose(camera.view_proj);
+    return vec4<f32>(1., length(rows[0].xyz), length(rows[1].xyz), 1. / input.clip_position.w);
 }
 
 @fragment
