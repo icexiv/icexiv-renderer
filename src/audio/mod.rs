@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod audit;
+pub mod dsp;
 mod hca;
 pub mod mix;
 mod vorbis;

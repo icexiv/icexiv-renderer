@@ -20,6 +20,9 @@ fn retail_scd_census() -> Result<()> {
     let mut no_waves = 0;
     let mut programs = BTreeMap::new();
     let mut ops = BTreeMap::new();
+    let mut filter_modes = BTreeMap::new();
+    let mut cross_bank = 0;
+    let mut random_attributes = BTreeMap::new();
     let mut kinds = BTreeMap::new();
     let mut hashes = std::collections::BTreeSet::new();
     let mut paths = std::collections::BTreeSet::new();
@@ -94,16 +97,31 @@ fn retail_scd_census() -> Result<()> {
         }
         for t in &scd.tracks {
             *programs.entry(t.first_opcode).or_insert(0) += 1;
-            for (op, _) in t
+            for (op, cmd) in t
                 .commands()
                 .with_context(|| format!("track in {hash:08x}"))?
             {
+                use crate::assets::formats::scd::Command;
+                match cmd {
+                    Command::External(bank, _) | Command::InnerSound(bank, _)
+                        if bank != scd.number =>
+                    {
+                        cross_bank += 1
+                    }
+                    Command::Filter { kind, .. } => *filter_modes.entry(kind).or_insert(0) += 1,
+                    _ => {}
+                }
                 *ops.entry(op).or_insert(0) += 1;
             }
         }
         sounds += scd.sounds.len();
         tracks += scd.tracks.len();
         for sound in &scd.sounds {
+            if matches!(sound.kind, 2 | 12) {
+                *random_attributes
+                    .entry(format!("{:#x}", sound.attributes))
+                    .or_insert(0) += 1;
+            }
             *kinds.entry(sound.kind).or_insert(0) += 1;
             for r in &sound.routes {
                 if r.track as usize >= scd.tracks.len() || r.wave as usize >= scd.waves.len() {
@@ -148,6 +166,9 @@ fn retail_scd_census() -> Result<()> {
             }
         }
     }
+    println!(
+        "cross-bank {cross_bank} filters {filter_modes:?} random attributes {random_attributes:?}"
+    );
     println!(
         "{timelines} timelines {tags:?} {linked} linked sounds {script_errors} script errors {unresolved:?} unresolved routes"
     );

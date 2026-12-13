@@ -25,7 +25,12 @@ pub enum Command {
     LoopEnd,
     External(u16, i16),
     ModulationOff(u32),
-    Filter([u32; 4]),
+    Filter {
+        kind: u32,
+        cutoff: f32,
+        resonance: f32,
+        gain: f32,
+    },
     ChannelVolume,
     VolumeCurve,
     Modulation([u32; 3]),
@@ -83,7 +88,15 @@ impl Track<'_> {
                 34 => (RandomWait(u(0)?, u(4)?), 8),
                 36 => (CutOff, 0),
                 47 => (Version(half(tail, 0)?), 2),
-                59 => (Filter([u(0)?, u(4)?, u(8)?, u(12)?]), 16),
+                59 => (
+                    Filter {
+                        kind: u(0)?,
+                        cutoff: f(4)?,
+                        resonance: f(8)?,
+                        gain: f(12)?,
+                    },
+                    16,
+                ),
                 4 => (Modulation([u(0)?, u(4)?, u(8)?]), 12),
                 60 => (InnerSound(half(tail, 0)?, half(tail, 2)?), 4),
                 64 => {

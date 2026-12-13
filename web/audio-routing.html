@@ -1,0 +1,63 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Retail SCD routing and filter regression</title>
+<pre>running</pre>
+<script type="module">
+import init, { ScdRouter } from "./icexiv_renderer.js";
+import { playScd } from "./icexiv-timeline.js";
+
+const routerOutput = document.querySelector("pre");
+async function register(router, hash) {
+  const response = await fetch(hash + ".scd");
+  if (!response.ok) throw Error(hash);
+  return router.register(new Uint8Array(await response.arrayBuffer()));
+}
+async function measure(router, bank, sound) {
+  const ctx = new OfflineAudioContext(2, 96000, 48000);
+  playScd(ctx, router.render(bank, sound, 48000, 96000, 42, 0));
+  const samples = (await ctx.startRendering()).getChannelData(0);
+  let power = 0;
+  for (const x of samples) power += x*x;
+  if (!(power > 0 && Number.isFinite(power))) throw Error("Invalid PCM");
+  // RMS of non-overlapping 1024-frame DFT bins, in linear amplitude.
+  const bins = [16, 128, 448].map(k => {
+    let sum = 0;
+    for (let start = 0; start + 1024 <= samples.length; start += 1024) {
+      let re = 0, im = 0;
+      for (let i = 0; i < 1024; i++) {
+        const phase = i * 2 * Math.PI * k / 1024;
+        re += samples[start + i] * Math.cos(phase);
+        im += samples[start + i] * Math.sin(phase);
+      }
+      sum += re*re + im*im;
+    }
+    return Math.sqrt(sum / Math.floor(samples.length / 1024)) / 1024;
+  });
+  return { rms: Math.sqrt(power / samples.length), bins };
+}
+try {
+  await init();
+  const router = new ScdRouter();
+  const weightedBank = await register(router, "0e780446");
+  router.seed_selection(1, 2, 3, 4);
+  const weighted = [];
+  for (let i = 0; i < 3; i++) weighted.push(await measure(router, weightedBank, 4));
+  if (weighted[0].rms === weighted[1].rms || weighted[0].rms !== weighted[2].rms)
+    throw Error("Group history mismatch");
+  const nested = await measure(router, await register(router, "03f46c4e"), 2);
+  const filters = {};
+  for (const [hash, sound] of [["045cdc8c", 4], ["b615ff9b", 15]]) {
+    const bank = await register(router, hash);
+    router.bypass_filters = true;
+    const before = await measure(router, bank, sound);
+    router.bypass_filters = false;
+    const after = await measure(router, bank, sound);
+    if (!(after.rms < before.rms)) throw Error("Filter did not attenuate " + hash);
+    filters[hash] = { before, after };
+  }
+  router.free();
+  routerOutput.textContent = JSON.stringify({weighted, nested, filters}, null, 2);
+} catch (e) {
+  routerOutput.textContent = String(e) + e.stack;
+}
+</script>

@@ -1,11 +1,13 @@
 pub mod eqp;
 pub mod havok;
 pub mod imc;
+pub mod lvb;
 pub mod mdl;
 pub(crate) mod pcb;
 pub mod phyb;
 pub mod scd;
 pub mod stm;
+pub mod tera;
 pub mod tex;
 pub mod tmb;
 

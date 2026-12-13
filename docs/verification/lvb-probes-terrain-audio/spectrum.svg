@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="352" viewBox="0 0 900 352" role="img" aria-labelledby="title">
+<title id="title">OfflineAudioContext filter response relative to bypass, dB</title>
+<rect width="900" height="352" rx="10" fill="#f3f6fa"/>
+<g font-family="sans-serif" fill="#19314b">
+<text x="28" y="35" font-size="20" font-weight="bold">Filter response relative to bypass</text>
+<text x="28" y="59" font-size="14">Chromium OfflineAudioContext · left channel · 48 kHz · 96,000 frames</text>
+<text x="28" y="106" font-size="16" font-weight="bold">045cdc8c</text>
+<text x="28" y="128" font-size="14">mode 2</text>
+<text x="150" y="107" font-size="14">750 Hz</text>
+<rect x="225" y="94" width="540" height="16" fill="#dce5ee"/>
+<rect x="268.945" y="94" width="496.055" height="16" fill="#236d9a"/>
+<text x="780" y="107" font-size="14">-41.338 dB</text>
+<text x="150" y="136" font-size="14">6 kHz</text>
+<rect x="225" y="123" width="540" height="16" fill="#dce5ee"/>
+<rect x="335.357" y="123" width="429.643" height="16" fill="#236d9a"/>
+<text x="780" y="136" font-size="14">-35.804 dB</text>
+<text x="150" y="165" font-size="14">21 kHz</text>
+<rect x="225" y="152" width="540" height="16" fill="#dce5ee"/>
+<rect x="657.333" y="152" width="107.667" height="16" fill="#236d9a"/>
+<text x="780" y="165" font-size="14">-8.972 dB</text>
+<text x="28" y="217" font-size="16" font-weight="bold">b615ff9b</text>
+<text x="28" y="239" font-size="14">mode 1</text>
+<text x="150" y="218" font-size="14">750 Hz</text>
+<rect x="225" y="205" width="540" height="16" fill="#dce5ee"/>
+<rect x="764.975" y="205" width="0.025" height="16" fill="#00776b"/>
+<text x="780" y="218" font-size="14">-0.002 dB</text>
+<text x="150" y="247" font-size="14">6 kHz</text>
+<rect x="225" y="234" width="540" height="16" fill="#dce5ee"/>
+<rect x="764.995" y="234" width="0.005" height="16" fill="#00776b"/>
+<text x="780" y="247" font-size="14">≈0 dB</text>
+<text x="150" y="276" font-size="14">21 kHz</text>
+<rect x="225" y="263" width="540" height="16" fill="#dce5ee"/>
+<rect x="753.632" y="263" width="11.368" height="16" fill="#00776b"/>
+<text x="780" y="276" font-size="14">-0.947 dB</text>
+<text x="225" y="317" font-size="13" text-anchor="middle">-45</text>
+<text x="285" y="317" font-size="13" text-anchor="middle">-40</text>
+<text x="345" y="317" font-size="13" text-anchor="middle">-35</text>
+<text x="405" y="317" font-size="13" text-anchor="middle">-30</text>
+<text x="465" y="317" font-size="13" text-anchor="middle">-25</text>
+<text x="525" y="317" font-size="13" text-anchor="middle">-20</text>
+<text x="585" y="317" font-size="13" text-anchor="middle">-15</text>
+<text x="645" y="317" font-size="13" text-anchor="middle">-10</text>
+<text x="705" y="317" font-size="13" text-anchor="middle">-5</text>
+<text x="765" y="317" font-size="13" text-anchor="middle">0</text>
+</g></svg>
