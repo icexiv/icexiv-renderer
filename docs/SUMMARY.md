@@ -61,5 +61,6 @@
 ---
 
 - [Logs](_logs/README.md)
+  - [FFXIV 7.x 还原度与渲染架构审查](_logs/2026-12-13-ffxiv-parity-and-architecture-audit.md)
   - [`v0.1.0` 就绪度审计与内部收敛路线图](_logs/2026-12-05-v0.1.0-readiness-audit.md)
   - [技术债审计与冻结前重构方案](_logs/2026-12-04-renderer-tech-debt-audit.md)

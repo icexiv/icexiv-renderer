@@ -1,0 +1,17 @@
+fn view(kind: String, source: String) -> Block;
+
+fn kpi_row(source: String) -> Block {
+    view("kpi", source)
+}
+
+fn pipeline_compare(source: String) -> Block {
+    view("pipeline", source)
+}
+
+fn score_bars(source: String) -> Block {
+    view("scores", source)
+}
+
+fn diagnosis_table(source: String) -> Block {
+    view("diagnosis", source)
+}
