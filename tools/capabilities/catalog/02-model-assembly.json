@@ -452,40 +452,50 @@
           "id": "assembly.eid_attach",
           "name": "角色与武器特效挂点（MDL ElementId & EID）",
           "status": "partial",
-          "parity": "runtime-only",
-          "summary": "已完整接通 MDL ElementId 与 .eid 挂点解析及随骨骼实时变换",
-          "gap": "引擎路径完整，但当前默认 VFS 资产包缺失部分角色类物品的 .eid 文件（涉及 780 件物品的独有挂点）",
-          "details": "武器剑身基部/中部/尖部及角色 EID 挂点均可实时输出世界矩阵供 AVFX Binder 绑定；补齐对应 .eid 资源即可消除缺失。",
-          "verification": ["源码核对", "单元测试", "CPU 装配"],
+          "parity": "visual-verified",
+          "summary": "支持 MDL ElementId 与 .eid 挂点解析及随骨骼实时变换",
+          "gap": "默认 VFS 缺少 780 件角色类物品的独有 EID 端点。本次 GPU 对照覆盖角色双手挂点，未覆盖独立武器模型。",
+          "details": "武器与角色挂点输出世界矩阵供 AVFX Binder 绑定。RTX Vulkan 验证 c0101 的 EID 32、33 在旋转和非均匀缩放下的位置与三轴，切换挂点两帧变化 29,600、58,512 个像素。",
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
           "coverage": "默认 VFS 存在 780 件角色类物品缺独有 EID 端点",
           "code": [
             "src/assets/formats/mdl/metadata.rs",
             "src/scene/eid.rs",
-            "src/assets/vfx.rs"
-          ]
+            "src/assets/vfx.rs",
+            "src/scene/runtime/action.rs",
+            "src/render/api/retail_effects/contact.rs"
+          ],
+          "tests": ["gpu_cn_eid_hand_binders_follow_affine_bones"],
+          "doc": "../verification/pcb-capsule-avfx-collision/"
         },
         {
           "id": "assembly.pcb_collision",
           "name": "家具与地形碰撞网格（PCB）",
           "status": "partial",
-          "parity": "runtime-only",
-          "summary": "已支持家具 PCB 及按 TerritoryType 加载的地形碰撞射线查询，驱动粒子落地与反弹",
-          "gap": "默认 VFS 缺失 998 件家具的独立 PCB 文件，角色动态胶囊体尚未接入 AVFX 粒子与 FitGround 查询。",
-          "details": "静态家具碰撞与大地图地形碰撞已接入场景 runtime 的地面/反弹查询接口，供 AVFX 粒子碰撞和 FitGround 绑定使用。启用角色 PHYB 后，Scene::actor_capsules 按角色导出求解后的世界空间胶囊体，ActorCapsule::clearance 支持点到表面的有符号距离查询，Web 可通过 actorClothState 读取。",
-          "verification": ["源码核对", "单元测试", "CPU 装配"],
+          "parity": "visual-verified",
+          "summary": "已支持家具和地形 PCB、角色动态胶囊体共同驱动 AVFX 粒子碰撞与 FitGround",
+          "gap": "默认 VFS 缺失 998 件家具的独立 PCB 文件，角色自身排除策略尚未与客户端掩码逐项对照。",
+          "details": "Scene::actor_capsules 与场景查询共享 PHYB 世界空间结果。动作按最近命中选择表面并跳过自身胶囊体。RTX Vulkan 实测家具 26 PCB 原档销毁及受控反射，移动角色胶囊体反射两帧变化 189、65 个像素。",
+          "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染"],
           "coverage": "默认 VFS 存在 998 件家具缺独立 PCB",
           "code": [
+            "src/scene/runtime/capsule.rs",
+            "src/render/api/retail_effects/contact.rs",
             "src/assets/furniture/collision.rs",
             "src/scene/territory.rs",
             "src/scene/runtime/action.rs",
             "src/scene/runtime/actor.rs",
-            "src/scene/web/commands.rs"
+            "src/scene/web/commands.rs",
+            "src/scene/timeline/ground.rs"
           ],
           "tests": [
+            "gpu_cn_pcb_and_moving_capsule_particle_contacts",
+            "moving_capsule_reflects_particle_before_pcb_and_filters_owner",
+            "fit_ground_uses_foreign_capsule_and_skips_own",
             "gpu_cn_cape_tail_and_dynamic_capsules",
             "swept_capsule_blocks_node_and_moving_arm"
           ],
-          "doc": "../verification/cloth-physics-complete/"
+          "doc": "../verification/pcb-capsule-avfx-collision/"
         }
       ]
     }

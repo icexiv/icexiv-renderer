@@ -201,3 +201,6 @@ fn retail_modelskin_fresnel_three_draws_both_authored_body_auras() -> Result<()>
     }
     Ok(())
 }
+
+#[path = "contact.rs"]
+mod contact;

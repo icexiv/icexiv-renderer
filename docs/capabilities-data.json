@@ -51,8 +51,8 @@
   },
   "parityCounts": {
     "assembly-verified": 55,
-    "visual-verified": 74,
-    "runtime-only": 4,
+    "visual-verified": 77,
+    "runtime-only": 1,
     "total": 133
   },
   "supportedParityCounts": {
@@ -543,8 +543,8 @@
       },
       "parityCounts": {
         "assembly-verified": 5,
-        "visual-verified": 11,
-        "runtime-only": 2,
+        "visual-verified": 13,
+        "runtime-only": 0,
         "total": 18
       },
       "supportedParityCounts": {
@@ -1012,8 +1012,8 @@
           },
           "parityCounts": {
             "assembly-verified": 2,
-            "visual-verified": 2,
-            "runtime-only": 2,
+            "visual-verified": 4,
+            "runtime-only": 0,
             "total": 6
           },
           "supportedParityCounts": {
@@ -1143,45 +1143,59 @@
               "id": "assembly.eid_attach",
               "name": "角色与武器特效挂点（MDL ElementId & EID）",
               "status": "partial",
-              "parity": "runtime-only",
-              "summary": "已完整接通 MDL ElementId 与 .eid 挂点解析及随骨骼实时变换",
-              "details": "武器剑身基部/中部/尖部及角色 EID 挂点均可实时输出世界矩阵供 AVFX Binder 绑定；补齐对应 .eid 资源即可消除缺失。",
+              "parity": "visual-verified",
+              "summary": "支持 MDL ElementId 与 .eid 挂点解析及随骨骼实时变换",
+              "details": "武器与角色挂点输出世界矩阵供 AVFX Binder 绑定。RTX Vulkan 验证 c0101 的 EID 32、33 在旋转和非均匀缩放下的位置与三轴，切换挂点两帧变化 29,600、58,512 个像素。",
               "verification": [
                 "源码核对",
                 "单元测试",
-                "CPU 装配"
+                "CPU 装配",
+                "GPU 渲染"
               ],
               "code": [
                 "src/assets/formats/mdl/metadata.rs",
                 "src/scene/eid.rs",
-                "src/assets/vfx.rs"
+                "src/assets/vfx.rs",
+                "src/scene/runtime/action.rs",
+                "src/render/api/retail_effects/contact.rs"
               ],
-              "gap": "引擎路径完整，但当前默认 VFS 资产包缺失部分角色类物品的 .eid 文件（涉及 780 件物品的独有挂点）",
-              "coverage": "默认 VFS 存在 780 件角色类物品缺独有 EID 端点"
+              "gap": "默认 VFS 缺少 780 件角色类物品的独有 EID 端点。本次 GPU 对照覆盖角色双手挂点，未覆盖独立武器模型。",
+              "coverage": "默认 VFS 存在 780 件角色类物品缺独有 EID 端点",
+              "doc": "../verification/pcb-capsule-avfx-collision/",
+              "tests": [
+                "gpu_cn_eid_hand_binders_follow_affine_bones"
+              ]
             },
             {
               "id": "assembly.pcb_collision",
               "name": "家具与地形碰撞网格（PCB）",
               "status": "partial",
-              "parity": "runtime-only",
-              "summary": "已支持家具 PCB 及按 TerritoryType 加载的地形碰撞射线查询，驱动粒子落地与反弹",
-              "details": "静态家具碰撞与大地图地形碰撞已接入场景 runtime 的地面/反弹查询接口，供 AVFX 粒子碰撞和 FitGround 绑定使用。启用角色 PHYB 后，Scene::actor_capsules 按角色导出求解后的世界空间胶囊体，ActorCapsule::clearance 支持点到表面的有符号距离查询，Web 可通过 actorClothState 读取。",
+              "parity": "visual-verified",
+              "summary": "已支持家具和地形 PCB、角色动态胶囊体共同驱动 AVFX 粒子碰撞与 FitGround",
+              "details": "Scene::actor_capsules 与场景查询共享 PHYB 世界空间结果。动作按最近命中选择表面并跳过自身胶囊体。RTX Vulkan 实测家具 26 PCB 原档销毁及受控反射，移动角色胶囊体反射两帧变化 189、65 个像素。",
               "verification": [
                 "源码核对",
                 "单元测试",
-                "CPU 装配"
+                "CPU 装配",
+                "GPU 渲染"
               ],
               "code": [
+                "src/scene/runtime/capsule.rs",
+                "src/render/api/retail_effects/contact.rs",
                 "src/assets/furniture/collision.rs",
                 "src/scene/territory.rs",
                 "src/scene/runtime/action.rs",
                 "src/scene/runtime/actor.rs",
-                "src/scene/web/commands.rs"
+                "src/scene/web/commands.rs",
+                "src/scene/timeline/ground.rs"
               ],
-              "gap": "默认 VFS 缺失 998 件家具的独立 PCB 文件，角色动态胶囊体尚未接入 AVFX 粒子与 FitGround 查询。",
+              "gap": "默认 VFS 缺失 998 件家具的独立 PCB 文件，角色自身排除策略尚未与客户端掩码逐项对照。",
               "coverage": "默认 VFS 存在 998 件家具缺独立 PCB",
-              "doc": "../verification/cloth-physics-complete/",
+              "doc": "../verification/pcb-capsule-avfx-collision/",
               "tests": [
+                "gpu_cn_pcb_and_moving_capsule_particle_contacts",
+                "moving_capsule_reflects_particle_before_pcb_and_filters_owner",
+                "fit_ground_uses_foreign_capsule_and_skips_own",
                 "gpu_cn_cape_tail_and_dynamic_capsules",
                 "swept_capsule_blocks_node_and_moving_arm"
               ]
@@ -3182,8 +3196,8 @@
       },
       "parityCounts": {
         "assembly-verified": 19,
-        "visual-verified": 18,
-        "runtime-only": 1,
+        "visual-verified": 19,
+        "runtime-only": 0,
         "total": 38
       },
       "supportedParityCounts": {
@@ -3206,8 +3220,8 @@
           },
           "parityCounts": {
             "assembly-verified": 3,
-            "visual-verified": 1,
-            "runtime-only": 1,
+            "visual-verified": 2,
+            "runtime-only": 0,
             "total": 5
           },
           "supportedParityCounts": {
@@ -3321,24 +3335,27 @@
             },
             {
               "id": "avfx.collision",
-              "name": "粒子表面碰撞反弹（PCB / 地形）",
+              "name": "粒子表面碰撞反弹（PCB / 地形 / 角色胶囊体）",
               "status": "partial",
-              "parity": "runtime-only",
-              "summary": "支持按运动线段查询 PCB 与场景三角形，执行销毁、反射及吸附响应。",
-              "details": "粒子出生的每个非空运动子步都会更新射线起点，立即应用销毁、吸附或反射速度。Quad 与 Windmill 保留空更新。",
+              "parity": "visual-verified",
+              "summary": "支持按运动线段查询 PCB、场景三角形和角色动态胶囊体，执行销毁、反射及吸附响应。",
+              "details": "粒子出生的每个非空运动子步都会更新射线起点，立即应用销毁、吸附或反射速度。Quad 与 Windmill 保留空更新。RTX Vulkan 原档销毁两帧变化 14,513、11,525 个像素，单字段受控反射在家具 PCB 上变化 178、61 个像素，在运动角色胶囊体上变化 189、65 个像素。",
               "verification": [
                 "源码核对",
                 "单元测试",
-                "CPU 装配"
+                "CPU 装配",
+                "GPU 渲染"
               ],
               "code": [
+                "src/scene/runtime/capsule.rs",
+                "src/render/api/retail_effects/contact.rs",
                 "crates/avfx/src/sim/trace.rs",
                 "crates/avfx/src/sim/playback.rs",
                 "src/scene/timeline/ground.rs"
               ],
-              "gap": "碰撞查询需要宿主提供场景射线或 PCB。原包未检出已启用的运动预推进碰撞组合，该组合用确定性控制样本覆盖。",
-              "coverage": "88 份 AVFX 含碰撞定义，6 份原包与家具 PCB 联测",
-              "doc": "../verification/avfx-bindings-collision/README",
+              "gap": "碰撞依赖宿主提供表面。国服原包未检出 Coll=1 或启用的运动预推进碰撞组合，反弹和预推进使用受控样本。",
+              "coverage": "88 份 AVFX 含碰撞定义（60 个销毁、53 个吸附），6 份原包与家具 PCB 联测",
+              "doc": "../verification/pcb-capsule-avfx-collision/",
               "contracts": [
                 {
                   "name": "出生子步的反射参与下一次积分，重放可复现",
@@ -3347,6 +3364,9 @@
                 }
               ],
               "tests": [
+                "gpu_cn_pcb_and_moving_capsule_particle_contacts",
+                "moving_capsule_reflects_particle_before_pcb_and_filters_owner",
+                "fit_ground_uses_foreign_capsule_and_skips_own",
                 "prewarm_reflection_changes_the_next_birth_substep_and_replays",
                 "retail_particles_query_furniture_collision_during_staged_updates",
                 "swept_particle_collisions_retire_or_snap_at_the_native_segment_hit"

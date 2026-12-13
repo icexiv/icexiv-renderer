@@ -2251,6 +2251,17 @@ pub struct AvfxFile {
 }
 
 impl AvfxFile {
+    /// Whether an action listener can issue a particle or FitGround query.
+    pub fn uses_scene_collision(&self) -> bool {
+        self.particles.iter().any(|p| matches!(p.collision_mode(), 0..=2))
+            || self.binders.iter().any(|b| {
+                [&b.properties_start, &b.properties_1, &b.properties_2, &b.properties_goal]
+                    .into_iter()
+                    .flatten()
+                    .any(|p| p.bind_target_point_type == 1)
+            })
+    }
+
     pub fn parse(bytes: &[u8]) -> Result<Self, AvfxParseError> {
         let root = AvfxNodeView::parse_root(bytes)?;
         let mut warnings = Vec::new();

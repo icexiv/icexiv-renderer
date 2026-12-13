@@ -3,6 +3,7 @@ use crate::assets::{
     formats::pcb::Triangle,
     furniture::collision::{CollisionMesh, transform_faces},
 };
+use crate::scene::runtime::{ActorCapsule, InstanceId};
 use anyhow::{Result, ensure};
 use glam::{DVec3, Mat4, Vec3};
 use std::sync::{Arc, RwLock};
@@ -12,7 +13,7 @@ use std::sync::{Arc, RwLock};
 #[derive(Clone, Debug, Default)]
 pub(super) struct Ground {
     triangles: Vec<Triangle>,
-    pub(super) scene: Option<Arc<SceneGround>>,
+    pub(super) scene: Option<Arc<dyn VfxGroundRaycast>>,
 }
 
 impl Ground {
@@ -31,8 +32,26 @@ impl Ground {
 /// The scene owns placement and visibility. Action Documents retain this same world across resets.
 #[derive(Debug, Default)]
 pub(in crate::scene) struct SceneGround {
-    placed: RwLock<Vec<Placed>>,
+    surfaces: RwLock<Surfaces>,
     territory: RwLock<Option<crate::scene::territory::Territory>>,
+}
+
+#[derive(Debug, Default)]
+struct Surfaces {
+    placed: Vec<Placed>,
+    capsules: Vec<(InstanceId, ActorCapsule)>,
+}
+
+#[derive(Debug)]
+struct ActionGround {
+    world: Arc<SceneGround>,
+    owner: InstanceId,
+}
+
+impl VfxGroundRaycast for ActionGround {
+    fn hit_segment(&self, start: [f32; 3], end: [f32; 3]) -> Option<VfxGroundHit> {
+        self.world.query(start, end, Some(self.owner))
+    }
 }
 
 #[derive(Debug)]
@@ -44,17 +63,41 @@ struct Placed {
 }
 
 impl SceneGround {
-    pub(in crate::scene) fn set_territory(&self, territory: Option<crate::scene::territory::Territory>) {
+    pub(in crate::scene) fn set_territory(
+        &self,
+        territory: Option<crate::scene::territory::Territory>,
+    ) {
         *self.territory.write().unwrap() = territory;
     }
 
+    #[cfg(test)]
     pub(in crate::scene) fn update<'a>(
         &self,
         sources: impl Iterator<Item = (&'a CollisionMesh, Mat4)>,
     ) {
-        let mut placed = self.placed.write().unwrap();
+        self.refresh(sources.map(|mesh| (Some(mesh), None)));
+    }
+
+    pub(in crate::scene) fn refresh<'a>(
+        &self,
+        sources: impl Iterator<
+            Item = (
+                Option<(&'a CollisionMesh, Mat4)>,
+                Option<(InstanceId, &'a [ActorCapsule])>,
+            ),
+        >,
+    ) {
+        let mut surfaces = self.surfaces.write().unwrap();
+        let Surfaces { placed, capsules } = &mut *surfaces;
+        capsules.clear();
         let mut count = 0;
-        for (mesh, matrix) in sources {
+        for (placement, actor) in sources {
+            if let Some((id, shapes)) = actor {
+                capsules.extend(shapes.iter().map(|&shape| (id, shape)));
+            }
+            let Some((mesh, matrix)) = placement else {
+                continue;
+            };
             let index = count;
             count += 1;
             if placed
@@ -87,16 +130,50 @@ impl SceneGround {
 
 impl VfxGroundRaycast for SceneGround {
     fn hit_segment(&self, start: [f32; 3], end: [f32; 3]) -> Option<VfxGroundHit> {
+        self.query(start, end, None)
+    }
+}
+
+impl SceneGround {
+    pub(in crate::scene) fn excluding(
+        self: &Arc<Self>,
+        owner: InstanceId,
+    ) -> Arc<dyn VfxGroundRaycast> {
+        Arc::new(ActionGround {
+            world: self.clone(),
+            owner,
+        })
+    }
+
+    fn query(
+        &self,
+        start: [f32; 3],
+        end: [f32; 3],
+        owner: Option<InstanceId>,
+    ) -> Option<VfxGroundHit> {
         let [a, b] = [start, end].map(Vec3::from);
         let min = a.min(b);
         let max = a.max(b);
-        self.placed
-            .read()
-            .unwrap()
+        let surfaces = self.surfaces.read().unwrap();
+        surfaces
+            .placed
             .iter()
             .filter(|p| p.bounds[0].cmple(max).all() && min.cmple(p.bounds[1]).all())
             .filter_map(|p| hit_triangles(&p.triangles, start, end, true))
-            .chain(self.territory.read().unwrap().as_ref().and_then(|t| t.hit_segment(start, end)))
+            .chain(
+                surfaces
+                    .capsules
+                    .iter()
+                    .filter(|(id, _)| Some(*id) != owner)
+                    .filter_map(|(_, capsule)| capsule.sweep(a, b, 0.)),
+            )
+            .chain(
+                self.territory
+                    .read()
+                    .unwrap()
+                    .as_ref()
+                    .and_then(|t| t.hit_segment(start, end)),
+            )
             .min_by(|a, b| a.fraction.total_cmp(&b.fraction))
     }
 }
