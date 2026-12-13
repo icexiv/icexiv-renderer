@@ -149,26 +149,16 @@
             cp web/icexiv-viewport.js web/icexiv-viewport.d.ts web/scene-protocol.d.ts web/scene-recipes.js web/icexiv-controls.js web/icexiv-timeline.js web/effect-worker.js $out/pkg/
           '';
         };
+        siteMounts = (fromTOML (builtins.readFile ./Notist.toml)).site.mounts;
         site =
           pkgs.runCommand "icexiv-renderer-docs"
             { nativeBuildInputs = [ notist.packages.${system}.default ]; }
             ''
               cp -r ${
-                source [
+                source ([
                   ./Notist.toml
                   ./docs
-                  ./src/assets/formats/pcb.rs
-                  ./src/assets/formats/retail_tests.rs
-                  ./src/assets/formats/tmb.rs
-                  ./src/scene/timeline/endpoints_tests.rs
-                  ./tests/fixtures/face
-                  ./tests/fixtures/tmb
-                  ./tests/anim_tmb_parity.rs
-                  ./tests/timeline.rs
-                  ./tests/tmb_command_layouts.rs
-                  ./crates/avfx/src/sim/fixtures/parameter-retail.json
-                  ./crates/avfx/src/sim/fixtures/disc-polygon-geometry.json
-                ]
+                ] ++ map (mount: ./. + "/${mount.source}") siteMounts)
               }/. .
               notist build
               cp -r notist-output/icexiv-renderer $out
