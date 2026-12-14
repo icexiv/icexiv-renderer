@@ -31,7 +31,7 @@ flowchart TB
 | 步骤 | 解决的核心痛点 | 关键动作 | 当前状态 |
 | --- | --- | --- | --- |
 | [Step 0 · GPU ColorTable 与共享采样器](00-gpu-color-table.md) | 2 KiB 色表被 CPU 展开成 7～8 张大图，吃爆显存与槽位 | 4 KiB GPU Uniform 查表、共享采样器收拢、纹章与借槽解耦 | 已完成，20 帧原色零差异 |
-| Step 1 · 上下文拆分与帧编排瘦身 | `context.rs` 68 字段泥球、每帧建组与白拷贝、`fs_skin_guide` 重跑着色 | 按生命周期拆上下文、引入轻量 Pass 编排器、独立裁剪引导路径 | 待启动 |
+| [Step 1 · 上下文拆分与帧编排瘦身](01-context-and-frame-orchestration.md) | `context.rs` 68 字段泥球、每帧建组与白拷贝、`fs_skin_guide` 重跑着色 | 按生命周期拆为 4 层、`FramePlan + FrameTarget` 编排、独立裁剪引导路径 | 已完成，40 份输出零差异 |
 | Step 2 · 五族材质拆分与硬件纹理归位 | 单一材质组贴顶，阴影/SSAO/球图/图集/折射被迫手写软件采样 | 按 5 个材质族拆布局与入口、`MaterialKind` 枚举化、消除 `flow` 劫持 | 待启动 |
 | Step 3 · 文件、API 与历史命名收尾 | 巨型文件测试混放、推进入口组合爆炸、双轨装配与 `weapon_*` 残留 | 拆分测试、收敛 `VfxFrameInputs`、统一穿搭遮蔽核、清理旧命名 | 待启动 |
 
