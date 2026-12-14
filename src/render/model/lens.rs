@@ -162,19 +162,36 @@ impl LensPass {
             history: None,
         }
     }
+    pub(super) fn prepare_history(&mut self, device: &wgpu::Device, post: &PostProcessState) {
+        if self
+            .history
+            .as_ref()
+            .is_none_or(|(t, _)| t.size() != post.scene_texture.size())
+        {
+            let t = create_post_texture(
+                device,
+                "temporal history",
+                post.width,
+                post.height,
+                wgpu::TextureUsages::COPY_DST,
+            );
+            let view = t.create_view(&Default::default());
+            self.history = Some((t, view));
+        }
+    }
     pub(super) fn draw(
-        &mut self,
+        &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        post: &PostProcessState,
-        depth: &wgpu::TextureView,
+        encoder: &mut FrameEncoder,
+        target: &FrameTarget,
         sampler: &wgpu::Sampler,
         stable_inverse_vp: [[f32; 4]; 4],
         previous: Option<(Mat4, f32)>,
         options: ModelRenderOptions,
         orbit_distance: f32,
     ) {
+        let post = target.post;
         let lens = options.depth_of_field.unwrap_or_default();
 
         let (prev, weight) = previous.unwrap_or((Mat4::IDENTITY, 0.));
@@ -188,82 +205,56 @@ impl LensPass {
                 weight: [weight, 0., 0., 0.],
             }),
         );
-        if options.taa_enabled
-            && self
-                .history
-                .as_ref()
-                .is_none_or(|(t, _)| t.size() != post.scene_texture.size())
-        {
-            let t = create_post_texture(
-                device,
-                "temporal history",
-                post.width,
-                post.height,
-                wgpu::TextureUsages::COPY_DST,
-            );
-            let view = t.create_view(&Default::default());
-            self.history = Some((t, view));
-        }
         use wgpu::BindingResource as R;
-        let resources = [
-            R::TextureView(&post.screen_copy_view),
-            R::TextureView(depth),
-            R::TextureView(
-                self.history
-                    .as_ref()
-                    .map_or(&post.screen_copy_view, |(_, v)| v),
-            ),
-            R::Sampler(sampler),
-            self.uniform.as_entire_binding(),
+        let passes = [
+            options.taa_enabled.then_some((&self.temporal, true)),
+            options.depth_of_field.map(|_| (&self.dof, false)),
         ];
-        let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("HDR lens"),
-            layout: &self.layout,
-            entries: &resources
-                .into_iter()
-                .enumerate()
-                .map(|(i, resource)| wgpu::BindGroupEntry {
-                    binding: i as u32,
-                    resource,
-                })
-                .collect::<Vec<_>>(),
-        });
-        for (enabled, pipeline, temporal) in [
-            (options.taa_enabled, &self.temporal, true),
-            (options.depth_of_field.is_some(), &self.dof, false),
-        ] {
-            if !enabled {
-                continue;
-            }
-            encoder.copy_texture_to_texture(
-                post.scene_texture.as_image_copy(),
-                post.screen_copy_texture.as_image_copy(),
-                post.scene_texture.size(),
+        let count = passes.iter().flatten().count();
+        for (i, (pipeline, temporal)) in passes.into_iter().flatten().enumerate() {
+            let (source, destination) = target.lens_pair(encoder, i, count);
+            let resources = [
+                R::TextureView(source),
+                R::TextureView(target.depth),
+                R::TextureView(self.history.as_ref().map_or(source, |(_, v)| v)),
+                R::Sampler(sampler),
+                self.uniform.as_entire_binding(),
+            ];
+            let bindings = encoder.cache.bind(
+                device,
+                &wgpu::BindGroupDescriptor {
+                    label: Some("HDR lens"),
+                    layout: &self.layout,
+                    entries: &resources
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, resource)| wgpu::BindGroupEntry {
+                            binding: i as u32,
+                            resource,
+                        })
+                        .collect::<Vec<_>>(),
+                },
             );
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some(if temporal {
-                    "temporal resolve"
-                } else {
-                    "depth of field"
-                }),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &post.scene_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
+            {
+                let mut pass = target.post_process_write(
+                    encoder,
+                    if temporal {
+                        "temporal resolve"
+                    } else {
+                        "depth of field"
                     },
-                })],
-                ..Default::default()
-            });
-            pass.set_pipeline(&pipeline.gpu);
-            pass.set_bind_group(0, &bindings, &[]);
-            pass.draw(0..3, 0..1);
-            drop(pass);
+                    destination,
+                    wgpu::Color::BLACK,
+                );
+                pass.set_pipeline(&pipeline.gpu);
+                pass.set_bind_group(0, &bindings, &[]);
+                pass.draw(0..3, 0..1);
+            }
             if temporal {
-                encoder.copy_texture_to_texture(
-                    post.scene_texture.as_image_copy(),
+                encoder.stats.temporal_copy_bytes =
+                    u64::from(post.width) * u64::from(post.height) * 8;
+                encoder.raw.copy_texture_to_texture(
+                    destination.texture().as_image_copy(),
                     self.history.as_ref().unwrap().0.as_image_copy(),
                     post.scene_texture.size(),
                 );
@@ -443,8 +434,14 @@ mod tests {
         // Unit cube with smooth outward vertex normals so the back-face outline
         // forms a continuous red border around the in-focus silhouette.
         let corners = [
-            [-0.5f32, -0.5, -0.5], [0.5, -0.5, -0.5], [0.5, 0.5, -0.5], [-0.5, 0.5, -0.5],
-            [-0.5, -0.5, 0.5], [0.5, -0.5, 0.5], [0.5, 0.5, 0.5], [-0.5, 0.5, 0.5],
+            [-0.5f32, -0.5, -0.5],
+            [0.5, -0.5, -0.5],
+            [0.5, 0.5, -0.5],
+            [-0.5, 0.5, -0.5],
+            [-0.5, -0.5, 0.5],
+            [0.5, -0.5, 0.5],
+            [0.5, 0.5, 0.5],
+            [-0.5, 0.5, 0.5],
         ];
         let mut mesh = super::super::tests::test_mesh("normal", 0.);
         let template = mesh.vertices[0].clone();
@@ -502,7 +499,18 @@ mod tests {
                 ..Default::default()
             };
             ctx.render_scene(
-                &[&instance], &view, &depth, size, 0.4, 0.3, 2.5, [0.; 2], base_opts, None, &[], &[],
+                &[&instance],
+                &view,
+                &depth,
+                size,
+                0.4,
+                0.3,
+                2.5,
+                [0.; 2],
+                base_opts,
+                None,
+                &[],
+                &[],
             );
             let baseline = gpu::read_texture_rgba(&ctx, &target, size[0], size[1])?;
             let is_red_outline = |px: &[u8]| px[0] > 180 && px[1] < 60 && px[2] < 60;
@@ -532,7 +540,18 @@ mod tests {
                 ..base_opts
             };
             ctx.render_scene(
-                &[&instance], &view, &depth, size, 0.4, 0.3, 2.5, [0.; 2], dof_opts, None, &[], &[],
+                &[&instance],
+                &view,
+                &depth,
+                size,
+                0.4,
+                0.3,
+                2.5,
+                [0.; 2],
+                dof_opts,
+                None,
+                &[],
+                &[],
             );
             let with_dof = gpu::read_texture_rgba(&ctx, &target, size[0], size[1])?;
             let preserved = outline_pixels
@@ -558,7 +577,18 @@ mod tests {
             };
             for _ in 0..2 {
                 ctx.render_scene(
-                    &[&instance], &view, &depth, size, 0.4, 0.3, 2.5, [0.; 2], combined_opts, None, &[], &[],
+                    &[&instance],
+                    &view,
+                    &depth,
+                    size,
+                    0.4,
+                    0.3,
+                    2.5,
+                    [0.; 2],
+                    combined_opts,
+                    None,
+                    &[],
+                    &[],
                 );
             }
             let with_all = gpu::read_texture_rgba(&ctx, &target, size[0], size[1])?;

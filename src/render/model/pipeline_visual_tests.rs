@@ -88,7 +88,7 @@ fn changed(a: &[u8], b: &[u8]) -> usize {
         .count()
 }
 
-fn layers() -> ModelData {
+pub(in crate::render::model) fn layers() -> ModelData {
     let mut model = ModelData {
         bounds: Default::default(),
         meshes: vec![],
@@ -837,7 +837,7 @@ fn gpu_weighted_oit_crossing_gauze_and_lazy_allocation() -> Result<()> {
         opaque.materials = vec![fallback_material()];
         let mut solid = renderer(&opaque);
         capture.render(&mut solid, 0., enabled, "solid")?;
-        assert!(solid.context().oit.is_none());
+        assert!(solid.context().targets.oit.is_none());
         for (package, entry) in [
             ("characterocclusion.shpk", "fs_main"),
             ("characterglass.shpk", "fs_refract"),
@@ -873,9 +873,9 @@ fn gpu_weighted_oit_crossing_gauze_and_lazy_allocation() -> Result<()> {
         scene.materials[1].vertical_fog = Some(Default::default());
         let mut combined = renderer(&scene);
         capture.render(&mut combined, 0., enabled, "water-fog-oit")?;
-        assert!(combined.context.mirror.is_some());
-        assert!(combined.context.vertical_fog.is_some());
-        assert!(combined.context.oit.is_some());
+        assert!(combined.context.targets.mirror.is_some());
+        assert!(combined.context.targets.vertical_fog.is_some());
+        assert!(combined.context.targets.oit.is_some());
         assert_eq!(combined.context.refraction_capture_count(), 1);
 
         let mut crossing = layers();
@@ -896,10 +896,10 @@ fn gpu_weighted_oit_crossing_gauze_and_lazy_allocation() -> Result<()> {
                 let sorted =
                     capture.render(&mut model, yaw, traditional, &format!("{name}-sorted"))?;
                 if view == "front" {
-                    assert!(model.context().oit.is_none());
+                    assert!(model.context().targets.oit.is_none());
                 }
                 let weighted = capture.render(&mut model, yaw, enabled, &format!("{name}-oit"))?;
-                assert!(model.context().oit.is_some());
+                assert!(model.context().targets.oit.is_some());
                 let count = changed(&sorted, &weighted);
                 println!("{name} changed={count}");
                 assert!(count > 4);

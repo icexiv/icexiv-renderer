@@ -1,0 +1,287 @@
+use super::*;
+use crate::render::model::{context::pipeline_visual_tests::layers, vfx::laser_tests::laser_quad};
+
+fn capture_frame(
+    c: &mut Capture,
+    name: &str,
+    model: &ModelInstance,
+    camera: [f32; 4],
+    options: ModelRenderOptions,
+    batches: &[&VfxParticles],
+    dissolves: &[&VfxDissolveResource],
+) -> Result<Vec<u8>> {
+    let [yaw, pitch, zoom, pan] = camera;
+    let samples = c.ctx.msaa_samples();
+    let target = c.target.create_view(&Default::default());
+    for frame in 0..2 {
+        eprintln!("FRAME {name} {samples}x {frame}");
+        c.ctx.render_scene_with_vfx_batches(
+            &[model],
+            &target,
+            &c.depth,
+            [SIDE; 2],
+            yaw,
+            pitch,
+            zoom,
+            [0., pan],
+            options,
+            batches,
+            &[],
+            dissolves,
+        );
+        if frame == 0
+            && let Some(dir) = std::env::var_os("XIV_FRAME_IMAGES")
+        {
+            let rgba = gpu::read_texture_rgba(&c.ctx, &c.target, SIDE, SIDE)
+                .map_err(anyhow::Error::msg)?;
+            std::fs::write(
+                std::path::Path::new(&dir).join(format!("{name}-{samples}-first.rgba")),
+                rgba,
+            )?;
+        }
+        let stats = c.ctx.frame_stats();
+        if frame == 1 {
+            assert_eq!(stats.new_bind_groups, 0);
+        }
+        assert_eq!(stats.history_copy_bytes, 0);
+        assert_eq!(
+            stats.temporal_copy_bytes,
+            if options.taa_enabled {
+                u64::from(SIDE) * u64::from(SIDE) * 8
+            } else {
+                0
+            }
+        );
+        assert!(stats.render_passes >= 4);
+        if samples == 1 {
+            assert_eq!(stats.scene_resolves, 0);
+        } else {
+            assert!(stats.scene_resolves >= 1);
+        }
+        eprintln!(
+            "STATS {:?} pipelines {}",
+            c.ctx.frame_stats(),
+            c.ctx.cached_model_pipeline_count()
+        );
+    }
+    let rgba = gpu::read_texture_rgba(&c.ctx, &c.target, SIDE, SIDE).map_err(anyhow::Error::msg)?;
+    if let Some(dir) = std::env::var_os("XIV_FRAME_IMAGES") {
+        let dir = std::path::Path::new(&dir);
+        std::fs::write(dir.join(format!("{name}-{samples}.rgba")), &rgba)?;
+        if matches!(name, "face" | "dissolve") {
+            for (attachment, texture) in c.ctx.skin_attachments() {
+                let hdr = gpu::read_texture_rgba16f(&c.ctx, texture, SIDE, SIDE)
+                    .map_err(anyhow::Error::msg)?;
+                std::fs::write(
+                    dir.join(format!("{name}-{samples}-{attachment}.f32")),
+                    bytemuck::cast_slice(&hdr),
+                )?;
+            }
+        }
+    }
+    Ok(rgba)
+}
+
+#[test]
+fn frame_plan_retail_model_and_mirror() -> Result<()> {
+    let mut game = game()?;
+    let gear = StandaloneSpec::Equipment {
+        model_main: "131744".into(),
+        model_sub: None,
+        equip_slot_category: 4,
+        race_id: 101,
+        stain_ids: [0; 2],
+        item_id: 30690,
+    }
+    .load(&mut game, None)?;
+    let water = mesh(
+        &mut game,
+        "bgcommon/hou/outdoor/general/0289/bgparts/gar_b0_m0289.mdl",
+    )?;
+    for samples in [1, 4] {
+        let mut c = Capture::new(samples)?;
+        let model = c.ctx.create_model(&gear.model, gear.options.clone());
+        capture_frame(
+            &mut c,
+            "gear",
+            &model,
+            [0.35, 0.08, 1.95, 0.02],
+            Default::default(),
+            &[],
+            &[],
+        )?;
+        assert_eq!(c.ctx.optical_passes(), (false, false));
+        assert!(!c.ctx.frame_stats().passes.contains(&"SkinGuide"));
+        let model = c.ctx.create_model(&water, Default::default());
+        capture_frame(
+            &mut c,
+            "water",
+            &model,
+            [0.55, 0.78, 1.85, 0.],
+            ModelRenderOptions {
+                uv_scroll_time: 0.35,
+                ..Default::default()
+            },
+            &[],
+            &[],
+        )?;
+        assert_eq!(c.ctx.optical_passes(), (false, true));
+    }
+    Ok(())
+}
+
+#[test]
+fn frame_plan_freckles_and_dissolve() -> Result<()> {
+    let path = "chara/human/c0801/obj/face/f0209/model/c0801f0209_fac.mdl";
+    let face = mesh(&mut game()?, path)?;
+    for samples in [1, 4] {
+        let mut c = Capture::new(samples)?;
+        let model = c.ctx.create_model(
+            &face,
+            PreparedModelOptions::default().with_enabled_attribute_mask(u32::MAX),
+        );
+        let path = face.meshes[0].path.split('#').next().unwrap();
+        assert!(model.accepts_dissolve_target(path));
+        let dissolve = c
+            .ctx
+            .create_dissolve_resource(&model, path, 0, [None, None], [0, 0], 2)
+            .map_err(anyhow::Error::msg)?;
+        let mut rows = [[0.; 4]; 23];
+        rows[5][0] = f32::from_bits(1);
+        for i in 0..3 {
+            rows[9 + i][i] = 1.;
+            rows[13 + i][i] = 1.;
+        }
+        rows[10][1] = 0.;
+        rows[11][2] = 0.;
+        rows[9][0] = 5.;
+        rows[12][0] = 1.;
+        rows[22] = [0.02; 4];
+        dissolve.update(c.ctx.queue(), &rows, 1, 1);
+        let camera = [0.15, 0.08, 1.65, 0.];
+        let options = ModelRenderOptions {
+            light_yaw: 1.6,
+            skin_screen_diffusion: true,
+            bloom: false,
+            ..Default::default()
+        };
+        let face = capture_frame(&mut c, "face", &model, camera, options, &[], &[])?;
+        let clipped = capture_frame(
+            &mut c,
+            "dissolve",
+            &model,
+            camera,
+            options,
+            &[],
+            &[&dissolve],
+        )?;
+        assert!(face != clipped);
+        assert!(c.ctx.frame_stats().passes.contains(&"SkinGuide"));
+    }
+    Ok(())
+}
+
+#[test]
+fn frame_plan_oit_soft_screen_and_temporal_switch() -> Result<()> {
+    for samples in [1, 4] {
+        let mut c = Capture::new(samples)?;
+        let mut mixed = layers();
+        mixed.materials[0].shader_package_name = Some("characterocclusion.shpk".into());
+        let model = c.ctx.create_model(&mixed, Default::default());
+        let mut particles = c.ctx.create_vfx_particles(&[], &[]);
+        let mut quad = laser_quad(0);
+        quad.particle_type = Some(crate::assets::avfx::ParticleType::Quad);
+        quad.laser = None;
+        quad.soft_particle = true;
+        quad.texture_indexes[0] = -2;
+        quad.texture1_use_screen_copy = true;
+        particles.update(&c.ctx, &[quad]);
+        assert!(particles.scene_inputs.iter().any(|i| i.current));
+        for (name, taa_enabled) in [
+            ("screen", false),
+            ("taa", true),
+            ("off", false),
+            ("restart", true),
+        ] {
+            capture_frame(
+                &mut c,
+                name,
+                &model,
+                [0., 0., 2., 0.],
+                ModelRenderOptions {
+                    weighted_oit: true,
+                    taa_enabled,
+                    msaa_samples: samples,
+                    ..Default::default()
+                },
+                &[&particles],
+                &[],
+            )?;
+            assert!(c.ctx.has_oit_resources());
+            let passes = &c.ctx.frame_stats().passes;
+            assert!(passes.contains(&"Snapshot") && passes.contains(&"SoftDepth"));
+            assert_eq!(passes.iter().filter(|&&p| p == "Accumulate").count(), 2);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn frame_target_rebinds_depth_and_resets_previous_scene() -> Result<()> {
+    for samples in [1, 4] {
+        let mut c = Capture::new(samples)?;
+        let model = c.ctx.create_model(&layers(), Default::default());
+        let mut particles = c.ctx.create_vfx_particles(&[], &[]);
+        let mut quad = laser_quad(0);
+        quad.particle_type = Some(crate::assets::avfx::ParticleType::Quad);
+        quad.laser = None;
+        quad.soft_particle = true;
+        quad.texture_indexes[0] = -3;
+        quad.texture1_use_screen_copy = true;
+        particles.update(&c.ctx, &[quad]);
+        let view = c.target.create_view(&Default::default());
+        let draw = |c: &mut Capture, enabled: bool| -> Result<Vec<u8>> {
+            let batch = [&particles];
+            c.ctx.render_scene_with_vfx_batches(
+                &[&model],
+                &view,
+                &c.depth,
+                [SIDE; 2],
+                0.,
+                0.,
+                2.,
+                [0.; 2],
+                Default::default(),
+                if enabled { &batch } else { &[] },
+                &[],
+                &[],
+            );
+            let stats = c.ctx.frame_stats();
+            eprintln!("history {samples}x {enabled} {stats:?}");
+            assert_eq!(
+                stats.history_copy_bytes,
+                if enabled {
+                    u64::from(SIDE) * u64::from(SIDE) * 8
+                } else {
+                    0
+                }
+            );
+            assert!(!stats.passes.contains(&"Snapshot"));
+            gpu::read_texture_rgba(&c.ctx, &c.target, SIDE, SIDE).map_err(anyhow::Error::msg)
+        };
+        let first = draw(&mut c, true)?;
+        let initial_passes = c.ctx.frame_stats().render_passes;
+        draw(&mut c, true)?;
+        assert_eq!(c.ctx.frame_stats().new_bind_groups, 0);
+        assert_eq!(c.ctx.frame_stats().render_passes + 1, initial_passes);
+        c.depth = gpu::create_depth_texture(c.ctx.device(), SIDE, SIDE, samples)
+            .create_view(&Default::default());
+        draw(&mut c, true)?;
+        assert_eq!(c.ctx.frame_stats().new_bind_groups, 1);
+        draw(&mut c, false)?;
+        let restart = draw(&mut c, true)?;
+        assert_eq!(initial_passes, c.ctx.frame_stats().render_passes);
+        assert!(first == restart);
+    }
+    Ok(())
+}

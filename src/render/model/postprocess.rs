@@ -14,10 +14,8 @@ pub(crate) struct PostProcessState {
     pub(crate) height: u32,
     pub(crate) scene_texture: wgpu::Texture,
     pub(crate) scene_view: wgpu::TextureView,
-    pub(crate) screen_copy_texture: wgpu::Texture,
-    pub(crate) screen_copy_view: wgpu::TextureView,
-    pub(crate) previous_scene_texture: wgpu::Texture,
-    pub(crate) previous_scene_view: wgpu::TextureView,
+    screen_copy: Option<wgpu::TextureView>,
+    previous_scene: Option<wgpu::TextureView>,
     /// Created on first soft draw; the scene depth is copied here before the
     /// soft pass attaches the original depth for testing and writes.
     pub(crate) soft_depth_view: Option<wgpu::TextureView>,
@@ -53,6 +51,44 @@ struct ScreenEffectPass {
 }
 
 impl PostProcessState {
+    pub(super) fn prepare_snapshots(&mut self, device: &wgpu::Device, screen: bool, history: bool) {
+        let make = |label| {
+            create_post_texture(
+                device,
+                label,
+                self.width,
+                self.height,
+                wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+            )
+            .create_view(&Default::default())
+        };
+        if screen {
+            self.screen_copy
+                .get_or_insert_with(|| make("screen snapshot"));
+        }
+        if history {
+            self.previous_scene
+                .get_or_insert_with(|| make("previous scene"));
+        }
+    }
+    // Unused VFX texture slots must still be bound. Bloom scratch is idle
+    // during all VFX passes and never aliases a scene attachment.
+    pub(super) fn screen_input(&self) -> &wgpu::TextureView {
+        self.screen_copy.as_ref().unwrap_or(&self.blur_a_view)
+    }
+    pub(super) fn history_input(&self) -> &wgpu::TextureView {
+        self.previous_scene.as_ref().unwrap_or(&self.blur_b_view)
+    }
+    pub(super) fn snapshot(&self) -> &wgpu::Texture {
+        self.screen_copy
+            .as_ref()
+            .expect("screen snapshot planned")
+            .texture()
+    }
+    pub(super) fn history(&self) -> &wgpu::TextureView {
+        self.previous_scene.as_ref().expect("history planned")
+    }
+
     pub(crate) fn new(
         device: &wgpu::Device,
         post_layout: &wgpu::BindGroupLayout,
@@ -70,42 +106,26 @@ impl PostProcessState {
             wgpu::TextureUsages::COPY_SRC,
         );
         let scene_view = scene_texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let screen_copy_texture = create_post_texture(
-            device,
-            "weapon VFX screen-copy texture",
-            width,
-            height,
-            wgpu::TextureUsages::COPY_DST,
-        );
-        let screen_copy_view =
-            screen_copy_texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let previous_scene_texture = create_post_texture(
-            device,
-            "weapon VFX previous-scene texture",
-            width,
-            height,
-            wgpu::TextureUsages::COPY_DST,
-        );
-        let previous_scene_view =
-            previous_scene_texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let multisampled = |label| (msaa_samples > 1).then(|| {
-            device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size: wgpu::Extent3d {
-                        width,
-                        height,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: msaa_samples,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: POST_FORMAT,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    view_formats: &[],
-                })
-                .create_view(&wgpu::TextureViewDescriptor::default())
-        });
+        let multisampled = |label| {
+            (msaa_samples > 1).then(|| {
+                device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: Some(label),
+                        size: wgpu::Extent3d {
+                            width,
+                            height,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: msaa_samples,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: POST_FORMAT,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                        view_formats: &[],
+                    })
+                    .create_view(&wgpu::TextureViewDescriptor::default())
+            })
+        };
         let msaa_scene_view = multisampled("weapon msaa scene texture");
         let msaa_glare_delta = multisampled("multisampled material glare");
         let glare_delta = create_post_texture_view(device, "material glare", width, height);
@@ -167,10 +187,8 @@ impl PostProcessState {
             height,
             scene_texture,
             scene_view,
-            screen_copy_texture,
-            screen_copy_view,
-            previous_scene_texture,
-            previous_scene_view,
+            screen_copy: None,
+            previous_scene: None,
             soft_depth_view: None,
             msaa_scene_view,
             glare_delta,
@@ -237,7 +255,7 @@ impl PostProcessState {
                     let source = match stage {
                         BlurSecond => &self.blur_a_view,
                         BlurThird => &self.blur_b_view,
-                        _ => &self.screen_copy_view,
+                        _ => self.screen_input(),
                     };
                     let overlay = if matches!(stage, DonutMerge | ParallelMerge) {
                         &self.blur_a_view
@@ -274,17 +292,13 @@ impl PostProcessState {
         }
     }
 
-    pub(crate) fn draw_effects(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        pipeline: &wgpu::RenderPipeline,
-    ) {
+    pub(crate) fn draw_effects(&self, encoder: &mut FrameEncoder, pipeline: &wgpu::RenderPipeline) {
         use ScreenEffectStage::*;
         for effect in &self.effect_passes[..self.active_effect_passes] {
             if matches!(effect.stage, Single | BlurFirst) {
-                encoder.copy_texture_to_texture(
+                encoder.raw.copy_texture_to_texture(
                     self.scene_texture.as_image_copy(),
-                    self.screen_copy_texture.as_image_copy(),
+                    self.snapshot().as_image_copy(),
                     self.scene_texture.size(),
                 );
             }
@@ -472,45 +486,5 @@ pub(crate) fn create_post_bind_group(
                 resource: wgpu::BindingResource::TextureView(mask_view),
             },
         ],
-    })
-}
-
-pub(super) fn load_scene_pass<'a>(
-    encoder: &'a mut wgpu::CommandEncoder,
-    color: &wgpu::TextureView,
-    resolve: Option<&wgpu::TextureView>,
-    depth: &wgpu::TextureView,
-    read_only: bool,
-    glare: Option<wgpu::RenderPassColorAttachment<'_>>,
-) -> wgpu::RenderPass<'a> {
-    let has_glare = glare.is_some();
-    let attachments = [
-        Some(wgpu::RenderPassColorAttachment {
-            view: color,
-            resolve_target: resolve,
-            depth_slice: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Load,
-                store: wgpu::StoreOp::Store,
-            },
-        }),
-        glare,
-    ];
-    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some(if read_only {
-            "vertical fog"
-        } else {
-            "translucent scene"
-        }),
-        color_attachments: &attachments[..if has_glare { 2 } else { 1 }],
-        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-            view: depth,
-            depth_ops: (!read_only).then_some(wgpu::Operations {
-                load: wgpu::LoadOp::Load,
-                store: wgpu::StoreOp::Store,
-            }),
-            stencil_ops: None,
-        }),
-        ..Default::default()
     })
 }

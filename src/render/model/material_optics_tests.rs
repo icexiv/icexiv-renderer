@@ -1166,7 +1166,7 @@ fn retail_color_table_regression() -> Result<()> {
             let camera = [0.35, 0.08, 1.95, 0.02];
             let before = capture.draw(&model, camera, Default::default())?;
             let uploaded = {
-                let cache = capture.ctx.material_textures.lock().unwrap();
+                let cache = capture.ctx.gpu.material_textures.lock().unwrap();
                 let (count, bytes) = cache.live_usage();
                 eprintln!(
                     "MEM {name} {samples} {} {:?}",
@@ -1187,7 +1187,7 @@ fn retail_color_table_regression() -> Result<()> {
             eprintln!("UPDATE {name} {samples} {:?}", now.elapsed());
             let after = capture.draw(&model, camera, Default::default())?;
             assert_eq!(
-                capture.ctx.material_textures.lock().unwrap().uploaded_bytes,
+                capture.ctx.gpu.material_textures.lock().unwrap().uploaded_bytes,
                 uploaded,
                 "{name} reuploaded a texture"
             );
@@ -1217,3 +1217,6 @@ fn retail_color_table_regression() -> Result<()> {
     }
     Ok(())
 }
+
+#[path = "frame_tests.rs"]
+mod frame_tests;

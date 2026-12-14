@@ -1972,6 +1972,7 @@ fn gpu_polyline_vertices(
 /// 每帧 `update`/`update_mesh` 后随 `render(..., vfx: Some(&batch))` 绘制。
 /// bind group 按组键懒创建并缓存。
 pub struct VfxParticles {
+    pub(crate) scene_inputs: Vec<SceneInputs>,
     pub(crate) instance_buffer: wgpu::Buffer,
     /// 贴图视图表：0 号为内置回退光点，其后按文件 `Tex` 顺序（序号+1）。
     pub(crate) texture_views: Vec<wgpu::TextureView>,
@@ -1995,6 +1996,12 @@ pub struct VfxParticles {
     pub(crate) decal_draw_ranges: Vec<VfxDecalDrawRange>,
     pub(crate) document_sort_ranges: Vec<VfxDocumentSortRange>,
     pub(crate) scene_effects: Vec<(u32, super::document::DocumentIndex, crate::assets::VfxSceneEffect)>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SceneInputs {
+    pub current: bool,
+    pub previous: bool,
 }
 
 impl VfxParticles {
@@ -2026,16 +2033,6 @@ impl VfxParticles {
 
     pub(crate) fn instance_slice(&self) -> wgpu::BufferSlice<'_> {
         self.instance_buffer.slice(..)
-    }
-
-    pub(crate) fn uses_screen_copy(&self) -> bool {
-        self.draw_ranges.iter().chain(&self.parallel_mask_ranges).any(|range| range.screen_copy)
-            || self
-                .polyline_draw_ranges
-                .iter()
-                .any(|range| range.screen_copy)
-            || self.mesh_draw_ranges.iter().any(|range| range.screen_copy)
-            || self.decal_draw_ranges.iter().any(|range| range.screen_copy)
     }
 
     /// 组键 → bind group 下标（懒创建）。
@@ -2223,6 +2220,10 @@ impl VfxParticles {
             });
         let index = self.bind_groups.len();
         self.bind_groups.push(bind_group);
+        self.scene_inputs.push(SceneInputs {
+            current: key.textures[0] == -2 || key.reflection_use_screen_copy,
+            previous: key.textures[0] == -3,
+        });
         // sampler 生命周期：wgpu 句柄引用计数，bind group 持有即存活。
         self.group_cache.insert(key, index);
         index
@@ -3105,13 +3106,13 @@ pub(crate) fn fallback_vfx_texture_rgba() -> VfxTextureInput {
 }
 
 #[cfg(test)]
-mod laser_tests {
+pub(super) mod laser_tests {
     use super::*;
     use crate::assets::{
         VfxDecal, VfxDisc, VfxLaser, VfxLine, VfxPolygon, VfxPolyline, VfxQuad,
     };
 
-    fn laser_quad(mode: i32) -> VfxQuad {
+    pub(in crate::render::model) fn laser_quad(mode: i32) -> VfxQuad {
         VfxQuad {
             particle_type: Some(crate::assets::avfx::ParticleType::Laser),
             particle_index: 17,

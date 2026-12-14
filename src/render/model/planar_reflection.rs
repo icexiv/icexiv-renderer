@@ -82,7 +82,7 @@ impl Mirror {
         instances: &[&ModelInstance],
         lods: &[FrameLod],
     ) -> Self {
-        let device = &ctx.device;
+        let device = &ctx.gpu.device;
         let depth = || {
             device
                 .create_texture(&wgpu::TextureDescriptor {
@@ -110,9 +110,10 @@ impl Mirror {
             });
             let group = visibility::camera_group(
                 device,
-                &ctx.camera_layout,
+                &ctx.gpu.camera_layout,
                 &camera,
-                &ctx.visibility_buffer,
+                &ctx.targets.visibility_buffer,
+                &ctx.gpu.bg_noise_table,
             );
             Self {
                 camera,
@@ -167,8 +168,8 @@ impl Mirror {
             pass.alpha[cull as usize].get_or_insert_with(|| {
                 create_model_pipeline_with_fragment_entry(
                     device,
-                    ctx.model_shader.as_ref().unwrap(),
-                    &ctx.model_pipeline_layout,
+                    ctx.pipelines.model_shader.as_ref().unwrap(),
+                    &ctx.gpu.model_pipeline_layout,
                     "mirror alpha",
                     ModelPipelineBlend::Alpha,
                     "fs_mirror_alpha",
@@ -197,10 +198,10 @@ impl Mirror {
                     mapped_at_creation: false,
                 }));
             }
-            ctx.queue
+            ctx.gpu.queue
                 .write_buffer(pass.indices.as_ref().unwrap(), 0, bytes);
         }
-        ctx.queue
+        ctx.gpu.queue
             .write_buffer(&pass.camera, 0, bytemuck::bytes_of(&u));
         for (m, lod) in instances
             .iter()
@@ -212,8 +213,8 @@ impl Mirror {
                 pass.pipelines[cull as usize].get_or_insert_with(|| {
                     create_model_pipeline_with_fragment_entry(
                         device,
-                        ctx.model_shader.as_ref().unwrap(),
-                        &ctx.model_pipeline_layout,
+                        ctx.pipelines.model_shader.as_ref().unwrap(),
+                        &ctx.gpu.model_pipeline_layout,
                         "planar mirror",
                         ModelPipelineBlend::Opaque,
                         "fs_mirror",
@@ -227,11 +228,11 @@ impl Mirror {
     }
     pub(super) fn draw(
         &self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut FrameEncoder,
         target: &wgpu::TextureView,
         ctx: &ModelRenderContext,
         batches: &[&VfxParticles],
-        scene: &wgpu::BindGroup,
+        scene: Option<&wgpu::BindGroup>,
         instances: &[&ModelInstance],
         lods: &[FrameLod],
         auras: &[&WeaponVfxAuraResource],
@@ -264,7 +265,7 @@ impl Mirror {
             .enumerate()
             .filter(|(_, m)| m.surfaces_visible)
         {
-            for b in m.batches_for_lod(&lods[i]).filter(|b| receiver(b)) {
+            for b in view::solid_batches(m, &lods[i]).filter(|b| receiver(b)) {
                 pass.set_vertex_buffer(0, m.asset.vertex_buffer.slice(..));
                 pass.set_index_buffer(m.asset.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 self.pipelines[usize::from(!b.render_backfaces())]
@@ -305,7 +306,7 @@ impl Mirror {
             } {
                 continue;
             }
-            pass.set_bind_group(2, scene, &[]);
+            pass.set_bind_group(2, scene.unwrap(), &[]);
             ctx.draw_vfx_item(&mut pass, i, batches[i], item, Some(&self.group));
         }
     }

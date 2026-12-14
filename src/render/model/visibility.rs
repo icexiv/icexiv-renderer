@@ -177,7 +177,7 @@ impl DepthTarget {
 
     fn draw(
         &self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut FrameEncoder,
         pipelines: &[wgpu::RenderPipeline; 2],
         camera: &wgpu::BindGroup,
         scene: &Casters,
@@ -243,13 +243,13 @@ fn attachment(view: &wgpu::TextureView) -> Option<wgpu::RenderPassColorAttachmen
 }
 
 fn copy_map(
-    encoder: &mut wgpu::CommandEncoder,
+    encoder: &mut FrameEncoder,
     map: &wgpu::Texture,
     buffer: &wgpu::Buffer,
     start: u32,
     stride: u32,
 ) {
-    encoder.copy_texture_to_buffer(
+    encoder.raw.copy_texture_to_buffer(
         map.as_image_copy(),
         wgpu::TexelCopyBufferInfo {
             buffer,
@@ -263,11 +263,25 @@ fn copy_map(
     );
 }
 
+pub(super) fn noise_layout() -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding: 5,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: wgpu::BufferSize::new(std::mem::size_of_val(&CLIENT_BG_NOISE) as u64),
+        },
+        count: None,
+    }
+}
+
 pub(super) fn camera_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     camera: &wgpu::Buffer,
     visibility: &wgpu::Buffer,
+    noise: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("scene camera"),
@@ -280,6 +294,10 @@ pub(super) fn camera_group(
             wgpu::BindGroupEntry {
                 binding: 2,
                 resource: visibility.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: noise.as_entire_binding(),
             },
         ],
     })
@@ -315,18 +333,18 @@ impl VisibilityPass {
     fn new(context: &mut ModelRenderContext) -> Self {
         context.ensure_model_shader();
         let shader = context
-            .model_shader
+            .pipelines.model_shader
             .as_ref()
             .expect("model shader initialized");
-        let device = &context.device;
+        let device = &context.gpu.device;
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("visibility casters"),
             immediate_size: 0,
             bind_group_layouts: &[
-                Some(&context.camera_layout),
-                Some(&context.material_bind_group_layout),
-                Some(&context.joint_bind_group_layout),
-                Some(&context.surface_overlay_bind_group_layout),
+                Some(&context.gpu.camera_layout),
+                Some(&context.gpu.material_bind_group_layout),
+                Some(&context.gpu.joint_bind_group_layout),
+                Some(&context.gpu.surface_overlay_bind_group_layout),
             ],
         });
         let pipelines = [None, Some(wgpu::Face::Back)].map(|cull_mode| {
@@ -370,9 +388,10 @@ impl VisibilityPass {
             });
             let group = camera_group(
                 device,
-                &context.camera_layout,
+                &context.gpu.camera_layout,
                 &buffer,
-                &context.visibility_buffer,
+                &context.targets.visibility_buffer,
+                &context.gpu.bg_noise_table,
             );
             (buffer, group)
         });
@@ -475,7 +494,7 @@ impl VisibilityPass {
 
     pub(super) fn draw(
         &self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut FrameEncoder,
         camera: &wgpu::BindGroup,
         buffer: &wgpu::Buffer,
         scene: Casters,
@@ -530,7 +549,7 @@ impl ModelRenderContext {
         rg: &[[f32; 2]],
     ) -> anyhow::Result<()> {
         if rg.is_empty() {
-            self.wave_field.clear();
+            self.frame.wave_field.clear();
             return Ok(());
         }
         anyhow::ensure!(
@@ -545,8 +564,8 @@ impl ModelRenderContext {
                 && rg.iter().flatten().all(|x| x.is_finite()),
             "invalid dynamic wave field"
         );
-        self.wave_field.clear();
-        self.wave_field.extend([
+        self.frame.wave_field.clear();
+        self.frame.wave_field.extend([
             side as f32,
             center[0],
             center[1],
@@ -555,7 +574,7 @@ impl ModelRenderContext {
             scale,
             amplitude,
         ]);
-        self.wave_field.extend_from_slice(bytemuck::cast_slice(rg));
+        self.frame.wave_field.extend_from_slice(bytemuck::cast_slice(rg));
         Ok(())
     }
 }
@@ -569,49 +588,51 @@ pub(super) fn prepare(
     options: ModelRenderOptions,
 ) {
     let targets = Targets::new(viewport, options);
-    let required = targets.bytes() + 4 * ctx.wave_field.len() as u64;
-    if required > ctx.visibility_buffer.size() {
+    let required = targets.bytes() + 4 * ctx.frame.wave_field.len() as u64;
+    if required > ctx.targets.visibility_buffer.size() {
         // Groups keep resource handles, so refresh every consumer of the shared buffer.
-        ctx.visibility_buffer = buffer(&ctx.device, required);
-        ctx.camera_bind_group = camera_group(
-            &ctx.device,
-            &ctx.camera_layout,
-            &ctx.camera_buffer,
-            &ctx.visibility_buffer,
+        ctx.targets.visibility_buffer = buffer(&ctx.gpu.device, required);
+        ctx.frame.camera_bind_group = camera_group(
+            &ctx.gpu.device,
+            &ctx.gpu.camera_layout,
+            &ctx.frame.camera_buffer,
+            &ctx.targets.visibility_buffer,
+            &ctx.gpu.bg_noise_table,
         );
-        if let Some(pass) = &mut ctx.visibility {
+        if let Some(pass) = &mut ctx.targets.visibility {
             for (buffer, group) in &mut pass.cameras {
                 *group = camera_group(
-                    &ctx.device,
-                    &ctx.camera_layout,
+                    &ctx.gpu.device,
+                    &ctx.gpu.camera_layout,
                     buffer,
-                    &ctx.visibility_buffer,
+                    &ctx.targets.visibility_buffer,
+                    &ctx.gpu.bg_noise_table,
                 );
             }
         }
-        ctx.light_cameras = SceneLightCameras::default();
-        ctx.point_shadow_pass = None;
-        ctx.material_decals = None;
-        ctx.refraction = None;
-        ctx.mirror = None;
+        ctx.frame.light_cameras = SceneLightCameras::default();
+        ctx.targets.point_shadow_pass = None;
+        ctx.targets.material_decals = None;
+        ctx.targets.refraction = None;
+        ctx.targets.mirror = None;
     }
-    if !ctx.wave_field.is_empty() {
+    if !ctx.frame.wave_field.is_empty() {
         // Aligned buffer offsets stay exactly representable at WebGPU storage limits.
         camera.material_optics[2] = (targets.bytes() / 4) as f32;
-        ctx.queue.write_buffer(
-            &ctx.visibility_buffer,
+        ctx.gpu.queue.write_buffer(
+            &ctx.targets.visibility_buffer,
             targets.bytes(),
-            bytemuck::cast_slice(&ctx.wave_field),
+            bytemuck::cast_slice(&ctx.frame.wave_field),
         );
     }
     if !targets.shadows && targets.ao.is_none() {
         return;
     }
-    if ctx.visibility.is_none() {
-        ctx.visibility = Some(VisibilityPass::new(ctx));
+    if ctx.targets.visibility.is_none() {
+        ctx.targets.visibility = Some(VisibilityPass::new(ctx));
     }
-    let pass = ctx.visibility.as_mut().unwrap();
-    pass.resize(&ctx.device, &ctx.camera_buffer, targets);
+    let pass = ctx.targets.visibility.as_mut().unwrap();
+    pass.resize(&ctx.gpu.device, &ctx.frame.camera_buffer, targets);
     camera.visibility_layout = targets.layout();
     if targets.shadows {
         fit_cascades(camera, center.into(), radius);
@@ -619,7 +640,7 @@ pub(super) fn prepare(
             let mut shadow_camera = *camera;
             shadow_camera.view_proj = camera.cascade_projection[i];
             shadow_camera.occlusion_params[3] = 1.;
-            ctx.queue
+            ctx.gpu.queue
                 .write_buffer(buffer, 0, bytemuck::bytes_of(&shadow_camera));
         }
     }

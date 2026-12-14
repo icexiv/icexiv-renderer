@@ -9,7 +9,7 @@ import package::debug::{debug_fragment_output};
 import package::refraction::apply_screen_refraction;
 import package::shading::{resolve_lightshaft_color, resolve_surface_output};
 import package::skinning::{joint_data, plate_position, skin_vertex, scene_normal};
-import package::surface::{resolve_color_table_blend, resolve_extra_properties, resolve_surface_pass_flags, resolve_surface_samples, resolve_surface_state, resolve_texture_mip_bias, resolve_uv};
+import package::surface::{SurfacePassFlags, resolve_color_table_blend, resolve_extra_properties, resolve_surface_pass_flags, resolve_surface_samples, resolve_surface_state, resolve_texture_mip_bias, resolve_uv};
 
 // Character VS48 uses COLOR1.r squared for the weight and COLOR1.g to the fifth
 // power for the spatial frequency. Preview wind uses a smooth procedural noise phase.
@@ -314,10 +314,32 @@ fn fs_dither_depth(input: VertexOutput) -> FragmentOutput {
     return out;
 }
 
+fn clip_final_alpha(alpha: f32, pass_flags: SurfacePassFlags) {
+    if pass_flags.is_crest_fallback {
+        discard;
+    }
+    // A clear pane can still reflect at grazing angles. Evaluate its optical alpha in Final.
+    let subshader = u32(round(material.character_subshader.x));
+    let alpha_floor = select(0.01, 0.001, subshader == 5u || subshader == 6u);
+    if pass_flags.uses_alpha && alpha < alpha_floor && material.movement_shaft.w < 0.0 && material.glass_optics.z < 0.5 && material.feature_params.y < 0.5 {
+        discard;
+    }
+}
+
+// The guide is only scheduled for opaque/cutout skin in Final mode.
+// Use the same opacity samples as the depth pass, including hair dither.
+fn discard_surface_if_clipped(input: VertexOutput) {
+    apply_actor_coverage(input);
+    _ = dissolve_at(input);
+    let flags = resolve_surface_pass_flags();
+    let alpha = depth_alpha(input);
+    if flags.is_mask { clip_mask(alpha, input.clip_position.xy); }
+    clip_final_alpha(alpha, flags);
+}
+
 @fragment
 fn fs_skin_guide(input: VertexOutput) -> @location(0) vec4<f32> {
-    // Honor the same discard paths (including dissolves) as the surface.
-    let shaded = shade_material(input, false, vec4<f32>(0., 0., 0., -1.));
+    discard_surface_if_clipped(input);
     // Row lengths remove the view rotation from the perspective projection.
     let rows = transpose(camera.view_proj);
     return vec4<f32>(1., length(rows[0].xyz), length(rows[1].xyz), 1. / input.clip_position.w);
@@ -445,15 +467,7 @@ fn shade_material(input: VertexOutput, seed_decal: bool, projected: vec4<f32>) -
             extra,
         );
     }
-    if pass_flags.is_crest_fallback {
-        discard;
-    }
-    // A clear pane can still reflect at grazing angles. Evaluate its optical alpha in Final.
-    let subshader = u32(round(material.character_subshader.x));
-    let alpha_floor = select(0.01, 0.001, subshader == 5u || subshader == 6u);
-    if pass_flags.uses_alpha && surface.alpha < alpha_floor && material.movement_shaft.w < 0.0 && material.glass_optics.z < 0.5 && material.feature_params.y < 0.5 {
-        discard;
-    }
+    clip_final_alpha(surface.alpha, pass_flags);
     if seed_decal {
         return FragmentOutput(vec4<f32>(sqrt(max(surface.base, vec3<f32>(0.0))), 1.0), vec4<f32>(0.0));
     }

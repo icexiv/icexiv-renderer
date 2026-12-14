@@ -399,7 +399,7 @@ impl Renderer {
     }
 
     pub fn stats(&self) -> RendererStats {
-        let textures = self.context.material_textures.lock().unwrap();
+        let textures = self.context.gpu.material_textures.lock().unwrap();
         let (live_textures, live_texture_bytes) = textures.live_usage();
         RendererStats {
             texture_cache_hits: self.stats.texture_cache_hits + textures.hits,
@@ -418,7 +418,7 @@ impl Renderer {
         self.instances.clear();
         self.active_scene = None;
         self.action_batches.clear();
-        self.context.material_textures.lock().unwrap().prune();
+        self.context.gpu.material_textures.lock().unwrap().prune();
         self.stats.cached_gpu_bytes = 0;
         self.stats.live_instances = 0;
     }

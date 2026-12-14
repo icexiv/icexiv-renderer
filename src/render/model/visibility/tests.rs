@@ -88,7 +88,7 @@ fn resize_visibility_targets_at_webgpu_binding_limits() -> anyhow::Result<()> {
         [0.; 2],
         Default::default(),
     );
-    assert!(ctx.visibility.is_none());
+    assert!(ctx.targets.visibility.is_none());
     for (view, shadows, ao) in [
         ([91, 73], true, false),
         ([91, 73], true, true),
@@ -101,14 +101,14 @@ fn resize_visibility_targets_at_webgpu_binding_limits() -> anyhow::Result<()> {
             ..Default::default()
         };
         prepare(&mut ctx, &mut c, view, [0.; 3], 1., options);
-        let pass = ctx.visibility.as_ref().unwrap();
+        let pass = ctx.targets.visibility.as_ref().unwrap();
         assert_eq!(
             pass.ambient
                 .as_ref()
                 .map(|a| [a.filtered.width(), a.filtered.height()]),
             ao.then_some(view)
         );
-        assert!(ctx.visibility_buffer.size() >= pass.targets.bytes());
+        assert!(ctx.targets.visibility_buffer.size() >= pass.targets.bytes());
     }
     // Test hair and skin endpoints plus the inclusive skin cutoff and separate shadow threshold.
     // Read the actual R32 map bytes after the forward frame, including row padding.
@@ -162,7 +162,7 @@ fn resize_visibility_targets_at_webgpu_binding_limits() -> anyhow::Result<()> {
             &[],
             &[],
         );
-        let visibility = ctx.visibility.as_ref().unwrap();
+        let visibility = ctx.targets.visibility.as_ref().unwrap();
         for (map, expected) in [
             (&visibility.shadow.as_ref().unwrap().texture, alpha == 255),
             (&visibility.ambient.as_ref().unwrap().depth.texture, alpha >= 128),

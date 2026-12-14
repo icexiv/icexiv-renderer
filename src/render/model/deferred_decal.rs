@@ -89,9 +89,9 @@ impl MaterialDecalPass {
     pub(super) fn new(context: &mut ModelRenderContext, viewport: [u32; 2]) -> Self {
         use wgpu::TextureUsages as Use;
         context.ensure_model_shader();
-        let model = context.model_shader.as_ref().expect("model shader initialized");
-        let device = &context.device;
-        let samples = context.msaa_samples;
+        let model = context.pipelines.model_shader.as_ref().expect("model shader initialized");
+        let device = &context.gpu.device;
+        let samples = context.gpu.msaa_samples;
         let uses = Use::RENDER_ATTACHMENT | Use::TEXTURE_BINDING;
         let make_view = |format, label| {
             texture(device, viewport, samples, 1, format, uses, label)
@@ -147,6 +147,7 @@ impl MaterialDecalPass {
                     count: None,
                 },
                 visibility::layout_entry(),
+                visibility::noise_layout(),
             ],
         });
         let camera = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -155,13 +156,14 @@ impl MaterialDecalPass {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: context.camera_buffer.as_entire_binding(),
+                    resource: context.frame.camera_buffer.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::TextureView(&read_view),
                 },
-                wgpu::BindGroupEntry { binding: 2, resource: context.visibility_buffer.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 5, resource: context.gpu.bg_noise_table.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: context.targets.visibility_buffer.as_entire_binding() },
             ],
         });
         let surface = |camera, entry| {
@@ -170,9 +172,9 @@ impl MaterialDecalPass {
                 immediate_size: 0,
                 bind_group_layouts: &[
                     Some(camera),
-                    Some(&context.material_bind_group_layout),
-                    Some(&context.joint_bind_group_layout),
-                    Some(&context.surface_overlay_bind_group_layout),
+                    Some(&context.gpu.material_bind_group_layout),
+                    Some(&context.gpu.joint_bind_group_layout),
+                    Some(&context.gpu.surface_overlay_bind_group_layout),
                 ],
             });
             [false, true].map(|cull| {
@@ -188,7 +190,7 @@ impl MaterialDecalPass {
                 )
             })
         };
-        let seed = surface(&context.camera_layout, "fs_decal_material_seed");
+        let seed = surface(&context.gpu.camera_layout, "fs_decal_material_seed");
         let lighting = surface(&camera_layout, "fs_decal_material_lighting");
         let resolver = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("decal material sample resolve"),
@@ -306,7 +308,7 @@ impl MaterialDecalPass {
 
     pub(super) fn draw(
         &self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut FrameEncoder,
         ctx: &ModelRenderContext,
         instances: &[&ModelInstance],
         lods: &[FrameLod],
@@ -332,7 +334,7 @@ impl MaterialDecalPass {
             }),
             ..Default::default()
         });
-        seed.set_bind_group(0, &ctx.camera_bind_group, &[]);
+        seed.set_bind_group(0, &ctx.frame.camera_bind_group, &[]);
         for (i, &model) in instances.iter().enumerate().filter(|(_, m)| {
             m.surfaces_visible && m.asset.vertex_buffer.size() > 0 && m.asset.index_buffer.size() > 0
         }) {
@@ -371,10 +373,10 @@ impl MaterialDecalPass {
             ],
             ..Default::default()
         });
-        project.set_bind_group(0, &ctx.camera_bind_group, &[]);
-        project.set_vertex_buffer(0, ctx.vfx_decal_vertex_buffer.slice(..));
+        project.set_bind_group(0, &ctx.frame.camera_bind_group, &[]);
+        project.set_vertex_buffer(0, ctx.gpu.vfx_decal_vertex_buffer.slice(..));
         project.set_index_buffer(
-            ctx.vfx_decal_index_buffer.slice(..),
+            ctx.gpu.vfx_decal_index_buffer.slice(..),
             wgpu::IndexFormat::Uint16,
         );
         for &(batch, item) in draws {

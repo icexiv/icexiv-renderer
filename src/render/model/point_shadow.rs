@@ -22,11 +22,11 @@ pub(super) struct PointShadowPass {
 impl PointShadowPass {
     pub(super) fn new(context: &mut ModelRenderContext) -> Self {
         context.ensure_model_shader();
-        let shader = context.model_shader.as_ref().expect("model shader initialized");
-        let device = &context.device;
+        let shader = context.pipelines.model_shader.as_ref().expect("model shader initialized");
+        let device = &context.gpu.device;
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("point-light shadow caster"),
-            bind_group_layouts: &[Some(&context.camera_layout), Some(&context.material_bind_group_layout), Some(&context.joint_bind_group_layout)],
+            bind_group_layouts: &[Some(&context.gpu.camera_layout), Some(&context.gpu.material_bind_group_layout), Some(&context.gpu.joint_bind_group_layout)],
             immediate_size: 0,
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -60,9 +60,10 @@ impl PointShadowPass {
                 mapped_at_creation: false,
             });
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("point-light shadow camera"), layout: &context.camera_layout,
+                label: Some("point-light shadow camera"), layout: &context.gpu.camera_layout,
                 entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
-                           wgpu::BindGroupEntry { binding: 2, resource: context.visibility_buffer.as_entire_binding() }],
+                           wgpu::BindGroupEntry { binding: 5, resource: context.gpu.bg_noise_table.as_entire_binding() },
+                           wgpu::BindGroupEntry { binding: 2, resource: context.targets.visibility_buffer.as_entire_binding() }],
             });
             (buffer, group)
         }).collect();
@@ -92,7 +93,7 @@ impl PointShadowPass {
         }
     }
 
-    pub(super) fn draw(&self, encoder: &mut wgpu::CommandEncoder, buffer: &wgpu::Buffer, models: &[&ModelInstance], lods: &[FrameLod], lights: &[Option<VfxPointShadow>; 2]) {
+    pub(super) fn draw(&self, encoder: &mut FrameEncoder, buffer: &wgpu::Buffer, models: &[&ModelInstance], lods: &[FrameLod], lights: &[Option<VfxPointShadow>; 2]) {
         if std::env::var_os("ICEXIV_POINT_INSPECT").is_some() { for m in models {eprintln!("casters {:?}",m.asset.draw_batches.iter().map(|b| (&b.model_path,b.pass())).collect::<Vec<_>>());} }
         for (slot, light) in lights.iter().enumerate() {
             let Some(light) = light else { continue };
@@ -136,7 +137,7 @@ impl PointShadowPass {
                     }
                 }
                 drop(pass);
-                encoder.copy_texture_to_buffer(self.target.as_image_copy(), wgpu::TexelCopyBufferInfo {
+                encoder.raw.copy_texture_to_buffer(self.target.as_image_copy(), wgpu::TexelCopyBufferInfo {
                     buffer, layout: wgpu::TexelCopyBufferLayout { offset: (slot * 2 + class) as u64 * BYTES_PER_ATLAS, bytes_per_row: Some(WIDTH * 4), rows_per_image: Some(WIDTH) },
                 }, Self::extent());
             }

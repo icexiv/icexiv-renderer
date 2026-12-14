@@ -10,8 +10,8 @@ pub(super) struct VerticalFogPass {
 
 impl VerticalFogPass {
     pub(super) fn new(context: &ModelRenderContext) -> Self {
-        let device = &context.device;
-        let multisampled = context.msaa_samples > 1;
+        let device = &context.gpu.device;
+        let multisampled = context.gpu.msaa_samples > 1;
         let depth_binding = u32::from(multisampled);
         let depth_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("vertical fog scene depth"),
@@ -31,9 +31,9 @@ impl VerticalFogPass {
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("vertical fog layout"),
             bind_group_layouts: &[
-                Some(&context.camera_layout),
-                Some(&context.material_bind_group_layout),
-                Some(&context.joint_bind_group_layout),
+                Some(&context.gpu.camera_layout),
+                Some(&context.gpu.material_bind_group_layout),
+                Some(&context.gpu.joint_bind_group_layout),
                 Some(&depth_layout),
             ],
             immediate_size: 0,
@@ -48,9 +48,9 @@ impl VerticalFogPass {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("vertical fog depth-only layout"),
                 bind_group_layouts: &[
-                    Some(&context.camera_layout),
-                    Some(&context.material_bind_group_layout),
-                    Some(&context.joint_bind_group_layout),
+                    Some(&context.gpu.camera_layout),
+                    Some(&context.gpu.material_bind_group_layout),
+                    Some(&context.gpu.joint_bind_group_layout),
                 ],
                 immediate_size: 0,
             });
@@ -67,7 +67,7 @@ impl VerticalFogPass {
                 "fs_vertical_fog"
             },
             true,
-            context.msaa_samples,
+            context.gpu.msaa_samples,
         );
         let depth = create_model_pipeline_with_fragment_entry(
             device,
@@ -77,7 +77,7 @@ impl VerticalFogPass {
             ModelPipelineBlend::VerticalFogDepth,
             "fs_vertical_fog_depth",
             true,
-            context.msaa_samples,
+            context.gpu.msaa_samples,
         );
         Self {
             depth_layout,
@@ -91,8 +91,9 @@ impl VerticalFogPass {
         &self,
         device: &wgpu::Device,
         depth: &wgpu::TextureView,
+        cache: &mut BindingCache,
     ) -> wgpu::BindGroup {
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
+        cache.bind(device,&wgpu::BindGroupDescriptor {
             label: Some("vertical fog scene depth"),
             layout: &self.depth_layout,
             entries: &[

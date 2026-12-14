@@ -70,6 +70,7 @@ fn create_camera_bind_group(
     layout: &wgpu::BindGroupLayout,
     camera_buffer: &wgpu::Buffer,
     visibility_buffer: &wgpu::Buffer,
+    noise: &wgpu::Buffer,
     color_view: &wgpu::TextureView,
     depth_view: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
@@ -84,6 +85,10 @@ fn create_camera_bind_group(
             wgpu::BindGroupEntry {
                 binding: 2,
                 resource: visibility_buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: noise.as_entire_binding(),
             },
             wgpu::BindGroupEntry {
                 binding: 3,
@@ -142,8 +147,8 @@ pub(super) struct RefractionPass {
 
 impl RefractionPass {
     pub(super) fn new(context: &ModelRenderContext, viewport: [u32; 2], planar: bool) -> Self {
-        let device = &context.device;
-        let samples = context.msaa_samples;
+        let device = &context.gpu.device;
+        let samples = context.gpu.msaa_samples;
         let multisampled = samples > 1;
         let depth_input_binding = u32::from(multisampled);
 
@@ -161,6 +166,7 @@ impl RefractionPass {
                     count: None,
                 },
                 visibility::layout_entry(),
+                visibility::noise_layout(),
                 wgpu::BindGroupLayoutEntry {
                     binding: 3,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -189,8 +195,9 @@ impl RefractionPass {
         let camera_bind_group = create_camera_bind_group(
             device,
             &camera_layout,
-            &context.camera_buffer,
-            &context.visibility_buffer,
+            &context.frame.camera_buffer,
+            &context.targets.visibility_buffer,
+            &context.gpu.bg_noise_table,
             &color_view,
             &depth_view,
         );
@@ -299,9 +306,9 @@ impl RefractionPass {
             label: Some("model screen refraction pipeline layout"),
             bind_group_layouts: &[
                 Some(&camera_layout),
-                Some(&context.material_bind_group_layout),
-                Some(&context.joint_bind_group_layout),
-                Some(&context.surface_overlay_bind_group_layout),
+                Some(&context.gpu.material_bind_group_layout),
+                Some(&context.gpu.joint_bind_group_layout),
+                Some(&context.gpu.surface_overlay_bind_group_layout),
             ],
             immediate_size: 0,
         });
@@ -350,6 +357,7 @@ impl RefractionPass {
         device: &wgpu::Device,
         camera_buffer: &wgpu::Buffer,
         visibility_buffer: &wgpu::Buffer,
+        noise: &wgpu::Buffer,
         viewport: [u32; 2],
         planar: bool,
     ) {
@@ -364,6 +372,7 @@ impl RefractionPass {
             &self.camera_layout,
             camera_buffer,
             visibility_buffer,
+            noise,
             &color_view,
             &depth_view,
         );
@@ -386,18 +395,12 @@ impl RefractionPass {
         &self,
         context: &ModelRenderContext,
         caustics: Option<&wgpu::TextureView>,
-        encoder: &mut wgpu::CommandEncoder,
-        scene_texture: &wgpu::Texture,
+        encoder: &mut FrameEncoder,
+        target: &FrameTarget,
         depth_view: &wgpu::TextureView,
     ) {
-        encoder.copy_texture_to_texture(
-            scene_texture.as_image_copy(),
-            self.color_texture.as_image_copy(),
-            scene_texture.size(),
-        );
-        let depth_bind_group = context
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
+        target.snapshot_scene(encoder,&self.color_texture);
+        let depth_bind_group = encoder.cache.bind(&context.gpu.device,&wgpu::BindGroupDescriptor {
                 label: Some("screen refraction depth source"),
                 layout: &self.depth_input_layout,
                 entries: &[
@@ -417,7 +420,7 @@ impl RefractionPass {
                     },
                     wgpu::BindGroupEntry {
                         binding: 4,
-                        resource: context.camera_buffer.as_entire_binding(),
+                        resource: context.frame.camera_buffer.as_entire_binding(),
                     },
                 ],
             });

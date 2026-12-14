@@ -269,10 +269,7 @@ fn all_compiled_wgsl_parse_and_validate_with_naga() {
                 err.emit_to_string(source)
             )
         });
-        // The optional native dissolve layout requires an explicitly larger device.
-        if *name != "model_hardware_dissolve.wgsl" {
-            check_webgpu_limits(name, &module, &info);
-        }
+        check_webgpu_limits(name, &module, &info);
     }
 }
 
@@ -372,6 +369,11 @@ fn check_webgpu_limits(
         }
         let slots = [sampled, samplers, storage, groups, varyings as u32];
         eprintln!("{name} {} {slots:?} storage buffers {buffers}", entry.name);
+        // The optional native dissolve layout requires an explicitly larger device.
+        if name == "model_hardware_dissolve.wgsl" {
+            continue;
+        }
+        assert!(buffers <= 8);
         if name == "model.wgsl" {
             assert!(
                 sampled <= 15 && samplers <= 6 && storage <= 2 && buffers <= 4,
@@ -387,5 +389,69 @@ fn check_webgpu_limits(
             "{name} {} exceeds WebGPU limits (textures, samplers, storage textures, groups, inter-stage locations): {slots:?}",
             entry.name,
         );
+    }
+}
+
+#[test]
+fn static_noise_is_separate_from_camera_uploads() {
+    use super::{CLIENT_BG_NOISE, CameraUniform};
+    assert_eq!(std::mem::size_of::<CameraUniform>(), 1488);
+    assert_eq!(std::mem::size_of_val(&CLIENT_BG_NOISE), 2048);
+    let module =
+        wgpu::naga::front::wgsl::parse_str(include_str!(concat!(env!("OUT_DIR"), "/model.wgsl")))
+            .unwrap();
+    let noise = module
+        .global_variables
+        .iter()
+        .find(|(_, v)| v.name.as_deref() == Some("bg_noise_table"))
+        .unwrap()
+        .1;
+    assert_eq!(noise.space, wgpu::naga::AddressSpace::Uniform);
+    assert_eq!(
+        noise.binding,
+        Some(wgpu::naga::ResourceBinding {
+            group: 0,
+            binding: 5
+        })
+    );
+}
+
+#[test]
+fn skin_guide_excludes_lighting_and_visibility_bindings() {
+    use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
+    for (name, source) in COMPILED_WGSL_SHADERS
+        .iter()
+        .filter(|(n, _)| n.starts_with("model"))
+    {
+        let module = wgpu::naga::front::wgsl::parse_str(source).unwrap();
+        let info = Validator::new(ValidationFlags::all(), Capabilities::all())
+            .validate(&module)
+            .unwrap();
+        let index = module
+            .entry_points
+            .iter()
+            .position(|e| e.name == "fs_skin_guide")
+            .unwrap();
+        let usage = info.get_entry_point(index);
+        let used: Vec<_> = module
+            .global_variables
+            .iter()
+            .filter(|(h, v)| v.binding.is_some() && !usage[*h].is_empty())
+            .map(|(_, v)| v.name.as_deref().unwrap())
+            .collect();
+        eprintln!("{name} skin guide {} {used:?}", used.len());
+        assert!(used.len() <= 21);
+        for required in ["camera", "material", "base_color_texture", "dissolve"] {
+            assert!(used.contains(&required));
+        }
+        for excluded in [
+            "visibility_words",
+            "environment_cube",
+            "specular_texture",
+            "bg_noise_table",
+            "sphere_pixels",
+        ] {
+            assert!(!used.contains(&excluded));
+        }
     }
 }

@@ -1,8 +1,8 @@
-import package::bindings::camera;
+@group(0) @binding(5) var<uniform> bg_noise_table: array<vec4<u32>, 128>;
 
 // cNoiseTables0.x contains integer indices, .y contains float noise values.
 fn noise_row(i: u32) -> vec2<u32> {
-    let row = camera.bg_noise_table[(i & 255u) >> 1u];
+    let row = bg_noise_table[(i & 255u) >> 1u];
     return select(row.xy, row.zw, (i & 1u) != 0u);
 }
 

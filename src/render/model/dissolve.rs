@@ -439,10 +439,10 @@ impl DissolveBuffers {
             ]),
         }
         context
-            .device
+            .gpu.device
             .create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("model joints and Dissolve"),
-                layout: &context.joint_bind_group_layout,
+                layout: &context.gpu.joint_bind_group_layout,
                 entries: &entries,
             })
     }
@@ -529,8 +529,8 @@ impl ModelRenderContext {
         filter: i32,
     ) -> Result<VfxDissolveResource, String> {
         let buffers = DissolveBuffers::new(
-            &self.device,
-            &self.queue,
+            &self.gpu.device,
+            &self.gpu.queue,
             textures,
             borders,
             filter,
@@ -545,8 +545,8 @@ impl ModelRenderContext {
             bind_group: buffers.bind(self, &owner.joint_buffer),
             baseline: buffers.baseline.map(|textures| BaselineDissolve {
                 textures,
-                device: self.device.clone(),
-                layout: self.material_bind_group_layout.clone(),
+                device: self.gpu.device.clone(),
+                layout: self.gpu.material_bind_group_layout.clone(),
                 materials: RefCell::new(HashMap::new()),
             }),
             uniform: buffers.uniform,
