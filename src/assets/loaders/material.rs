@@ -7,20 +7,18 @@ use super::mesh::ModelPathContext;
 use super::mtrl_adapter::ParsedMaterial;
 use super::staining::{LoadedMaterialColorTable, WeaponStainingTemplates, apply_weapon_staining};
 use super::texture::{
-    BakedWeaponTextureIndices, ColorTableDiffuseComposition, WeaponTextureSet,
-    apply_color_table_index_fallback, assign_weapon_texture_slot, choose_fallback_base_texture,
-    color_table_diffuse_composition, fallback_weapon_material, preview_emissive_color,
-    push_or_replace_baked_texture, push_or_replace_baked_texture_with_float_channels,
-    refresh_texture_set_alpha, resolve_color_table_base_texture, summarize_material_colors,
-    weapon_color_table_rows,
+    ColorTableDiffuseComposition, WeaponTextureSet, apply_color_table_index_fallback,
+    assign_weapon_texture_slot, choose_fallback_base_texture, color_table_diffuse_composition,
+    fallback_weapon_material, preview_emissive_color, refresh_texture_set_alpha,
+    summarize_material_colors, weapon_color_table_rows,
 };
 use crate::assets::model::{
     ColorTableRowColors, MaterialAlphaMode, MaterialCharacterScrollVariant, MaterialDecalColorMode,
     MaterialDrawDepthMode, MaterialFlowMode, MaterialLightShaftType, MaterialLightingMode,
     MaterialRenderMode, MaterialShaderFamily, MaterialSkinValueMode, MaterialSpecularType,
-    MaterialSubColorMode, MaterialValueMode, ModelColorDyeTable, ModelMaterial, ModelMaterialReferenceFallback,
-    ModelMaterialReferenceFallbackKind, ModelMaterialTextureArrays, ModelMesh, ModelTexture,
-    ModelTextureKind, ModelTextureTexelLayout, VerticalFogMaterial, bake_color_table_ab_maps,
+    MaterialSubColorMode, MaterialValueMode, ModelColorDyeTable, ModelMaterial,
+    ModelMaterialReferenceFallback, ModelMaterialReferenceFallbackKind, ModelMaterialTextureArrays,
+    ModelMesh, ModelTexture, ModelTextureKind, ModelTextureTexelLayout, VerticalFogMaterial,
     material_color, material_shader_family,
 };
 use crate::assets::resource::AsyncResource;
@@ -599,12 +597,25 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
     let render_mode = weapon_material_render_mode(alpha_mode);
     let opacity = weapon_material_opacity(render_mode);
     let render_backfaces = material_render_backfaces(shader_flags);
-    let diffuse_color = if texture_set.base_color.is_some() {
+    let diffuse_color = if texture_set.base_color.is_some()
+        || (texture_set.index.is_some() && color_table_rows.is_some())
+    {
         [1.0, 1.0, 1.0]
     } else {
         summary.diffuse
     };
-    let emissive_color = preview_emissive_color(summary.emissive, &texture_set);
+    let color_table_coverage = color_table_rows.as_deref().and_then(|rows| {
+        let texture = textures.get(texture_set.index?)?;
+        Some(crate::assets::model::ColorTableCoverage::from_index(
+            rows.len(), &texture.decoded_rgba(),
+        ))
+    });
+    let emissive_color = preview_emissive_color(
+        summary.emissive,
+        texture_set.emissive.is_some() || color_table_coverage
+            .zip(color_table_rows.as_deref()).is_some_and(|(usage, rows)| usage.emits(rows)),
+        texture_set.mask.is_some(),
+    );
 
     ModelMaterial {
         slot,
@@ -726,7 +737,8 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
         metalness: summary.metalness,
         texture_indices: texture_set.indices,
         base_color_texture: texture_set.base_color,
-        colorset_diffuse_texture: texture_set.colorset_diffuse,
+        color_table_coverage,
+        stained_color_table_rows: color_table_rows.filter(|_| staining.stain_ids != [0; 2]),
         secondary_base_color_texture: texture_set.secondary_base_color,
         normal_texture: texture_set.normal,
         secondary_normal_texture: texture_set.secondary_normal,
@@ -741,11 +753,6 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
         emissive_texture: texture_set.emissive,
         environment_texture: texture_set.environment,
         catchlight_texture: texture_set.catchlight,
-        material_properties_texture: texture_set.material_properties,
-        tile_properties_texture: texture_set.tile_properties,
-        sheen_properties_texture: texture_set.sheen_properties,
-        sphere_properties_texture: texture_set.sphere_properties,
-        tile_matrix_texture: texture_set.tile_matrix,
         index_texture: texture_set.index,
         water_wave_texture: texture_set.water_wave,
         water_wave1_texture: texture_set.water_wave1,
@@ -796,48 +803,11 @@ async fn load_weapon_material_textures_from_async_resource<R: AsyncResource + ?S
     }
     apply_color_table_index_fallback(&mut set, fallback_index_texture, textures);
 
-    if let Some(baked) = bake_weapon_color_table_textures(
-        material_path,
-        color_table_rows,
-        set.index,
-        set.emissive.is_none(),
-        textures,
-    ) {
-        let resolved_base = resolve_color_table_base_texture(
-            set.base_color,
-            baked.base_color,
-            color_table_diffuse_composition,
-        );
-        set.base_color = Some(resolved_base.base_color);
-        add_unique_index(&mut set.indices, resolved_base.base_color);
-        set.colorset_diffuse = resolved_base.colorset_diffuse;
-        if let Some(colorset_diffuse) = resolved_base.colorset_diffuse {
-            add_unique_index(&mut set.indices, colorset_diffuse);
+    if set.index.is_some() && color_table_rows.is_some_and(|rows| rows.len() >= 2) {
+        if color_table_diffuse_composition == ColorTableDiffuseComposition::Replace {
+            set.base_color = None;
         }
-
-        if set.emissive.is_none() {
-            if let Some(emissive) = baked.emissive {
-                set.emissive = Some(emissive);
-                add_unique_index(&mut set.indices, emissive);
-            }
-        }
-
-        set.specular.get_or_insert(baked.specular);
-        add_unique_index(&mut set.indices, baked.specular);
-        set.material_properties
-            .get_or_insert(baked.material_properties);
-        add_unique_index(&mut set.indices, baked.material_properties);
-        set.tile_properties.get_or_insert(baked.tile_properties);
-        add_unique_index(&mut set.indices, baked.tile_properties);
-        set.sheen_properties.get_or_insert(baked.sheen_properties);
-        add_unique_index(&mut set.indices, baked.sheen_properties);
-        set.sphere_properties.get_or_insert(baked.sphere_properties);
-        add_unique_index(&mut set.indices, baked.sphere_properties);
-        set.tile_matrix.get_or_insert(baked.tile_matrix);
-        add_unique_index(&mut set.indices, baked.tile_matrix);
-    }
-
-    if set.base_color.is_none() {
+    } else if set.base_color.is_none() {
         set.base_color = choose_fallback_base_texture(&set.indices, textures);
     }
     refresh_texture_set_alpha(&mut set, textures);
@@ -1139,129 +1109,6 @@ pub(super) fn add_unique_index(indices: &mut Vec<usize>, index: usize) {
     if !indices.contains(&index) {
         indices.push(index);
     }
-}
-
-pub(super) fn bake_weapon_color_table_textures(
-    material_path: &str,
-    rows: Option<&[ColorTableRowColors]>,
-    index_texture: Option<usize>,
-    bake_emissive: bool,
-    textures: &mut Vec<ModelTexture>,
-) -> Option<BakedWeaponTextureIndices> {
-    let rows = rows?;
-    let index_texture = textures.get(index_texture?)?;
-    let width = index_texture.width;
-    let height = index_texture.height;
-    let tile_ramp_width = width.checked_mul(2)?;
-    let id_rgba = index_texture.decoded_rgba();
-    let baked = bake_color_table_ab_maps(rows, id_rgba.as_ref(), bake_emissive)?;
-    let material_key = normalize_game_resource_path(material_path);
-
-    let base_path = format!("baked://{material_key}#colorset-diffuse");
-    let base_color = push_or_replace_baked_texture_with_float_channels(
-        textures,
-        base_path,
-        ModelTextureKind::BaseColor,
-        tile_ramp_width,
-        height,
-        baked.diffuse_ab_rgba,
-        Some(baked.diffuse_ab_rgba_f32),
-    );
-    textures[base_color].texel_layout = ModelTextureTexelLayout::ColorTableRampAb;
-
-    let specular = push_or_replace_baked_texture_with_float_channels(
-        textures,
-        format!("baked://{material_key}#colorset-specular"),
-        ModelTextureKind::Specular,
-        tile_ramp_width,
-        height,
-        baked.specular_ab_rgba,
-        Some(baked.specular_ab_rgba_f32),
-    );
-    textures[specular].texel_layout = ModelTextureTexelLayout::ColorTableRampAb;
-
-    let material_properties = push_or_replace_baked_texture_with_float_channels(
-        textures,
-        format!("baked://{material_key}#colorset-material-properties"),
-        ModelTextureKind::MaterialProperties,
-        tile_ramp_width,
-        height,
-        baked.material_ab_rgba,
-        Some(baked.material_ab_rgba_f32),
-    );
-    textures[material_properties].texel_layout = ModelTextureTexelLayout::ColorTableRampAb;
-
-    let tile_properties = push_or_replace_baked_texture(
-        textures,
-        format!("baked://{material_key}#colorset-tile-properties-ab"),
-        ModelTextureKind::TileProperties,
-        tile_ramp_width,
-        height,
-        baked.tile_properties_ab_rgba,
-    );
-    textures[tile_properties].texel_layout = ModelTextureTexelLayout::ColorTableTileRampAb;
-
-    let sheen_properties = push_or_replace_baked_texture_with_float_channels(
-        textures,
-        format!("baked://{material_key}#colorset-sheen-properties"),
-        ModelTextureKind::SheenProperties,
-        tile_ramp_width,
-        height,
-        baked.sheen_properties_ab_rgba,
-        Some(baked.sheen_properties_ab_rgba_f32),
-    );
-    textures[sheen_properties].texel_layout = ModelTextureTexelLayout::ColorTableRampAb;
-
-    let sphere_properties = push_or_replace_baked_texture_with_float_channels(
-        textures,
-        format!("baked://{material_key}#colorset-sphere-properties"),
-        ModelTextureKind::SphereProperties,
-        tile_ramp_width,
-        height,
-        baked.sphere_properties_ab_rgba,
-        Some(baked.sphere_properties_ab_rgba_f32),
-    );
-    textures[sphere_properties].texel_layout = ModelTextureTexelLayout::ColorTableRampAb;
-
-    let tile_matrix = push_or_replace_baked_texture_with_float_channels(
-        textures,
-        format!("baked://{material_key}#colorset-tile-matrix-ab"),
-        ModelTextureKind::TileMatrixProperties,
-        tile_ramp_width,
-        height,
-        baked.tile_matrix_ab_rgba,
-        Some(baked.tile_matrix_ab_rgba_f32),
-    );
-    textures[tile_matrix].texel_layout = ModelTextureTexelLayout::ColorTableTileRampAb;
-
-    let emissive = if bake_emissive {
-        baked.emissive_ab_rgba.map(|rgba| {
-            let index = push_or_replace_baked_texture_with_float_channels(
-                textures,
-                format!("baked://{material_key}#colorset-emissive"),
-                ModelTextureKind::Emissive,
-                tile_ramp_width,
-                height,
-                rgba,
-                baked.emissive_ab_rgba_f32,
-            );
-            textures[index].texel_layout = ModelTextureTexelLayout::ColorTableRampAb;
-            index
-        })
-    } else {
-        None
-    };
-
-    Some(BakedWeaponTextureIndices {
-        base_color,
-        specular,
-        material_properties,
-        tile_properties,
-        sheen_properties,
-        sphere_properties,
-        tile_matrix,
-        emissive,
-    })
 }
 
 fn weapon_material_render_mode(alpha_mode: MaterialAlphaMode) -> MaterialRenderMode {

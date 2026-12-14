@@ -55,6 +55,8 @@
 - [特效](effects.md)
   - [AVFX 能力与诊断](avfx-capabilities.md)
   - [AVFX 资源扫描](avfx-audit.md)
+- [去 Hack 架构重构](refactoring/README.md)
+  - [Step 0 · GPU ColorTable 与共享采样器](refactoring/00-gpu-color-table.md)
 - [发版前测试规范与检查清单](release-checklist.md)
 - [文档归档](archive/README.md)
 

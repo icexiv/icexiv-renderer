@@ -1,12 +1,12 @@
 #[cfg(test)]
 use crate::assets::resource::{block_on_ready, SyncResource};
 use super::batch::ReadLayer;
-use super::material::{add_unique_index, bake_weapon_color_table_textures, push_loaded_path};
+use super::material::push_loaded_path;
 use super::outfit::DressedCharacterData;
-use super::texture::{BakedWeaponTextureIndices, summarize_material_colors};
+use super::texture::summarize_material_colors;
 use crate::assets::model::{
-    ColorTableRowColors, LoadedModel, ModelColorDyeTable, ModelStainingApplication,
-    StainingApplicationReport, ModelMaterial, ModelTexture,
+    ColorTableRowColors, LoadedModel, ModelColorDyeTable, ModelMaterial, ModelStainingApplication,
+    StainingApplicationReport,
 };
 use crate::assets::resource::AsyncResource;
 use crate::assets::staining::{
@@ -279,7 +279,6 @@ pub fn apply_weapon_model_stains(
     model.stain_ids = stain_ids;
     restain_materials_with_templates(
         &mut model.materials,
-        &mut model.textures,
         stain_ids,
         staining,
     );
@@ -287,11 +286,10 @@ pub fn apply_weapon_model_stains(
 }
 
 /// 运行时染色落地的材质区间版：从各材质的未染色基准色表（`color_table_rows`）
-/// 重新应用染色并重烘焙 ColorTable 派生贴图，仅作用于给定切片（着装装配的
+/// 重新应用染色并更新 GPU 所需的行数据，仅作用于给定切片（着装装配的
 /// 单件增量染色用；整模型染色 = 全切片）。
 fn restain_materials_with_templates(
     materials: &mut [ModelMaterial],
-    textures: &mut Vec<ModelTexture>,
     stain_ids: [u8; 2],
     staining: &WeaponStainingTemplates,
 ) {
@@ -304,144 +302,25 @@ fn restain_materials_with_templates(
             staining,
         );
 
-        let Some(rows) = rows.as_deref() else {
+        material.stained_color_table_rows = rows.filter(|_| stain_ids != [0; 2]);
+        let Some(rows) = material.active_color_table() else {
             continue;
         };
-        let Some(material_path) = material.path.clone() else {
-            continue;
-        };
-        let bake_emissive = material
-            .emissive_texture
-            .and_then(|index| textures.get(index))
-            .is_none_or(|texture| is_color_table_derived_texture_path(&texture.path));
-        let Some(baked) = bake_weapon_color_table_textures(
-            &material_path,
-            Some(rows),
-            material.index_texture,
-            bake_emissive,
-            textures,
-        ) else {
-            continue;
-        };
-
-        refresh_stained_material_textures(material, baked, textures);
         let summary = summarize_material_colors(Some(rows), material.fallback_color);
-        material.diffuse_color = if material.base_color_texture.is_some() {
-            [1.0, 1.0, 1.0]
-        } else {
-            summary.diffuse
-        };
+        material.diffuse_color = [1.0; 3];
         material.specular_color = summary.specular;
-        material.emissive_color = preview_emissive_color_for_material(summary.emissive, material);
+        material.emissive_color = super::texture::preview_emissive_color(
+            summary.emissive,
+            material.has_emission_map(),
+            material.mask_texture.is_some(),
+        );
         material.roughness = summary.roughness;
         material.metalness = summary.metalness;
     }
 }
 
-fn refresh_stained_material_textures(
-    material: &mut ModelMaterial,
-    baked: BakedWeaponTextureIndices,
-    textures: &mut [ModelTexture],
-) {
-    // A previously composed material keeps its original full-resolution diffuse
-    // in `base_color_texture` and only swaps the ColorTable ramp; materials
-    // without shader composition keep the ramp itself as the base.
-    if material.colorset_diffuse_texture.is_none() {
-        material.base_color_texture = Some(baked.base_color);
-    }
-    material.colorset_diffuse_texture = None;
-    if let Some(base_color) = material.base_color_texture {
-        add_unique_index(&mut material.texture_indices, base_color);
-    }
-
-    replace_color_table_derived_slot(&mut material.specular_texture, baked.specular, textures);
-    replace_color_table_derived_slot(
-        &mut material.material_properties_texture,
-        baked.material_properties,
-        textures,
-    );
-    replace_color_table_derived_slot(
-        &mut material.tile_properties_texture,
-        baked.tile_properties,
-        textures,
-    );
-    replace_color_table_derived_slot(
-        &mut material.sheen_properties_texture,
-        baked.sheen_properties,
-        textures,
-    );
-    replace_color_table_derived_slot(
-        &mut material.sphere_properties_texture,
-        baked.sphere_properties,
-        textures,
-    );
-    replace_color_table_derived_slot(
-        &mut material.tile_matrix_texture,
-        baked.tile_matrix,
-        textures,
-    );
-    for index in [
-        baked.specular,
-        baked.material_properties,
-        baked.tile_properties,
-        baked.sheen_properties,
-        baked.sphere_properties,
-        baked.tile_matrix,
-    ] {
-        add_unique_index(&mut material.texture_indices, index);
-    }
-
-    let emissive_is_derived = material
-        .emissive_texture
-        .and_then(|index| textures.get(index))
-        .is_some_and(|texture| is_color_table_derived_texture_path(&texture.path));
-    match baked.emissive {
-        Some(emissive) if material.emissive_texture.is_none() || emissive_is_derived => {
-            material.emissive_texture = Some(emissive);
-            add_unique_index(&mut material.texture_indices, emissive);
-        }
-        None if emissive_is_derived => material.emissive_texture = None,
-        _ => {}
-    }
-}
-
-fn replace_color_table_derived_slot(
-    slot: &mut Option<usize>,
-    replacement: usize,
-    textures: &[ModelTexture],
-) {
-    let replace = slot
-        .and_then(|index| textures.get(index))
-        .is_none_or(|texture| is_color_table_derived_texture_path(&texture.path));
-    if replace {
-        *slot = Some(replacement);
-    }
-}
-
-fn is_color_table_derived_texture_path(path: &str) -> bool {
-    path.starts_with("baked://") && path.contains("#colorset-")
-}
-
-fn preview_emissive_color_for_material(
-    emissive: [f32; 3],
-    material: &ModelMaterial,
-) -> [f32; 3] {
-    let scale = if material.emissive_texture.is_some() {
-        1.0
-    } else if material.mask_texture.is_some() {
-        0.25
-    } else {
-        0.0
-    };
-    [
-        emissive[0].clamp(0.0, 4.0) * scale,
-        emissive[1].clamp(0.0, 4.0) * scale,
-        emissive[2].clamp(0.0, 4.0) * scale,
-    ]
-}
-
 /// 着装结果的单件增量染色：克隆合并模型，仅从各材质的未染色基准色表重新
-/// 染色该件材质切片并重烘焙其 ColorTable 派生贴图（其余部件不动）。
+/// 染色该件材质切片并更新其 ColorTable 行（其余部件不动）。
 /// `item_id` 不在 `equipment_material_ranges` 中时原样返回克隆。
 pub fn apply_dressed_piece_stains(
     base: &DressedCharacterData,
@@ -461,7 +340,6 @@ pub fn apply_dressed_piece_stains(
     let end = range.material_end.min(model.materials.len());
     restain_materials_with_templates(
         &mut model.materials[start..end],
-        &mut model.textures,
         normalize_stain_ids(stain_ids),
         staining,
     );

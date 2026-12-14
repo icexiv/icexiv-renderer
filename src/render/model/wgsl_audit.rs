@@ -323,6 +323,7 @@ fn check_webgpu_limits(
     use wgpu::naga::{Binding, ImageClass, ShaderStage, TypeInner};
     for (index, entry) in module.entry_points.iter().enumerate() {
         let usage = info.get_entry_point(index);
+        let mut buffers = 0;
         let (mut sampled, mut samplers, mut storage, mut groups) = (0, 0, 0, 0);
         for (handle, global) in module.global_variables.iter() {
             let Some(binding) = &global.binding else {
@@ -332,6 +333,9 @@ fn check_webgpu_limits(
                 continue;
             }
             groups = groups.max(binding.group + 1);
+            if matches!(global.space, wgpu::naga::AddressSpace::Storage { .. }) {
+                buffers += 1;
+            }
             match module.types[global.ty].inner {
                 TypeInner::Image {
                     class: ImageClass::Storage { .. },
@@ -367,7 +371,14 @@ fn check_webgpu_limits(
             _ => {}
         }
         let slots = [sampled, samplers, storage, groups, varyings as u32];
-        eprintln!("{name} {} {slots:?}", entry.name);
+        eprintln!("{name} {} {slots:?} storage buffers {buffers}", entry.name);
+        if name == "model.wgsl" {
+            assert!(
+                sampled <= 15 && samplers <= 6 && storage <= 2 && buffers <= 4,
+                "model stage resource regression: {} {slots:?}",
+                entry.name
+            );
+        }
         assert!(
             slots
                 .into_iter()

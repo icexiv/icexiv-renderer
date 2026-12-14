@@ -1,8 +1,8 @@
 # Character Sub-Shader Families Verification (`material.shpk_chara`)
 
-Verification record for the 6 character sub-shader families adjacent to `character.shpk`, audited directly against retail Dawntrail (`0xe01`) SM5 DXBC shader packages from `~/LinuxGames/ffxiv/game/sqpack/ffxiv/050000` and rendered on Vulkan (`NVIDIA GeForce RTX 4070 Ti SUPER`, 512×512 via `examples/material_probe.rs`).
+Verification record for the 6 character sub-shader families adjacent to `character.shpk`, audited directly against retail Dawntrail (`0xe01`) SM5 DXBC shader packages from `sqpack/ffxiv/050000` and rendered on Vulkan (`NVIDIA GeForce RTX 4070 Ti SUPER`, 512×512 via `examples/material_probe.rs`).
 
-All 6 families stay strictly within WebGPU/Dawn-Tint limits (**16/16** fragment sampled textures, **14/15** vertex→fragment inter-stage locations) and use uniform-safe `textureSampleLevel` inside conditional branches.
+All 6 families stay strictly within WebGPU/Dawn-Tint limits (**15/16** fragment sampled textures, **6/16** samplers, **14/15** vertex→fragment inter-stage locations) and use uniform-safe `textureSampleLevel` inside conditional branches.
 
 ---
 
@@ -67,9 +67,9 @@ Every triptych below shows **Before / Baseline (left) | After / Control (center)
     - `0xD21B9BED` (`PS12`): Layer 0 = `g_SamplerCatchlight` (2D), Layer 1 = `SphereMapArray`
     - `0x9A8A46F5` (`PS17`): Layer 0 = `g_SamplerCatchlight` (2D), Layer 1 = `g_SamplerCatchlight` (2D)
   - Extracts all 8 UV1 scroll constants (`cb0[19].w..cb0[22].x`): Slot 0 (`0x43345395`, `0x4172EDCC`, `0x738A241C`, `0x71CC9A45`) and Slot 1 (`0xDA3D022F`, `0xD87BBC76`, `0xEA8375A6`, `0xE8C5CBFF`), plus `g_SamplerCatchlight` (`0xFEA0F3D2`, bound in unused `multi_map_texture` with Repeat + SrgbColor).
-  - Preserves Dawntrail ColorTable pixel 5 alpha (`unknown8` -> `ColorTableRowColors::scroll_slot`) in `sphere_properties_ab_rgba_f32[..][2]` for Row A (Layer 0) and Row B (Layer 1).
+  - Preserves Dawntrail ColorTable pixel 5 alpha (`unknown8` -> `ColorTableRowColors::scroll_slot`) in `color_table[row].sphere.z` for Row A (Layer 0) and Row B (Layer 1).
   - Evaluates wrapped UV1 scroll (`uv1 * scale + speed * clock`), with Layer 1 **Additive** when `mask1 >= 0` (`scroll + tex1 * mask1`) and **Multiplicative** when `mask1 < 0` (`scroll * mix(1, tex1, -mask1)`), modulating ColorTable emissive. Disables view-normal sphere reflection in cloth lighting (fixing washed-out dark metallic surfaces on `m0153b0004`).
-- **Automated Tests**: `gpu_character_scroll_dual_layer_uv1_animation_and_blend_modes`, `character_scroll_variant_and_slot_constants_parse_all_dxbc_values`, `dawntrail_color_table_rows_preserve_scroll_slot_in_float_sphere_ramp`.
+- **Automated Tests**: `gpu_character_scroll_dual_layer_uv1_animation_and_blend_modes`, `character_scroll_variant_and_slot_constants_parse_all_dxbc_values`, `dawntrail_color_table_rows_preserve_scroll_slot_and_signed_mask`.
 
 ![m0153 before vs after](scroll_m0153_compare.png)
 ![m0153 scroll animation t=0.1s vs t=2.1s](scroll_m0153_anim_compare.png)

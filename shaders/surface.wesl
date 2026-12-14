@@ -4,8 +4,8 @@ import package::crest::sample_equipment_crest;
 // (compiled to OUT_DIR/model.wgsl by the build script).
 import package::alpha::{resolve_material_alpha};
 import package::arrays::{DetailArraySample, TileArraySample};
-import package::bindings::{VertexOutput, base_color_sampler, base_color_texture, camera, color_table_index_texture, colorset_diffuse_texture, face_decal_sampler, index_sampler, mask_sampler, mask_texture, material, material_properties_sampler, material_properties_texture, multi_map_sampler, multi_map_texture, normal_sampler, normal_texture, sheen_properties_texture, sheen_sampler, sphere_pixels, sphere_properties_texture, sphere_sampler, surface_overlay_sampler, surface_overlay_texture, tile_matrix_texture, tile_properties_texture, tile_sampler};
-import package::color_table::{load_packed_material_properties, load_packed_sheen, load_packed_specular, load_packed_sphere, load_packed_tile_matrix, load_packed_tile_properties, sample_color_table_base, sample_color_table_emissive, sample_color_table_specular};
+import package::bindings::{VertexOutput, base_color_sampler, base_color_texture, camera, color_table, face_decal_texture, linear_clamp, linear_repeat, mask_texture, material, multi_map_texture, normal_texture, secondary_base_texture, secondary_normal_texture, secondary_specular_texture, sphere_pixels};
+import package::color_table::{ColorTableBlend, lookup_color_table, sample_color_table_base, sample_color_table_emissive, sample_color_table_specular};
 import package::crystal::{crystal_base_color, crystal_normal};
 import package::shading::{orient_geometric_normal_toward_viewer, resolve_character_family_base, resolve_emissive, resolve_lightshaft_color, resolve_shader_diffuse_tint, resolve_view_direction};
 
@@ -48,38 +48,20 @@ struct SurfaceSamples {
     secondary_blend: f32,
 };
 
-struct ColorTableBlend {
-    weight: f32,
-}
-
 fn resolve_color_table_blend(
     input: VertexOutput,
     normal_sample: vec4<f32>,
 ) -> ColorTableBlend {
     var out: ColorTableBlend;
-    out.weight = 0.0;
-    if material.tile_lod_params.y <= 0.5 && material.tile_lod_params.w <= 0.5 {
-        return out;
-    }
-
-    var source_blend = 0.0;
-    if material.tile_lod_params.w > 0.5 {
-        let tile_uv = resolve_uv(input, material.uv_sources2.x, material.uv_scroll_masks2.x);
-        source_blend = load_packed_tile_properties(tile_uv, 0u).z;
-    } else {
-        let index_uv = resolve_uv(input, material.uv_sources3.x, material.uv_scroll_masks3.x);
-        source_blend = textureSampleLevel(color_table_index_texture, index_sampler, index_uv, 0.0).g;
-    }
-    let base_weight = 1.0 - clamp(source_blend, 0.0, 1.0);
-    out.weight = base_weight;
+    if material.tile_lod_params.y <= 0.5 { return out; }
+    let index_uv = resolve_uv(input, material.uv_sources3.x, material.uv_scroll_masks3.x);
+    out = lookup_color_table(index_uv);
+    let base_weight = out.weight;
     if material.tile_lod_params.z <= 0.5 {
         return out;
     }
 
-    let specular_uv = resolve_uv(input, material.uv_sources1.y, material.uv_scroll_masks1.y);
-    // The installed shaping sample reads texel column 4, component W. Meddle's
-    // ColorTable layout identifies that channel as A-row anisotropy.
-    let shaping_anisotropy = max(load_packed_specular(specular_uv, 0u).a, 0.0);
+    let shaping_anisotropy = max(color_table[out.a].specular.a, 0.0);
     if shaping_anisotropy <= 0.0001 {
         return out;
     }
@@ -125,14 +107,14 @@ fn water_wave_sample(input: VertexOutput) -> vec4<f32> {
     if material.water_flow.z > 0.5 {
         let coord = uv.xyxy * material.water_wave_scale
             - vec4<f32>(0., material.water_flow.x, 0., material.water_flow.y) * phase.x;
-        slope = textureSample(normal_texture, normal_sampler, coord.xy).rg
-            + textureSample(normal_texture, normal_sampler, coord.zw).rg - 1.;
+        slope = textureSample(normal_texture, linear_repeat, coord.xy).rg
+            + textureSample(normal_texture, linear_repeat, coord.zw).rg - 1.;
     } else {
-        slope = textureSample(normal_texture, normal_sampler, uv * 4. + vec2<f32>(phase.x, 0.)).rg
-            + textureSample(normal_texture, normal_sampler, uv * 2. + vec2<f32>(0., phase.x)).rg - 1.;
+        slope = textureSample(normal_texture, linear_repeat, uv * 4. + vec2<f32>(phase.x, 0.)).rg
+            + textureSample(normal_texture, linear_repeat, uv * 2. + vec2<f32>(0., phase.x)).rg - 1.;
         if material.water_wave.w > 0.5 {
-            let second = textureSample(sheen_properties_texture, sheen_sampler, uv + phase.y).rg
-                + textureSample(sheen_properties_texture, sheen_sampler, uv * 2. + vec2<f32>(phase.y, 0.)).rg - 1.;
+            let second = textureSample(secondary_normal_texture, linear_repeat, uv + phase.y).rg
+                + textureSample(secondary_normal_texture, linear_repeat, uv * 2. + vec2<f32>(phase.y, 0.)).rg - 1.;
             slope = slope * material.shader_params.x + second * material.water_wave.z;
         } else {
             slope *= material.shader_params.x;
@@ -142,7 +124,7 @@ fn water_wave_sample(input: VertexOutput) -> vec4<f32> {
     return vec4<f32>(normalize(vec3<f32>(slope, sqrt(max(1. - dot(slope, slope), 0.01)))).xy * 0.5 + 0.5, 1., 1.);
 }
 
-fn resolve_surface_samples(input: VertexOutput, color_table_weight: f32) -> SurfaceSamples {
+fn resolve_surface_samples(input: VertexOutput, pair: ColorTableBlend) -> SurfaceSamples {
     // bg 域逐贴图 UV 缩放（uv_scale_* 仅 Bg 家族非 1；其余家族直乘 1 无操作）。
     let base_uv = resolve_uv(input, material.uv_sources0.x, material.uv_scroll_masks0.x)
         * material.uv_scale_a.xy * select(vec2<f32>(1.), material.uv_scale_b.xy, material.bg_env_modes.x > 0.);
@@ -161,22 +143,21 @@ fn resolve_surface_samples(input: VertexOutput, color_table_weight: f32) -> Surf
     let specular_uv = resolve_uv(input, material.uv_sources1.y, material.uv_scroll_masks1.y)
         * material.uv_scale_c.xy;
     let emissive_uv = resolve_uv(input, material.uv_sources1.z, material.uv_scroll_masks1.z);
-    let material_properties_uv = resolve_uv(input, material.uv_sources1.w, material.uv_scroll_masks1.w);
     let mip_bias = resolve_texture_mip_bias();
 
     var out: SurfaceSamples;
-    out.normal = textureSampleBias(normal_texture, normal_sampler, normal_uv, mip_bias);
+    out.normal = textureSampleBias(normal_texture, linear_repeat, normal_uv, mip_bias);
     if material.feature_params.y > 0.5 && material.params.z > 0.5 {
         out.normal = water_wave_sample(input);
     }
     out.secondary_normal = textureSample(
-        sheen_properties_texture,
-        sheen_sampler,
+        secondary_normal_texture,
+        linear_repeat,
         secondary_normal_uv,
     );
     if material.skin_optics.z > 0.5 {
-        let mask = textureSampleLevel(multi_map_texture, multi_map_sampler, input.uv0, 0.) * input.flow0;
-        let n2 = textureSampleLevel(sheen_properties_texture, sheen_sampler, input.uv0, 0.);
+        let mask = textureSampleLevel(multi_map_texture, linear_repeat, input.uv0, 0.) * input.flow0;
+        let n2 = textureSampleLevel(secondary_normal_texture, linear_repeat, input.uv0, 0.);
         let extra = n2.ba * input.flow1.xy;
         let w = saturate(max(max(mask.x, mask.y), max(max(mask.z, mask.w), max(extra.x, extra.y))));
         let detail = decode_normal(n2);
@@ -190,8 +171,8 @@ fn resolve_surface_samples(input: VertexOutput, color_table_weight: f32) -> Surf
             // bguvscroll PS5 + VS7 (AlphaMulti3): secondary_blend comes from un-scrolled UV1 normal alpha.
             let un_scrolled_normal_uv = input.uv1_texcoord2.xy * material.uv_scale_b.zw;
             out.secondary_blend = saturate(textureSample(
-                sheen_properties_texture,
-                sheen_sampler,
+                secondary_normal_texture,
+                linear_repeat,
                 un_scrolled_normal_uv,
             ).a);
         } else if material.bg_alpha_multi.z > 1.5 {
@@ -205,10 +186,10 @@ fn resolve_surface_samples(input: VertexOutput, color_table_weight: f32) -> Surf
                 + sign(edge) * saturate(abs(edge) - material.bg_alpha_multi.x) * material.bg_alpha_multi.w);
         }
     }
-    out.specular = sample_color_table_specular(specular_uv, color_table_weight);
+    out.specular = sample_color_table_specular(specular_uv, pair);
     out.secondary_specular = textureSample(
-        sphere_properties_texture,
-        sphere_sampler,
+        secondary_specular_texture,
+        linear_repeat,
         secondary_specular_uv,
     ).rgb;
     let effective_specular_sample = mix(
@@ -217,16 +198,16 @@ fn resolve_surface_samples(input: VertexOutput, color_table_weight: f32) -> Surf
         out.secondary_blend * material.secondary_map_params.z,
     );
     out.mask = resolve_mask(mask_uv);
-    out.properties = resolve_material_properties(material_properties_uv, out.mask, color_table_weight);
+    out.properties = resolve_material_properties(out.mask, pair);
     let has_bg_specular = material.properties.y > 0.5 || material.secondary_map_params.z > 0.5;
     if material.feature_params.w > 0.5 && has_bg_specular {
         out.properties.x = effective_specular_sample.b;
         out.properties.y = effective_specular_sample.g;
     }
-    out.base = sample_color_table_base(base_uv, mip_bias, color_table_weight);
+    out.base = sample_color_table_base(base_uv, mip_bias, pair);
     out.secondary_base = textureSample(
-        tile_properties_texture,
-        tile_sampler,
+        secondary_base_texture,
+        linear_repeat,
         secondary_base_uv,
     );
     let layers = u32(material.bg_env_modes.x);
@@ -234,16 +215,16 @@ fn resolve_surface_samples(input: VertexOutput, color_table_weight: f32) -> Surf
     if (layers & 1u) != 0u {
         let uv = bg_noise_uv(normal_uv, depth, material.bg_noise_range.xy);
         out.base = bg_noise_color(base_color_texture, base_color_sampler, uv, out.base);
-        out.primary_noise_normal = bg_noise_normal(normal_texture, normal_sampler, uv,
+        out.primary_noise_normal = bg_noise_normal(normal_texture, linear_repeat, uv,
             out.normal.rg, material.shader_params.x);
     }
     if (layers & 2u) != 0u && material.secondary_map_params.w > 0.5 {
         let uv = bg_noise_uv(secondary_normal_uv, depth, material.bg_noise_range.zw);
-        out.secondary_base = bg_noise_color(tile_properties_texture, tile_sampler, uv, out.secondary_base);
-        out.secondary_noise_normal = bg_noise_normal(sheen_properties_texture, sheen_sampler, uv,
+        out.secondary_base = bg_noise_color(secondary_base_texture, linear_repeat, uv, out.secondary_base);
+        out.secondary_noise_normal = bg_noise_normal(secondary_normal_texture, linear_repeat, uv,
             out.secondary_normal.rg, material.shader_params.y);
     }
-    out.emissive = sample_color_table_emissive(emissive_uv, color_table_weight);
+    out.emissive = sample_color_table_emissive(emissive_uv, pair);
     return out;
 }
 
@@ -323,7 +304,7 @@ fn sample_sphere_wrap_linear(uv: vec2<f32>, layer: f32) -> vec3<f32> {
 
 fn sample_character_scroll_layer(uv: vec2<f32>, use_catchlight: bool, sphere_layer: f32) -> vec3<f32> {
     if use_catchlight && material.character_subshader.z > 0.5 {
-        return textureSampleLevel(multi_map_texture, multi_map_sampler, uv, 0.0).rgb;
+        return textureSampleLevel(multi_map_texture, linear_repeat, uv, 0.0).rgb;
     }
     if material.cloth_params.x > 0.0 {
         return sample_sphere_wrap_linear(uv, sphere_layer);
@@ -344,9 +325,9 @@ fn river_whitecap_weight(input: VertexOutput, world_normal: vec3<f32>) -> f32 {
     let b = input.uv23.zw * scales.zw - vec2<f32>(0.0, scroll.y) + distortion * vec2<f32>(0.02, 0.04);
     let c = input.uv1_texcoord2.zw * extra.xy - vec2<f32>(0.0, scroll.z) + vec2<f32>(0.1 * distortion);
     let layers = vec3<f32>(
-        textureSample(mask_texture, mask_sampler, a).g,
-        textureSample(mask_texture, mask_sampler, b).r,
-        textureSample(mask_texture, mask_sampler, c).b,
+        textureSample(mask_texture, linear_repeat, a).g,
+        textureSample(mask_texture, linear_repeat, b).r,
+        textureSample(mask_texture, linear_repeat, c).b,
     );
     return clamp(dot(layers, input.color.rgb), 0.0, 1.0);
 }
@@ -478,10 +459,10 @@ fn resolve_surface_state(
         let controls = material.whitecap_layers[0];
         let uv = input.world_position.xz * controls.x;
         let noise_uv = uv + fract(camera.options.z * controls.y * 0.01);
-        let noise = textureSample(normal_texture, normal_sampler, noise_uv).rg * 2. - 1.;
+        let noise = textureSample(normal_texture, linear_repeat, noise_uv).rg * 2. - 1.;
         let offsets = material.whitecap_layers[1].xy;
-        let crests = textureSample(mask_texture, mask_sampler, uv + noise * offsets.x).r
-            + textureSample(mask_texture, mask_sampler, uv + noise.yx * offsets.y).g;
+        let crests = textureSample(mask_texture, linear_repeat, uv + noise * offsets.x).r
+            + textureSample(mask_texture, linear_repeat, uv + noise.yx * offsets.y).g;
         let shore = clamp(1. - max(input.flow1.w, 0.) * controls.z, 0., 1.);
         let weight = clamp(max(input.color.r, shore * input.color.b), 0., 1.);
         foam = clamp(crests, 0., 1.) * weight * clamp(material.water_whitecap_color.a, 0., 1.);
@@ -600,9 +581,9 @@ fn resolve_surface_state(
             // VS2 o3.w/o4.w = TEXCOORD1.xy. PS1 squares raw diffuse and
             // vertex color. Normal B gates customization, mask RG drives PBR.
             let uv = input.uv23.xy;
-            let d = textureSampleLevel(sphere_properties_texture, normal_sampler, uv, 0.).rgb;
-            let n = textureSampleLevel(colorset_diffuse_texture, normal_sampler, uv, 0.);
-            let m = textureSampleLevel(multi_map_texture, normal_sampler, uv, 0.);
+            let d = textureSampleLevel(secondary_specular_texture, linear_repeat, uv, 0.).rgb;
+            let n = textureSampleLevel(secondary_normal_texture, linear_repeat, uv, 0.);
+            let m = textureSampleLevel(multi_map_texture, linear_repeat, uv, 0.);
             let vertex = input.flow1.rgb;
             let albedo = d * tint;
             skin_rgb = albedo * albedo * vertex.g * mix(vec3<f32>(1.), skin_rgb, n.b);
@@ -722,12 +703,7 @@ fn resolve_surface_state(
                 decal_src.x * material.character_decal_uv.x + material.character_decal_uv.y,
                 decal_src.y,
             );
-            var decal_sample: vec4<f32>;
-            if material.character_decal_uv.w > 1.5 {
-                decal_sample = textureSampleLevel(colorset_diffuse_texture, face_decal_sampler, decal_uv, 0.0);
-            } else {
-                decal_sample = textureSampleLevel(surface_overlay_texture, surface_overlay_sampler, decal_uv, 0, 0.0);
-            }
+            let decal_sample = textureSampleLevel(face_decal_texture, linear_clamp, decal_uv, 0.0);
             let opt_for_luma = select(v_color_sq, material.character_option.rgb, material.character_option.a > 0.5);
             let luma_mod = 0.7 + 0.3 * clamp(dot(opt_for_luma, vec3<f32>(0.29891, 0.58661, 0.11448)), 0.0, 1.0);
             if material.character_subshader.y > 1.5 {
@@ -771,19 +747,12 @@ fn resolve_mask(uv: vec2<f32>) -> vec3<f32> {
     if material.params.w <= 0.5 {
         return vec3<f32>(1.0, material.specular_color.a, material.params.y);
     }
-    return textureSampleBias(mask_texture, mask_sampler, uv, resolve_texture_mip_bias()).rgb;
+    return textureSampleBias(mask_texture, linear_repeat, uv, resolve_texture_mip_bias()).rgb;
 }
 
-fn resolve_material_properties(uv: vec2<f32>, mask: vec3<f32>, color_table_weight: f32) -> vec4<f32> {
+fn resolve_material_properties(mask: vec3<f32>, pair: ColorTableBlend) -> vec4<f32> {
     if material.properties.x > 0.5 {
-        if material.tile_lod_params.y > 0.5 {
-            return mix(
-                load_packed_material_properties(uv, 0u),
-                load_packed_material_properties(uv, 1u),
-                color_table_weight,
-            );
-        }
-        return textureSample(material_properties_texture, material_properties_sampler, uv);
+        return mix(color_table[pair.a].properties, color_table[pair.b].properties, pair.weight);
     }
 
     if material.properties.w > 0.5 {
@@ -828,18 +797,12 @@ struct ExtraProperties {
     flags: vec4<f32>,
 };
 
-fn resolve_extra_properties(input: VertexOutput, color_table_weight: f32) -> ExtraProperties {
+fn resolve_extra_properties(input: VertexOutput, pair: ColorTableBlend) -> ExtraProperties {
     var extra: ExtraProperties;
-    let has_tile = material.extra_properties.x > 0.5;
-    let has_sheen = material.extra_properties.y > 0.5;
-    let has_sphere = material.extra_properties.z > 0.5 && material.character_subshader.x != 2.;
-    let has_tile_matrix = material.extra_properties.w > 0.5;
-    extra.flags = vec4<f32>(
-        select(0.0, 1.0, has_tile),
-        select(0.0, 1.0, has_sheen),
-        select(0.0, 1.0, has_sphere),
-        select(0.0, 1.0, has_tile_matrix),
-    );
+    let has_tile = material.properties.x > 0.5;
+    let has_sphere = has_tile && material.character_subshader.x != 2.;
+    extra.flags = vec4<f32>(material.properties.x, material.properties.x,
+                            select(0., 1., has_sphere), material.properties.x);
     extra.tile_a = vec4<f32>(0.0, 1.0, 0.0, 1.0);
     extra.tile_b = vec4<f32>(0.0, 1.0, 0.0, 1.0);
     extra.sheen = vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -850,48 +813,19 @@ fn resolve_extra_properties(input: VertexOutput, color_table_weight: f32) -> Ext
     extra.tile_matrix_b = vec4<f32>(1.0, 0.0, 0.0, 1.0);
     extra.tile_blend = 0.0;
     if has_tile {
-        let tile_uv = resolve_uv(input, material.uv_sources2.x, material.uv_scroll_masks2.x);
-        if material.tile_lod_params.w > 0.5 {
-            extra.tile_a = load_packed_tile_properties(tile_uv, 0u);
-            extra.tile_b = load_packed_tile_properties(tile_uv, 1u);
-            extra.tile_blend = color_table_weight;
-        } else {
-            extra.tile_a = textureSample(tile_properties_texture, tile_sampler, tile_uv);
-            extra.tile_b = extra.tile_a;
-        }
-    }
-    if has_sheen {
-        extra.sheen = textureSample(sheen_properties_texture, sheen_sampler, resolve_uv(input, material.uv_sources2.y, material.uv_scroll_masks2.y));
-        if material.tile_lod_params.y > 0.5 {
-            extra.sheen = mix(
-                load_packed_sheen(resolve_uv(input, material.uv_sources2.y, material.uv_scroll_masks2.y), 0u),
-                load_packed_sheen(resolve_uv(input, material.uv_sources2.y, material.uv_scroll_masks2.y), 1u),
-                color_table_weight,
-            );
-        }
-    }
-    if has_sphere {
-        extra.sphere = textureSample(sphere_properties_texture, sphere_sampler, resolve_uv(input, material.uv_sources2.z, material.uv_scroll_masks2.z));
-        extra.sphere_a = extra.sphere;
-        extra.sphere_b = extra.sphere;
-        if material.tile_lod_params.y > 0.5 {
-            let uv = resolve_uv(input, material.uv_sources2.z, material.uv_scroll_masks2.z);
-            let a = load_packed_sphere(uv, 0u);
-            let b = load_packed_sphere(uv, 1u);
-            extra.sphere_a = a;
-            extra.sphere_b = b;
-            extra.sphere = mix(a, b, color_table_weight);
-            extra.sphere.x = select(a.x, b.x, color_table_weight > 0.5);
-        }
-    }
-    if has_tile_matrix {
-        let matrix_uv = resolve_uv(input, material.uv_sources2.w, material.uv_scroll_masks2.w);
-        if material.tile_lod_params.w > 0.5 {
-            extra.tile_matrix_a = load_packed_tile_matrix(matrix_uv, 0u);
-            extra.tile_matrix_b = load_packed_tile_matrix(matrix_uv, 1u);
-        } else {
-            extra.tile_matrix_a = textureLoad(tile_matrix_texture, vec2<i32>(fract(matrix_uv) * vec2<f32>(textureDimensions(tile_matrix_texture))));
-            extra.tile_matrix_b = extra.tile_matrix_a;
+        let a = color_table[pair.a];
+        let b = color_table[pair.b];
+        extra.tile_a = a.tile;
+        extra.tile_b = b.tile;
+        extra.tile_blend = pair.weight;
+        extra.tile_matrix_a = a.tile_matrix;
+        extra.tile_matrix_b = b.tile_matrix;
+        extra.sheen = mix(a.sheen, b.sheen, pair.weight);
+        if has_sphere {
+            extra.sphere_a = a.sphere;
+            extra.sphere_b = b.sphere;
+            extra.sphere = mix(a.sphere, b.sphere, pair.weight);
+            extra.sphere.x = select(a.sphere.x, b.sphere.x, pair.weight > 0.5);
         }
     }
     return extra;

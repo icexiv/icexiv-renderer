@@ -1,5 +1,5 @@
 import package::world_environment::weather_fog;
-import package::bindings::{FragmentOutput, VertexInput, camera, material, mask_texture, mask_sampler};
+import package::bindings::{FragmentOutput, VertexInput, camera, linear_repeat, mask_texture, material};
 import package::skinning::joint_data;
 
 @group(3) @binding(0) var scene_depth: texture_depth_2d;
@@ -81,10 +81,10 @@ fn fog_layer(input: FogVertex, depth: f32) -> vec4<f32> {
     var alpha = base;
     if far.a > 0. && material.bg_env_modes.w > 0.5 {
         // PS5: B selects the two projected depths and UVs, then mixes G toward R.
-        let n = textureSample(mask_texture, mask_sampler, input.noise_uv).b;
+        let n = textureSample(mask_texture, linear_repeat, input.noise_uv).b;
         let limits = layer.x * vec2<f32>(1. - layer.y, 1. + layer.y);
         let h = max(height - mix(limits.y, limits.x, n), 0.);
-        let pattern = textureSample(mask_texture, mask_sampler, mix(input.layers.zw, input.layers.xy, n)).rg;
+        let pattern = textureSample(mask_texture, linear_repeat, mix(input.layers.zw, input.layers.xy, n)).rg;
         let extra = gain * far.a * saturate(h * layer.z) * mix(pattern.g, pattern.r, n);
         let remain = base * (1. - extra);
         alpha = remain + extra;

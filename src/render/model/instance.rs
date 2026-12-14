@@ -134,7 +134,6 @@ pub(crate) fn flatten_model_with_options_and_skeleton<M: ModelRenderData + ?Size
                 })
             }),
             dissolve_surface_compatible: model.materials().get(prepared_mesh.material_slot).is_some_and(material_accepts_dissolve),
-            face_decal_overlay: model.materials().get(prepared_mesh.material_slot).is_some_and(material_uses_face_decal_overlay),
             aura_surface_compatible: model
                 .materials()
                 .get(prepared_mesh.material_slot)
@@ -204,17 +203,12 @@ pub(crate) fn material_accepts_dissolve(material: &ModelMaterial) -> bool {
         | "bguvscroll.shpk" | "crystal.shpk")
 }
 
-pub(crate) fn material_uses_face_decal_overlay(material: &ModelMaterial) -> bool {
-    material.colorset_diffuse_texture.is_some()
-        && material_character_color_channels(material).decal_uv[3] > 0.
-}
-
 pub(crate) fn material_accepts_aura(material: &ModelMaterial) -> bool {
     material.shader_package_name.as_deref().is_some_and(|name| {
         ["skin.shpk", "character.shpk", "characterlegacy.shpk"]
             .iter()
             .any(|family| name.eq_ignore_ascii_case(family))
-    }) && !material_uses_face_decal_overlay(material)
+    })
 }
 
 /// mesh 的 bone_table 名按表序并入实例 joint 表（去重，首见顺序）。skeleton
@@ -551,7 +545,6 @@ pub(crate) fn draw_model_batch_range<'a>(
         .min_by_key(|r| (std::cmp::Reverse(r.priority.get()), r.creation_order.get()))
         .filter(|r| batch.matches_aura_parts(r.body_filter));
     let dissolve_overlay = dissolve
-        .filter(|_| !batch.face_decal_overlay)
         .and_then(|r| r.sampled_overlay(material_bind_group?));
     let overlay_bind_group = aura.map(|r| &r.overlay_bind_group).or(dissolve_overlay).or_else(|| {
         surface_overlay_bind_groups
@@ -590,7 +583,6 @@ pub(crate) struct DrawBatch {
     pub(crate) material_slot: usize,
     pub(crate) material_bind_group_index: usize,
     pub(crate) aura_surface_compatible: bool,
-    pub(crate) face_decal_overlay: bool,
     pub(crate) dissolve_surface_compatible: bool,
     pub(crate) aura_parts: u32,
     pub(crate) draw_role: ModelMeshDrawRole,

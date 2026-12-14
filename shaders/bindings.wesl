@@ -12,7 +12,7 @@ struct Material {
     emissive_color: vec4<f32>, // a: has emissive texture
     specular_color: vec4<f32>,
     params: vec4<f32>, // x: has base, y: metalness, z: has normal, w: has mask
-    properties: vec4<f32>, // x: has ColorTable material properties texture, y: has specular texture, z: apply vertex color, w: legacy Compatibility specular mode
+    properties: vec4<f32>, // x: has indexed ColorTable, y: has specular texture, z: apply vertex color, w: legacy Compatibility specular mode
     render: vec4<f32>, // x: render mode, y: opacity, z: alpha mode 0=opaque 1=mask 2=blend 3=glass, w: alpha threshold
     alpha_params: vec4<f32>, // x: aperture, y: offset, z: shadow alpha threshold, w: transparency
     alpha_policy_params: vec4<f32>, // x: source 0=opaque 1=base alpha 2=normal blue 3=material transparency 4=normal alpha, y: lighting, z: dither depth, w: prepared pass
@@ -26,16 +26,14 @@ struct Material {
     water_flow: vec4<f32>, // river layer speeds, river flag, sea wave scale
     skin_optics: vec4<f32>, // skin family, lip roughness scale
     whitecap_layers: array<vec4<f32>, 3>,
-    extra_properties: vec4<f32>, // x: tile, y: sheen, z: sphere, w: tile matrix
     shader_params: vec4<f32>, // x: normal, y: multi normal, z: detail normal, w: multi detail normal
     tile_params: vec4<f32>, // x: tile index, y: tile alpha, zw: tile repeat uv
     toon_sheen_params: vec4<f32>, // x: toon index, y: toon light scale, z: sheen rate, w: sheen tint rate
     toon_params: vec4<f32>, // x: light spec aperture, y: reflection scale, z: spec index, w: 0 = PBR, -1 = retail ramp, 2–8 = preview bands
-    sheen_sphere_params: vec4<f32>, // x: sheen aperture, y: sphere map index, z: baked specular alpha is anisotropy
+    sheen_sphere_params: vec4<f32>, // x: sheen aperture, y: sphere map index, z: use row specular + anisotropy, w: authored emission
     detail_params: vec4<f32>, // x: detail id, y: multi detail id, z: GetMultiValues detail blend
     array_params: vec4<f32>, // x: tile layers, y: detail layers, z: has tile pair, w: has detail pair
-    tile_lod_params: vec4<f32>, // x: tile bias, y: packed generic ramps, z: modern blend shaping, w: packed tile ramps
-    colorset_params: vec4<f32>, // x: compose full-resolution base diffuse with the colorset ramp in the shader
+    tile_lod_params: vec4<f32>, // tile bias, row pair count, modern shaping, multiply diffuse
     detail_color: vec4<f32>,
     multi_detail_color: vec4<f32>,
     shader_diffuse_color: vec4<f32>,
@@ -54,12 +52,12 @@ struct Material {
     lightshaft_tex_v: vec4<f32>,
     lightshaft_ray: vec4<f32>,
     uv_sources0: vec4<f32>, // x: base, y: normal, z: mask, w: material map
-    uv_sources1: vec4<f32>, // x: multi, y: specular, z: emissive, w: material properties
-    uv_sources2: vec4<f32>, // x: tile, y: sheen, z: sphere, w: tile matrix
+    uv_sources1: vec4<f32>, // x: multi, y: specular, z: emissive, w: reserved
+    uv_sources2: vec4<f32>, // secondary base, normal and specular
     uv_sources3: vec4<f32>, // x: ColorTable index, y: other
     uv_scroll_masks0: vec4<f32>, // base, normal, mask, material map
-    uv_scroll_masks1: vec4<f32>, // multi, specular, emissive, material properties
-    uv_scroll_masks2: vec4<f32>, // tile, sheen, sphere, tile matrix
+    uv_scroll_masks1: vec4<f32>, // multi, specular, emissive, reserved
+    uv_scroll_masks2: vec4<f32>, // secondary base, normal and specular
     uv_scroll_masks3: vec4<f32>, // ColorTable index, other
     feature_params: vec4<f32>, // x: use flow0 tangent, y: water, z: secondary bindings, w: bg specular channels
     family_params: vec4<f32>, // x: exact characterlegacy, y: exact character/legacy Final
@@ -152,104 +150,40 @@ var<uniform> camera: Camera;
 @group(1) @binding(0)
 var<uniform> material: Material;
 
-@group(1) @binding(1)
-var base_color_texture: texture_2d<f32>;
+struct ColorTableRow {
+    diffuse: vec4<f32>,
+    specular: vec4<f32>, // alpha: anisotropy
+    emissive: vec4<f32>,
+    properties: vec4<f32>, // metalness, roughness, gloss and specular strength
+    tile: vec4<f32>,
+    sheen: vec4<f32>,
+    sphere: vec4<f32>, // layer / 255, mask, scroll slot
+    tile_matrix: vec4<f32>,
+}
 
-@group(1) @binding(2)
-var base_color_sampler: sampler;
+@group(1) @binding(1) var base_color_texture: texture_2d<f32>;
+@group(1) @binding(2) var normal_texture: texture_2d<f32>;
+@group(1) @binding(3) var mask_texture: texture_2d<f32>;
+@group(1) @binding(4) var emissive_texture: texture_2d<f32>;
+@group(1) @binding(5) var specular_texture: texture_2d<f32>;
+@group(1) @binding(6) var secondary_base_texture: texture_2d<f32>;
+@group(1) @binding(7) var secondary_normal_texture: texture_2d<f32>;
+@group(1) @binding(8) var secondary_specular_texture: texture_2d<f32>;
+@group(1) @binding(9) var face_decal_texture: texture_2d<f32>;
+@group(1) @binding(10) var multi_map_texture: texture_2d<f32>;
+@group(1) @binding(11) var tile_array_pair_texture: texture_2d<f32>;
+@group(1) @binding(12) var detail_array_pair_texture: texture_2d<f32>;
+@group(1) @binding(13) var color_table_index_texture: texture_2d<f32>;
+@group(1) @binding(14) var environment_cube: texture_cube<f32>;
+@group(1) @binding(15) var<storage, read> sphere_pixels: array<u32>;
+@group(1) @binding(16) var<storage, read> crest_words: array<u32>;
+@group(1) @binding(17) var<uniform> color_table: array<ColorTableRow, 32>;
+@group(1) @binding(18) var linear_repeat: sampler;
+@group(1) @binding(19) var linear_clamp: sampler;
+@group(1) @binding(20) var nearest_repeat: sampler;
+@group(1) @binding(21) var effect_sampler: sampler;
 
-@group(1) @binding(3)
-var normal_texture: texture_2d<f32>;
-
-@group(1) @binding(4)
-var mask_texture: texture_2d<f32>;
-
-@group(1) @binding(5)
-var emissive_texture: texture_2d<f32>;
-
-@group(1) @binding(6)
-var material_properties_texture: texture_2d<f32>;
-
-@group(1) @binding(7)
-var specular_texture: texture_2d<f32>;
-
-@group(1) @binding(8)
-var normal_sampler: sampler;
-
-@group(1) @binding(9)
-var tile_properties_texture: texture_2d<f32>;
-
-@group(1) @binding(10)
-var sheen_properties_texture: texture_2d<f32>;
-
-@group(1) @binding(11)
-var sphere_properties_texture: texture_2d<f32>;
-
-@group(1) @binding(12)
-var tile_matrix_texture: texture_storage_2d<rgba32float, read>;
-
-@group(1) @binding(32)
-var environment_cube: texture_cube<f32>;
-
-@group(1) @binding(33)
-var<storage, read> sphere_pixels: array<u32>;
-
-@group(1) @binding(13)
-var environment_sampler: sampler;
-
-@group(1) @binding(14)
-var color_table_index_texture: texture_2d<f32>;
-
-@group(1) @binding(15)
-var colorset_diffuse_texture: texture_2d<f32>;
-
-@group(1) @binding(16)
-var multi_map_texture: texture_2d<f32>;
-
-@group(1) @binding(17)
-var tile_array_pair_texture: texture_2d<f32>;
-
-@group(1) @binding(18)
-var detail_array_pair_texture: texture_2d<f32>;
-
-@group(1) @binding(19)
-var mask_sampler: sampler;
-
-@group(1) @binding(20)
-var emissive_sampler: sampler;
-
-@group(1) @binding(21)
-var material_properties_sampler: sampler;
-
-@group(1) @binding(22)
-var specular_sampler: sampler;
-
-@group(1) @binding(23)
-var tile_sampler: sampler;
-
-@group(1) @binding(24)
-var sheen_sampler: sampler;
-
-@group(1) @binding(25)
-var sphere_sampler: sampler;
-
-@group(1) @binding(26)
-var index_sampler: sampler;
-
-@group(1) @binding(27)
-var face_decal_sampler: sampler;
-
-@group(1) @binding(28)
-var multi_map_sampler: sampler;
-
-@group(1) @binding(29)
-var tile_array_sampler: sampler;
-
-@group(1) @binding(30)
-var detail_array_sampler: sampler;
-
-@group(1) @binding(31)
-var<storage, read> colorset_diffuse_words: array<u32>;
+@group(1) @binding(22) var base_color_sampler: sampler;
 
 struct SurfaceOverlay {
     aura_params: array<vec4<f32>, 16>,

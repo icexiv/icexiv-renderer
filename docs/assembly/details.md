@@ -145,9 +145,9 @@ flowchart TB
     base --> apply
     apply --> table["最终色表"]
     base -->|"无有效染剂或模板时保留原行"| table
-    table --> bake["按索引纹理选行、混合并生成材质贴图"]
-    index["MTRL 引用的索引 TEX"] --> bake
-    bake --> out["基色、自发光与表面属性"]
+    table --> lookup["GPU 按索引纹理选行并混合 4 KiB 色表"]
+    index["MTRL 引用的索引 TEX"] --> lookup
+    lookup --> out["基色、自发光与表面属性"]
 """#)
 
 ## 骨架、动作与挂点

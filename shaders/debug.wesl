@@ -1,7 +1,7 @@
 // Model shader module, part of the `package` WESL package
 // (compiled to OUT_DIR/model.wgsl by the build script).
 import package::arrays::{DetailArraySample, TileArraySample};
-import package::bindings::{FragmentOutput, VertexOutput, color_table_index_texture, index_sampler, material, multi_map_sampler, multi_map_texture, sheen_properties_texture, sheen_sampler, sphere_properties_texture, sphere_sampler};
+import package::bindings::{FragmentOutput, VertexOutput, color_table_index_texture, linear_repeat, material, multi_map_texture, nearest_repeat};
 import package::shading::{resolve_view_direction};
 import package::surface::{ExtraProperties, resolve_uv};
 
@@ -48,23 +48,21 @@ fn debug_fragment_output(
         color = material.debug_color.rgb;
     } else if mode < 14.5 {
         let index_uv = resolve_uv(input, material.uv_sources3.x, material.uv_scroll_masks3.x);
-        let index_sample = textureSample(color_table_index_texture, index_sampler, index_uv);
+        let index_sample = textureSample(color_table_index_texture, nearest_repeat, index_uv);
         color = vec3<f32>(index_sample.r, index_sample.g, 0.5);
     } else if mode < 15.5 {
         let multi_map_uv = resolve_uv(input, material.uv_sources1.x, material.uv_scroll_masks1.x);
         // An absent multi-map had a black 1×1 fallback. Its binding may now hold Dissolve.
         color = vec3<f32>(0.);
         if material.dissolve_slots.z != 0u {
-            color = textureSample(multi_map_texture, multi_map_sampler, multi_map_uv).rgb;
+            color = textureSample(multi_map_texture, linear_repeat, multi_map_uv).rgb;
         }
     } else if mode < 16.5 {
         color = mix(extra.tile_a, extra.tile_b, extra.tile_blend).rgb;
     } else if mode < 17.5 {
-        let sheen_uv = resolve_uv(input, material.uv_sources2.y, material.uv_scroll_masks2.y);
-        color = textureSample(sheen_properties_texture, sheen_sampler, sheen_uv).rgb;
+        color = extra.sheen.rgb;
     } else if mode < 18.5 {
-        let sphere_uv = resolve_uv(input, material.uv_sources2.z, material.uv_scroll_masks2.z);
-        color = textureSample(sphere_properties_texture, sphere_sampler, sphere_uv).rgb;
+        color = extra.sphere.rgb;
     } else if mode < 19.5 {
         color = mix(extra.tile_matrix_a, extra.tile_matrix_b, extra.tile_blend).rgb;
     } else if mode < 20.5 {

@@ -14,8 +14,8 @@ struct DissolveUniform {
     sampling: [i32; 4],
 }
 
-pub(super) const TEXTURE_LIMIT: u32 = 18;
-pub(super) const SAMPLER_LIMIT: u32 = 17;
+pub(super) const TEXTURE_LIMIT: u32 = 17;
+pub(super) const SAMPLER_LIMIT: u32 = 7;
 
 pub(in crate::render::model) fn supports_hardware_sampling(limits: &wgpu::Limits) -> bool {
     cfg!(not(target_arch = "wasm32"))

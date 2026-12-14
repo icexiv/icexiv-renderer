@@ -983,11 +983,12 @@ pub struct ModelMaterial {
     pub texture_indices: Vec<usize>,
     #[serde(default)]
     pub base_color_texture: Option<usize>,
-    /// Compatibility `base × colorset` 组合在 shader 内逐像素执行时的
-    /// ColorTable diffuse ramp（`baked://…#colorset-diffuse`）；base 保持
-    /// 原始全分辨率 diffuse。无真实 diffuse 的材质不设置此字段，base 即 ramp。
+    /// Min/max G for each indexed pair, computed once so restaining need not scan texels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub colorset_diffuse_texture: Option<usize>,
+    pub color_table_coverage: Option<ColorTableCoverage>,
+    /// STM overrides only. The original rows remain immutable for dye reset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stained_color_table_rows: Option<Vec<ColorTableRowColors>>,
     #[serde(default)]
     pub secondary_base_color_texture: Option<usize>,
     #[serde(default)]
@@ -1019,16 +1020,6 @@ pub struct ModelMaterial {
     /// (view-space normal MatCap reflection map).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catchlight_texture: Option<usize>,
-    #[serde(default)]
-    pub material_properties_texture: Option<usize>,
-    #[serde(default)]
-    pub tile_properties_texture: Option<usize>,
-    #[serde(default)]
-    pub sheen_properties_texture: Option<usize>,
-    #[serde(default)]
-    pub sphere_properties_texture: Option<usize>,
-    #[serde(default)]
-    pub tile_matrix_texture: Option<usize>,
     #[serde(default)]
     pub index_texture: Option<usize>,
     #[serde(default)]
@@ -1573,11 +1564,6 @@ pub struct PreparedTextureScrollSet {
     pub secondary_specular: bool,
     pub emissive: bool,
     pub environment: bool,
-    pub material_properties: bool,
-    pub tile_properties: bool,
-    pub sheen_properties: bool,
-    pub sphere_properties: bool,
-    pub tile_matrix: bool,
     pub index: bool,
     pub other: bool,
 }
@@ -1603,11 +1589,6 @@ pub struct PreparedTextureUvSources {
     pub emissive: PreparedUvSource,
     #[serde(default)]
     pub environment: PreparedUvSource,
-    pub material_properties: PreparedUvSource,
-    pub tile_properties: PreparedUvSource,
-    pub sheen_properties: PreparedUvSource,
-    pub sphere_properties: PreparedUvSource,
-    pub tile_matrix: PreparedUvSource,
     pub index: PreparedUvSource,
     pub other: PreparedUvSource,
 }
@@ -1629,11 +1610,6 @@ impl Default for PreparedTextureUvSources {
             secondary_specular: PreparedUvSource::Uv0,
             emissive: PreparedUvSource::Uv0,
             environment: PreparedUvSource::Uv0,
-            material_properties: PreparedUvSource::Uv0,
-            tile_properties: PreparedUvSource::Uv0,
-            sheen_properties: PreparedUvSource::Uv0,
-            sphere_properties: PreparedUvSource::Uv0,
-            tile_matrix: PreparedUvSource::Uv0,
             index: PreparedUvSource::Uv0,
             other: PreparedUvSource::Uv0,
         }
@@ -1845,8 +1821,6 @@ pub enum PreparedRuntimeFallback {
 #[serde(rename_all = "camelCase")]
 pub struct PreparedTextureBindings {
     pub base_color: Option<usize>,
-    #[serde(default)]
-    pub colorset_diffuse: Option<usize>,
     pub secondary_base_color: Option<usize>,
     pub normal: Option<usize>,
     pub secondary_normal: Option<usize>,
@@ -1864,11 +1838,6 @@ pub struct PreparedTextureBindings {
     pub emissive: Option<usize>,
     #[serde(default)]
     pub environment: Option<usize>,
-    pub material_properties: Option<usize>,
-    pub tile_properties: Option<usize>,
-    pub sheen_properties: Option<usize>,
-    pub sphere_properties: Option<usize>,
-    pub tile_matrix: Option<usize>,
     pub index: Option<usize>,
     #[serde(default)]
     pub water_wave: Option<usize>,
@@ -1903,11 +1872,6 @@ pub struct PreparedTextureSamplingSet {
     pub emissive: PreparedTextureSampling,
     #[serde(default = "default_environment_texture_sampling")]
     pub environment: PreparedTextureSampling,
-    pub material_properties: PreparedTextureSampling,
-    pub tile_properties: PreparedTextureSampling,
-    pub sheen_properties: PreparedTextureSampling,
-    pub sphere_properties: PreparedTextureSampling,
-    pub tile_matrix: PreparedTextureSampling,
     pub index: PreparedTextureSampling,
     #[serde(default = "default_water_texture_sampling")]
     pub water_wave: PreparedTextureSampling,
@@ -1947,15 +1911,6 @@ impl Default for PreparedTextureSamplingSet {
             ),
             emissive: prepared_texture_sampling_for_kind(ModelTextureKind::Emissive),
             environment: prepared_texture_sampling_for_kind(ModelTextureKind::Environment),
-            material_properties: prepared_texture_sampling_for_kind(
-                ModelTextureKind::MaterialProperties,
-            ),
-            tile_properties: prepared_texture_sampling_for_kind(ModelTextureKind::TileProperties),
-            sheen_properties: prepared_texture_sampling_for_kind(ModelTextureKind::SheenProperties),
-            sphere_properties: prepared_texture_sampling_for_kind(
-                ModelTextureKind::SphereProperties,
-            ),
-            tile_matrix: prepared_texture_sampling_for_kind(ModelTextureKind::TileMatrixProperties),
             index: prepared_texture_sampling_for_kind(ModelTextureKind::Index),
             water_wave: prepared_texture_sampling_for_kind(ModelTextureKind::WaterWave),
             water_wave1: prepared_texture_sampling_for_kind(ModelTextureKind::WaterWaveSecondary),
@@ -2223,11 +2178,6 @@ pub fn prepare_model_for_render_with_options<M: ModelRenderData + ?Sized>(
                         model.materials().get(mesh.material_slot),
                         model.textures(),
                     );
-                prepared_material.texture_sampling.specular.color_space =
-                    prepared_specular_texture_color_space(
-                        model.materials().get(mesh.material_slot),
-                        model.textures(),
-                    );
                 let (sheen_lighting, sphere_lighting) = material_extra_lighting_inputs(
                     model.materials().get(mesh.material_slot),
                     model.textures(),
@@ -2475,26 +2425,52 @@ fn prepared_material_texture_sampling(
     sampling
 }
 
-/// Baked ColorTable specular ramps are identified separately from the original
-/// packed `g_SamplerSpecularMap0`. Their compatibility bytes are sRGB-encoded,
-/// while canonical loader output also carries linear float RGB plus unclamped
-/// anisotropy Alpha; the renderer prefers that float payload.
-fn prepared_specular_texture_color_space(
-    material: Option<&ModelMaterial>,
-    textures: &[ModelTexture],
-) -> PreparedTextureColorSpace {
-    let is_baked_color_table_ramp = material
-        .and_then(|material| material.specular_texture)
-        .and_then(|index| textures.get(index))
-        .is_some_and(|texture| {
-            texture.kind == ModelTextureKind::Specular
-                && texture.path.starts_with("baked://")
-                && texture.path.contains("#colorset-")
-        });
-    if is_baked_color_table_ramp {
-        PreparedTextureColorSpace::Srgb
-    } else {
-        PreparedTextureColorSpace::NonColor
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ColorTableCoverage([[u8; 2]; 16]);
+
+impl ColorTableCoverage {
+    pub(crate) fn from_index(rows: usize, rgba: &[u8]) -> Self {
+        let mut ranges = [[255, 0]; 16];
+        let last = (rows / 2).saturating_sub(1).min(15);
+        for pixel in rgba.chunks_exact(4) {
+            let pair = (usize::from(pixel[0]) * last + 127) / 255;
+            let [lo, hi] = &mut ranges[pair];
+            *lo = (*lo).min(pixel[1]);
+            *hi = (*hi).max(pixel[1]);
+        }
+        Self(ranges)
+    }
+
+    // The blend is affine, so each channel reaches its maximum at an endpoint.
+    pub(crate) fn emits(&self, rows: &[ColorTableRowColors]) -> bool {
+        rows.chunks_exact(2).zip(self.0).any(|(pair, [lo, hi])| {
+            lo <= hi && [lo, hi].into_iter().any(|g| {
+                let t = 1. - f32::from(g) / 255.;
+                (0..3).any(|i| {
+                    let a = pair[0].emissive[i];
+                    a + (pair[1].emissive[i] - a) * t > 0.001
+                })
+            })
+        })
+    }
+}
+
+impl ModelMaterial {
+    pub(crate) fn has_emission_map(&self) -> bool {
+        self.emissive_texture.is_some() || self.active_color_table().is_some_and(|rows| {
+            self.color_table_coverage.map_or_else(
+                || rows.iter().any(|r| r.emissive.iter().any(|&c| c > 0.001)),
+                |usage| usage.emits(rows),
+            )
+        })
+    }
+
+    pub(crate) fn active_color_table(&self) -> Option<&[ColorTableRowColors]> {
+        self.index_texture?;
+        self.stained_color_table_rows
+            .as_deref()
+            .or(self.color_table_rows.as_deref())
+            .filter(|rows| (2..=32).contains(&rows.len()) && rows.len() % 2 == 0)
     }
 }
 
@@ -2505,55 +2481,26 @@ fn material_extra_lighting_inputs(
     let Some(material) = material else {
         return (false, false);
     };
-    let sheen_lighting = material_scalar_differs(material.sheen_rate, 0.0)
-        || prepared_texture_channel_has_nonzero_value(
-            material.sheen_properties_texture,
-            textures,
-            ModelTextureKind::SheenProperties,
-            0,
-        );
-    (
-        sheen_lighting,
-        material_has_sphere_input(material, textures),
-    )
+    let sheen = material_scalar_differs(material.sheen_rate, 0.0)
+        || material
+            .active_color_table()
+            .is_some_and(|rows| rows.iter().any(|r| r.sheen_rate.abs() > 0.000_001));
+    (sheen, material_has_sphere_input(material, textures))
 }
 
 pub(crate) fn material_has_sphere_input(
     material: &ModelMaterial,
     textures: &[ModelTexture],
 ) -> bool {
-    let iris_layer = material_shader_family(material.shader_package_name.as_deref())
-        == MaterialShaderFamily::Iris
-        && material.sphere_map_index >= 0.0;
-    iris_layer
-        || prepared_texture_channel_has_nonzero_value(
-            material.sphere_properties_texture,
-            textures,
-            ModelTextureKind::SphereProperties,
-            1,
-        )
-}
-
-fn prepared_texture_channel_has_nonzero_value(
-    texture_index: Option<usize>,
-    textures: &[ModelTexture],
-    expected_kind: ModelTextureKind,
-    channel: usize,
-) -> bool {
-    texture_index
-        .and_then(|index| textures.get(index))
-        .filter(|texture| texture.kind == expected_kind)
-        .is_some_and(|texture| {
-            texture
-                .rgba
-                .chunks_exact(4)
-                .any(|pixel| pixel[channel] != 0)
-                || texture.rgba_f32.as_ref().is_some_and(|pixels| {
-                    pixels
-                        .iter()
-                        .any(|pixel| pixel[channel].is_finite() && pixel[channel].abs() > 0.000_001)
-                })
-        })
+    (material_shader_family(material.shader_package_name.as_deref()) == MaterialShaderFamily::Iris
+        && material.sphere_map_index >= 0.0)
+        || (material
+            .index_texture
+            .and_then(|i| textures.get(i))
+            .is_some()
+            && material
+                .active_color_table()
+                .is_some_and(|rows| rows.iter().any(|r| r.sphere_mask.abs() > 0.000_001)))
 }
 
 fn material_has_nondefault_toon_inputs(material: &ModelMaterial) -> bool {
@@ -2661,7 +2608,6 @@ pub fn prepared_texture_bindings(material: Option<&ModelMaterial>) -> PreparedTe
 
     PreparedTextureBindings {
         base_color: material.base_color_texture,
-        colorset_diffuse: material.colorset_diffuse_texture,
         secondary_base_color: material.secondary_base_color_texture,
         normal: material.normal_texture,
         secondary_normal: material.secondary_normal_texture,
@@ -2675,11 +2621,6 @@ pub fn prepared_texture_bindings(material: Option<&ModelMaterial>) -> PreparedTe
         secondary_specular: material.secondary_specular_texture,
         emissive: material.emissive_texture,
         environment: material.environment_texture,
-        material_properties: material.material_properties_texture,
-        tile_properties: material.tile_properties_texture,
-        sheen_properties: material.sheen_properties_texture,
-        sphere_properties: material.sphere_properties_texture,
-        tile_matrix: material.tile_matrix_texture,
         index: material.index_texture,
         water_wave: material.water_wave_texture,
         water_wave1: material.water_wave1_texture,
@@ -2749,11 +2690,6 @@ fn prepared_material_uses_scroll(
         ),
         (scroll.emissive, textures.emissive),
         (scroll.environment, textures.environment),
-        (scroll.material_properties, textures.material_properties),
-        (scroll.tile_properties, textures.tile_properties),
-        (scroll.sheen_properties, textures.sheen_properties),
-        (scroll.sphere_properties, textures.sphere_properties),
-        (scroll.tile_matrix, textures.tile_matrix),
         (scroll.index, textures.index),
         (scroll.other, textures.other),
     ]
@@ -2776,13 +2712,8 @@ pub fn prepared_material_feature_flags(
 ) -> PreparedMaterialFeatureFlags {
     let uv_sources = prepared_material_uv_sources(material, shader_family, texture_bindings);
     let mut flags = PreparedMaterialFeatureFlags {
-        uses_color_table: texture_bindings.index.is_some()
-            || texture_bindings.material_properties.is_some()
-            || texture_bindings.tile_properties.is_some()
-            || texture_bindings.sheen_properties.is_some()
-            || texture_bindings.sphere_properties.is_some()
-            || texture_bindings.tile_matrix.is_some(),
-        uses_tile: texture_bindings.tile_properties.is_some(),
+        uses_color_table: texture_bindings.index.is_some(),
+        uses_tile: material.is_some_and(|m| m.active_color_table().is_some()),
         uses_detail: texture_bindings.multi_map.is_some(),
         uses_environment_map: texture_bindings.environment.is_some(),
         uses_secondary_maps: (material.is_some_and(|m| {
@@ -3183,10 +3114,6 @@ pub fn prepared_texture_sampling_for_kind(kind: ModelTextureKind) -> PreparedTex
             address_mode: PreparedTextureAddressMode::ClampToEdge,
         },
         ModelTextureKind::Index
-        | ModelTextureKind::TileProperties
-        | ModelTextureKind::SheenProperties
-        | ModelTextureKind::SphereProperties
-        | ModelTextureKind::TileMatrixProperties
         | ModelTextureKind::TileNormalArray
         | ModelTextureKind::TileOrbArray
         | ModelTextureKind::DetailDiffuseArray
@@ -3202,7 +3129,6 @@ pub fn prepared_texture_sampling_for_kind(kind: ModelTextureKind) -> PreparedTex
         | ModelTextureKind::Mask
         | ModelTextureKind::MaterialMap
         | ModelTextureKind::MultiMap
-        | ModelTextureKind::MaterialProperties
         | ModelTextureKind::WaterWave
         | ModelTextureKind::WaterWaveSecondary
         | ModelTextureKind::WaterWhitecap
@@ -3611,10 +3537,6 @@ impl ModelTexture {
 pub enum ModelTextureTexelLayout {
     #[default]
     Standard,
-    /// Per source index texel, generic ColorTable A and B values occupy adjacent X texels.
-    ColorTableRampAb,
-    /// Per source index texel, ColorTable A and B values occupy adjacent X texels.
-    ColorTableTileRampAb,
     /// RGBA8 base mip in consecutive Z slices. Width and height describe one slice.
     Volume,
 }
@@ -3642,16 +3564,6 @@ pub enum ModelTextureKind {
     Emissive,
     /// Explicit `g_SamplerEnvMap` texture used by BG/crystal environment mapping.
     Environment,
-    /// ColorTable 派生出的物理参数贴图，通道为 metalness / roughness / gloss / specular strength。
-    MaterialProperties,
-    /// ColorTable 派生出的 tile 参数贴图，通道为 tile index / tile alpha / 1 / 1。
-    TileProperties,
-    /// ColorTable 派生出的 sheen 参数贴图，通道为 sheen rate / tint / aperture / 1。
-    SheenProperties,
-    /// ColorTable 派生出的 sphere map 参数贴图，通道为 sphere index / sphere mask / 1 / 1。
-    SphereProperties,
-    /// ColorTable 派生出的 tile matrix 参数贴图，通道为 UU / UV / VU / VV。
-    TileMatrixProperties,
     /// ColorTable 行索引贴图 (`_id.tex`)，本身不是颜色，用于逐像素查调色板
     Index,
     TileNormalArray,
@@ -3889,688 +3801,6 @@ impl Default for ColorTableRowColors {
             tile_matrix: [1.0, 0.0, 0.0, 1.0],
         }
     }
-}
-
-/// 由 ColorTable + 索引贴图烘焙出的贴图（RGBA8，与索引贴图同尺寸）。
-///
-/// `diffuse_rgba` / `specular_rgba` / `emissive_rgba` 的 RGB 为 sRGB 编码；
-/// `diffuse_rgba` 的 Alpha 固定为不透明；ColorTable TileAlpha 是 tile 属性，不是材质透明度。
-/// diffuse/specular float payload 的 RGB 为未 clamp 的线性值；specular Alpha 额外保留
-/// 未 clamp 的 ColorTable Anisotropy。RGBA8 版本只作为兼容 payload，不能表达 installed HDR。
-/// `material_rgba` 保留兼容线性 unorm；float payload 的通道顺序对齐 MeddleTools:
-/// metalness / roughness / gloss strength / specular strength，并避免 installed
-/// GlossStrength/SpecularStrength 超过 1 时被静默截断。
-/// 额外的 ColorTable 语义贴图提供线性 unorm fallback；SheenProperties 的
-/// 第三通道是 ColorTable SheenAptitude，不是材质常量 `g_SheenAperture`；
-/// SphereProperties 与 TileMatrixProperties 同时保留未 clamp 的 float 通道。
-/// TileIndex 与 SphereIndex 在调用前已从 Dawntrail half bits 解码，
-/// bake 时分别按 0..64 与 0..255 归一化。
-#[derive(Clone, Debug, PartialEq)]
-pub struct BakedColorTableMaps {
-    pub diffuse_rgba: Vec<u8>,
-    /// Linear ColorTable diffuse RGB plus opaque alpha.
-    pub diffuse_rgba_f32: Vec<[f32; 4]>,
-    pub diffuse_ab_rgba: Vec<u8>,
-    /// Adjacent A/B linear ColorTable diffuse RGB plus opaque alpha.
-    pub diffuse_ab_rgba_f32: Vec<[f32; 4]>,
-    pub specular_rgba: Vec<u8>,
-    /// Linear ColorTable specular RGB plus unclamped Anisotropy alpha.
-    pub specular_rgba_f32: Vec<[f32; 4]>,
-    pub specular_ab_rgba: Vec<u8>,
-    /// Adjacent A/B linear specular RGB plus unclamped Anisotropy alpha.
-    pub specular_ab_rgba_f32: Vec<[f32; 4]>,
-    pub material_rgba: Vec<u8>,
-    pub material_rgba_f32: Vec<[f32; 4]>,
-    pub material_ab_rgba: Vec<u8>,
-    pub material_ab_rgba_f32: Vec<[f32; 4]>,
-    pub tile_properties_rgba: Vec<u8>,
-    /// TileIndex/TileAlpha A and B ramps packed as two horizontal texels per
-    /// source index pixel. The third channel stores the original index-texture
-    /// G value; the runtime shader derives the A-to-B interpolation factor as
-    /// `1 - G`.
-    pub tile_properties_ab_rgba: Vec<u8>,
-    pub sheen_properties_rgba: Vec<u8>,
-    pub sheen_properties_rgba_f32: Vec<[f32; 4]>,
-    pub sheen_properties_ab_rgba: Vec<u8>,
-    pub sheen_properties_ab_rgba_f32: Vec<[f32; 4]>,
-    pub sphere_properties_rgba: Vec<u8>,
-    pub sphere_properties_rgba_f32: Vec<[f32; 4]>,
-    pub sphere_properties_ab_rgba: Vec<u8>,
-    pub sphere_properties_ab_rgba_f32: Vec<[f32; 4]>,
-    pub tile_matrix_rgba: Vec<u8>,
-    pub tile_matrix_rgba_f32: Vec<[f32; 4]>,
-    /// TileMatrix A and B ramps packed as two horizontal texels per source
-    /// index pixel, preserving the non-linear array sampling order.
-    pub tile_matrix_ab_rgba: Vec<u8>,
-    pub tile_matrix_ab_rgba_f32: Vec<[f32; 4]>,
-    /// 所有行 emissive 全黑时为 None
-    pub emissive_rgba: Option<Vec<u8>>,
-    /// Linear emissive RGB preserving values above display white.
-    pub emissive_rgba_f32: Option<Vec<[f32; 4]>>,
-    pub emissive_ab_rgba: Option<Vec<u8>>,
-    /// Adjacent A/B linear emissive RGB preserving HDR values.
-    pub emissive_ab_rgba_f32: Option<Vec<[f32; 4]>>,
-}
-
-/// 按 `_id.tex` 逐像素查 ColorTable 烘焙 diffuse / emissive 贴图。
-///
-/// MeddleTools 的 ColorTable ramp 语义按偶/奇行拆成 A/B ramp；这里用 R 通道选择行对，
-/// 行对 i 对应表中第 2i 与 2i+1 行；DXBC 使用 `1 - G` 作为从偶数 A 行
-/// 到奇数 B 行的线性插值因子。
-/// Dawntrail 通常是 32 行、16 个行对，R 通道以 17 为步长；Legacy 是 16 行、8 个行对。
-/// `rows` 为 ColorTable 全部行；`id_rgba` 为索引贴图 RGBA8 数据。
-/// 超大型索引贴图（常见于 2048² 服装）会同时产生二十余张 RGBA/float
-/// 烘焙图，Web 端可能直接 OOM；超过预算时返回 None，让调用方保留未烘焙
-/// 材质而不是终止整个 WASM 进程。
-pub const MAX_COLOR_TABLE_BAKE_PIXELS: usize = 1024 * 1024;
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct BakedColorTableAbMaps {
-    pub diffuse_ab_rgba: Vec<u8>,
-    pub diffuse_ab_rgba_f32: Vec<[f32; 4]>,
-    pub specular_ab_rgba: Vec<u8>,
-    pub specular_ab_rgba_f32: Vec<[f32; 4]>,
-    pub material_ab_rgba: Vec<u8>,
-    pub material_ab_rgba_f32: Vec<[f32; 4]>,
-    pub tile_properties_ab_rgba: Vec<u8>,
-    pub sheen_properties_ab_rgba: Vec<u8>,
-    pub sheen_properties_ab_rgba_f32: Vec<[f32; 4]>,
-    pub sphere_properties_ab_rgba: Vec<u8>,
-    pub sphere_properties_ab_rgba_f32: Vec<[f32; 4]>,
-    pub tile_matrix_ab_rgba: Vec<u8>,
-    pub tile_matrix_ab_rgba_f32: Vec<[f32; 4]>,
-    pub emissive_ab_rgba: Option<Vec<u8>>,
-    pub emissive_ab_rgba_f32: Option<Vec<[f32; 4]>>,
-}
-
-struct PrecomputedColorTablePair {
-    row_a: ColorTableRowColors,
-    row_b: ColorTableRowColors,
-    diffuse_a_u8: [u8; 4],
-    diffuse_b_u8: [u8; 4],
-    diffuse_ab_u8: [u8; 8],
-    diffuse_a_f32: [f32; 4],
-    diffuse_b_f32: [f32; 4],
-    specular_a_u8: [u8; 4],
-    specular_b_u8: [u8; 4],
-    specular_ab_u8: [u8; 8],
-    specular_a_f32: [f32; 4],
-    specular_b_f32: [f32; 4],
-    material_a_u8: [u8; 4],
-    material_b_u8: [u8; 4],
-    material_ab_u8: [u8; 8],
-    material_a_f32: [f32; 4],
-    material_b_f32: [f32; 4],
-    tile_a_rg: [u8; 2],
-    tile_b_rg: [u8; 2],
-    tile_a_u8: [u8; 4],
-    tile_b_u8: [u8; 4],
-    sheen_a_u8: [u8; 4],
-    sheen_b_u8: [u8; 4],
-    sheen_ab_u8: [u8; 8],
-    sheen_a_f32: [f32; 4],
-    sheen_b_f32: [f32; 4],
-    sphere_a_u8: [u8; 4],
-    sphere_b_u8: [u8; 4],
-    sphere_ab_u8: [u8; 8],
-    sphere_a_f32: [f32; 4],
-    sphere_b_f32: [f32; 4],
-    sphere_a_ab_f32: [f32; 4],
-    sphere_b_ab_f32: [f32; 4],
-    tile_matrix_a_u8: [u8; 4],
-    tile_matrix_b_u8: [u8; 4],
-    tile_matrix_ab_u8: [u8; 8],
-    emissive_a_u8: [u8; 4],
-    emissive_b_u8: [u8; 4],
-    emissive_ab_u8: [u8; 8],
-    emissive_a_f32: [f32; 4],
-    emissive_b_f32: [f32; 4],
-    can_emit: bool,
-}
-
-fn concat_u8_4(a: [u8; 4], b: [u8; 4]) -> [u8; 8] {
-    [a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]]
-}
-
-fn build_pair_lut(pair_count: usize) -> [usize; 256] {
-    let mut lut = [0usize; 256];
-    let last_pair = (pair_count - 1) as f32;
-    for (byte, slot) in lut.iter_mut().enumerate() {
-        *slot = (((byte as f32 / 255.0) * last_pair).round() as usize).min(pair_count - 1);
-    }
-    lut
-}
-
-fn precompute_color_table_pairs(rows: &[ColorTableRowColors]) -> (Vec<PrecomputedColorTablePair>, bool) {
-    let pair_count = rows.len() / 2;
-    let mut pairs = Vec::with_capacity(pair_count);
-    let mut any_can_emit = false;
-    for pair in 0..pair_count {
-        let row_a = rows[pair * 2];
-        let row_b = rows[pair * 2 + 1];
-        let diffuse_a_u8 = encode_srgb_pixel(row_a.diffuse, 1.0);
-        let diffuse_b_u8 = encode_srgb_pixel(row_b.diffuse, 1.0);
-        let specular_a_u8 = encode_srgb_pixel(row_a.specular, row_a.anisotropy);
-        let specular_b_u8 = encode_srgb_pixel(row_b.specular, row_b.anisotropy);
-        let material_a_f32 = [
-            row_a.metalness,
-            row_a.roughness,
-            row_a.gloss_strength,
-            row_a.specular_strength,
-        ];
-        let material_b_f32 = [
-            row_b.metalness,
-            row_b.roughness,
-            row_b.gloss_strength,
-            row_b.specular_strength,
-        ];
-        let material_a_u8 = encode_unorm_pixel(material_a_f32);
-        let material_b_u8 = encode_unorm_pixel(material_b_f32);
-        let tile_a_u8 = encode_unorm_pixel([row_a.tile_index / 64.0, row_a.tile_alpha, 1.0, 1.0]);
-        let tile_b_u8 = encode_unorm_pixel([row_b.tile_index / 64.0, row_b.tile_alpha, 1.0, 1.0]);
-        let sheen_a_f32 = [row_a.sheen_rate, row_a.sheen_tint, row_a.sheen_aperture, 1.0];
-        let sheen_b_f32 = [row_b.sheen_rate, row_b.sheen_tint, row_b.sheen_aperture, 1.0];
-        let sheen_a_u8 = encode_unorm_pixel(sheen_a_f32);
-        let sheen_b_u8 = encode_unorm_pixel(sheen_b_f32);
-        let sphere_a_f32 = [row_a.sphere_index / 255.0, row_a.sphere_mask, 1.0, 1.0];
-        let sphere_b_f32 = [row_b.sphere_index / 255.0, row_b.sphere_mask, 1.0, 1.0];
-        let sphere_a_u8 = encode_unorm_pixel(sphere_a_f32);
-        let sphere_b_u8 = encode_unorm_pixel(sphere_b_f32);
-        let sphere_a_ab_f32 = [
-            row_a.sphere_index / 255.0,
-            row_a.sphere_mask,
-            row_a.scroll_slot,
-            1.0,
-        ];
-        let sphere_b_ab_f32 = [
-            row_b.sphere_index / 255.0,
-            row_b.sphere_mask,
-            row_b.scroll_slot,
-            1.0,
-        ];
-        let tile_matrix_a_u8 = encode_unorm_pixel(row_a.tile_matrix);
-        let tile_matrix_b_u8 = encode_unorm_pixel(row_b.tile_matrix);
-        let emissive_a_u8 = encode_srgb_pixel(row_a.emissive, 1.0);
-        let emissive_b_u8 = encode_srgb_pixel(row_b.emissive, 1.0);
-        let can_emit = row_a.emissive.iter().any(|&value| value > 0.001)
-            || row_b.emissive.iter().any(|&value| value > 0.001);
-        any_can_emit |= can_emit;
-
-        pairs.push(PrecomputedColorTablePair {
-            row_a,
-            row_b,
-            diffuse_a_u8,
-            diffuse_b_u8,
-            diffuse_ab_u8: concat_u8_4(diffuse_a_u8, diffuse_b_u8),
-            diffuse_a_f32: [row_a.diffuse[0], row_a.diffuse[1], row_a.diffuse[2], 1.0],
-            diffuse_b_f32: [row_b.diffuse[0], row_b.diffuse[1], row_b.diffuse[2], 1.0],
-            specular_a_u8,
-            specular_b_u8,
-            specular_ab_u8: concat_u8_4(specular_a_u8, specular_b_u8),
-            specular_a_f32: [
-                row_a.specular[0],
-                row_a.specular[1],
-                row_a.specular[2],
-                row_a.anisotropy,
-            ],
-            specular_b_f32: [
-                row_b.specular[0],
-                row_b.specular[1],
-                row_b.specular[2],
-                row_b.anisotropy,
-            ],
-            material_a_u8,
-            material_b_u8,
-            material_ab_u8: concat_u8_4(material_a_u8, material_b_u8),
-            material_a_f32,
-            material_b_f32,
-            tile_a_rg: [tile_a_u8[0], tile_a_u8[1]],
-            tile_b_rg: [tile_b_u8[0], tile_b_u8[1]],
-            tile_a_u8,
-            tile_b_u8,
-            sheen_a_u8,
-            sheen_b_u8,
-            sheen_ab_u8: concat_u8_4(sheen_a_u8, sheen_b_u8),
-            sheen_a_f32,
-            sheen_b_f32,
-            sphere_a_u8,
-            sphere_b_u8,
-            sphere_ab_u8: concat_u8_4(sphere_a_u8, sphere_b_u8),
-            sphere_a_f32,
-            sphere_b_f32,
-            sphere_a_ab_f32,
-            sphere_b_ab_f32,
-            tile_matrix_a_u8,
-            tile_matrix_b_u8,
-            tile_matrix_ab_u8: concat_u8_4(tile_matrix_a_u8, tile_matrix_b_u8),
-            emissive_a_u8,
-            emissive_b_u8,
-            emissive_ab_u8: concat_u8_4(emissive_a_u8, emissive_b_u8),
-            emissive_a_f32: [row_a.emissive[0], row_a.emissive[1], row_a.emissive[2], 1.0],
-            emissive_b_f32: [row_b.emissive[0], row_b.emissive[1], row_b.emissive[2], 1.0],
-            can_emit,
-        });
-    }
-    (pairs, any_can_emit)
-}
-
-/// Fast path for [`bake_weapon_color_table_textures`]: bakes only the `*_ab_*`
-/// pair textures actually uploaded to the GPU, using precomputed per-pair row
-/// values (zero per-pixel `powf`, zero unused blended buffers).
-pub(crate) fn bake_color_table_ab_maps(
-    rows: &[ColorTableRowColors],
-    id_rgba: &[u8],
-    bake_emissive: bool,
-) -> Option<BakedColorTableAbMaps> {
-    if rows.len() < 2 || rows.len() % 2 != 0 || id_rgba.len() % 4 != 0 {
-        return None;
-    }
-
-    let pair_count = rows.len() / 2;
-    let pixel_count = id_rgba.len() / 4;
-    if pixel_count > MAX_COLOR_TABLE_BAKE_PIXELS {
-        return None;
-    }
-
-    let pair_lut = build_pair_lut(pair_count);
-    let (pairs, any_can_emit) = precompute_color_table_pairs(rows);
-    let track_emissive = bake_emissive && any_can_emit;
-
-    let mut diffuse_ab_rgba = Vec::with_capacity(pixel_count * 8);
-    let mut diffuse_ab_rgba_f32 = Vec::with_capacity(pixel_count * 2);
-    let mut specular_ab_rgba = Vec::with_capacity(pixel_count * 8);
-    let mut specular_ab_rgba_f32 = Vec::with_capacity(pixel_count * 2);
-    let mut material_ab_rgba = Vec::with_capacity(pixel_count * 8);
-    let mut material_ab_rgba_f32 = Vec::with_capacity(pixel_count * 2);
-    let mut tile_properties_ab_rgba = Vec::with_capacity(pixel_count * 8);
-    let mut sheen_properties_ab_rgba = Vec::with_capacity(pixel_count * 8);
-    let mut sheen_properties_ab_rgba_f32 = Vec::with_capacity(pixel_count * 2);
-    let mut sphere_properties_ab_rgba = Vec::with_capacity(pixel_count * 8);
-    let mut sphere_properties_ab_rgba_f32 = Vec::with_capacity(pixel_count * 2);
-    let mut tile_matrix_ab_rgba = Vec::with_capacity(pixel_count * 8);
-    let mut tile_matrix_ab_rgba_f32 = Vec::with_capacity(pixel_count * 2);
-    let mut emissive_ab_rgba = if track_emissive {
-        Vec::with_capacity(pixel_count * 8)
-    } else {
-        Vec::new()
-    };
-    let mut emissive_ab_rgba_f32 = if track_emissive {
-        Vec::with_capacity(pixel_count * 2)
-    } else {
-        Vec::new()
-    };
-    let mut has_emissive = false;
-
-    for pixel in id_rgba.chunks_exact(4) {
-        let pair = &pairs[pair_lut[pixel[0] as usize]];
-        let source_blend_u8 = pixel[1];
-
-        diffuse_ab_rgba.extend_from_slice(&pair.diffuse_ab_u8);
-        diffuse_ab_rgba_f32.push(pair.diffuse_a_f32);
-        diffuse_ab_rgba_f32.push(pair.diffuse_b_f32);
-
-        specular_ab_rgba.extend_from_slice(&pair.specular_ab_u8);
-        specular_ab_rgba_f32.push(pair.specular_a_f32);
-        specular_ab_rgba_f32.push(pair.specular_b_f32);
-
-        material_ab_rgba.extend_from_slice(&pair.material_ab_u8);
-        material_ab_rgba_f32.push(pair.material_a_f32);
-        material_ab_rgba_f32.push(pair.material_b_f32);
-
-        tile_properties_ab_rgba.extend_from_slice(&[
-            pair.tile_a_rg[0],
-            pair.tile_a_rg[1],
-            source_blend_u8,
-            255,
-            pair.tile_b_rg[0],
-            pair.tile_b_rg[1],
-            source_blend_u8,
-            255,
-        ]);
-
-        sheen_properties_ab_rgba.extend_from_slice(&pair.sheen_ab_u8);
-        sheen_properties_ab_rgba_f32.push(pair.sheen_a_f32);
-        sheen_properties_ab_rgba_f32.push(pair.sheen_b_f32);
-
-        sphere_properties_ab_rgba.extend_from_slice(&pair.sphere_ab_u8);
-        sphere_properties_ab_rgba_f32.push(pair.sphere_a_ab_f32);
-        sphere_properties_ab_rgba_f32.push(pair.sphere_b_ab_f32);
-
-        tile_matrix_ab_rgba.extend_from_slice(&pair.tile_matrix_ab_u8);
-        tile_matrix_ab_rgba_f32.push(pair.row_a.tile_matrix);
-        tile_matrix_ab_rgba_f32.push(pair.row_b.tile_matrix);
-
-        if track_emissive {
-            if !has_emissive && pair.can_emit {
-                let blend = 1.0 - (source_blend_u8 as f32 / 255.0);
-                let emissive = lerp_color(pair.row_a.emissive, pair.row_b.emissive, blend);
-                if emissive.iter().any(|value| *value > 0.001) {
-                    has_emissive = true;
-                }
-            }
-            emissive_ab_rgba.extend_from_slice(&pair.emissive_ab_u8);
-            emissive_ab_rgba_f32.push(pair.emissive_a_f32);
-            emissive_ab_rgba_f32.push(pair.emissive_b_f32);
-        }
-    }
-
-    Some(BakedColorTableAbMaps {
-        diffuse_ab_rgba,
-        diffuse_ab_rgba_f32,
-        specular_ab_rgba,
-        specular_ab_rgba_f32,
-        material_ab_rgba,
-        material_ab_rgba_f32,
-        tile_properties_ab_rgba,
-        sheen_properties_ab_rgba,
-        sheen_properties_ab_rgba_f32,
-        sphere_properties_ab_rgba,
-        sphere_properties_ab_rgba_f32,
-        tile_matrix_ab_rgba,
-        tile_matrix_ab_rgba_f32,
-        emissive_ab_rgba: has_emissive.then_some(emissive_ab_rgba),
-        emissive_ab_rgba_f32: has_emissive.then_some(emissive_ab_rgba_f32),
-    })
-}
-
-pub fn bake_color_table_maps(
-    rows: &[ColorTableRowColors],
-    id_rgba: &[u8],
-) -> Option<BakedColorTableMaps> {
-    if rows.len() < 2 || rows.len() % 2 != 0 || id_rgba.len() % 4 != 0 {
-        return None;
-    }
-
-    let pair_count = rows.len() / 2;
-    let pixel_count = id_rgba.len() / 4;
-    if pixel_count > MAX_COLOR_TABLE_BAKE_PIXELS {
-        return None;
-    }
-
-    let pair_lut = build_pair_lut(pair_count);
-    let (pairs, any_can_emit) = precompute_color_table_pairs(rows);
-
-    let mut diffuse_rgba = Vec::with_capacity(pixel_count * 4);
-    let mut diffuse_rgba_f32 = Vec::with_capacity(pixel_count);
-    let mut diffuse_ab_rgba = Vec::with_capacity(pixel_count * 8);
-    let mut diffuse_ab_rgba_f32 = Vec::with_capacity(pixel_count * 2);
-    let mut specular_rgba = Vec::with_capacity(pixel_count * 4);
-    let mut specular_rgba_f32 = Vec::with_capacity(pixel_count);
-    let mut specular_ab_rgba = Vec::with_capacity(pixel_count * 8);
-    let mut specular_ab_rgba_f32 = Vec::with_capacity(pixel_count * 2);
-    let mut material_rgba = Vec::with_capacity(pixel_count * 4);
-    let mut material_rgba_f32 = Vec::with_capacity(pixel_count);
-    let mut material_ab_rgba = Vec::with_capacity(pixel_count * 8);
-    let mut material_ab_rgba_f32 = Vec::with_capacity(pixel_count * 2);
-    let mut tile_properties_rgba = Vec::with_capacity(pixel_count * 4);
-    let mut tile_properties_ab_rgba = Vec::with_capacity(pixel_count * 8);
-    let mut sheen_properties_rgba = Vec::with_capacity(pixel_count * 4);
-    let mut sheen_properties_rgba_f32 = Vec::with_capacity(pixel_count);
-    let mut sheen_properties_ab_rgba = Vec::with_capacity(pixel_count * 8);
-    let mut sheen_properties_ab_rgba_f32 = Vec::with_capacity(pixel_count * 2);
-    let mut sphere_properties_rgba = Vec::with_capacity(pixel_count * 4);
-    let mut sphere_properties_rgba_f32 = Vec::with_capacity(pixel_count);
-    let mut sphere_properties_ab_rgba = Vec::with_capacity(pixel_count * 8);
-    let mut sphere_properties_ab_rgba_f32 = Vec::with_capacity(pixel_count * 2);
-    let mut tile_matrix_rgba = Vec::with_capacity(pixel_count * 4);
-    let mut tile_matrix_rgba_f32 = Vec::with_capacity(pixel_count);
-    let mut tile_matrix_ab_rgba = Vec::with_capacity(pixel_count * 8);
-    let mut tile_matrix_ab_rgba_f32 = Vec::with_capacity(pixel_count * 2);
-    let mut emissive_rgba = if any_can_emit {
-        Vec::with_capacity(pixel_count * 4)
-    } else {
-        Vec::new()
-    };
-    let mut emissive_rgba_f32 = if any_can_emit {
-        Vec::with_capacity(pixel_count)
-    } else {
-        Vec::new()
-    };
-    let mut emissive_ab_rgba = if any_can_emit {
-        Vec::with_capacity(pixel_count * 8)
-    } else {
-        Vec::new()
-    };
-    let mut emissive_ab_rgba_f32 = if any_can_emit {
-        Vec::with_capacity(pixel_count * 2)
-    } else {
-        Vec::new()
-    };
-    let mut has_emissive = false;
-
-    for pixel in id_rgba.chunks_exact(4) {
-        let pair = &pairs[pair_lut[pixel[0] as usize]];
-        let source_blend_u8 = pixel[1];
-
-        diffuse_ab_rgba.extend_from_slice(&pair.diffuse_ab_u8);
-        diffuse_ab_rgba_f32.push(pair.diffuse_a_f32);
-        diffuse_ab_rgba_f32.push(pair.diffuse_b_f32);
-
-        specular_ab_rgba.extend_from_slice(&pair.specular_ab_u8);
-        specular_ab_rgba_f32.push(pair.specular_a_f32);
-        specular_ab_rgba_f32.push(pair.specular_b_f32);
-
-        material_ab_rgba.extend_from_slice(&pair.material_ab_u8);
-        material_ab_rgba_f32.push(pair.material_a_f32);
-        material_ab_rgba_f32.push(pair.material_b_f32);
-
-        tile_properties_ab_rgba.extend_from_slice(&[
-            pair.tile_a_rg[0],
-            pair.tile_a_rg[1],
-            source_blend_u8,
-            255,
-            pair.tile_b_rg[0],
-            pair.tile_b_rg[1],
-            source_blend_u8,
-            255,
-        ]);
-
-        sheen_properties_ab_rgba.extend_from_slice(&pair.sheen_ab_u8);
-        sheen_properties_ab_rgba_f32.push(pair.sheen_a_f32);
-        sheen_properties_ab_rgba_f32.push(pair.sheen_b_f32);
-
-        sphere_properties_ab_rgba.extend_from_slice(&pair.sphere_ab_u8);
-        sphere_properties_ab_rgba_f32.push(pair.sphere_a_ab_f32);
-        sphere_properties_ab_rgba_f32.push(pair.sphere_b_ab_f32);
-
-        tile_matrix_ab_rgba.extend_from_slice(&pair.tile_matrix_ab_u8);
-        tile_matrix_ab_rgba_f32.push(pair.row_a.tile_matrix);
-        tile_matrix_ab_rgba_f32.push(pair.row_b.tile_matrix);
-
-        if source_blend_u8 == 255 {
-            diffuse_rgba.extend_from_slice(&pair.diffuse_a_u8);
-            diffuse_rgba_f32.push(pair.diffuse_a_f32);
-            specular_rgba.extend_from_slice(&pair.specular_a_u8);
-            specular_rgba_f32.push(pair.specular_a_f32);
-            material_rgba.extend_from_slice(&pair.material_a_u8);
-            material_rgba_f32.push(pair.material_a_f32);
-            tile_properties_rgba.extend_from_slice(&pair.tile_a_u8);
-            sheen_properties_rgba.extend_from_slice(&pair.sheen_a_u8);
-            sheen_properties_rgba_f32.push(pair.sheen_a_f32);
-            sphere_properties_rgba.extend_from_slice(&pair.sphere_a_u8);
-            sphere_properties_rgba_f32.push(pair.sphere_a_f32);
-            tile_matrix_rgba.extend_from_slice(&pair.tile_matrix_a_u8);
-            tile_matrix_rgba_f32.push(pair.row_a.tile_matrix);
-            if any_can_emit {
-                if !has_emissive && pair.row_a.emissive.iter().any(|&value| value > 0.001) {
-                    has_emissive = true;
-                }
-                emissive_rgba.extend_from_slice(&pair.emissive_a_u8);
-                emissive_rgba_f32.push(pair.emissive_a_f32);
-                emissive_ab_rgba.extend_from_slice(&pair.emissive_ab_u8);
-                emissive_ab_rgba_f32.push(pair.emissive_a_f32);
-                emissive_ab_rgba_f32.push(pair.emissive_b_f32);
-            }
-        } else if source_blend_u8 == 0 {
-            diffuse_rgba.extend_from_slice(&pair.diffuse_b_u8);
-            diffuse_rgba_f32.push(pair.diffuse_b_f32);
-            specular_rgba.extend_from_slice(&pair.specular_b_u8);
-            specular_rgba_f32.push(pair.specular_b_f32);
-            material_rgba.extend_from_slice(&pair.material_b_u8);
-            material_rgba_f32.push(pair.material_b_f32);
-            tile_properties_rgba.extend_from_slice(&pair.tile_b_u8);
-            sheen_properties_rgba.extend_from_slice(&pair.sheen_b_u8);
-            sheen_properties_rgba_f32.push(pair.sheen_b_f32);
-            sphere_properties_rgba.extend_from_slice(&pair.sphere_b_u8);
-            sphere_properties_rgba_f32.push(pair.sphere_b_f32);
-            tile_matrix_rgba.extend_from_slice(&pair.tile_matrix_b_u8);
-            tile_matrix_rgba_f32.push(pair.row_b.tile_matrix);
-            if any_can_emit {
-                if !has_emissive && pair.row_b.emissive.iter().any(|&value| value > 0.001) {
-                    has_emissive = true;
-                }
-                emissive_rgba.extend_from_slice(&pair.emissive_b_u8);
-                emissive_rgba_f32.push(pair.emissive_b_f32);
-                emissive_ab_rgba.extend_from_slice(&pair.emissive_ab_u8);
-                emissive_ab_rgba_f32.push(pair.emissive_a_f32);
-                emissive_ab_rgba_f32.push(pair.emissive_b_f32);
-            }
-        } else {
-            let source_blend = source_blend_u8 as f32 / 255.0;
-            // Installed character/legacy DXBC samples the even row at A and the
-            // odd row at B, then uses `1 - index.G` as the A-to-B interpolation
-            // factor.
-            let blend = 1.0 - source_blend;
-            let row_a = pair.row_a;
-            let row_b = pair.row_b;
-
-            let diffuse = lerp_color(row_a.diffuse, row_b.diffuse, blend);
-            let specular = lerp_color(row_a.specular, row_b.specular, blend);
-            let metalness = lerp_value(row_a.metalness, row_b.metalness, blend);
-            let roughness = lerp_value(row_a.roughness, row_b.roughness, blend);
-            let gloss_strength = lerp_value(row_a.gloss_strength, row_b.gloss_strength, blend);
-            let specular_strength =
-                lerp_value(row_a.specular_strength, row_b.specular_strength, blend);
-            let anisotropy = lerp_value(row_a.anisotropy, row_b.anisotropy, blend);
-            let tile_index = lerp_value(row_a.tile_index, row_b.tile_index, blend);
-            let tile_alpha = lerp_value(row_a.tile_alpha, row_b.tile_alpha, blend);
-            let sheen_rate = lerp_value(row_a.sheen_rate, row_b.sheen_rate, blend);
-            let sheen_tint = lerp_value(row_a.sheen_tint, row_b.sheen_tint, blend);
-            let sheen_aperture = lerp_value(row_a.sheen_aperture, row_b.sheen_aperture, blend);
-            let sphere_index = lerp_value(row_a.sphere_index, row_b.sphere_index, blend);
-            let sphere_mask = lerp_value(row_a.sphere_mask, row_b.sphere_mask, blend);
-            let tile_matrix = lerp_color4(row_a.tile_matrix, row_b.tile_matrix, blend);
-
-            push_srgb_pixel(&mut diffuse_rgba, diffuse, 1.0);
-            diffuse_rgba_f32.push([diffuse[0], diffuse[1], diffuse[2], 1.0]);
-            push_srgb_pixel(&mut specular_rgba, specular, anisotropy);
-            specular_rgba_f32.push([specular[0], specular[1], specular[2], anisotropy]);
-            let material = [metalness, roughness, gloss_strength, specular_strength];
-            push_unorm_pixel(&mut material_rgba, material);
-            material_rgba_f32.push(material);
-            push_unorm_pixel(
-                &mut tile_properties_rgba,
-                [tile_index / 64.0, tile_alpha, 1.0, 1.0],
-            );
-            let sheen_properties = [sheen_rate, sheen_tint, sheen_aperture, 1.0];
-            sheen_properties_rgba_f32.push(sheen_properties);
-            push_unorm_pixel(&mut sheen_properties_rgba, sheen_properties);
-            let sphere_properties = [sphere_index / 255.0, sphere_mask, 1.0, 1.0];
-            sphere_properties_rgba_f32.push(sphere_properties);
-            push_unorm_pixel(&mut sphere_properties_rgba, sphere_properties);
-            tile_matrix_rgba_f32.push(tile_matrix);
-            push_unorm_pixel(&mut tile_matrix_rgba, tile_matrix);
-
-            if any_can_emit {
-                let emissive = lerp_color(row_a.emissive, row_b.emissive, blend);
-                if !has_emissive && emissive.iter().any(|value| *value > 0.001) {
-                    has_emissive = true;
-                }
-                push_srgb_pixel(&mut emissive_rgba, emissive, 1.0);
-                emissive_rgba_f32.push([emissive[0], emissive[1], emissive[2], 1.0]);
-                emissive_ab_rgba.extend_from_slice(&pair.emissive_ab_u8);
-                emissive_ab_rgba_f32.push(pair.emissive_a_f32);
-                emissive_ab_rgba_f32.push(pair.emissive_b_f32);
-            }
-        }
-    }
-
-    Some(BakedColorTableMaps {
-        diffuse_rgba,
-        diffuse_rgba_f32,
-        diffuse_ab_rgba,
-        diffuse_ab_rgba_f32,
-        specular_rgba,
-        specular_rgba_f32,
-        specular_ab_rgba,
-        specular_ab_rgba_f32,
-        material_rgba,
-        material_rgba_f32,
-        material_ab_rgba,
-        material_ab_rgba_f32,
-        tile_properties_rgba,
-        tile_properties_ab_rgba,
-        sheen_properties_rgba,
-        sheen_properties_rgba_f32,
-        sheen_properties_ab_rgba,
-        sheen_properties_ab_rgba_f32,
-        sphere_properties_rgba,
-        sphere_properties_rgba_f32,
-        sphere_properties_ab_rgba,
-        sphere_properties_ab_rgba_f32,
-        tile_matrix_rgba,
-        tile_matrix_rgba_f32,
-        tile_matrix_ab_rgba,
-        tile_matrix_ab_rgba_f32,
-        emissive_rgba: has_emissive.then_some(emissive_rgba),
-        emissive_rgba_f32: has_emissive.then_some(emissive_rgba_f32),
-        emissive_ab_rgba: has_emissive.then_some(emissive_ab_rgba),
-        emissive_ab_rgba_f32: has_emissive.then_some(emissive_ab_rgba_f32),
-    })
-}
-
-fn lerp_color(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
-    let t = t.clamp(0.0, 1.0);
-    [
-        a[0] + (b[0] - a[0]) * t,
-        a[1] + (b[1] - a[1]) * t,
-        a[2] + (b[2] - a[2]) * t,
-    ]
-}
-
-fn lerp_value(a: f32, b: f32, t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    a + (b - a) * t
-}
-
-fn lerp_color4(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
-    let t = t.clamp(0.0, 1.0);
-    [
-        a[0] + (b[0] - a[0]) * t,
-        a[1] + (b[1] - a[1]) * t,
-        a[2] + (b[2] - a[2]) * t,
-        a[3] + (b[3] - a[3]) * t,
-    ]
-}
-
-#[inline]
-fn encode_srgb_pixel(linear: [f32; 3], alpha: f32) -> [u8; 4] {
-    [
-        linear_to_srgb_u8(linear[0]),
-        linear_to_srgb_u8(linear[1]),
-        linear_to_srgb_u8(linear[2]),
-        (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
-    ]
-}
-
-#[inline]
-fn encode_unorm_pixel(linear: [f32; 4]) -> [u8; 4] {
-    [
-        (linear[0].clamp(0.0, 1.0) * 255.0).round() as u8,
-        (linear[1].clamp(0.0, 1.0) * 255.0).round() as u8,
-        (linear[2].clamp(0.0, 1.0) * 255.0).round() as u8,
-        (linear[3].clamp(0.0, 1.0) * 255.0).round() as u8,
-    ]
-}
-
-#[inline]
-fn push_srgb_pixel(rgba: &mut Vec<u8>, linear: [f32; 3], alpha: f32) {
-    rgba.extend_from_slice(&encode_srgb_pixel(linear, alpha));
-}
-
-#[inline]
-fn push_unorm_pixel(rgba: &mut Vec<u8>, linear: [f32; 4]) {
-    rgba.extend_from_slice(&encode_unorm_pixel(linear));
 }
 
 fn linear_to_srgb(value: f32) -> f32 {
@@ -5211,7 +4441,7 @@ fn push_unique_path(paths: &mut Vec<String>, path: String) {
 }
 
 #[cfg(test)]
-mod color_table_bake_tests {
+mod model_tests {
     use super::*;
 
     #[test]
@@ -5548,11 +4778,6 @@ mod color_table_bake_tests {
         material.specular_texture = Some(6);
         material.emissive_texture = Some(7);
         material.environment_texture = Some(21);
-        material.material_properties_texture = Some(8);
-        material.tile_properties_texture = Some(9);
-        material.sheen_properties_texture = Some(10);
-        material.sphere_properties_texture = Some(11);
-        material.tile_matrix_texture = Some(12);
         material.index_texture = Some(13);
         material.texture_arrays.tile_normal = Some(14);
         material.texture_arrays.tile_orb = Some(15);
@@ -5567,7 +4792,6 @@ mod color_table_bake_tests {
                 .texture_bindings,
             PreparedTextureBindings {
                 base_color: Some(1),
-                colorset_diffuse: None,
                 secondary_base_color: None,
                 normal: Some(2),
                 secondary_normal: None,
@@ -5581,11 +4805,6 @@ mod color_table_bake_tests {
                 secondary_specular: None,
                 emissive: Some(7),
                 environment: Some(21),
-                material_properties: Some(8),
-                tile_properties: Some(9),
-                sheen_properties: Some(10),
-                sphere_properties: Some(11),
-                tile_matrix: Some(12),
                 index: Some(13),
                 water_wave: Some(18),
                 water_wave1: Some(19),
@@ -5625,8 +4844,8 @@ mod color_table_bake_tests {
         let mut material = test_material();
         material.apply_vertex_color = true;
         material.has_color_dye_table = true;
-        material.material_properties_texture = Some(8);
-        material.tile_properties_texture = Some(9);
+        material.color_table_rows = Some(vec![Default::default(); 32]);
+        material.index_texture = Some(8);
         material.multi_map_texture = Some(10);
         material.detail_id = 3.0;
         material.detail_color_uv_scale = [8.0, 4.0, 4.0, 4.0];
@@ -6154,7 +5373,8 @@ mod color_table_bake_tests {
     fn prepared_model_validates_texture_array_resources() {
         let mut material = test_material();
         material.shader_package_name = Some("character.shpk".to_string());
-        material.tile_properties_texture = Some(4);
+        material.index_texture = Some(4);
+        material.color_table_rows = Some(vec![Default::default(); 32]);
         material.multi_map_texture = Some(5);
         material.texture_arrays.tile_normal = Some(0);
         material.texture_arrays.tile_orb = Some(1);
@@ -6248,7 +5468,7 @@ mod color_table_bake_tests {
     }
 
     #[test]
-    fn prepared_specular_color_space_separates_baked_ramp_from_packed_map() {
+    fn prepared_specular_map_is_non_color() {
         let specular_texture = |path: &str| ModelTexture {
             path: path.to_string(),
             kind: ModelTextureKind::Specular,
@@ -6276,13 +5496,6 @@ mod color_table_bake_tests {
                 .prepared_material
         };
 
-        let baked = prepare(specular_texture("baked://test.mtrl#colorset-specular"));
-        assert_eq!(
-            baked.texture_sampling.specular.color_space,
-            PreparedTextureColorSpace::Srgb,
-            "baked ColorTable specular ramps carry sRGB RGB and need GPU sRGB decoding"
-        );
-
         let packed = prepare(specular_texture(
             "chara/weapon/w0101/obj/body/b0001/texture/w01b0001b_s.tex",
         ));
@@ -6291,19 +5504,12 @@ mod color_table_bake_tests {
             PreparedTextureColorSpace::NonColor,
             "packed g_SamplerSpecularMap0 data is Non-Color"
         );
-
-        let mut wrong_kind = specular_texture("baked://test.mtrl#colorset-specular");
-        wrong_kind.kind = ModelTextureKind::MaterialProperties;
-        assert_eq!(
-            prepare(wrong_kind).texture_sampling.specular.color_space,
-            PreparedTextureColorSpace::NonColor
-        );
     }
 
     #[test]
     fn prepared_model_reports_missing_sphere_array_for_active_mask() {
         let extra_texture = |kind| ModelTexture {
-            path: "baked://test.mtrl#colorset-extra".to_string(),
+            path: "test-index.tex".to_string(),
             kind,
             cube_mips: Vec::new(),
             texel_layout: ModelTextureTexelLayout::Standard,
@@ -6317,8 +5523,8 @@ mod color_table_bake_tests {
         };
         let mut material = test_material();
         material.shader_package_name = Some("character.shpk".to_string());
-        material.sheen_properties_texture = Some(0);
-        material.sphere_properties_texture = Some(1);
+        material.index_texture = Some(0);
+        material.color_table_rows = Some(vec![Default::default(); 32]);
         let prepare = |material: ModelMaterial, textures: Vec<ModelTexture>| {
             prepare_model_for_render(&ModelData {
                 bounds: ModelBounds::default(),
@@ -6330,28 +5536,14 @@ mod color_table_bake_tests {
                 .prepared_material
                 .unsupported_inputs
         };
-        let neutral = vec![
-            extra_texture(ModelTextureKind::SheenProperties),
-            extra_texture(ModelTextureKind::SphereProperties),
-        ];
+        let neutral = vec![extra_texture(ModelTextureKind::Index)];
         let unsupported = prepare(material.clone(), neutral.clone());
         assert!(!unsupported.sheen_lighting);
         assert!(!unsupported.sphere_lighting);
-
-        let mut active_sheen = neutral.clone();
-        active_sheen[0].rgba[0] = 1;
-        let unsupported = prepare(material.clone(), active_sheen);
-        assert!(!unsupported.sheen_lighting);
-        assert!(!unsupported.sphere_lighting);
-
-        let mut active_sphere = neutral.clone();
-        active_sphere[1].rgba[1] = 1;
-        let unsupported = prepare(material.clone(), active_sphere);
-        assert!(!unsupported.sheen_lighting);
-        assert!(unsupported.sphere_lighting);
-
+        material.color_table_rows.as_mut().unwrap()[0].sheen_rate = 1.;
+        assert!(!prepare(material.clone(), neutral.clone()).sheen_lighting);
+        material.color_table_rows.as_mut().unwrap()[0].sphere_mask = -0.5;
         let mut signed = neutral.clone();
-        signed[1].rgba_f32 = Some(vec![[0.0, -0.5, 0.0, 1.0]]);
         assert!(prepare(material.clone(), signed.clone()).sphere_lighting);
         let mut array = extra_texture(ModelTextureKind::SphereMapArray);
         array.array_size = 2;
@@ -6359,14 +5551,30 @@ mod color_table_bake_tests {
         array.height = 2;
         array.rgba = vec![255; 8];
         signed.push(array);
-        material.texture_arrays.sphere_map = Some(2);
+        material.texture_arrays.sphere_map = Some(1);
         assert!(!prepare(material.clone(), signed).sphere_lighting);
 
+        material.color_table_rows = None;
         material.sheen_rate = 0.25;
         material.sphere_map_index = 2.0;
         let unsupported = prepare(material, neutral);
         assert!(!unsupported.sheen_lighting);
         assert!(!unsupported.sphere_lighting);
+    }
+
+    #[test]
+    fn table_emission_requires_an_indexed_row_and_nonzero_weight() {
+        for count in [16, 32] {
+            let mut rows = vec![ColorTableRowColors::default(); count];
+            rows[1].emissive = [1.; 3];
+            rows[count - 1].emissive = [2.; 3];
+            let coverage = ColorTableCoverage::from_index(count, &[0, 255, 0, 0]);
+            assert!(!coverage.emits(&rows));
+            let coverage = ColorTableCoverage::from_index(count, &[255, 127, 0, 0, 255, 255, 0, 0]);
+            assert!(coverage.emits(&rows));
+            rows[count - 1].emissive = [0.; 3];
+            assert!(!coverage.emits(&rows));
+        }
     }
 
     #[test]
@@ -6409,26 +5617,6 @@ mod color_table_bake_tests {
             (ModelTextureKind::Emissive, PreparedTextureColorSpace::Srgb),
             (
                 ModelTextureKind::Environment,
-                PreparedTextureColorSpace::NonColor,
-            ),
-            (
-                ModelTextureKind::MaterialProperties,
-                PreparedTextureColorSpace::NonColor,
-            ),
-            (
-                ModelTextureKind::TileProperties,
-                PreparedTextureColorSpace::NonColor,
-            ),
-            (
-                ModelTextureKind::SheenProperties,
-                PreparedTextureColorSpace::NonColor,
-            ),
-            (
-                ModelTextureKind::SphereProperties,
-                PreparedTextureColorSpace::NonColor,
-            ),
-            (
-                ModelTextureKind::TileMatrixProperties,
                 PreparedTextureColorSpace::NonColor,
             ),
             (ModelTextureKind::Index, PreparedTextureColorSpace::NonColor),
@@ -6491,7 +5679,6 @@ mod color_table_bake_tests {
         material.base_color_texture = Some(1);
         material.normal_texture = Some(2);
         material.multi_map_texture = Some(3);
-        material.material_properties_texture = Some(4);
         material.specular_texture = Some(5);
 
         assert_eq!(
@@ -6512,11 +5699,6 @@ mod color_table_bake_tests {
                     secondary_specular: PreparedUvSource::Uv1,
                     emissive: PreparedUvSource::Uv0,
                     environment: PreparedUvSource::Uv0,
-                    material_properties: PreparedUvSource::Uv0,
-                    tile_properties: PreparedUvSource::Uv0,
-                    sheen_properties: PreparedUvSource::Uv0,
-                    sphere_properties: PreparedUvSource::Uv0,
-                    tile_matrix: PreparedUvSource::Uv0,
                     index: PreparedUvSource::Uv0,
                     other: PreparedUvSource::Uv0,
                 },
@@ -7471,23 +6653,7 @@ mod color_table_bake_tests {
             }
         );
         assert_eq!(
-            prepared_texture_sampling_for_kind(ModelTextureKind::MaterialProperties),
-            PreparedTextureSampling {
-                color_space: PreparedTextureColorSpace::NonColor,
-                filter: PreparedTextureFilter::Linear,
-                address_mode: PreparedTextureAddressMode::Repeat,
-            }
-        );
-        assert_eq!(
             prepared_texture_sampling_for_kind(ModelTextureKind::Index),
-            PreparedTextureSampling {
-                color_space: PreparedTextureColorSpace::NonColor,
-                filter: PreparedTextureFilter::Nearest,
-                address_mode: PreparedTextureAddressMode::Repeat,
-            }
-        );
-        assert_eq!(
-            prepared_texture_sampling_for_kind(ModelTextureKind::TileProperties),
             PreparedTextureSampling {
                 color_space: PreparedTextureColorSpace::NonColor,
                 filter: PreparedTextureFilter::Nearest,
@@ -7808,7 +6974,8 @@ mod color_table_bake_tests {
             metalness: 0.0,
             texture_indices: Vec::new(),
             base_color_texture: None,
-            colorset_diffuse_texture: None,
+            color_table_coverage: None,
+            stained_color_table_rows: None,
             secondary_base_color_texture: None,
             normal_texture: None,
             secondary_normal_texture: None,
@@ -7823,11 +6990,6 @@ mod color_table_bake_tests {
             emissive_texture: None,
             environment_texture: None,
             catchlight_texture: None,
-            material_properties_texture: None,
-            tile_properties_texture: None,
-            sheen_properties_texture: None,
-            sphere_properties_texture: None,
-            tile_matrix_texture: None,
             index_texture: None,
             water_wave_texture: None,
             water_wave1_texture: None,
@@ -7919,368 +7081,6 @@ mod color_table_bake_tests {
         }
     }
 
-    fn rows_with_two_pairs() -> Vec<ColorTableRowColors> {
-        // 行对 0: 纯红 <-> 纯绿；行对 1: 纯蓝 <-> 纯蓝（带 emissive）
-        vec![
-            ColorTableRowColors {
-                diffuse: [1.0, 0.0, 0.0],
-                emissive: [0.0, 0.0, 0.0],
-                tile_alpha: 1.0,
-                ..Default::default()
-            },
-            ColorTableRowColors {
-                diffuse: [0.0, 1.0, 0.0],
-                emissive: [0.0, 0.0, 0.0],
-                tile_alpha: 0.5,
-                ..Default::default()
-            },
-            ColorTableRowColors {
-                diffuse: [0.0, 0.0, 1.0],
-                emissive: [1.0, 0.0, 0.0],
-                tile_alpha: 1.0,
-                ..Default::default()
-            },
-            ColorTableRowColors {
-                diffuse: [0.0, 0.0, 1.0],
-                emissive: [1.0, 0.0, 0.0],
-                tile_alpha: 1.0,
-                ..Default::default()
-            },
-        ]
-    }
-
-    #[test]
-    fn color_table_bake_rejects_oversized_index_texture() {
-        let pixels = MAX_COLOR_TABLE_BAKE_PIXELS + 1;
-        assert!(bake_color_table_maps(&rows_with_two_pairs(), &vec![0; pixels * 4]).is_none());
-    }
-
-    #[test]
-    fn bake_selects_row_pair_from_red_channel() {
-        // 两个像素: R=0 → 行对 0, R=255 → 行对 1；G=0 → 插值因子 1，完全取 B 行
-        let id_rgba = [0, 0, 0, 255, 255, 0, 0, 255];
-        let baked = bake_color_table_maps(&rows_with_two_pairs(), &id_rgba).expect("bake");
-
-        // 像素 0: 行对 0 的 B 行，纯绿
-        assert_eq!(&baked.diffuse_rgba[0..4], &[0, 255, 0, 255]);
-        // 像素 1: 纯蓝
-        assert_eq!(&baked.diffuse_rgba[4..8], &[0, 0, 255, 255]);
-        // 行对 1 有 emissive → 生成 emissive 贴图
-        let emissive = baked.emissive_rgba.expect("emissive map");
-        assert_eq!(&emissive[4..8], &[255, 0, 0, 255]);
-    }
-
-    #[test]
-    fn bake_uses_inverted_green_as_ab_interpolation_factor() {
-        // R=0 → 行对 0；G=255 → 插值因子 0，完全取偶数 A 行 (纯红)
-        let id_rgba = [0, 255, 0, 255];
-        let baked = bake_color_table_maps(&rows_with_two_pairs(), &id_rgba).expect("bake");
-        assert_eq!(&baked.diffuse_rgba[0..4], &[255, 0, 0, 255]);
-        // 全部像素 emissive 为 0 → 无 emissive 贴图
-        assert!(baked.emissive_rgba.is_none());
-    }
-
-    #[test]
-    fn bake_keeps_diffuse_alpha_opaque_when_tile_alpha_varies() {
-        // TileAlpha 属于 tile 属性，不是 diffuse/material alpha。
-        let id_rgba = [0, 128, 0, 255];
-        let baked = bake_color_table_maps(&rows_with_two_pairs(), &id_rgba).expect("bake");
-        assert_eq!(baked.diffuse_rgba[3], 255);
-    }
-
-    #[test]
-    fn bake_uses_anisotropy_for_specular_alpha() {
-        let rows = vec![
-            ColorTableRowColors {
-                specular: [1.0, 1.0, 1.0],
-                anisotropy: 0.1,
-                specular_strength: 0.2,
-                ..Default::default()
-            },
-            ColorTableRowColors {
-                specular: [1.0, 1.0, 1.0],
-                anisotropy: 0.25,
-                specular_strength: 0.75,
-                ..Default::default()
-            },
-        ];
-        let id_rgba = [0, 255, 0, 255];
-        let baked = bake_color_table_maps(&rows, &id_rgba).expect("bake");
-
-        assert_eq!(baked.specular_rgba[3], 26);
-        assert_eq!(baked.material_rgba[3], 51);
-    }
-
-    #[test]
-    fn bake_preserves_hdr_material_properties_float_payload() {
-        let rows = vec![
-            ColorTableRowColors {
-                metalness: 1.0,
-                roughness: 0.5,
-                gloss_strength: 193.375,
-                specular_strength: 100.0,
-                ..Default::default()
-            },
-            ColorTableRowColors {
-                metalness: 0.25,
-                roughness: 0.75,
-                gloss_strength: 2.0,
-                specular_strength: 4.0,
-                ..Default::default()
-            },
-        ];
-        let baked = bake_color_table_maps(&rows, &[0, 255, 0, 255]).expect("bake");
-
-        assert_eq!(baked.material_rgba, vec![255, 128, 255, 255]);
-        assert_eq!(baked.material_rgba_f32, vec![[1.0, 0.5, 193.375, 100.0]]);
-        assert_eq!(
-            baked.material_ab_rgba_f32,
-            vec![[1.0, 0.5, 193.375, 100.0], [0.25, 0.75, 2.0, 4.0]]
-        );
-    }
-
-    #[test]
-    fn bake_preserves_meddletools_extra_color_table_ramps() {
-        let rows = vec![
-            ColorTableRowColors {
-                tile_index: 8.0,
-                tile_alpha: 0.25,
-                sheen_rate: 0.1,
-                sheen_tint: 0.2,
-                sheen_aperture: 0.3,
-                sphere_index: 32.0,
-                sphere_mask: 0.4,
-                tile_matrix: [0.1, 0.2, 0.3, 0.4],
-                ..Default::default()
-            },
-            ColorTableRowColors {
-                tile_index: 16.0,
-                tile_alpha: 0.75,
-                sheen_rate: 0.25,
-                sheen_tint: 0.5,
-                sheen_aperture: 0.75,
-                sphere_index: 128.0,
-                sphere_mask: 0.25,
-                tile_matrix: [1.0, 0.75, 0.5, 0.25],
-                ..Default::default()
-            },
-        ];
-        let id_rgba = [0, 255, 0, 255];
-        let baked = bake_color_table_maps(&rows, &id_rgba).expect("bake");
-
-        assert_eq!(&baked.tile_properties_rgba[0..4], &[32, 64, 255, 255]);
-        assert_eq!(
-            baked.tile_properties_ab_rgba,
-            vec![32, 64, 255, 255, 64, 191, 255, 255]
-        );
-        assert_eq!(&baked.sheen_properties_rgba[0..4], &[26, 51, 77, 255]);
-        assert_eq!(baked.sheen_properties_rgba_f32, vec![[0.1, 0.2, 0.3, 1.0]]);
-        assert_eq!(&baked.sphere_properties_rgba[0..4], &[32, 102, 255, 255]);
-        assert_eq!(
-            baked.sphere_properties_rgba_f32,
-            vec![[32.0 / 255.0, 0.4, 1.0, 1.0]]
-        );
-        assert_eq!(&baked.tile_matrix_rgba[0..4], &[26, 51, 77, 102]);
-        assert_eq!(
-            baked.tile_matrix_ab_rgba_f32,
-            vec![[0.1, 0.2, 0.3, 0.4], [1.0, 0.75, 0.5, 0.25]]
-        );
-    }
-
-    #[test]
-    fn bake_preserves_hdr_sheen_aptitude_in_float_payload() {
-        let rows = vec![
-            ColorTableRowColors {
-                sheen_aperture: 4.0,
-                ..Default::default()
-            },
-            ColorTableRowColors::default(),
-        ];
-        let baked = bake_color_table_maps(&rows, &[0, 255, 0, 255]).expect("bake");
-
-        assert_eq!(&baked.sheen_properties_rgba[0..4], &[0, 0, 255, 255]);
-        assert_eq!(baked.sheen_properties_rgba_f32, vec![[0.0, 0.0, 4.0, 1.0]]);
-    }
-
-    #[test]
-    fn bake_preserves_hdr_diffuse_in_float_payload() {
-        let rows = vec![
-            ColorTableRowColors {
-                diffuse: [6.7929688, 2.0, 0.5],
-                ..Default::default()
-            },
-            ColorTableRowColors::default(),
-        ];
-        let baked = bake_color_table_maps(&rows, &[0, 255, 0, 255]).expect("bake");
-
-        assert_eq!(&baked.diffuse_rgba[0..4], &[255, 255, 188, 255]);
-        assert_eq!(baked.diffuse_rgba_f32, vec![[6.7929688, 2.0, 0.5, 1.0]]);
-        assert_eq!(
-            baked.diffuse_ab_rgba_f32,
-            vec![[6.7929688, 2.0, 0.5, 1.0], [0.0, 0.0, 0.0, 1.0]]
-        );
-    }
-
-    #[test]
-    fn bake_preserves_hdr_anisotropy_in_specular_float_payload() {
-        let rows = vec![
-            ColorTableRowColors {
-                specular: [0.25, 0.5, 0.75],
-                anisotropy: 7.0,
-                ..Default::default()
-            },
-            ColorTableRowColors::default(),
-        ];
-        let baked = bake_color_table_maps(&rows, &[0, 255, 0, 255]).expect("bake");
-
-        assert_eq!(baked.specular_rgba[3], 255);
-        assert_eq!(baked.specular_rgba_f32, vec![[0.25, 0.5, 0.75, 7.0]]);
-        assert_eq!(
-            baked.specular_ab_rgba_f32,
-            vec![[0.25, 0.5, 0.75, 7.0], [0.0, 0.0, 0.0, 0.0]]
-        );
-    }
-
-    #[test]
-    fn bake_preserves_hdr_emissive_in_float_payload() {
-        let rows = vec![
-            ColorTableRowColors {
-                emissive: [61.46875, 2.0, 0.5],
-                ..Default::default()
-            },
-            ColorTableRowColors::default(),
-        ];
-        let baked = bake_color_table_maps(&rows, &[0, 255, 0, 255]).expect("bake");
-
-        assert_eq!(
-            baked.emissive_rgba_f32,
-            Some(vec![[61.46875, 2.0, 0.5, 1.0]])
-        );
-        assert_eq!(
-            baked.emissive_ab_rgba_f32,
-            Some(vec![[61.46875, 2.0, 0.5, 1.0], [0.0, 0.0, 0.0, 1.0]])
-        );
-    }
-
-    #[test]
-    fn bake_preserves_tile_matrix_float_values() {
-        let rows = vec![
-            ColorTableRowColors {
-                tile_matrix: [2.0, -0.5, 0.25, 1.5],
-                ..Default::default()
-            },
-            ColorTableRowColors {
-                tile_matrix: [0.0, 0.0, 0.0, 0.0],
-                ..Default::default()
-            },
-        ];
-        let id_rgba = [0, 255, 0, 255];
-
-        let baked = bake_color_table_maps(&rows, &id_rgba).expect("bake");
-
-        assert_eq!(&baked.tile_matrix_rgba[0..4], &[255, 0, 64, 255]);
-        assert_eq!(baked.tile_matrix_rgba_f32, vec![[2.0, -0.5, 0.25, 1.5]]);
-        assert_eq!(
-            baked.tile_matrix_ab_rgba_f32,
-            vec![[2.0, -0.5, 0.25, 1.5], [0.0; 4]]
-        );
-    }
-
-    #[test]
-    fn bake_packs_tile_ramp_ab_texels_per_source_pixel() {
-        let rows = vec![
-            ColorTableRowColors {
-                tile_index: 8.0,
-                tile_alpha: 0.25,
-                tile_matrix: [1.0, 2.0, 3.0, 4.0],
-                ..Default::default()
-            },
-            ColorTableRowColors {
-                tile_index: 16.0,
-                tile_alpha: 0.75,
-                tile_matrix: [5.0, 6.0, 7.0, 8.0],
-                ..Default::default()
-            },
-        ];
-        let baked =
-            bake_color_table_maps(&rows, &[0, 0, 0, 255, 0, 255, 0, 255]).expect("two-pixel bake");
-
-        assert_eq!(
-            baked.tile_properties_ab_rgba,
-            vec![
-                32, 64, 0, 255, 64, 191, 0, 255, 32, 64, 255, 255, 64, 191, 255, 255,
-            ]
-        );
-        assert_eq!(
-            baked.tile_matrix_ab_rgba_f32,
-            vec![
-                [1.0, 2.0, 3.0, 4.0],
-                [5.0, 6.0, 7.0, 8.0],
-                [1.0, 2.0, 3.0, 4.0],
-                [5.0, 6.0, 7.0, 8.0],
-            ]
-        );
-    }
-
-    #[test]
-    fn bake_maps_dawntrail_pair_steps() {
-        // 32 行 = 16 个行对，R 通道以 17 为步长；第 8 对应取行 16
-        let mut rows = vec![ColorTableRowColors::default(); 32];
-        rows[16] = ColorTableRowColors {
-            diffuse: [1.0, 1.0, 1.0],
-            emissive: [0.0, 0.0, 0.0],
-            tile_alpha: 1.0,
-            ..Default::default()
-        };
-        rows[17] = rows[16];
-        let id_rgba = [8 * 17, 0, 0, 255];
-        let baked = bake_color_table_maps(&rows, &id_rgba).expect("bake");
-        assert_eq!(&baked.diffuse_rgba[0..4], &[255, 255, 255, 255]);
-    }
-
-    #[test]
-    fn bake_accepts_noisy_dawntrail_pair_steps() {
-        let mut rows = vec![ColorTableRowColors::default(); 32];
-        rows[4] = ColorTableRowColors {
-            diffuse: [1.0, 1.0, 1.0],
-            ..Default::default()
-        };
-        rows[5] = rows[4];
-
-        let id_rgba = [30, 0, 0, 255, 34, 0, 0, 255];
-        let baked = bake_color_table_maps(&rows, &id_rgba).expect("bake");
-
-        assert_eq!(&baked.diffuse_rgba[0..4], &[255, 255, 255, 255]);
-        assert_eq!(&baked.diffuse_rgba[4..8], &[255, 255, 255, 255]);
-    }
-
-    #[test]
-    fn bake_maps_legacy_pair_steps() {
-        // 16 行 Legacy ColorTable = 8 个行对，R=255 选择最后一对的偶数行 14。
-        let mut rows = vec![ColorTableRowColors::default(); 16];
-        rows[14] = ColorTableRowColors {
-            diffuse: [1.0, 1.0, 1.0],
-            ..Default::default()
-        };
-        rows[15] = ColorTableRowColors {
-            diffuse: [1.0, 0.0, 0.0],
-            ..Default::default()
-        };
-
-        let id_rgba = [255, 0, 0, 255, 255, 255, 0, 255];
-        let baked = bake_color_table_maps(&rows, &id_rgba).expect("bake");
-
-        assert_eq!(&baked.diffuse_rgba[0..4], &[255, 0, 0, 255]);
-        assert_eq!(&baked.diffuse_rgba[4..8], &[255, 255, 255, 255]);
-    }
-
-    #[test]
-    fn bake_rejects_invalid_input() {
-        assert!(bake_color_table_maps(&[], &[0, 0, 0, 255]).is_none());
-        let rows = rows_with_two_pairs();
-        assert!(bake_color_table_maps(&rows, &[0, 0, 0]).is_none());
-    }
-
     #[test]
     fn linear_to_srgb_u8_matches_powf_reference_with_zero_lsb_error() {
         let reference = |v: f32| (linear_to_srgb(v).clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -8345,66 +7145,6 @@ mod color_table_bake_tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn bake_color_table_ab_maps_matches_full_bake_bit_for_bit() {
-        let mut rows = Vec::with_capacity(32);
-        for i in 0..32usize {
-            let t = i as f32 / 31.0;
-            rows.push(ColorTableRowColors {
-                diffuse: [(t * 0.93).min(1.0), (1.0 - t * 0.77).max(0.0), (t * t).min(1.0)],
-                specular: [0.15 + 0.75 * t, 0.25 + 0.5 * (1.0 - t), 0.1 + 0.8 * (t * 0.5)],
-                emissive: if i == 5 { [0.45, 0.12, 0.88] } else { [0.0; 3] },
-                metalness: t,
-                roughness: 1.0 - t * 0.8,
-                gloss_strength: (t * 0.6).min(1.0),
-                specular_strength: 0.2 + 0.8 * t,
-                anisotropy: 0.1 + 0.85 * (1.0 - t),
-                tile_index: (i as f32 * 2.0).min(63.0),
-                tile_alpha: t * 0.9,
-                sheen_rate: t * 0.7,
-                sheen_tint: 1.0 - t * 0.5,
-                sheen_aperture: 0.3 + 0.5 * t,
-                sphere_index: (i as f32 * 7.0).min(255.0),
-                sphere_mask: t,
-                scroll_slot: (i % 4) as f32 / 3.0,
-                tile_matrix: [0.5 + 0.5 * t, 0.25 * t, 0.75 * (1.0 - t), 1.0 - 0.5 * t],
-                ..Default::default()
-            });
-        }
-
-        // Cover all 256 blend values (including 0, 1..254, 255) across varied pair bytes.
-        let mut id_rgba = Vec::with_capacity(256 * 16 * 4);
-        for pair_step in 0..16u8 {
-            let r = pair_step.saturating_mul(17);
-            for g in 0..=255u8 {
-                id_rgba.extend_from_slice(&[r, g, 0, 255]);
-            }
-        }
-
-        let full = bake_color_table_maps(&rows, &id_rgba).expect("full bake");
-        let ab = bake_color_table_ab_maps(&rows, &id_rgba, true).expect("ab bake");
-
-        assert_eq!(ab.diffuse_ab_rgba, full.diffuse_ab_rgba);
-        assert_eq!(ab.diffuse_ab_rgba_f32, full.diffuse_ab_rgba_f32);
-        assert_eq!(ab.specular_ab_rgba, full.specular_ab_rgba);
-        assert_eq!(ab.specular_ab_rgba_f32, full.specular_ab_rgba_f32);
-        assert_eq!(ab.material_ab_rgba, full.material_ab_rgba);
-        assert_eq!(ab.material_ab_rgba_f32, full.material_ab_rgba_f32);
-        assert_eq!(ab.tile_properties_ab_rgba, full.tile_properties_ab_rgba);
-        assert_eq!(ab.sheen_properties_ab_rgba, full.sheen_properties_ab_rgba);
-        assert_eq!(ab.sheen_properties_ab_rgba_f32, full.sheen_properties_ab_rgba_f32);
-        assert_eq!(ab.sphere_properties_ab_rgba, full.sphere_properties_ab_rgba);
-        assert_eq!(ab.sphere_properties_ab_rgba_f32, full.sphere_properties_ab_rgba_f32);
-        assert_eq!(ab.tile_matrix_ab_rgba, full.tile_matrix_ab_rgba);
-        assert_eq!(ab.tile_matrix_ab_rgba_f32, full.tile_matrix_ab_rgba_f32);
-        assert_eq!(ab.emissive_ab_rgba, full.emissive_ab_rgba);
-        assert_eq!(ab.emissive_ab_rgba_f32, full.emissive_ab_rgba_f32);
-
-        let ab_no_emissive = bake_color_table_ab_maps(&rows, &id_rgba, false).expect("ab no emissive");
-        assert!(ab_no_emissive.emissive_ab_rgba.is_none());
-        assert!(ab_no_emissive.emissive_ab_rgba_f32.is_none());
     }
 
     #[test]

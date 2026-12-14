@@ -95,7 +95,7 @@ pub(crate) enum RgbaMipSemantic {
 /// bound texture. `Srgb` uploads decode RGB on the GPU (`Rgba8UnormSrgb`,
 /// alpha stays linear); `NonColor` stays raw linear data. This is the single
 /// place where the prepared policy becomes a GPU format decision; special
-/// textures (packed normals, float ramps, pair atlases, neutral fallbacks)
+/// textures (packed normals, pair atlases, neutral fallbacks)
 /// stay explicit at their call sites instead of being inferred here.
 pub(crate) fn mip_semantic_for_color_space(
     color_space: PreparedTextureColorSpace,
@@ -637,69 +637,7 @@ pub(crate) fn create_environment_cube(
     texture
 }
 
-pub(crate) fn create_tile_matrix_texture(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    label: &str,
-    source: Option<&ModelTexture>,
-) -> wgpu::Texture {
-    let (width, height, pixels) = tile_matrix_texture_pixels(source);
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(label),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba32Float,
-        usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture: &texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        bytemuck::cast_slice(&pixels),
-        if height == 1 {
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: None,
-                rows_per_image: None,
-            }
-        } else {
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width * 16),
-                rows_per_image: Some(height),
-            }
-        },
-        wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-    );
-    texture
-}
-
-pub(crate) fn float_ramp_bytes(source: Option<&ModelTexture>, neutral: [f32; 4]) -> (u32, u32, Vec<u8>) {
-    let (width, height, pixels) = float_ramp_texture_pixels(source, neutral);
-    let mut bytes = Vec::with_capacity(pixels.len() * 8);
-    for pixel in pixels {
-        for channel in pixel {
-            bytes.extend_from_slice(&f16::from_f32(channel).to_bits().to_le_bytes());
-        }
-    }
-    (width, height, bytes)
-}
-
-// After the ColorTable ramp: mip count, one absolute word offset per mip,
+// Equipment crest: mip count, one absolute word offset per mip,
 // followed by each mip's width, height, and linear RGBA16F texels.
 pub(crate) fn crest_storage_size(texture: &ModelTexture) -> u64 {
     let (mut w, mut h) = (u64::from(texture.width), u64::from(texture.height));
@@ -730,131 +668,6 @@ pub(crate) fn append_crest_storage(bytes: &mut Vec<u8>, texture: &ModelTexture) 
             }
         }
     }
-}
-
-pub(crate) fn create_float_ramp_texture(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    label: &str,
-    source: Option<&ModelTexture>,
-    neutral: [f32; 4],
-) -> wgpu::Texture {
-    let (width, height, bytes) = float_ramp_bytes(source, neutral);
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(label),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba16Float,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture: &texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        &bytes,
-        if height == 1 {
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: None,
-                rows_per_image: None,
-            }
-        } else {
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width * 8),
-                rows_per_image: Some(height),
-            }
-        },
-        wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-    );
-    texture
-}
-
-pub(crate) fn float_ramp_texture_pixels(
-    source: Option<&ModelTexture>,
-    neutral: [f32; 4],
-) -> (u32, u32, Vec<[f32; 4]>) {
-    let Some(source) = source.filter(|texture| texture.width != 0 && texture.height != 0) else {
-        return (1, 1, vec![neutral]);
-    };
-    let width = u32::from(source.width);
-    let height = u32::from(source.height);
-    let pixel_count = usize::from(source.width) * usize::from(source.height);
-    let float_pixels = source
-        .rgba_f32
-        .as_deref()
-        .filter(|pixels| pixels.len() == pixel_count);
-    let unorm_pixels = (source.rgba.len() >= pixel_count * 4).then_some(source.rgba.as_slice());
-    let pixels = (0..pixel_count)
-        .map(|pixel_index| {
-            let mut fallback = neutral;
-            if let Some(unorm_pixels) = unorm_pixels {
-                for channel in 0..4 {
-                    fallback[channel] = f32::from(unorm_pixels[pixel_index * 4 + channel]) / 255.0;
-                }
-            }
-            let Some(float_pixel) = float_pixels.map(|pixels| pixels[pixel_index]) else {
-                return fallback;
-            };
-            for channel in 0..4 {
-                if float_pixel[channel].is_finite() {
-                    fallback[channel] = float_pixel[channel];
-                }
-            }
-            fallback
-        })
-        .collect();
-    (width, height, pixels)
-}
-
-pub(crate) fn tile_matrix_texture_pixels(
-    source: Option<&ModelTexture>,
-) -> (u32, u32, Vec<[f32; 4]>) {
-    let Some(source) = source.filter(|texture| texture.width != 0 && texture.height != 0) else {
-        return (1, 1, vec![[1.0, 0.0, 0.0, 1.0]]);
-    };
-    let width = u32::from(source.width);
-    let height = u32::from(source.height);
-    let pixel_count = usize::from(source.width) * usize::from(source.height);
-    let float_pixels = source
-        .rgba_f32
-        .as_deref()
-        .filter(|pixels| pixels.len() == pixel_count);
-    let unorm_pixels = (source.rgba.len() >= pixel_count * 4).then_some(source.rgba.as_slice());
-    let pixels = (0..pixel_count)
-        .map(|pixel_index| {
-            let mut fallback = [1.0, 0.0, 0.0, 1.0];
-            if let Some(unorm_pixels) = unorm_pixels {
-                for channel in 0..4 {
-                    fallback[channel] = f32::from(unorm_pixels[pixel_index * 4 + channel]) / 255.0;
-                }
-            }
-            let Some(float_pixel) = float_pixels.map(|pixels| pixels[pixel_index]) else {
-                return fallback;
-            };
-            for channel in 0..4 {
-                if float_pixel[channel].is_finite() {
-                    fallback[channel] = float_pixel[channel];
-                }
-            }
-            fallback
-        })
-        .collect();
-    (width, height, pixels)
 }
 
 pub(crate) fn unorm_byte(value: f32) -> u8 {

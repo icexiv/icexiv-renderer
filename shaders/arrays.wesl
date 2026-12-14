@@ -1,6 +1,6 @@
 // Model shader module, part of the `package` WESL package
 // (compiled to OUT_DIR/model.wgsl by the build script).
-import package::bindings::{VertexOutput, base_color_texture, camera, detail_array_pair_texture, detail_array_sampler, material, tile_array_pair_texture, tile_array_sampler, tile_properties_texture};
+import package::bindings::{VertexOutput, base_color_texture, camera, detail_array_pair_texture, material, nearest_repeat, secondary_base_texture, tile_array_pair_texture};
 import package::surface::{ExtraProperties, resolve_uv};
 
 struct TileArraySample {
@@ -73,7 +73,7 @@ fn resolve_tile_array(input: VertexOutput, extra: ExtraProperties) -> TileArrayS
     let normal_coordinates_a = pair_atlas_coordinates(tiled_uv_a, layer_a, layer_count, 0.0);
     let normal_sample_a = textureSampleGrad(
         tile_array_pair_texture,
-        tile_array_sampler,
+        nearest_repeat,
         normal_coordinates_a.uv,
         normal_coordinates_a.ddx * exp2(resolve_tile_lod_bias(extra.tile_matrix_a)),
         normal_coordinates_a.ddy * exp2(resolve_tile_lod_bias(extra.tile_matrix_a)),
@@ -81,7 +81,7 @@ fn resolve_tile_array(input: VertexOutput, extra: ExtraProperties) -> TileArrayS
     let orb_coordinates_a = pair_atlas_coordinates(tiled_uv_a, layer_a, layer_count, 1.0);
     let orb_sample_a = textureSampleGrad(
         tile_array_pair_texture,
-        tile_array_sampler,
+        nearest_repeat,
         orb_coordinates_a.uv,
         orb_coordinates_a.ddx * exp2(resolve_tile_lod_bias(extra.tile_matrix_a)),
         orb_coordinates_a.ddy * exp2(resolve_tile_lod_bias(extra.tile_matrix_a)),
@@ -89,7 +89,7 @@ fn resolve_tile_array(input: VertexOutput, extra: ExtraProperties) -> TileArrayS
     let normal_coordinates_b = pair_atlas_coordinates(tiled_uv_b, layer_b, layer_count, 0.0);
     let normal_sample_b = textureSampleGrad(
         tile_array_pair_texture,
-        tile_array_sampler,
+        nearest_repeat,
         normal_coordinates_b.uv,
         normal_coordinates_b.ddx * exp2(resolve_tile_lod_bias(extra.tile_matrix_b)),
         normal_coordinates_b.ddy * exp2(resolve_tile_lod_bias(extra.tile_matrix_b)),
@@ -97,7 +97,7 @@ fn resolve_tile_array(input: VertexOutput, extra: ExtraProperties) -> TileArrayS
     let orb_coordinates_b = pair_atlas_coordinates(tiled_uv_b, layer_b, layer_count, 1.0);
     let orb_sample_b = textureSampleGrad(
         tile_array_pair_texture,
-        tile_array_sampler,
+        nearest_repeat,
         orb_coordinates_b.uv,
         orb_coordinates_b.ddx * exp2(resolve_tile_lod_bias(extra.tile_matrix_b)),
         orb_coordinates_b.ddy * exp2(resolve_tile_lod_bias(extra.tile_matrix_b)),
@@ -175,7 +175,7 @@ fn resolve_detail_array(input: VertexOutput) -> DetailArraySample {
     // bg.shpk scales detail UVs by base texture dimensions / 256 and normal UV scale,
     // and samples the 2D arrays with mip bias +1.0 (gradient scale 2.0).
     let base0_scale = vec2<f32>(textureDimensions(base_color_texture)) * 0.00390625;
-    let base1_scale = vec2<f32>(textureDimensions(tile_properties_texture)) * 0.00390625;
+    let base1_scale = vec2<f32>(textureDimensions(secondary_base_texture)) * 0.00390625;
     let uv0_scaled = resolve_uv(input, material.uv_sources0.y, material.uv_scroll_masks0.y)
         * material.uv_scale_b.xy;
     let uv1_scaled = resolve_uv(input, material.uv_sources2.y, material.uv_scroll_masks2.y)
@@ -189,7 +189,7 @@ fn resolve_detail_array(input: VertexOutput) -> DetailArraySample {
     );
     let detail_diffuse = textureSampleGrad(
         detail_array_pair_texture,
-        detail_array_sampler,
+        nearest_repeat,
         detail_diffuse_coordinates.uv,
         detail_diffuse_coordinates.ddx * 2.0,
         detail_diffuse_coordinates.ddy * 2.0,
@@ -202,7 +202,7 @@ fn resolve_detail_array(input: VertexOutput) -> DetailArraySample {
     );
     let multi_diffuse = textureSampleGrad(
         detail_array_pair_texture,
-        detail_array_sampler,
+        nearest_repeat,
         multi_diffuse_coordinates.uv,
         multi_diffuse_coordinates.ddx * 2.0,
         multi_diffuse_coordinates.ddy * 2.0,
@@ -215,7 +215,7 @@ fn resolve_detail_array(input: VertexOutput) -> DetailArraySample {
     );
     let detail_normal_sample = textureSampleGrad(
         detail_array_pair_texture,
-        detail_array_sampler,
+        nearest_repeat,
         detail_normal_coordinates.uv,
         detail_normal_coordinates.ddx * 2.0,
         detail_normal_coordinates.ddy * 2.0,
@@ -228,7 +228,7 @@ fn resolve_detail_array(input: VertexOutput) -> DetailArraySample {
     );
     let multi_normal_sample = textureSampleGrad(
         detail_array_pair_texture,
-        detail_array_sampler,
+        nearest_repeat,
         multi_normal_coordinates.uv,
         multi_normal_coordinates.ddx * 2.0,
         multi_normal_coordinates.ddy * 2.0,

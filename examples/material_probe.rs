@@ -60,20 +60,18 @@ fn main() -> Result<()> {
     let mut bundle = spec.load(&mut source, None)?;
     let disable_sheen = matches!(control, "no-sheen" | "glass-control");
     let disable_sphere = matches!(control, "no-sphere" | "glass-control");
-    // Keep both ColorTable rows and their layout. Unbinding a ramp would also
-    // change how the base colour, metalness and roughness select their rows.
-    for texture in &mut bundle.model.textures {
-        let channel = match texture.kind {
-            ModelTextureKind::SheenProperties if disable_sheen => 0,
-            ModelTextureKind::SphereProperties if disable_sphere => 1,
-            _ => continue,
-        };
-        for pixel in texture.rgba.chunks_exact_mut(4) {
-            pixel[channel] = 0;
-        }
-        if let Some(pixels) = &mut texture.rgba_f32 {
-            for pixel in pixels {
-                pixel[channel] = 0.0;
+    for material in &mut bundle.model.materials {
+        for row in material
+            .color_table_rows
+            .iter_mut()
+            .chain(&mut material.stained_color_table_rows)
+            .flatten()
+        {
+            if disable_sheen {
+                row.sheen_rate = 0.;
+            }
+            if disable_sphere {
+                row.sphere_mask = 0.;
             }
         }
     }

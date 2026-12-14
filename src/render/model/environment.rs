@@ -93,13 +93,13 @@ impl ModelRenderContext {
             ..Default::default()
         });
         // Reuse the four 2D bindings in main.wesl with a sky-only layout.
-        let slots = [1, 3, 4, 5];
+        let slots = [1, 2, 3, 4];
         let mut entries = slots
             .into_iter()
             .map(vfx_scene_texture_layout_entry)
             .collect::<Vec<_>>();
         entries.push(wgpu::BindGroupLayoutEntry {
-            binding: 2,
+            binding: 18,
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
@@ -121,7 +121,7 @@ impl ModelRenderContext {
             })
             .collect::<Vec<_>>();
         bindings.push(wgpu::BindGroupEntry {
-            binding: 2,
+            binding: 18,
             resource: wgpu::BindingResource::Sampler(&sampler),
         });
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {

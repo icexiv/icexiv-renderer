@@ -17,7 +17,6 @@ fn test_draw_batch(
         material_slot: 0,
         material_bind_group_index: 0,
         aura_surface_compatible: false,
-        face_decal_overlay: false,
         dissolve_surface_compatible: false,
         aura_parts: 0,
         draw_role,
@@ -149,8 +148,7 @@ fn refraction_shaders_stay_within_webgpu_resource_and_interstage_limits() {
         samplers <= 16,
         "model.wgsl sampler count {samplers} exceeds WebGPU limit 16"
     );
-    // Module contains projected_material (fs_decal_material_lighting only) + tile_matrix_texture
-    // + refraction_color + refraction_depth = 4 total; fs_refract statically uses only 3 (<= 4).
+    // Refract uses two storage textures and decal lighting uses a separate one.
     assert!(
         storage_textures <= 4,
         "model.wgsl storage texture count {storage_textures} exceeds WebGPU limit 4"

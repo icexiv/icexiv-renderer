@@ -1017,3 +1017,203 @@ fn retail_skin_alpha_cutout_1x_4x() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn retail_color_table_regression() -> Result<()> {
+    use crate::assets::{chara_assemble::CharacterCustomize, crest::CompanyCrest, loaders::*};
+    use std::time::Instant;
+    let mut game = game()?;
+    let templates = WeaponStainingTemplates::from_load_results(
+        game.read("chara/base_material/stainingtemplate.stm")
+            .map_err(|e| e.to_string()),
+        game.read("chara/base_material/stainingtemplate_gud.stm")
+            .map_err(|e| e.to_string()),
+    );
+    for name in [
+        "top", "dressed", "legacy", "legacy16", "modern", "weapon", "compat", "crest", "water",
+        "bg",
+    ] {
+        let now = Instant::now();
+        let mut source = match name {
+            "dressed" => {
+                let cust = CharacterCustomize {
+                    race: 6,
+                    gender: 0,
+                    tribe: 11,
+                    age: 1,
+                    head: 1,
+                    hair: 1,
+                    height: 50,
+                    ..Default::default()
+                };
+                let req = DressedCharacterLoadRequest::new(cust, "aura").with_equipment(vec![
+                    DressedEquipmentPiece {
+                        item_id: 30690,
+                        item_name: "top".into(),
+                        model_main: 131744,
+                        model_sub: 0,
+                        equip_slot_category: 4,
+                        stain_ids: [0; 2],
+                    },
+                ]);
+                load_dressed_character_with_skeleton_from_resource(&mut game, &req)?
+                    .0
+                    .model
+            }
+            "legacy16" => {
+                StandaloneSpec::Mesh {
+                    model: "chara/demihuman/d1015/obj/equipment/e0001/model/d1015e0001_top.mdl"
+                        .into(),
+                    materials: Default::default(),
+                    variant: 2,
+                    sklb: None,
+                }
+                .load(&mut game, None)?
+                .model
+            }
+            "legacy" => mesh(
+                &mut game,
+                "chara/monster/m8100/obj/body/b0001/model/m8100b0001.mdl",
+            )?,
+            "modern" => mesh(&mut game, "chara/equipment/e6220/model/c0101e6220_top.mdl")?,
+            "water" => mesh(
+                &mut game,
+                "bgcommon/hou/outdoor/general/0289/bgparts/gar_b0_m0289.mdl",
+            )?,
+            "bg" => mesh(
+                &mut game,
+                "bgcommon/hou/outdoor/general/0117/bgparts/gar_b0_m0117.mdl",
+            )?,
+            "weapon" | "compat" => {
+                StandaloneSpec::Weapon {
+                    model_main: if name == "compat" {
+                        "4295032946".into()
+                    } else {
+                        (5004u64 | (8 << 16) | (4 << 32)).to_string()
+                    },
+                    model_sub: None,
+                    stain_ids: [0; 2],
+                    item_id: if name == "compat" { 45068 } else { 0 },
+                    resident: false,
+                }
+                .load(&mut game, None)?
+                .model
+            }
+            _ => {
+                StandaloneSpec::Equipment {
+                    model_main: "131744".into(),
+                    model_sub: None,
+                    equip_slot_category: 4,
+                    race_id: 101,
+                    stain_ids: [0; 2],
+                    item_id: 30690,
+                }
+                .load(&mut game, None)?
+                .model
+            }
+        };
+        if name == "crest" {
+            let crest = CompanyCrest {
+                frame_icon: 90433,
+                charge_icon: 92037,
+                ordinary: 1,
+                field_color: [255, 0, 0],
+                ordinary_color: [0, 255, 0],
+                border_color: [0, 0, 255],
+            }
+            .compose(&mut game)?;
+            for m in &mut source.materials {
+                m.crest_texture = Some(source.textures.len());
+            }
+            source.textures.push(crest);
+        }
+        let load = now.elapsed();
+        eprintln!(
+            "CASE {name} {load:?} {:?}",
+            source
+                .materials
+                .iter()
+                .map(|m| (
+                    &m.shader_package_name,
+                    m.color_table_rows.as_ref().map(Vec::len),
+                    m.index_texture,
+                    m.value_mode,
+                    m.specular_texture,
+                    m.emissive_texture
+                ))
+                .collect::<Vec<_>>()
+        );
+        let now = Instant::now();
+        let stained = apply_weapon_model_stains(&source, [1, 2], &templates);
+        eprintln!("STAIN {name} {:?}", now.elapsed());
+        assert_eq!(
+            source.textures, stained.textures,
+            "{name} dye must not rebuild textures"
+        );
+        if !matches!(name, "water" | "bg") {
+            let expected = if name == "legacy16" { 16 } else { 32 };
+            assert!(
+                source
+                    .materials
+                    .iter()
+                    .any(|m| m.active_color_table().is_some_and(|t| t.len() == expected)),
+                "{name}"
+            );
+        }
+        for samples in [1, 4] {
+            let mut capture = Capture::new(samples)?;
+            let mut model = capture.ctx.create_model(&source, Default::default());
+            let camera = [0.35, 0.08, 1.95, 0.02];
+            let before = capture.draw(&model, camera, Default::default())?;
+            let uploaded = {
+                let cache = capture.ctx.material_textures.lock().unwrap();
+                let (count, bytes) = cache.live_usage();
+                eprintln!(
+                    "MEM {name} {samples} {} {:?}",
+                    cache.uploaded_bytes,
+                    (count, bytes)
+                );
+                assert_eq!(cache.uploaded_bytes, bytes);
+                if name == "top" {
+                    assert!(bytes <= 9 * 1024 * 1024 && count <= 13);
+                }
+                if name == "dressed" {
+                    assert!(bytes <= 48 * 1024 * 1024 && count <= 32);
+                }
+                cache.uploaded_bytes
+            };
+            let now = Instant::now();
+            model.update_materials(&capture.ctx, &stained);
+            eprintln!("UPDATE {name} {samples} {:?}", now.elapsed());
+            let after = capture.draw(&model, camera, Default::default())?;
+            assert_eq!(
+                capture.ctx.material_textures.lock().unwrap().uploaded_bytes,
+                uploaded,
+                "{name} reuploaded a texture"
+            );
+            if matches!(name, "top" | "weapon") {
+                assert!(before != after, "{name} dye has no effect");
+            }
+            let fresh = capture.ctx.create_model(&stained, Default::default());
+            let fresh_frame = capture.draw(&fresh, camera, Default::default())?;
+            assert!(
+                after == fresh_frame,
+                "{name} {samples}x restain differs from a fresh instance"
+            );
+            if let Ok(dir) = std::env::var("XIV_TABLE_REFERENCE") {
+                let reference = std::fs::read(format!("{dir}/{name}-{samples}-base.rgba"))?;
+                assert_eq!(before.len(), reference.len());
+                assert!(
+                    before == reference,
+                    "{name} {samples}x original frame differs"
+                );
+            }
+            if let Ok(dir) = std::env::var("XIV_TABLE_CAPTURE") {
+                for (phase, pixels) in [("base", before), ("dye", after)] {
+                    std::fs::write(format!("{dir}/{name}-{samples}-{phase}.rgba"), pixels)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}

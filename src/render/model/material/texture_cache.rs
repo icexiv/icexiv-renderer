@@ -29,18 +29,8 @@ pub(crate) enum MaterialTextureKey<I = usize> {
         rgba: [u8; 4],
         format: wgpu::TextureFormat,
     },
-    FloatRamp {
-        index: I,
-        neutral: [u32; 4],
-    },
-    FloatRampFallback {
-        neutral: [u32; 4],
-    },
     WaterCaustics { index: I },
     EnvironmentCube { index: Option<I> },
-    TileMatrix {
-        index: Option<I>,
-    },
     Atlas {
         pair: Option<[I; 2]>,
         kind: AtlasKind,
@@ -59,22 +49,14 @@ impl MaterialTextureKey {
                 index: content(index),
                 format,
             },
-            FloatRamp { index, neutral } => FloatRamp {
-                index: content(index),
-                neutral,
-            },
             WaterCaustics { index } => WaterCaustics { index: content(index) },
             EnvironmentCube { index } => EnvironmentCube { index: index.map(&mut content) },
-            TileMatrix { index } => TileMatrix {
-                index: index.map(content),
-            },
             Atlas { pair, kind } => Atlas {
                 pair: pair.map(|indices| indices.map(content)),
                 kind,
             },
             MippedFallback { rgba, semantic } => MippedFallback { rgba, semantic },
             RgbaFallback { rgba, format } => RgbaFallback { rgba, format },
-            FloatRampFallback { neutral } => FloatRampFallback { neutral },
         }
     }
 }
@@ -201,16 +183,6 @@ pub(crate) fn cached_material_texture<'a>(
             MaterialTextureKey::RgbaFallback { rgba, format } => {
                 create_rgba_texture(device, queue, label, 1, 1, &rgba, format)
             }
-            MaterialTextureKey::FloatRamp { index, neutral } => create_float_ramp_texture(
-                device,
-                queue,
-                label,
-                Some(&textures[index]),
-                neutral.map(f32::from_bits),
-            ),
-            MaterialTextureKey::FloatRampFallback { neutral } => {
-                create_float_ramp_texture(device, queue, label, None, neutral.map(f32::from_bits))
-            }
             MaterialTextureKey::WaterCaustics { index } => {
                 let volume = &textures[index];
                 device.create_texture_with_data(
@@ -235,12 +207,6 @@ pub(crate) fn cached_material_texture<'a>(
             }
             MaterialTextureKey::EnvironmentCube { index } => create_environment_cube(
                 device, queue, label, index.map(|i| &textures[i]),
-            ),
-            MaterialTextureKey::TileMatrix { index } => create_tile_matrix_texture(
-                device,
-                queue,
-                label,
-                index.map(|index| &textures[index]),
             ),
             MaterialTextureKey::Atlas { pair, kind } => {
                 use RgbaMipSemantic::{LinearData, PackedNormalRg};

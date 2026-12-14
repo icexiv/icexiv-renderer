@@ -1,6 +1,6 @@
 pub use crate::assets::character_make::CharacterAppearanceColors;
 pub use crate::assets::model::{
-    BakedColorTableMaps, ColorTableRowColors, MaterialAlphaMode, MaterialCharacterScrollVariant,
+    ColorTableRowColors, LoadedModel, MaterialAlphaMode, MaterialCharacterScrollVariant,
     MaterialDecalColorMode, MaterialDrawDepthMode, MaterialFlowMode, MaterialLightShaftType,
     MaterialLightingMode, MaterialRenderMode, MaterialShaderFamily, MaterialSkinValueMode,
     MaterialSubColorMode, MaterialValueMode, ModelBounds, ModelData, ModelMaterial,
@@ -16,11 +16,9 @@ pub use crate::assets::model::{
     PreparedTextureAddressMode, PreparedTextureArrayResource, PreparedTextureArrayStatus,
     PreparedTextureBindings, PreparedTextureColorSpace, PreparedTextureFilter,
     PreparedTextureSampling, PreparedTextureSamplingSet, PreparedTextureScrollSet,
-    PreparedTextureUvSources, PreparedUvSource, WEAPON_CATALOG_SCHEMA_REVISION,
-    WeaponCatalogCounts, WeaponCatalogItem, WeaponCatalogPackage, LoadedModel,
-    ModelLoadCandidateDiagnostic, ModelLoadCandidateStatus, ModelLoadDiagnostic,
-    ModelLoadRole, Stain, bake_color_table_maps,
-    calculate_model_bounds, is_weapon_equip_slot_category, material_color, material_shader_family,
+    PreparedTextureUvSources, PreparedUvSource, Stain, WEAPON_CATALOG_SCHEMA_REVISION,
+    WeaponCatalogCounts, WeaponCatalogItem, WeaponCatalogPackage, calculate_model_bounds,
+    is_weapon_equip_slot_category, material_color, material_shader_family,
     mesh_draw_role_for_category, model_mesh_vertices_with_shape_mask,
     prepare_material_for_draw_role, prepare_model_for_render,
     prepare_model_for_render_with_options, prepared_material_feature_flags,

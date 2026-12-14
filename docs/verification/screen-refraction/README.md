@@ -18,7 +18,7 @@ Win32 原包版本为 `2026.11.25.0000.0000`。在 NVIDIA GeForce RTX 4070 Ti SU
 - **抓帧管线与 WebGPU 约束**：
   - 仅当本帧可见批次包含 `Final` 模式下的 `characterglass` 或 `water/river` 时触发抓帧（无折射物体时零分配、零拷贝、零额外 resolve）。
   - 在 `Opaque + Cutout`（及 `VerticalFog`）完成后、进入透明/玻璃通道前，将单采样 HDR 颜色（4× MSAA 先由硬件 resolve 至 `post.scene_texture`）拷贝到 `Rgba16Float` 只读存储纹理，并用单三角形全屏 pass 将场景深度（4× MSAA 取 4 样本最小深度以保守拒绝前景轮廓像素）解析到 `R32Float` 只读存储纹理。
-  - 抓帧颜色与深度绑定在 Group 0（`@binding(3)` / `@binding(4)`）的只读存储纹理，使 `model.wgsl` 保持 **16 个采样纹理、16 个采样器、4 个 Bind Group、≤ 15 阶段间变量、3 个存储纹理（≤ WebGPU 下限 4）**，全部 12 份 WGSL 通过 Naga 与 Chromium Dawn/Tint 校验。
+  - 抓帧颜色与深度绑定在 Group 0（`@binding(3)` / `@binding(4)`）的只读存储纹理，使 `model.wgsl` 保持 **15 个采样纹理、6 个采样器、4 个 Bind Group、14 个阶段间位置、2 个存储纹理**，全部 14 份 WGSL 通过 Naga 与 Chromium Dawn/Tint 校验。
   - 折射采样使用深度感知 4-tap 双线性滤波（任何浅于折射表面的 texel 权重归零，全遮挡时回退当前像素），并随视口 resize 复用管线、仅重建尺寸相关快照目标。
 
 ## 复现

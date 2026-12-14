@@ -5,7 +5,7 @@ import package::point_shadow::model_point_visibility;
 // (compiled to OUT_DIR/model.wgsl by the build script).
 import package::dissolve::dissolve_color;
 import package::aura::resolve_aura_surface_color;
-import package::bindings::{FragmentOutput, VertexOutput, camera, multi_map_texture, sphere_pixels, colorset_diffuse_texture, face_decal_sampler, mask_sampler, mask_texture, material, surface_overlay_sampler, surface_overlay_texture};
+import package::bindings::{FragmentOutput, VertexOutput, camera, face_decal_texture, linear_clamp, linear_repeat, mask_texture, material, multi_map_texture, sphere_pixels};
 import package::world_environment::{weather_fog, weather_sh, weather_sky};
 import package::lighting::{PREVIEW_AMBIENT_SCALE, PREVIEW_DIRECT_DIFFUSE_SCALE, PREVIEW_DIRECT_SPECULAR_SCALE, PREVIEW_KEY_COLOR, PREVIEW_RIM_SCALE, fresnel_schlick, ggx_anisotropic_distribution, ggx_distribution, ggx_geometry_schlick, hemisphere_irradiance, legacy_camera_reflection_lobe, resolve_anisotropy_frame, studio_environment};
 import package::surface::{ExtraProperties, SurfaceSamples, SurfaceState, resolve_specular_mask_factor, resolve_texture_mip_bias, resolve_uv};
@@ -43,12 +43,7 @@ fn resolve_character_family_base(
         // Skin PS14 takes the transformed second UV pair.
         if material.character_decal.a > 0.0 && material.character_decal_uv.w > 0.5 {
             let decal_uv = input.flow1.zw;
-            var decal_sample: vec4<f32>;
-            if material.character_decal_uv.w > 1.5 {
-                decal_sample = textureSample(colorset_diffuse_texture, face_decal_sampler, decal_uv);
-            } else {
-                decal_sample = textureSample(surface_overlay_texture, surface_overlay_sampler, decal_uv, 0);
-            }
+            let decal_sample = textureSample(face_decal_texture, linear_clamp, decal_uv);
             let rgba = material.skin_optics.w > 0.5;
             let tint = select(material.character_decal.rgb, decal_sample.rgb * material.character_decal.rgb, rgba);
             let mask = select(decal_sample.r, decal_sample.a, rgba);
@@ -68,7 +63,7 @@ fn resolve_character_family_base(
             let mask_uv = resolve_uv(input, material.uv_sources0.z, material.uv_scroll_masks0.z);
             let hair_mask = textureSampleBias(
                 mask_texture,
-                mask_sampler,
+                linear_repeat,
                 mask_uv,
                 resolve_texture_mip_bias(),
             );

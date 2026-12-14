@@ -22,7 +22,6 @@ use crate::assets::resource::AsyncResource;
 pub(super) struct WeaponTextureSet {
     pub(super) indices: Vec<usize>,
     pub(super) base_color: Option<usize>,
-    pub(super) colorset_diffuse: Option<usize>,
     pub(super) secondary_base_color: Option<usize>,
     pub(super) normal: Option<usize>,
     pub(super) secondary_normal: Option<usize>,
@@ -37,11 +36,6 @@ pub(super) struct WeaponTextureSet {
     pub(super) emissive: Option<usize>,
     pub(super) environment: Option<usize>,
     pub(super) catchlight: Option<usize>,
-    pub(super) material_properties: Option<usize>,
-    pub(super) tile_properties: Option<usize>,
-    pub(super) sheen_properties: Option<usize>,
-    pub(super) sphere_properties: Option<usize>,
-    pub(super) tile_matrix: Option<usize>,
     pub(super) index: Option<usize>,
     pub(super) wrinkle_mask: Option<usize>,
     pub(super) water_wave: Option<usize>,
@@ -188,21 +182,6 @@ fn assign_weapon_texture_slot_from_kind(
         ModelTextureKind::Environment => {
             set.environment.get_or_insert(texture_index);
         }
-        ModelTextureKind::MaterialProperties => {
-            set.material_properties.get_or_insert(texture_index);
-        }
-        ModelTextureKind::TileProperties => {
-            set.tile_properties.get_or_insert(texture_index);
-        }
-        ModelTextureKind::SheenProperties => {
-            set.sheen_properties.get_or_insert(texture_index);
-        }
-        ModelTextureKind::SphereProperties => {
-            set.sphere_properties.get_or_insert(texture_index);
-        }
-        ModelTextureKind::TileMatrixProperties => {
-            set.tile_matrix.get_or_insert(texture_index);
-        }
         ModelTextureKind::Index => {
             set.index.get_or_insert(texture_index);
         }
@@ -222,17 +201,6 @@ fn assign_weapon_texture_slot_from_kind(
         | ModelTextureKind::SphereMapArray
         | ModelTextureKind::Other => {}
     }
-}
-
-pub(super) struct BakedWeaponTextureIndices {
-    pub(super) base_color: usize,
-    pub(super) specular: usize,
-    pub(super) material_properties: usize,
-    pub(super) tile_properties: usize,
-    pub(super) sheen_properties: usize,
-    pub(super) sphere_properties: usize,
-    pub(super) tile_matrix: usize,
-    pub(super) emissive: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -292,88 +260,6 @@ pub(super) fn refresh_texture_set_alpha(
             .secondary_base_color
             .and_then(|index| textures.get(index))
             .is_some_and(texture_alpha_affects_material_transparency);
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ResolvedColorTableBase {
-    pub(super) base_color: usize,
-    /// `Multiply` composition with a real diffuse: the renderer samples the
-    /// diffuse at its own resolution and multiplies it by this ColorTable ramp
-    /// in the shader instead of baking a colorset-resolution composite.
-    pub(super) colorset_diffuse: Option<usize>,
-}
-
-pub(super) fn resolve_color_table_base_texture(
-    base_index: Option<usize>,
-    colorset_index: usize,
-    composition: ColorTableDiffuseComposition,
-) -> ResolvedColorTableBase {
-    match (base_index, composition) {
-        (Some(base_index), ColorTableDiffuseComposition::Multiply) => ResolvedColorTableBase {
-            base_color: base_index,
-            colorset_diffuse: Some(colorset_index),
-        },
-        _ => ResolvedColorTableBase {
-            base_color: colorset_index,
-            colorset_diffuse: None,
-        },
-    }
-}
-
-pub(super) fn push_or_replace_baked_texture(
-    textures: &mut Vec<ModelTexture>,
-    path: String,
-    kind: ModelTextureKind,
-    width: u16,
-    height: u16,
-    rgba: Vec<u8>,
-) -> usize {
-    push_or_replace_baked_texture_with_float_channels(
-        textures, path, kind, width, height, rgba, None,
-    )
-}
-
-pub(super) fn push_or_replace_baked_texture_with_float_channels(
-    textures: &mut Vec<ModelTexture>,
-    path: String,
-    kind: ModelTextureKind,
-    width: u16,
-    height: u16,
-    rgba: Vec<u8>,
-    rgba_f32: Option<Vec<[f32; 4]>>,
-) -> usize {
-    if let Some(index) = textures.iter().position(|texture| texture.path == path) {
-        textures[index] = ModelTexture {
-            path,
-            kind,
-            cube_mips: Vec::new(),
-            texel_layout: ModelTextureTexelLayout::Standard,
-            width,
-            height,
-            array_size: 1,
-            array_layer_height: height,
-            rgba,
-            rgba_f32,
-            bc: None,
-        };
-        return index;
-    }
-
-    let index = textures.len();
-    textures.push(ModelTexture {
-        path,
-        kind,
-        cube_mips: Vec::new(),
-        texel_layout: ModelTextureTexelLayout::Standard,
-        width,
-        height,
-        array_size: 1,
-        array_layer_height: height,
-        rgba,
-        rgba_f32,
-        bc: None,
-    });
-    index
 }
 
 pub(super) fn weapon_color_table_rows(
@@ -488,11 +374,12 @@ pub(super) fn choose_fallback_base_texture(
 
 pub(super) fn preview_emissive_color(
     emissive: [f32; 3],
-    texture_set: &WeaponTextureSet,
+    has_map: bool,
+    has_mask: bool,
 ) -> [f32; 3] {
-    let scale = if texture_set.emissive.is_some() {
+    let scale = if has_map {
         1.0
-    } else if texture_set.mask.is_some() {
+    } else if has_mask {
         0.25
     } else {
         0.0
@@ -693,7 +580,8 @@ pub(super) fn fallback_weapon_material(
         metalness: 0.0,
         texture_indices: Vec::new(),
         base_color_texture: None,
-        colorset_diffuse_texture: None,
+        color_table_coverage: None,
+        stained_color_table_rows: None,
         secondary_base_color_texture: None,
         normal_texture: None,
         secondary_normal_texture: None,
@@ -708,11 +596,6 @@ pub(super) fn fallback_weapon_material(
         emissive_texture: None,
         environment_texture: None,
         catchlight_texture: None,
-        material_properties_texture: None,
-        tile_properties_texture: None,
-        sheen_properties_texture: None,
-        sphere_properties_texture: None,
-        tile_matrix_texture: None,
         index_texture: None,
         water_wave_texture: None,
         water_wave1_texture: None,

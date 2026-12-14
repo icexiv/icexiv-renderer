@@ -5718,8 +5718,8 @@ mod tests {
             decal_texture: Some(0),
         });
         assert_eq!(prepare(&model).0.len(), 1);
-        model.materials[0].colorset_diffuse_texture = Some(0);
-        assert!(prepare(&model).0.is_empty());
+        model.materials[0].color_table_rows = Some(vec![Default::default(); 32]);
+        assert_eq!(prepare(&model).0.len(), 1);
         model.materials[0].character_colors = None;
         model.meshes[0].indices.clear();
         assert!(prepare(&model).0.is_empty());
@@ -7467,7 +7467,7 @@ mod tests {
                 0.0
             );
 
-            for incompatible in ["other-model", "other-shader", "face-decal-colortable"] {
+            for incompatible in ["other-model", "other-shader"] {
                 model_data.meshes[0].path = if incompatible == "other-model" {
                     "other.mdl#mesh0".into()
                 } else {
@@ -7476,19 +7476,11 @@ mod tests {
                 model_data.materials[0].shader_package_name = Some(
                     if incompatible == "other-shader" {
                         "hair.shpk"
-                    } else if incompatible == "face-decal-colortable" {
-                        "skin.shpk"
                     } else {
                         "character.shpk"
                     }
                     .into(),
                 );
-                model_data.materials[0].colorset_diffuse_texture = (incompatible == "face-decal-colortable").then_some(0);
-                model_data.materials[0].character_colors = (incompatible == "face-decal-colortable")
-                    .then_some(crate::render::ModelMaterialCharacterColors {
-                        colors: Default::default(),
-                        decal_texture: Some(0),
-                    });
                 let model = context.create_model(&model_data, Default::default());
                 let mut rejected = context.create_weapon_vfx_particles(&model, &mounts);
                 assert!(rejected.aura_resources().is_empty(), "{incompatible}");

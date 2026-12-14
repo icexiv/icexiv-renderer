@@ -71,7 +71,7 @@ VS14 没有内置时间频率。宿主用 `ModelRenderContext::set_dynamic_wave`
 
 ## 预算与复验
 
-编译后 model 模块合计 16 sampled textures、16 samplers、4 storage textures、4 groups，表面输出 15 个位置以内。天空专用布局只用其中 4 个 2D 槽和 1 个采样器。波场复用 group 0 binding 2。vfx 模块共 14 sampled textures、10 samplers、0 storage textures、3 groups，顶点输出位置 0–13。#30690 单件测试在 1×/4× 断言波场与镜像粒子管线缓存容量为零，无天空纹理、天空管线、镜像或折射资源。
+标准 model 模块按入口统计峰值为 15 sampled textures、6 samplers、2 storage textures、4 groups，表面输出 14 个位置。天空专用布局只用其中 4 个 2D 槽和 1 个采样器。波场复用 group 0 binding 2。vfx 模块共 14 sampled textures、10 samplers、0 storage textures、3 groups，顶点输出位置 0–13。#30690 单件测试在 1×/4× 断言波场与镜像粒子管线缓存容量为零，无天空纹理、天空管线、镜像或折射资源。
 
 在本轨 Nix 开发环境内设置 XIV_GAME_DIR、XIV_ALLOW_GPU_TESTS=1，指定外置 CARGO_TARGET_DIR、TMPDIR 和 CARGO_PROFILE_DEV_DEBUG=0。将 XIV_OPTICS_IMAGES 指向空目录运行下列过滤测试可复现对照。
 

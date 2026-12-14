@@ -1,4 +1,4 @@
-import package::bindings::{VertexOutput, camera, environment_cube, environment_sampler, material};
+import package::bindings::{VertexOutput, camera, environment_cube, linear_repeat, material};
 
 // The crystal pass reconstructs its own world normal from the signed MDL bitangent.
 // Its normal-map Y follows the bitangent, independently of the studio lighting convention.
@@ -20,6 +20,6 @@ fn crystal_normal(input: VertexOutput, rg: vec2<f32>) -> vec3<f32> {
 fn crystal_base_color(base: vec3<f32>, view: vec3<f32>, normal: vec3<f32>, blend: f32, rotation: vec4<f32>) -> vec3<f32> {
     let r = reflect(-view, normal);
     let direction = r + 2. * cross(rotation.xyz, cross(rotation.xyz, r) + rotation.w * r);
-    let env = textureSampleLevel(environment_cube, environment_sampler, direction, 0.0).rgb;
+    let env = textureSampleLevel(environment_cube, linear_repeat, direction, 0.0).rgb;
     return mix(base, env * env, blend);
 }

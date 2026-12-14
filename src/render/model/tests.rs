@@ -79,7 +79,7 @@ fn model_shader_keeps_surface_pipeline_stages_separate() {
 fn model_shader_keeps_modern_colortable_shaping_explicit() {
     let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
     assert!(
-        shader.contains("let base_weight = 1.0 - clamp(source_blend, 0.0, 1.0);"),
+        shader.contains("1.0 - clamp(index.g, 0.0, 1.0)"),
         "ColorTable blend must retain the installed inverted index weight"
     );
     assert!(
@@ -91,9 +91,8 @@ fn model_shader_keeps_modern_colortable_shaping_explicit() {
         "modern shaping must preserve the installed anisotropy exponent"
     );
     assert!(
-        shader.contains(
-            "let shaping_anisotropy = max(load_packed_specular(specular_uv, 0u).a, 0.0);",
-        ) && shader.contains("1.0 / shaping_anisotropy"),
+        shader.contains("let shaping_anisotropy = max(color_table[out.a].specular.a, 0.0);",)
+            && shader.contains("1.0 / shaping_anisotropy"),
         "modern shaping exponent must come from installed A-row specular alpha"
     );
     assert!(
@@ -161,7 +160,7 @@ fn model_shader_limits_texture_mip_bias_to_verified_character_samplers() {
 
     for required in [
         "out.normal = textureSampleBias(normal_texture",
-        "return textureSampleBias(base_color_texture",
+        "diffuse = textureSampleBias(base_color_texture",
         "return textureSampleBias(mask_texture",
         "return select(0.0, clamp(material.surface_params.y, -16.0, 15.99), material.surface_params.w > 0.5)",
     ] {
@@ -197,19 +196,19 @@ fn model_shader_composes_colorset_diffuse_at_source_resolution() {
         .expect("color table base sample section");
 
     for required in [
-        "material.colorset_params.x > 0.5",
+        "material.tile_lod_params.w > 0.5",
         "textureSampleBias(base_color_texture, base_color_sampler, uv, mip_bias)",
-        "load_colorset_diffuse(uv, 0u)",
-        "load_colorset_diffuse(uv, 1u)",
-        "return diffuse * row_color;",
+        "mix(color_table[pair.a].diffuse.rgb, color_table[pair.b].diffuse.rgb, pair.weight)",
+        "diffuse.rgb * color, diffuse.a",
     ] {
         assert!(
             compose.contains(required),
             "Compatibility base × colorset must compose in the shader: {required}"
         );
     }
-    // The A/B ramp texel addressing stays the deliberate floor + mip 0 form.
-    assert!(shader.contains("fn packed_ramp_texel"));
+    assert!(
+        shader.contains("textureSampleLevel(color_table_index_texture, nearest_repeat, uv, 0.0)")
+    );
     assert!(
         !compose.contains("textureLoad(base_color_texture"),
         "the full-resolution diffuse must use the filtered sampler path"
@@ -232,39 +231,19 @@ fn model_shader_stays_within_material_binding_budget() {
     assert_eq!(
         material_bindings + overlay_bindings,
         texture_bindings + sampler_bindings + 6,
-        "three uniforms, two material storage buffers and a read-only tile matrix"
+        "four uniforms and two material storage buffers"
     );
     assert_eq!(overlay_bindings, 4);
-    assert!(shader.contains("var<storage, read> colorset_diffuse_words"));
-    // Self-imposed conservative budget (formerly the WebGL2 limits; the
-    // renderer now requires WebGPU everywhere but keeps the ceiling to
-    // stop bind-group sprawl).
-    assert!(
-        texture_bindings <= 16,
-        "material bind group budget allows at most 16 sampled textures per stage, found {texture_bindings}"
-    );
-    assert!(
-        sampler_bindings <= 16,
-        "material bind group budget allows at most 16 samplers per stage, found {sampler_bindings}"
-    );
-    // Binding 15 also carries the differently sized Aura map or skin face paint.
-    assert!(
-        shader.contains("var colorset_diffuse_texture: texture_2d<f32>;")
-            && !shader.contains("material_map_texture")
-            && !shader.contains("material_map_sampler"),
-        "binding 15 must be the colorset diffuse ramp and the material map binding must be gone"
-    );
+    assert!(shader.contains("var<uniform> color_table: array<ColorTableRow, 32>"));
+    assert!(shader.contains("var<storage, read> crest_words"));
+    assert!(texture_bindings <= 15);
+    assert!(sampler_bindings <= 6);
 }
 
 #[test]
-fn model_shader_keeps_face_decal_on_array_layer_zero() {
+fn model_shader_keeps_face_decal_independent_of_overlay() {
     let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
-    assert!(shader.contains("var surface_overlay_texture: texture_2d_array<f32>;"));
-    assert!(
-        shader.contains(
-            "textureSample(surface_overlay_texture, surface_overlay_sampler, decal_uv, 0)"
-        )
-    );
+    assert!(shader.contains("textureSample(face_decal_texture, linear_clamp, decal_uv)"));
 }
 
 #[test]
@@ -888,14 +867,18 @@ fn aura_bind_group_can_draw_matching_model_surface() {
         "normal-derived triplanar weights must match the client L2 normalization"
     );
 
-    model.materials[0].color_table_rows = Some(vec![crate::render::ColorTableRowColors::default()]);
-    model.materials[0].emissive_texture = Some(0);
-    model.materials[0].material_properties_texture = Some(1);
-    let mut emissive_texture = test_texture(crate::render::ModelTextureKind::Emissive);
-    emissive_texture.rgba = vec![0, 180, 0, 255];
-    let mut properties_texture = test_texture(crate::render::ModelTextureKind::MaterialProperties);
-    properties_texture.rgba = vec![0, 128, 128, 255];
-    model.textures = vec![emissive_texture, properties_texture];
+    model.materials[0].color_table_rows = Some(vec![
+        crate::render::ColorTableRowColors {
+            diffuse: [1.; 3],
+            emissive: [0., 0.456, 0.],
+            roughness: 0.5,
+            gloss_strength: 0.5,
+            ..Default::default()
+        };
+        2
+    ]);
+    model.materials[0].index_texture = Some(0);
+    model.textures = vec![test_texture(crate::render::ModelTextureKind::Index)];
     let render_mode = |cm, enabled, dynamic_green| {
         let mut attachment = mounts.clone();
         let AvfxParticleData::ModelSkin(data) =
@@ -1239,7 +1222,7 @@ fn model_shader_applies_normal_light_once_per_direct_term() {
 }
 
 #[test]
-fn model_shader_consumes_only_baked_specular_alpha_as_anisotropy() {
+fn model_shader_consumes_only_color_table_specular_alpha_as_anisotropy() {
     let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
     for required in [
         "specular: vec4<f32>",
@@ -1280,24 +1263,22 @@ fn character_cloth_uses_view_normal_and_selected_sphere_layer() {
     assert!(cloth.contains("extra.sheen.rgb"));
     assert!(cloth.contains("dot(normal, camera.view_right.xyz)"));
     assert!(cloth.contains("sample_sphere("));
-    assert!(shader.contains("select(a.x, b.x, color_table_weight > 0.5)"));
+    assert!(shader.contains("select(a.sphere.x, b.sphere.x, pair.weight > 0.5)"));
 }
 
 #[test]
-fn equipment_crest_storage_preserves_the_ramp_and_indexes_linear_mips() {
+fn equipment_crest_storage_indexes_its_own_linear_mips() {
     let mut crest = test_texture(ModelTextureKind::BaseColor);
     crest.width = 2;
     crest.rgba = vec![255, 0, 0, 255, 0, 0, 255, 0];
-    let ramp = [1u32, 1, 0x3c003c00, 0x3c003c00];
-    let mut bytes = bytemuck::cast_slice(&ramp).to_vec();
+    let mut bytes = Vec::new();
     append_crest_storage(&mut bytes, &crest);
-    assert_eq!(bytes.len() as u64, 16 + crest_storage_size(&crest));
+    assert_eq!(bytes.len() as u64, crest_storage_size(&crest));
     let words: &[u32] = bytemuck::cast_slice(&bytes);
-    assert_eq!(&words[..4], &ramp);
-    assert_eq!(&words[4..9], &[2, 7, 13, 2, 1]);
-    assert_eq!(&words[9..13], &[0x00003c00, 0x3c000000, 0, 0x00003c00]);
-    assert_eq!(&words[13..15], &[1, 1]);
-    let red = f16::from_bits(words[15] as u16).to_f32();
+    assert_eq!(&words[..5], &[2, 3, 9, 2, 1]);
+    assert_eq!(&words[5..9], &[0x00003c00, 0x3c000000, 0, 0x00003c00]);
+    assert_eq!(&words[9..11], &[1, 1]);
+    let red = f16::from_bits(words[11] as u16).to_f32();
     assert!((red - 0.5).abs() < 0.005);
 }
 
@@ -2684,6 +2665,25 @@ fn lightshaft_dedicated_pipeline_is_only_used_for_final_rendering() {
 }
 
 #[test]
+fn shared_surface_samplers_preserve_index_and_map_filtering() {
+    let roles = PreparedTextureSamplingSet::default();
+    for role in [roles.base_color, roles.normal, roles.mask, roles.specular, roles.emissive] {
+        let sampler = sampler_descriptor_for_sampling("shared", role);
+        assert_eq!(sampler.address_mode_u, wgpu::AddressMode::Repeat);
+        assert_eq!(sampler.address_mode_v, wgpu::AddressMode::Repeat);
+        assert_eq!(sampler.min_filter, wgpu::FilterMode::Linear);
+        assert_eq!(sampler.mag_filter, wgpu::FilterMode::Linear);
+        assert_eq!(sampler.mipmap_filter, wgpu::MipmapFilterMode::Linear);
+    }
+    let index = sampler_descriptor_for_sampling("index", roles.index);
+    assert_eq!(index.address_mode_u, wgpu::AddressMode::Repeat);
+    assert_eq!(index.address_mode_v, wgpu::AddressMode::Repeat);
+    assert_eq!(index.mag_filter, wgpu::FilterMode::Nearest);
+    assert_eq!(index.min_filter, wgpu::FilterMode::Nearest);
+    assert_eq!(index.mipmap_filter, wgpu::MipmapFilterMode::Nearest);
+}
+
+#[test]
 fn material_sampler_roles_keep_independent_prepared_policies() {
     let base_sampling = test_sampling(
         PreparedTextureColorSpace::Srgb,
@@ -2997,34 +2997,6 @@ fn rgba_mip_chain_reaches_one_by_one_for_odd_dimensions() {
 }
 
 #[test]
-fn material_extra_texture_flags_require_loaded_textures() {
-    let mut material = fallback_material();
-    material.tile_properties_texture = Some(0);
-    material.sheen_properties_texture = Some(1);
-    material.sphere_properties_texture = Some(99);
-    material.tile_matrix_texture = Some(2);
-    let model = crate::render::ModelData {
-        bounds: crate::render::ModelBounds::default(),
-        materials: vec![material.clone()],
-        textures: vec![
-            test_texture(crate::render::ModelTextureKind::TileProperties),
-            test_texture(crate::render::ModelTextureKind::SheenProperties),
-            test_texture(crate::render::ModelTextureKind::TileMatrixProperties),
-        ],
-        meshes: Vec::new(),
-    };
-
-    assert_eq!(
-        material_extra_texture_flags(
-            &material,
-            &model,
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal),
-        ),
-        [1.0, 1.0, 0.0, 1.0]
-    );
-}
-
-#[test]
 fn material_array_params_encode_prepared_resources() {
     let mut prepared = prepare_material_for_draw_role(None, ModelMeshDrawRole::Normal);
     prepared.resource_availability.tile_array = crate::render::PreparedTextureArrayResource {
@@ -3074,135 +3046,25 @@ fn material_tile_lod_params_require_a_ready_tile_array() {
         [0.0; 4]
     );
 
-    material.tile_properties_texture = Some(0);
-    material.tile_matrix_texture = Some(1);
-    let mut tile = test_texture(crate::render::ModelTextureKind::TileProperties);
-    let mut matrix = test_texture(crate::render::ModelTextureKind::TileMatrixProperties);
-    tile.path = "renamed://tile-properties".to_string();
-    matrix.path = "renamed://tile-matrix".to_string();
-    model.textures = vec![tile.clone(), matrix.clone()];
-    assert_eq!(
-        material_tile_lod_params(&material, &model, prepared),
-        [0.0, 0.0, 0.0, 0.0]
-    );
-
-    tile.texel_layout = crate::render::ModelTextureTexelLayout::ColorTableTileRampAb;
-    model.textures = vec![tile.clone(), matrix.clone()];
-    assert_eq!(
-        material_tile_lod_params(&material, &model, prepared),
-        [0.0, 0.0, 0.0, 0.0]
-    );
-
-    matrix.texel_layout = crate::render::ModelTextureTexelLayout::ColorTableTileRampAb;
-    model.textures = vec![tile.clone(), matrix.clone()];
-    assert_eq!(
-        material_tile_lod_params(&material, &model, prepared),
-        [0.0, 0.0, 0.0, 1.0]
-    );
-
+    model.textures = vec![test_texture(crate::render::ModelTextureKind::Index)];
+    material.index_texture = Some(0);
     material.shader_package_name = Some("character.shpk".to_string());
-    material.base_color_texture = Some(2);
-    material.specular_texture = Some(3);
-    material.material_properties_texture = Some(4);
-    material.sheen_properties_texture = Some(5);
-    material.sphere_properties_texture = Some(6);
-    let generic_kinds = [
-        crate::render::ModelTextureKind::BaseColor,
-        crate::render::ModelTextureKind::Specular,
-        crate::render::ModelTextureKind::MaterialProperties,
-        crate::render::ModelTextureKind::SheenProperties,
-        crate::render::ModelTextureKind::SphereProperties,
-    ];
-    model.textures.extend(generic_kinds.into_iter().map(|kind| {
-        let mut texture = test_texture(kind);
-        texture.texel_layout = crate::render::ModelTextureTexelLayout::ColorTableRampAb;
-        texture
-    }));
+    material.color_table_rows = Some(vec![Default::default(); 32]);
     assert_eq!(
         material_tile_lod_params(&material, &model, prepared),
-        [0.0, 1.0, 1.0, 1.0]
+        [0., 16., 1., 0.]
     );
-
-    // A full-resolution base diffuse is not an A/B ramp: without the side-car
-    // colorset ramp the packed base lookup stays off and the shader
-    // composition flag stays clear.
-    model.textures[2].texel_layout = crate::render::ModelTextureTexelLayout::Standard;
-    assert_eq!(
-        material_tile_lod_params(&material, &model, prepared),
-        [0.0, 0.0, 0.0, 1.0]
-    );
-    assert_eq!(material_colorset_params(&material, &model), [0.0; 4]);
-    // The colorset-diffuse ramp moves the A/B base lookup off the diffuse and
-    // selects the shader composition branch.
-    material.colorset_diffuse_texture = Some(2);
-    model.textures[2].texel_layout = crate::render::ModelTextureTexelLayout::ColorTableRampAb;
-    assert_eq!(
-        material_tile_lod_params(&material, &model, prepared),
-        [0.0, 1.0, 1.0, 1.0]
-    );
-    assert_eq!(
-        material_colorset_params(&material, &model),
-        [1.0, 0.0, 0.0, 0.0]
-    );
-    material.colorset_diffuse_texture = None;
-
     material.shader_package_name = Some("characterlegacy.shpk".to_string());
+    material.color_table_rows = Some(vec![Default::default(); 16]);
+    material.base_color_texture = Some(0);
     assert_eq!(
         material_tile_lod_params(&material, &model, prepared),
-        [0.0, 1.0, 0.0, 1.0]
+        [0., 8., 0., 1.]
     );
-
-    matrix.kind = crate::render::ModelTextureKind::SheenProperties;
-    model.textures = vec![tile, matrix];
+    material.index_texture = None;
     assert_eq!(
         material_tile_lod_params(&material, &model, prepared),
-        [0.0, 0.0, 0.0, 0.0]
-    );
-}
-
-#[test]
-fn tile_matrix_texture_pixels_preserve_float_channels_and_fallbacks() {
-    let mut texture = test_texture(crate::render::ModelTextureKind::TileMatrixProperties);
-    texture.rgba = vec![255, 64, 128, 191];
-    texture.rgba_f32 = Some(vec![[2.0, -0.5, 0.25, 1.5]]);
-    assert_eq!(
-        tile_matrix_texture_pixels(Some(&texture)),
-        (1, 1, vec![[2.0, -0.5, 0.25, 1.5]])
-    );
-
-    texture.rgba_f32 = Some(vec![[f32::NAN, -0.5, f32::INFINITY, 1.5]]);
-    let (_, _, pixels) = tile_matrix_texture_pixels(Some(&texture));
-    assert_eq!(pixels[0], [1.0, -0.5, 128.0 / 255.0, 1.5]);
-
-    texture.rgba_f32 = Some(Vec::new());
-    let (_, _, pixels) = tile_matrix_texture_pixels(Some(&texture));
-    assert_eq!(pixels[0], [1.0, 64.0 / 255.0, 128.0 / 255.0, 191.0 / 255.0]);
-    assert_eq!(
-        tile_matrix_texture_pixels(None),
-        (1, 1, vec![[1.0, 0.0, 0.0, 1.0]])
-    );
-}
-
-#[test]
-fn float_ramp_texture_pixels_preserve_hdr_channels_and_fallbacks() {
-    let mut texture = test_texture(crate::render::ModelTextureKind::SheenProperties);
-    texture.rgba = vec![26, 51, 255, 255];
-    texture.rgba_f32 = Some(vec![[0.1, 0.2, 4.0, 1.0]]);
-    assert_eq!(
-        float_ramp_texture_pixels(Some(&texture), [0.0, 0.0, 0.0, 1.0]),
-        (1, 1, vec![[0.1, 0.2, 4.0, 1.0]])
-    );
-
-    texture.rgba_f32 = Some(vec![[f32::NAN, 0.2, f32::INFINITY, 1.0]]);
-    let (_, _, pixels) = float_ramp_texture_pixels(Some(&texture), [0.0, 0.0, 0.0, 1.0]);
-    assert_eq!(pixels[0], [26.0 / 255.0, 0.2, 1.0, 1.0]);
-
-    texture.rgba_f32 = Some(Vec::new());
-    let (_, _, pixels) = float_ramp_texture_pixels(Some(&texture), [0.0, 0.0, 0.0, 1.0]);
-    assert_eq!(pixels[0], [26.0 / 255.0, 51.0 / 255.0, 1.0, 1.0]);
-    assert_eq!(
-        float_ramp_texture_pixels(None, [0.0, 0.0, 0.0, 1.0]),
-        (1, 1, vec![[0.0, 0.0, 0.0, 1.0]])
+        [0.; 4]
     );
 }
 
@@ -3279,7 +3141,7 @@ fn material_toon_sheen_sphere_params_preserve_shader_inputs() {
         [50.0, 2.5, 4.0e-45, 0.0]
     );
     assert_eq!(
-        material_sheen_sphere_params(&material, prepared),
+        material_sheen_sphere_params(&material),
         [1.0, 0.0, 0.0, 0.0]
     );
 
@@ -3303,7 +3165,7 @@ fn material_toon_sheen_sphere_params_preserve_shader_inputs() {
         [64.0, 3.5, 2.0, 0.0]
     );
     assert_eq!(
-        material_sheen_sphere_params(&material, prepared),
+        material_sheen_sphere_params(&material),
         [0.8, 3.0, 0.0, 0.0]
     );
 
@@ -3323,16 +3185,16 @@ fn material_toon_sheen_sphere_params_preserve_shader_inputs() {
         [50.0, 2.5, 4.0e-45, 0.0]
     );
     assert_eq!(
-        material_sheen_sphere_params(&material, prepared),
+        material_sheen_sphere_params(&material),
         [1.0, 0.0, 0.0, 0.0]
     );
 
-    let mut baked_anisotropy = prepared;
-    baked_anisotropy.texture_sampling.specular.color_space = PreparedTextureColorSpace::Srgb;
+    material.index_texture = Some(0);
+    material.color_table_rows = Some(vec![Default::default(); 32]);
     assert_eq!(
-        material_sheen_sphere_params(&material, baked_anisotropy),
+        material_sheen_sphere_params(&material),
         [1.0, 0.0, 1.0, 0.0],
-        "only a baked ColorTable specular ramp may expose alpha as anisotropy"
+        "only an indexed ColorTable may expose alpha as anisotropy"
     );
 }
 
@@ -3766,11 +3628,6 @@ fn material_uv_source_params_preserve_prepared_texture_sources() {
                 secondary_specular: PreparedUvSource::Uv0,
                 emissive: PreparedUvSource::Uv1,
                 environment: PreparedUvSource::Uv0,
-                material_properties: PreparedUvSource::Uv0,
-                tile_properties: PreparedUvSource::Uv1,
-                sheen_properties: PreparedUvSource::Uv2,
-                sphere_properties: PreparedUvSource::Uv3,
-                tile_matrix: PreparedUvSource::Uv0,
                 index: PreparedUvSource::Uv1,
                 other: PreparedUvSource::Uv2,
             },
@@ -3796,7 +3653,7 @@ fn material_uv_source_params_preserve_prepared_texture_sources() {
         (
             [0.0, 1.0, 2.0, 3.0],
             [3.0, 2.0, 1.0, 0.0],
-            [1.0, 2.0, 3.0, 0.0],
+            [0.0; 4],
             [1.0, 2.0, 0.0, 0.0]
         )
     );
@@ -3847,10 +3704,6 @@ fn secondary_scroll_maps_reuse_extra_bindings_with_presence_flags() {
     assert_eq!(
         material_secondary_map_params(&material, &model, prepared),
         [1.0, 1.0, 0.0, 1.0]
-    );
-    assert_eq!(
-        material_extra_texture_flags(&material, &model, prepared),
-        [0.0; 4]
     );
     assert_eq!(material_uv_source_params(prepared).2, [1.0, 1.0, 1.0, 0.0]);
     assert_eq!(
@@ -4595,7 +4448,6 @@ fn test_batch(material_slot: usize, pass: PreparedRenderPass, center: [f32; 3]) 
         material_slot,
         material_bind_group_index: material_slot,
         aura_surface_compatible: false,
-        face_decal_overlay: false,
         dissolve_surface_compatible: false,
         aura_parts: 0,
         draw_role: ModelMeshDrawRole::Normal,
@@ -5302,7 +5154,7 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
     let v = normalize(views[id.x].xyz);
     let n = vec3<f32>(0, 1, 0);
     let rgb = crystal_base_color(vec3<f32>(0), v, n, 1.0, vec4<f32>(0., 0., 0., 1.));
-    let mip = textureSampleLevel(environment_cube, environment_sampler, reflect(-v,n), 1.0);
+    let mip = textureSampleLevel(environment_cube, linear_repeat, reflect(-v,n), 1.0);
     observed[id.x] = pack4x8unorm(vec4<f32>(sqrt(rgb), mip.r));
 }"#
             )
@@ -5352,11 +5204,11 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
         1,
         &[
             wgpu::BindGroupEntry {
-                binding: 13,
+                binding: 18,
                 resource: wgpu::BindingResource::Sampler(&sampler),
             },
             wgpu::BindGroupEntry {
-                binding: 32,
+                binding: 14,
                 resource: wgpu::BindingResource::TextureView(&view),
             },
         ],

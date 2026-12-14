@@ -33,7 +33,7 @@
 ## 入口与回归
 
 - 原生 release 构建覆盖库、item-audit、inspector 与验证示例；wasm32-unknown-unknown release 构建及 wasm-bindgen 产物均已验证。浏览器用本次 WASM、viewport 组件、effect-worker 和本地 CAS，实际按顺序加载五件，默认设备和限制为 16 张 sampled texture / 16 个 sampler 的设备各跑一遍。全部 loaded，worker 正常，无 GPU 未捕获错误、panic 或 device loss。原生逐像素对照见上表，浏览器记录装配和运行状态。[浏览器记录](webgpu.json)
-- 为维持片元 16 张采样纹理预算，原有最近邻、重复寻址的 RGBA32F tile matrix 通过只读 storage texture 按 texel 读取。与延迟贴花共同使用时需要两个 storage texture。AVFX 独立的 Cube 解码、上传和采样逻辑保持原路径。
+- [Step 0](../../refactoring/00-gpu-color-table.md) 将 tile matrix 移入行表。模型 Cube 使用组 1 的 binding 14，主片元入口使用 15 张采样纹理。AVFX 独立的 Cube 解码、上传和采样逻辑保持原路径。
 - 库测试启用 `assembly-audit gpu-tests`，622 项通过；专门启用的 GPU 六面回归另行通过。同版原包的 C012 材质效果回归也通过，18 个匹配的效果中 16 个产生像素变化。#6479 普通家具和 #21990 带常驻 AVFX 的武器，用既有 256×256 探针重跑 tick 48，与修复前同版 VFS 的对应 PNG 完全相同。#21990 在本次运行打开/关闭常驻效果仍差 13,956 个 RGB 像素。
 
 复跑使用当前分支根目录及同版资产清单。第二条命令的输入格式是 `standalone` 规格及 `files` 逻辑路径到 CAS SHA-256 的映射。探针为每件生成两机位共四张原帧，并输出逐材质、面哈希和实际关联网格。

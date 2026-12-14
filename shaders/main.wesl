@@ -2,7 +2,7 @@ import package::alpha::{game_dither_threshold, ordered_dither_threshold, resolve
 import package::arrays::{neutral_detail_array, resolve_detail_array, resolve_tile_array};
 import package::world_environment::{weather_background, retail_background};
 import package::visibility::visibility_words;
-import package::bindings::{FragmentOutput, VertexInput, VertexOutput, base_color_sampler, base_color_texture, camera, mask_texture, emissive_texture, material, normal_sampler, normal_texture, tile_properties_texture, tile_sampler};
+import package::bindings::{FragmentOutput, VertexInput, VertexOutput, base_color_sampler, base_color_texture, camera, emissive_texture, linear_repeat, mask_texture, material, normal_texture, secondary_base_texture};
 import package::color_table::{sample_color_table_base};
 import package::dissolve::dissolve_at;
 import package::debug::{debug_fragment_output};
@@ -244,12 +244,12 @@ fn depth_alpha(input: VertexOutput) -> f32 {
     let secondary_base_uv = resolve_uv(input, material.uv_sources2.x, material.uv_scroll_masks2.x);
     let normal_uv = resolve_uv(input, material.uv_sources0.y, material.uv_scroll_masks0.y);
     let mip_bias = resolve_texture_mip_bias();
-    let sampled_normal = textureSampleBias(normal_texture, normal_sampler, normal_uv, mip_bias);
-    let color_table_blend = resolve_color_table_blend(input, sampled_normal).weight;
+    let sampled_normal = textureSampleBias(normal_texture, linear_repeat, normal_uv, mip_bias);
+    let color_table_blend = resolve_color_table_blend(input, sampled_normal);
     let sampled_base = sample_color_table_base(base_uv, mip_bias, color_table_blend);
     let sampled_secondary_base = textureSample(
-        tile_properties_texture,
-        tile_sampler,
+        secondary_base_texture,
+        linear_repeat,
         secondary_base_uv,
     );
     let primary_alpha = select(1.0, sampled_base.a, material.params.x > 0.5);
@@ -363,11 +363,11 @@ fn fs_refract(input: VertexOutput) -> FragmentOutput {
     let blend_normal_uv = resolve_uv(input, material.uv_sources0.y, material.uv_scroll_masks0.y);
     let blend_normal = textureSampleBias(
         normal_texture,
-        normal_sampler,
+        linear_repeat,
         blend_normal_uv,
         resolve_texture_mip_bias(),
     );
-    let color_table_blend = resolve_color_table_blend(input, blend_normal).weight;
+    let color_table_blend = resolve_color_table_blend(input, blend_normal);
     let extra = resolve_extra_properties(input, color_table_blend);
     let tile_array = resolve_tile_array(input, extra);
     let samples = resolve_surface_samples(input, color_table_blend);
@@ -406,11 +406,11 @@ fn shade_material(input: VertexOutput, seed_decal: bool, projected: vec4<f32>) -
     let blend_normal_uv = resolve_uv(input, material.uv_sources0.y, material.uv_scroll_masks0.y);
     let blend_normal = textureSampleBias(
         normal_texture,
-        normal_sampler,
+        linear_repeat,
         blend_normal_uv,
         resolve_texture_mip_bias(),
     );
-    let color_table_blend = resolve_color_table_blend(input, blend_normal).weight;
+    let color_table_blend = resolve_color_table_blend(input, blend_normal);
     let extra = resolve_extra_properties(input, color_table_blend);
     let tile_array = resolve_tile_array(input, extra);
     let detail_array = resolve_detail_array(input);
@@ -475,7 +475,7 @@ fn fs_lightshaft(input: VertexOutput) -> FragmentOutput {
     let base_uv = resolve_uv(input, material.uv_sources0.x, material.uv_scroll_masks0.x);
     let secondary_base_uv = select(resolve_uv(input, material.uv_sources2.x, material.uv_scroll_masks2.x), input.uv1_texcoord2.xy, material.movement_shaft.w >= 0.0);
     let primary = textureSample(base_color_texture, base_color_sampler, base_uv).rgb;
-    let secondary = textureSample(tile_properties_texture, tile_sampler, secondary_base_uv).rgb;
+    let secondary = textureSample(secondary_base_texture, linear_repeat, secondary_base_uv).rgb;
     let lightshaft = resolve_lightshaft_color(primary, secondary, input.color);
     let is_mask = material.render.z > 0.5 && material.render.z < 1.5;
     if material.movement_shaft.w < 0.0 && (lightshaft.a < 0.01 || (is_mask && lightshaft.a < material.render.w)) {
@@ -505,7 +505,7 @@ fn fs_weather_sky(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_retail_sky(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    return vec4<f32>(retail_background(camera, sky_ray(pos), base_color_texture, normal_texture, mask_texture, emissive_texture, base_color_sampler), 1.);
+    return vec4<f32>(retail_background(camera, sky_ray(pos), base_color_texture, normal_texture, mask_texture, emissive_texture, linear_repeat), 1.);
 }
 
 struct WeightedOutput {

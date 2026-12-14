@@ -1,4 +1,4 @@
-import package::bindings::{material, multi_map_texture, multi_map_sampler, tile_array_pair_texture, tile_array_sampler, detail_array_pair_texture, detail_array_sampler, surface_overlay, surface_overlay_texture, surface_overlay_sampler};
+import package::bindings::{detail_array_pair_texture, effect_sampler, material, multi_map_texture, surface_overlay, surface_overlay_sampler, surface_overlay_texture, tile_array_pair_texture};
 
 // Storage sampling leaves all sixteen material / Aura texture bindings available.
 // The first 2 x 16 words locate authored mip levels, followed by packed RG texels.
@@ -58,13 +58,13 @@ fn sample_dissolve(index: u32, uv: vec2<f32>) -> vec2<f32> {
         slot = material.dissolve_slots[1u - index];
     }
     if slot == 1u {
-        return textureSampleBias(tile_array_pair_texture, tile_array_sampler, uv, bias).rg;
+        return textureSampleBias(tile_array_pair_texture, effect_sampler, uv, bias).rg;
     }
     if slot == 2u {
-        return textureSampleBias(detail_array_pair_texture, detail_array_sampler, uv, bias).rg;
+        return textureSampleBias(detail_array_pair_texture, effect_sampler, uv, bias).rg;
     }
     if slot == 3u {
-        return textureSampleBias(multi_map_texture, multi_map_sampler, uv, bias).rg;
+        return textureSampleBias(multi_map_texture, effect_sampler, uv, bias).rg;
     }
     if surface_overlay.aura_params[15].w < 0. {
         let source = i32(surface_overlay.aura_params[0][index]);
