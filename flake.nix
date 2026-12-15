@@ -3,6 +3,10 @@
 
   inputs = {
     notist.url = "github:AzurIce/notist";
+    notist-components = {
+      url = "github:AzurIce/notist-components";
+      flake = false;
+    };
     nixpkgs.follows = "notist/nixpkgs";
     crane.follows = "notist/crane";
     rust-overlay.follows = "notist/rust-overlay";
@@ -16,6 +20,7 @@
       rust-overlay,
       flake-utils,
       notist,
+      notist-components,
       ...
     }:
     flake-utils.lib.eachDefaultSystem (
@@ -160,7 +165,12 @@
                   ./docs
                 ] ++ map (mount: ./. + "/${mount.source}") siteMounts)
               }/. .
-              notist build
+              chmod u+w Notist.toml
+              substituteInPlace Notist.toml \
+                --replace-fail \
+                  'pele = { git = "https://github.com/AzurIce/notist-components", subdir = "pele" }' \
+                  'pele = { path = "${notist-components}/pele" }'
+              notist build --offline
               cp -r notist-output/icexiv-renderer $out
             '';
       in

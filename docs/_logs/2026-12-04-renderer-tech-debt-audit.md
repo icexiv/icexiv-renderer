@@ -1,4 +1,4 @@
-#import "../_components/pele/lib.not" as pele;
+#import "pele" as pele;
 
 # Renderer 技术债审计与冻结前重构方案
 
