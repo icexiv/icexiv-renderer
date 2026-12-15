@@ -1,4 +1,4 @@
-#import "./_components/pele/lib.not" as pele;
+#import "pele" as pele;
 #import "./_components/assembly-report/lib.not" as assembly;
 
 # 物品装配审计

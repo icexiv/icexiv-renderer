@@ -1,5 +1,5 @@
 #import "../_components/audit/lib.not" as audit;
-#import "../_components/pele/lib.not" as pele;
+#import "pele" as pele;
 
 # FFXIV 7.x 还原度与渲染架构审查
 

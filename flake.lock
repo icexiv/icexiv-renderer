@@ -57,16 +57,32 @@
         "rust-overlay": "rust-overlay"
       },
       "locked": {
-        "lastModified": 1796963336,
-        "narHash": "sha256-NIErsrqg44M9pFs1An3n4HD1MojLAh2OLt4KUxhSbNI=",
+        "lastModified": 1797308264,
+        "narHash": "sha256-fMiuL/NmhOMVEBqvaGdYy52RldqeXgRNqMtLimWr9E0=",
         "owner": "AzurIce",
         "repo": "notist",
-        "rev": "02bcb890d542ba6e43d34873d722d4e097fb3a57",
+        "rev": "e4f3e51d5abe9eebce6398c7aedc06ac00e7a2ca",
         "type": "github"
       },
       "original": {
         "owner": "AzurIce",
         "repo": "notist",
+        "type": "github"
+      }
+    },
+    "notist-components": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797270647,
+        "narHash": "sha256-tPflCcGoBGsv7JY+boJhSFFBdrXQQx02JTvT1GHzcCA=",
+        "owner": "AzurIce",
+        "repo": "notist-components",
+        "rev": "c4b6e6cdef44bdc5d0dae19b212f3db9323c7330",
+        "type": "github"
+      },
+      "original": {
+        "owner": "AzurIce",
+        "repo": "notist-components",
         "type": "github"
       }
     },
@@ -85,6 +101,7 @@
           "nixpkgs"
         ],
         "notist": "notist",
+        "notist-components": "notist-components",
         "rust-overlay": [
           "notist",
           "rust-overlay"

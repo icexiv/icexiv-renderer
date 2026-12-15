@@ -1,5 +1,5 @@
 #import "../_components/audit/lib.not" as audit;
-#import "../_components/pele/lib.not" as pele;
+#import "pele" as pele;
 
 # Step 1 · 上下文拆分、帧编排与轻量皮肤引导
 

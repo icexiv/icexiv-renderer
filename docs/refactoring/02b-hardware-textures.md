@@ -1,5 +1,5 @@
 #import "../_components/audit/lib.not" as audit;
-#import "../_components/pele/lib.not" as pele;
+#import "pele" as pele;
 
 # Step 2B · 硬件纹理全面归位与消灭软件采样 Hack
 

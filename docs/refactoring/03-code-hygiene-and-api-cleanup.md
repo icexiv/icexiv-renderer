@@ -1,5 +1,5 @@
 #import "../_components/audit/lib.not" as audit;
-#import "../_components/pele/lib.not" as pele;
+#import "pele" as pele;
 
 # Step 3 · 大文件拆分、API 收敛与命名收尾
 

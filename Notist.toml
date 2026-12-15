@@ -1,6 +1,9 @@
 [package]
 name = "icexiv-renderer"
 
+[dependencies]
+pele = { git = "https://github.com/AzurIce/notist-components", subdir = "pele" }
+
 [site]
 title = "IceXIV Renderer"
 content = "docs"

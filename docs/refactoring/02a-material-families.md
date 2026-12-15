@@ -1,5 +1,5 @@
 #import "../_components/audit/lib.not" as audit;
-#import "../_components/pele/lib.not" as pele;
+#import "pele" as pele;
 
 # Step 2A · 五族材质拆分与强类型化
 
