@@ -16,14 +16,16 @@
 flowchart TB
     s0["Step 0 · GPU ColorTable 与共享采样器<br/>取消 CPU 烘焙大图，压缩采样器 16 → 6"]
     s1["Step 1 · 上下文拆分与帧编排瘦身<br/>拆分 68 字段上下文与 1,200 行主函数，瘦身 fs_skin_guide"]
-    s2["Step 2 · 五族材质拆分与硬件纹理归位<br/>拆分独立 BindGroupLayout，消灭 visibility_words / sphere_pixels / flow 劫持"]
+    s2a["Step 2A · 五族材质拆分与强类型化<br/>拆分独立 BindGroupLayout 与 VertexOutput，零像素差解耦"]
+    s2b["Step 2B · 硬件纹理全面归位<br/>消灭 visibility_words / sphere_pixels / 2D 拼图 / 双轨 Dissolve"]
     s3["Step 3 · 文件、API 与历史命名收尾<br/>拆分巨型测试文件，收敛 VfxFrameInputs，统一穿搭核与命名"]
     next["后续可选画质升级<br/>Marschner 头发 · Pre-Albedo SSS · ToneMapLut · 延迟光照"]
 
     s0 -->|"先释放 10 个采样器槽，清掉人造烘焙大图"| s1
-    s1 -->|"先理清 Pass 边界与资源生命周期"| s2
-    s2 -->|"材质枚举化后消除跨文件泥球"| s3
-    s2 -.->|"架构清爽后再做高阶画质演进"| next
+    s1 -->|"先理清 Pass 边界与资源生命周期"| s2a
+    s2a -->|"腾出 7～13 个硬件纹理槽"| s2b
+    s2b -->|"硬件归位、材质枚举化后清扫残余债务"| s3
+    s2b -.->|"架构清爽后再做高阶画质演进"| next
 """#)
 
 ## 重构步骤一览
@@ -32,7 +34,8 @@ flowchart TB
 | --- | --- | --- | --- |
 | [Step 0 · GPU ColorTable 与共享采样器](00-gpu-color-table.md) | 2 KiB 色表被 CPU 展开成 7～8 张大图，吃爆显存与槽位 | 4 KiB GPU Uniform 查表、共享采样器收拢、纹章与借槽解耦 | 已完成，20 帧原色零差异 |
 | [Step 1 · 上下文拆分与帧编排瘦身](01-context-and-frame-orchestration.md) | `context.rs` 68 字段泥球、每帧建组与白拷贝、`fs_skin_guide` 重跑着色 | 按生命周期拆为 4 层、`FramePlan + FrameTarget` 编排、独立裁剪引导路径 | 已完成，40 份输出零差异 |
-| Step 2 · 五族材质拆分与硬件纹理归位 | 单一材质组贴顶，阴影/SSAO/球图/图集/折射被迫手写软件采样 | 按 5 个材质族拆布局与入口、`MaterialKind` 枚举化、消除 `flow` 劫持 | 待启动 |
+| [Step 2A · 五族材质拆分与强类型化](02a-material-families.md) | 17 种着色器挤在同一 `@group(1)`、138 字段扁平表、`flow0/1` 五路劫持 | 拆五族独立布局与精简 `VertexOutput`、`MaterialKind` 枚举化、零槽位借用 | 设计评审中 |
+| [Step 2B · 硬件纹理全面归位](02b-hardware-textures.md) | 阴影/SSAO/波纹塞进一维数组、球图与图集软件采样、双轨 Dissolve | 全面切回原生硬件纹理与 `texture_2d_array`，统一原生与 WebGPU 着色器 | 设计评审中 |
 | Step 3 · 文件、API 与历史命名收尾 | 巨型文件测试混放、推进入口组合爆炸、双轨装配与 `weapon_*` 残留 | 拆分测试、收敛 `VfxFrameInputs`、统一穿搭遮蔽核、清理旧命名 | 待启动 |
 
 ## 每步文档的归档约定

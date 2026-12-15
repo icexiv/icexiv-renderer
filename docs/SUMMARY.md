@@ -58,6 +58,8 @@
 - [去 Hack 架构重构](refactoring/README.md)
   - [Step 0 · GPU ColorTable 与共享采样器](refactoring/00-gpu-color-table.md)
   - [Step 1 · 上下文拆分、帧编排与轻量皮肤引导](refactoring/01-context-and-frame-orchestration.md)
+  - [Step 2A · 五族材质拆分与强类型化（设计）](refactoring/02a-material-families.md)
+  - [Step 2B · 硬件纹理全面归位（设计）](refactoring/02b-hardware-textures.md)
 - [发版前测试规范与检查清单](release-checklist.md)
 - [文档归档](archive/README.md)
 
