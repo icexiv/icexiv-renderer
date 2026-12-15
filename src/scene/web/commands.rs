@@ -38,6 +38,23 @@ pub(super) enum Command {
         entity: String,
         enabled: bool,
     },
+    SetAttributeVisible {
+        entity: String,
+        attribute: String,
+        visible: bool,
+    },
+    SetActorClip {
+        entity: String,
+        pap: String,
+        #[serde(default)]
+        pose_sklb: Option<String>,
+        #[serde(default)]
+        record: Option<crate::scene::protocol::RecordSelector>,
+        #[serde(default)]
+        intro: Option<crate::scene::protocol::ActorClipSource>,
+        #[serde(default)]
+        generation: Option<u64>,
+    },
     SetTerrainPlateEdges {
         entity: String,
         edges: crate::assets::model::TerrainPlateEdges,
@@ -60,6 +77,8 @@ pub(super) enum Command {
     SelectAnimation {
         entity: String,
         record: String,
+        #[serde(default)]
+        intro_record: Option<String>,
     },
     SeekMotion {
         seconds: f64,
@@ -300,6 +319,37 @@ impl SceneViewportEngine {
             Command::SetEntityVisible { entity, enabled } => {
                 world.scene.set_visible(world.id(&entity)?, enabled)?
             }
+            Command::SetAttributeVisible {
+                entity,
+                attribute,
+                visible,
+            } => {
+                let id = world.id(&entity)?;
+                world
+                    .scene
+                    .set_attribute_visible(&world.assets, id, &attribute, visible)?;
+            }
+            Command::SetActorClip {
+                entity,
+                pap,
+                pose_sklb,
+                record,
+                intro,
+                generation,
+            } => {
+                let read = read.context("setActorClip requires a resource reader")?;
+                return world
+                    .set_actor_clip(
+                        &entity,
+                        &pap,
+                        pose_sklb.as_deref(),
+                        record,
+                        intro,
+                        generation,
+                        &read,
+                    )
+                    .await;
+            }
             Command::SetTerrainPlateEdges { entity, edges } => {
                 let id = world.id(&entity)?;
                 world.scene.entity_mut(id).unwrap().terrain_plate_edges = edges;
@@ -344,8 +394,12 @@ impl SceneViewportEngine {
                         .entity_world(&world.assets, world.id(&entity)?, bone.as_deref())?;
                 return Ok(json!(world_transform.to_cols_array()));
             }
-            Command::SelectAnimation { entity, record } => {
-                return world.select_animation(&entity, &record);
+            Command::SelectAnimation {
+                entity,
+                record,
+                intro_record,
+            } => {
+                return world.select_animation(&entity, &record, intro_record.as_deref());
             }
             Command::SeekMotion { seconds } => world.scene.seek_motion(&world.assets, seconds)?,
             Command::PlayAction(action) => {

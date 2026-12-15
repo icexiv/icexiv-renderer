@@ -104,23 +104,9 @@ impl WeaponFrame {
         bow: InstanceId,
         initial: bool,
     ) -> Result<()> {
-        let entity = scene.entity_mut(bow).context("missing bow")?;
-        let model = assets.model(entity.model)?;
-        let hidden = entity
-            .prepared_options
-            .hidden_mesh_indices
-            .get_or_insert_default();
-        for (i, m) in model.meshes.iter().enumerate() {
-            if m.submesh
-                .as_ref()
-                .is_some_and(|s| s.attribute_names.iter().any(|a| a == "atr_arrow"))
-            {
-                hidden.retain(|&v| v != i);
-                if !self.arrow.unwrap_or(initial) {
-                    hidden.push(i)
-                }
-            }
-        }
+        scene
+            .set_attribute_visible(assets, bow, "atr_arrow", self.arrow.unwrap_or(initial))
+            .context("missing bow")?;
         Ok(())
     }
 

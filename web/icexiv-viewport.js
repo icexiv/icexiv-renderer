@@ -251,6 +251,7 @@ export class IcexivViewport extends HTMLElement {
   #playback; #warnings = []; #hasResidents = false; #residents = [];
   #variantGroups; #transport;
   #compiled; #animations = new Map();
+  #actorClipGen = new Map(); #actorClipAbort = new Map();
   #assembling = false;
   #actionTimelines=new Map(); #focus; #actionTimeline = null;
   #resourceCache = new ResourceCache();
@@ -894,6 +895,9 @@ export class IcexivViewport extends HTMLElement {
    * coexist. Only the resource source knows storage locations. */
   async loadScene(scene, {source, signal, selection = scene.initial ?? {}} = {}) {
     this.#loadAbort?.abort();
+    for (const controller of this.#actorClipAbort.values()) controller.abort();
+    this.#actorClipAbort.clear();
+    this.#actorClipGen.clear();
     const cancel = this.#loadAbort = new AbortController();
     const active = signal ? AbortSignal.any([signal, cancel.signal]) : cancel.signal;
     const run = async () => {
@@ -1034,18 +1038,123 @@ export class IcexivViewport extends HTMLElement {
     this.#emit("scenechange", this.sceneControls);
   }
 
-  async selectEntityAnimation(entity,record){
-    const playback=this.#animations.get(entity), clip=playback?.clips.find(c=>c.name===record);
-    if(!clip)throw Error(`Unknown clip for ${entity}: ${record}`);
-    for(const [id,name] of await this.#send("selectAnimation",{entity,record}))this.#animations.get(id).record=name;
-    playback.record=record;
-    if(entity===this.#transport && !this.#actionActive){
-      this.#duration=clip.duration;
-      this.#currentTime=0;
+  async setAttributeVisible(entity, attribute, visible) {
+    if (typeof attribute !== "string" || !attribute) throw Error("Expected a non-empty attribute name");
+    await this.#loadTail;
+    await this.#send("setAttributeVisible", {
+      entity: this.#entityId(entity),
+      attribute,
+      visible: Boolean(visible),
+    });
+    this.frame();
+  }
+
+  async setActorClip(entity, options) {
+    if (!options || typeof options.pap !== "string" || !options.pap) {
+      throw Error("Expected a non-empty PAP path");
+    }
+    if (options.intro != null && (typeof options.intro.pap !== "string" || !options.intro.pap)) {
+      throw Error("Expected a non-empty intro PAP path");
+    }
+    options.signal?.throwIfAborted();
+    await this.#loadTail;
+    options.signal?.throwIfAborted();
+    if (!this.#scene || !this.#compiled || !this.#source) throw Error("No scene loaded");
+    const target = this.#entityId(entity);
+    const inst = this.#compiled.instances.find(n => n.id === target);
+    if (!inst || inst.asset.kind !== "actor") throw Error(`Unknown actor entity: ${entity}`);
+
+    const epoch = this.#epoch;
+    const gen = (this.#actorClipGen.get(target) ?? 0) + 1;
+    this.#actorClipGen.set(target, gen);
+    this.#actorClipAbort.get(target)?.abort();
+    const controller = new AbortController();
+    this.#actorClipAbort.set(target, controller);
+    const signals = [controller.signal];
+    if (this.#loadAbort) signals.push(this.#loadAbort.signal);
+    if (options.signal) signals.push(options.signal);
+    const active = AbortSignal.any(signals);
+
+    const intro = options.intro ? {
+      pap: options.intro.pap,
+      ...(options.intro.poseSklb ? {poseSklb: options.intro.poseSklb} : {}),
+      ...(options.intro.record !== undefined ? {record: options.intro.record} : {}),
+    } : undefined;
+    const payload = {
+      entity: target,
+      pap: options.pap,
+      ...(options.poseSklb ? {poseSklb: options.poseSklb} : {}),
+      ...(options.record !== undefined ? {record: options.record} : {}),
+      ...(intro ? {intro} : {}),
+      generation: gen,
+    };
+    const groups = new Map([["actorClip/" + target, {root: inst.asset.sklb, kind: "actor"}]]);
+    let result;
+    try {
+      result = await this.#withResources("setActorClip", payload, groups, this.#source, active);
+    } catch (error) {
+      if (this.#actorClipAbort.get(target) === controller) this.#actorClipAbort.delete(target);
+      if (options.signal?.aborted) throw options.signal.reason ?? error;
+      if (epoch !== this.#epoch || gen !== this.#actorClipGen.get(target)) return {applied: false};
+      throw error;
+    }
+    if (this.#actorClipAbort.get(target) === controller) this.#actorClipAbort.delete(target);
+    if (epoch !== this.#epoch || gen !== this.#actorClipGen.get(target) || !result?.applied) {
+      return {applied: false};
+    }
+
+    const wasPlayable = this.#actionActive || Boolean(this.#playback) || this.#residentPlaying || this.#actorPlaying;
+    const playback = result.playback;
+    this.#animations.set(target, playback);
+    this.#actorPlaying = true;
+    if (!this.#transport) {
+      this.#transport = target;
+      await this.#send("setTransport", {entity: target});
+      if (epoch !== this.#epoch || gen !== this.#actorClipGen.get(target)) return {applied: false};
+    }
+    if (target === this.#transport) {
+      this.#playback = playback;
+      if (!this.#actionActive) {
+        const activeClip = playback.clips.find(c => c.name === playback.record) ?? playback.clips[0];
+        this.#duration = activeClip?.duration ?? 0;
+        this.#currentTime = 0;
+        this.#pendingSeek = null;
+        this.#emit("timeupdate", {currentTime: 0, duration: this.#duration});
+      }
+    }
+    if (!wasPlayable && this.#paused) {
+      this.#paused = false;
+      this.#lastTime = undefined;
+      this.#emit("play");
+    }
+    this.#rebuildTimeline();
+    this.#emit("scenechange", this.sceneControls);
+    this.#wake();
+    return result;
+  }
+
+  async selectEntityAnimation(entity, record, {introRecord} = {}) {
+    const playback = this.#animations.get(entity);
+    const clip = playback?.clips.find(c => c.name === record);
+    if (!clip) throw Error(`Unknown clip for ${entity}: ${record}`);
+    const introClip = introRecord != null ? playback.clips.find(c => c.name === introRecord) : undefined;
+    if (introRecord != null && !introClip) throw Error(`Unknown intro clip for ${entity}: ${introRecord}`);
+    const payload = introRecord != null ? {entity, record, introRecord} : {entity, record};
+    for (const [id, name] of await this.#send("selectAnimation", payload)) {
+      const entry = this.#animations.get(id);
+      if (entry) entry.record = name;
+    }
+    const activeClip = introClip ?? clip;
+    playback.record = activeClip.name;
+    if (entity === this.#transport && !this.#actionActive) {
+      this.#duration = activeClip.duration;
+      this.#currentTime = 0;
+      this.#pendingSeek = null;
       this.#emit("timeupdate", {currentTime: 0, duration: this.#duration});
     }
     this.#rebuildTimeline();
-    this.#emit("scenechange",this.sceneControls);this.frame();
+    this.#emit("scenechange", this.sceneControls);
+    this.#wake();
   }
   async setTransportEntity(entity){
     const playback=this.#animations.get(entity);
@@ -1303,6 +1412,30 @@ export class IcexivViewport extends HTMLElement {
     });
     if (epoch !== this.#epoch) return;
     const time = this.#actionActive ? result.age : result.standaloneTime;
+    if (Array.isArray(result.transitions) && result.transitions.length) {
+      let transportChanged = false;
+      for (const tr of result.transitions) {
+        if (tr.playback) {
+          this.#animations.set(tr.entity, tr.playback);
+        } else if (tr.record) {
+          const entry = this.#animations.get(tr.entity);
+          if (entry) entry.record = tr.record;
+        }
+        if (tr.entity === this.#transport) {
+          const entry = this.#animations.get(tr.entity);
+          this.#playback = entry;
+          if (!this.#actionActive && entry) {
+            this.#duration = entry.clips.find(c => c.name === entry.record)?.duration ?? 0;
+            transportChanged = true;
+          }
+        }
+      }
+      this.#rebuildTimeline();
+      this.#emit("scenechange", this.sceneControls);
+      if (transportChanged && !Number.isFinite(time)) {
+        this.#emit("timeupdate", {currentTime: this.#currentTime, duration: this.#duration});
+      }
+    }
     if (Number.isFinite(time)) {
       this.#currentTime = time;
       this.#emit("timeupdate", {currentTime: time, duration: this.#duration});
@@ -1439,6 +1572,9 @@ export class IcexivViewport extends HTMLElement {
     this.#actionTimelines.clear();this.#focus=undefined;this.#actionTimeline=null;
     this.#assembling=false;
     this.#compiled=undefined;this.#animations.clear();
+    for (const controller of this.#actorClipAbort.values()) controller.abort();
+    this.#actorClipAbort.clear();
+    this.#actorClipGen.clear();
     this.#playback=this.#transport=this.#variantGroups=undefined;
     this.#warnings = [];
     this.#hasResidents = false;this.#residents = [];

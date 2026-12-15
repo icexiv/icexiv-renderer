@@ -56,6 +56,7 @@ pub struct EntityBundle {
     pub(super) collision: Option<CollisionMesh>,
     pub center_on_target_ring: bool,
     pub action_pose_mode: ActionPoseMode,
+    pub(super) hidden_attributes: std::collections::BTreeSet<String>,
 }
 
 impl From<ActorAssets> for EntityBundle {
@@ -74,6 +75,7 @@ impl From<ActorAssets> for EntityBundle {
             collision: None,
             center_on_target_ring: true,
             action_pose_mode: ActionPoseMode::SkeletonLocals,
+            hidden_attributes: Default::default(),
         }
     }
 }
@@ -94,6 +96,7 @@ impl From<PropAssets> for EntityBundle {
             collision: None,
             center_on_target_ring: false,
             action_pose_mode: ActionPoseMode::RootTransform,
+            hidden_attributes: Default::default(),
         }
     }
 }
@@ -180,6 +183,7 @@ impl EntityBundle {
                 item_id,
                 resident,
                 animation: asset_anim,
+                hidden_attributes,
                 ..
             } => {
                 let spec = StandaloneSpec::Weapon {
@@ -188,6 +192,7 @@ impl EntityBundle {
                     stain_ids: stain_ids.unwrap_or_default(),
                     item_id: item_id.unwrap_or(0),
                     resident: *resident,
+                    hidden_attributes: hidden_attributes.clone(),
                 };
                 let owned = asset_anim.as_ref().map(|a| StandaloneAnimation {
                     pap: a.pap.clone(),
@@ -331,6 +336,12 @@ impl EntityBundle {
             Some(circle) => (circle.points, Some(circle.rig)),
             None => (prepared.bind_points, None),
         };
+        let hidden_attributes = match spec {
+            StandaloneSpec::Weapon {
+                hidden_attributes, ..
+            } => hidden_attributes.iter().cloned().collect(),
+            _ => Default::default(),
+        };
         Ok(Self {
             model: root.model,
             options: root.options,
@@ -345,6 +356,7 @@ impl EntityBundle {
             collision: prepared.collision,
             center_on_target_ring,
             action_pose_mode: ActionPoseMode::RootTransform,
+            hidden_attributes,
         })
     }
 }

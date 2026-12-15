@@ -1,6 +1,7 @@
 export * from "./scene-protocol.js";
 
 import type {
+  ActorClipSource,
   BackgroundMode,
   Basis,
   CameraState,
@@ -21,6 +22,19 @@ import type {
 
 export type Files = Record<string, string>;
 export interface StandalonePlayback { record: string; clips: { name: string; duration: number }[] }
+export interface ActorClipOptions extends ActorClipSource {
+  /** Optional one-shot transition clip played once before seamlessly looping into the target clip. */
+  intro?: ActorClipSource;
+  /** Optional AbortSignal to cancel in-flight resource reads for this clip switch. */
+  signal?: AbortSignal;
+}
+export interface ActorClipResult {
+  applied: boolean;
+  playback?: StandalonePlayback;
+  loopRecord?: string;
+  loopDuration?: number;
+  hasIntro?: boolean;
+}
 export interface Target { origin: number; kind: number; id: number }
 export interface ElementFrame { id: number; position: XYZ; basis: Basis }
 export interface Binding {
@@ -290,7 +304,11 @@ export class IcexivViewport extends HTMLElement {
 
   /** Entity variants, attachments, animations, actions, and resident VFX. */
   selectVariant(entity: string, id: string, options?: { signal?: AbortSignal }): Promise<SceneControls>;
-  selectEntityAnimation(entity: string, record: string): Promise<void>;
+  selectEntityAnimation(entity: string, record: string, options?: { introRecord?: string }): Promise<void>;
+  /** Hot-swap an actor's PAP clip (with optional retargeting `poseSklb` and one-shot `intro` clip) in place without rebuilding GPU resources. */
+  setActorClip(entity: string, options: ActorClipOptions): Promise<ActorClipResult>;
+  /** Show or hide submeshes matching an MDL attribute name (e.g. `"atr_arrow"`), preserving unrelated hidden mesh indices. */
+  setAttributeVisible(entity: string, attribute: string, visible: boolean): Promise<void>;
   setTransportEntity(entity: string): Promise<void>;
   entityWorld(entity: string, bone?: string): Promise<Float32Array>;
   entityState(entity: string): Promise<{ world: Float32Array; weaponAnimations: {occurrence: number; target: number; animation: number; localSeconds: number}[]; visible: boolean; time: number; actionTime: number | null; actionId: string | null; actionClip: {name: string; start: number; end: number; occurrence: number} | null; finished: boolean | null }>;

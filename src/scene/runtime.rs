@@ -7,12 +7,12 @@
 mod actor;
 pub use actor::ActorCapsule;
 mod effects;
-mod motion;
+pub(crate) mod motion;
 
 mod action;
 mod action_surfaces;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -118,10 +118,12 @@ pub struct Entity {
     pub clock: f64,
     motion: EntityMotionSpec,
     motion_input: f64,
+    clip_origin: f64,
     duration: Option<f64>,
     enabled: bool,
     action_placement: Option<Mat4>,
     pub prepared_options: PreparedModelOptions,
+    hidden_attributes: BTreeSet<String>,
     pub skeleton: Option<AssetId>,
     pub animation: Option<AnimationState>,
     pub pose: Option<SkeletonPose>,
@@ -142,6 +144,8 @@ enum SceneWeather {
 pub struct Scene {
     motion_origin: f64,
     actor_samplers: HashMap<InstanceId, motion::PoseSampler>,
+    pending_loops: HashMap<InstanceId, motion::PendingLoop>,
+    transitioned_entities: Vec<InstanceId>,
     residents: HashMap<InstanceId, effects::Resident>,
     particles: super::particles::ParticleEnvironment,
     camera_view: crate::assets::VfxCameraViewSnapshot,
@@ -171,6 +175,8 @@ impl Scene {
             id,
             motion_origin: 0.,
             actor_samplers: HashMap::new(),
+            pending_loops: HashMap::new(),
+            transitioned_entities: Vec::new(),
             residents: HashMap::new(),
             particles: Default::default(),
             camera_view: crate::assets::VfxCameraViewSnapshot::from_view_matrices(
@@ -212,6 +218,7 @@ impl Scene {
         self.motion_origin = 0.;
         self.reset_residents();
         for entity in &mut self.entities {
+            entity.clip_origin = 0.;
             if let Some(rig) = &mut entity.actor { rig.rewind(); }
             if let Some(action) = self.actions.get_mut(&entity.id) {
                 action.player.environment = self.particles.borrowed();
@@ -396,10 +403,12 @@ impl Scene {
             clock: spec.motion.time.unwrap_or_default(),
             motion: spec.motion,
             motion_input: 0.,
+            clip_origin: 0.,
             duration: None,
             enabled: true,
             action_placement: None,
             prepared_options: spec.prepared_options,
+            hidden_attributes: BTreeSet::new(),
             skeleton: spec.skeleton,
             animation: spec
                 .animation
@@ -435,6 +444,9 @@ impl Scene {
         self.entities.retain(|entity| !removed.contains(&entity.id));
         self.residents.retain(|id, _| !removed.contains(id));
         self.actor_samplers.retain(|id, _| !removed.contains(id));
+        self.pending_loops.retain(|id, _| !removed.contains(id));
+        self.transitioned_entities
+            .retain(|id| !removed.contains(id));
         self.actions.retain(|owner, action| {
             action.remove_endpoints(&removed);
             !removed.contains(owner)
@@ -485,6 +497,76 @@ impl Scene {
         Ok(())
     }
 
+    /// Show or hide all submeshes carrying `attribute` on `id`, preserving any
+    /// unrelated `hidden_mesh_indices` (e.g. from IMC/EQP or other attributes).
+    /// Missing attributes are a clean no-op; repeated calls are idempotent.
+    pub fn set_attribute_visible(
+        &mut self,
+        assets: &Assets,
+        id: InstanceId,
+        attribute: &str,
+        visible: bool,
+    ) -> Result<(), SceneError> {
+        let entity = self.entity(id).ok_or_else(|| SceneError::UnknownEntity {
+            id: id.0.to_string(),
+        })?;
+        let model = assets.model(entity.model)?;
+        let matching: Vec<usize> = model
+            .meshes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| {
+                m.submesh
+                    .as_ref()
+                    .is_some_and(|s| s.attribute_names.iter().any(|a| a == attribute))
+                    .then_some(i)
+            })
+            .collect();
+        if matching.is_empty() {
+            return Ok(());
+        }
+        let mut next_hidden_attrs = entity.hidden_attributes.clone();
+        if visible {
+            next_hidden_attrs.remove(attribute);
+        } else {
+            next_hidden_attrs.insert(attribute.to_owned());
+        }
+        let mut hidden = entity
+            .prepared_options
+            .hidden_mesh_indices
+            .clone()
+            .unwrap_or_default();
+        for i in matching {
+            if visible {
+                let covered_by_other = model.meshes[i]
+                    .submesh
+                    .as_ref()
+                    .is_some_and(|s| {
+                        s.attribute_names
+                            .iter()
+                            .any(|a| next_hidden_attrs.contains(a))
+                    });
+                if !covered_by_other {
+                    hidden.retain(|&v| v != i);
+                }
+            } else if !hidden.contains(&i) {
+                hidden.push(i);
+            }
+        }
+        hidden.sort_unstable();
+        hidden.dedup();
+        let next_indices = (!hidden.is_empty()).then_some(hidden);
+        if next_indices == entity.prepared_options.hidden_mesh_indices
+            && next_hidden_attrs == entity.hidden_attributes
+        {
+            return Ok(());
+        }
+        let entity = self.entity_mut(id).unwrap();
+        entity.hidden_attributes = next_hidden_attrs;
+        entity.prepared_options.hidden_mesh_indices = next_indices;
+        Ok(())
+    }
+
     pub fn set_animation(
         &mut self,
         id: InstanceId,
@@ -503,6 +585,8 @@ impl Scene {
             actor.pose_override = None;
         }
         entity.animation = animation.map(|binding| AnimationState { binding, time: 0. });
+        self.pending_loops.remove(&id);
+        self.transitioned_entities.retain(|&e| e != id);
         Ok(())
     }
 
@@ -814,5 +898,151 @@ mod tests {
         let (scale, _, translation) = sword_world.to_scale_rotation_translation();
         assert!((translation - glam::Vec3::new(1.0, 2.0, 3.0)).length() < 1e-5);
         assert!((scale - glam::Vec3::ONE).length() < 1e-5);
+    }
+
+    #[test]
+    fn set_attribute_visible_preserves_unrelated_hidden_indices_and_is_idempotent() {
+        let make_mesh = |names: &[&str]| crate::assets::ModelMesh {
+            lod: Default::default(),
+            path: "bow.mdl".into(),
+            part_index: 0,
+            mesh_category: Some("normal".into()),
+            submesh: (!names.is_empty()).then(|| crate::assets::ModelSubmeshInfo {
+                index: 0,
+                table_index: 0,
+                imc_attribute_mask: None,
+                attribute_index_mask: 0,
+                attribute_index_mask_hex: "0x00000000".into(),
+                attribute_names: names.iter().map(|n| (*n).into()).collect(),
+                bone_start_index: 0,
+                bone_count: 0,
+            }),
+            shape_influences: Vec::new(),
+            shape_targets: Vec::new(),
+            material_index: 0,
+            material_slot: 0,
+            material_name: "/mt_bow.mtrl".into(),
+            color: [1.0; 3],
+            bone_table: None,
+            vertices: Vec::new(),
+            indices: Vec::new(),
+        };
+
+        let mut loaded = crate::scene::empty_model_data();
+        loaded.meshes = vec![
+            make_mesh(&[]),
+            make_mesh(&["atr_arrow"]),
+            make_mesh(&["atr_arrow", "atr_extra"]),
+            make_mesh(&["atr_other"]),
+        ];
+        let mut assets = Assets::new();
+        let (model_id, _) = assets.insert_loaded_model(loaded);
+
+        let mut scene = Scene::new();
+        // Mesh 0 is already hidden by an unrelated IMC/EQP rule.
+        let bow = scene
+            .add_entity(EntitySpec {
+                name: Some("bow".into()),
+                model: model_id,
+                prepared_options: PreparedModelOptions::default()
+                    .with_hidden_mesh_indices(vec![0]),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let rev0 = scene.revision();
+        // Unknown attribute is an idempotent no-op.
+        scene
+            .set_attribute_visible(&assets, bow, "atr_nonexistent", false)
+            .unwrap();
+        assert_eq!(scene.revision(), rev0);
+        assert_eq!(
+            scene.entity(bow).unwrap().prepared_options.hidden_mesh_indices,
+            Some(vec![0])
+        );
+
+        // Hide atr_arrow -> adds 1 and 2 while preserving 0.
+        scene
+            .set_attribute_visible(&assets, bow, "atr_arrow", false)
+            .unwrap();
+        assert_eq!(
+            scene.entity(bow).unwrap().prepared_options.hidden_mesh_indices,
+            Some(vec![0, 1, 2])
+        );
+        let rev1 = scene.revision();
+
+        // Repeated hide is idempotent (no duplicates, no revision bump).
+        scene
+            .set_attribute_visible(&assets, bow, "atr_arrow", false)
+            .unwrap();
+        assert_eq!(scene.revision(), rev1);
+        assert_eq!(
+            scene.entity(bow).unwrap().prepared_options.hidden_mesh_indices,
+            Some(vec![0, 1, 2])
+        );
+
+        // Also hide atr_extra (covers mesh 2).
+        scene
+            .set_attribute_visible(&assets, bow, "atr_extra", false)
+            .unwrap();
+        assert_eq!(
+            scene.entity(bow).unwrap().prepared_options.hidden_mesh_indices,
+            Some(vec![0, 1, 2])
+        );
+
+        // Showing atr_arrow reveals 1, keeps 2 hidden (still covered by atr_extra) and keeps 0 hidden!
+        scene
+            .set_attribute_visible(&assets, bow, "atr_arrow", true)
+            .unwrap();
+        assert_eq!(
+            scene.entity(bow).unwrap().prepared_options.hidden_mesh_indices,
+            Some(vec![0, 2])
+        );
+
+        // Showing atr_extra reveals 2 while preserving IMC/EQP hidden mesh 0.
+        scene
+            .set_attribute_visible(&assets, bow, "atr_extra", true)
+            .unwrap();
+        assert_eq!(
+            scene.entity(bow).unwrap().prepared_options.hidden_mesh_indices,
+            Some(vec![0])
+        );
+
+        // Separate entity with no baseline hidden indices normalizes back to None.
+        let clean_bow = scene
+            .add_entity(EntitySpec {
+                name: Some("clean_bow".into()),
+                model: model_id,
+                ..Default::default()
+            })
+            .unwrap();
+        scene
+            .set_attribute_visible(&assets, clean_bow, "atr_arrow", false)
+            .unwrap();
+        assert_eq!(
+            scene
+                .entity(clean_bow)
+                .unwrap()
+                .prepared_options
+                .hidden_mesh_indices,
+            Some(vec![1, 2])
+        );
+        scene
+            .set_attribute_visible(&assets, clean_bow, "atr_arrow", true)
+            .unwrap();
+        assert_eq!(
+            scene
+                .entity(clean_bow)
+                .unwrap()
+                .prepared_options
+                .hidden_mesh_indices,
+            None
+        );
+
+        // Unknown entity reports an error.
+        assert!(matches!(
+            scene.set_attribute_visible(&assets, InstanceId(9999), "atr_arrow", true),
+            Err(SceneError::UnknownEntity { .. })
+        ));
     }
 }

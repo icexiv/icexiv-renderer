@@ -119,6 +119,31 @@ impl StandaloneMotion {
     }
 }
 
+/// Collect sorted mesh indices whose submesh carries any of the requested attribute names.
+pub(crate) fn hidden_mesh_indices_for_attributes(
+    meshes: &[crate::assets::ModelMesh],
+    attributes: &[String],
+) -> Vec<usize> {
+    if attributes.is_empty() {
+        return Vec::new();
+    }
+    meshes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, mesh)| {
+            mesh.submesh
+                .as_ref()
+                .is_some_and(|submesh| {
+                    submesh
+                        .attribute_names
+                        .iter()
+                        .any(|attr| attributes.iter().any(|hidden| hidden == attr))
+                })
+                .then_some(index)
+        })
+        .collect()
+}
+
 /// Filter standalone equipment submeshes by IMC variant attribute names
 /// (`atr_{slot}v_{a..j}` mapped to bits `0..=9`), keeping non-variant
 /// attributes (`atr_lod`, `atr_ude`, `atr_hij`, `atr_arm`, etc.) visible,
@@ -192,6 +217,8 @@ pub enum StandaloneSpec {
         item_id: u32,
         #[serde(default = "default_true")]
         resident: bool,
+        #[serde(default)]
+        hidden_attributes: Vec<String>,
     },
     #[serde(rename_all = "camelCase")]
     Chara {
@@ -431,6 +458,7 @@ pub(super) async fn prepare_object<R: AsyncResource, T>(
             stain_ids,
             item_id,
             resident,
+            hidden_attributes,
         } => {
             let req = ModelLoadRequest {
                 item_id: *item_id,
@@ -480,7 +508,12 @@ pub(super) async fn prepare_object<R: AsyncResource, T>(
                     .await?,
                 );
             }
-            instances.push(prepare(data, opts, sk.as_ref()));
+            let mut weapon_opts = opts;
+            let hidden = hidden_mesh_indices_for_attributes(&data.meshes, hidden_attributes);
+            if !hidden.is_empty() {
+                weapon_opts = weapon_opts.with_hidden_mesh_indices(hidden);
+            }
+            instances.push(prepare(data, weapon_opts, sk.as_ref()));
         }
         StandaloneSpec::Chara {
             chara_kind,
@@ -733,5 +766,52 @@ mod tests {
         )];
         apply_equipment_standalone_visibility(&mut bare_only);
         assert_eq!(bare_only.meshes.len(), 1);
+    }
+
+    #[test]
+    fn hidden_mesh_indices_for_attributes_selects_only_matching_submeshes() {
+        let make_mesh = |names: &[&str]| crate::assets::ModelMesh {
+            lod: Default::default(),
+            path: "bow.mdl".into(),
+            part_index: 0,
+            mesh_category: Some("normal".into()),
+            submesh: (!names.is_empty()).then(|| crate::assets::ModelSubmeshInfo {
+                index: 0,
+                table_index: 0,
+                imc_attribute_mask: None,
+                attribute_index_mask: 0,
+                attribute_index_mask_hex: "0x00000000".into(),
+                attribute_names: names.iter().map(|n| (*n).into()).collect(),
+                bone_start_index: 0,
+                bone_count: 0,
+            }),
+            shape_influences: Vec::new(),
+            shape_targets: Vec::new(),
+            material_index: 0,
+            material_slot: 0,
+            material_name: "/mt_bow.mtrl".into(),
+            color: [1.0; 3],
+            bone_table: None,
+            vertices: Vec::new(),
+            indices: Vec::new(),
+        };
+        let meshes = vec![
+            make_mesh(&[]),
+            make_mesh(&["atr_arrow"]),
+            make_mesh(&["atr_lod"]),
+            make_mesh(&["atr_arrow", "atr_extra"]),
+        ];
+        assert_eq!(
+            hidden_mesh_indices_for_attributes(&meshes, &["atr_arrow".into()]),
+            vec![1, 3]
+        );
+        assert_eq!(
+            hidden_mesh_indices_for_attributes(&meshes, &["atr_missing".into()]),
+            Vec::<usize>::new()
+        );
+        assert_eq!(
+            hidden_mesh_indices_for_attributes(&meshes, &[]),
+            Vec::<usize>::new()
+        );
     }
 }

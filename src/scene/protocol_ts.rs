@@ -115,6 +115,12 @@ export interface StandaloneAnimation {
   record: string;
 }
 
+export interface ActorClipSource {
+  pap: string;
+  poseSklb?: string;
+  record?: string | number;
+}
+
 export interface MeshAnimation {
   sklb: string;
   pap: string;
@@ -152,6 +158,7 @@ export interface WeaponAsset {
   model?: string;
   resident?: boolean;
   animation?: StandaloneAnimation;
+  hiddenAttributes?: string[];
 }
 
 export interface EquipmentAsset extends EquipmentPiece {
@@ -364,5 +371,43 @@ mod tests {
         };
         let att_json = serde_json::to_value(&attachment).unwrap();
         assert_eq!(att_json["inheritBoneScale"], false);
+
+        let weapon = EntityAssetSpec::Weapon {
+            model_main: "1".into(),
+            model_sub: None,
+            stain_ids: None,
+            item_id: None,
+            model: None,
+            resident: true,
+            animation: None,
+            hidden_attributes: vec!["atr_arrow".into()],
+        };
+        let weapon_json = serde_json::to_value(&weapon).unwrap();
+        assert_eq!(weapon_json["hiddenAttributes"], serde_json::json!(["atr_arrow"]));
+        let roundtrip: EntityAssetSpec = serde_json::from_value(weapon_json).unwrap();
+        assert_eq!(roundtrip, weapon);
+
+        let default_weapon: EntityAssetSpec = serde_json::from_value(serde_json::json!({
+            "kind": "weapon",
+            "modelMain": "1"
+        }))
+        .unwrap();
+        let default_weapon_json = serde_json::to_value(&default_weapon).unwrap();
+        assert!(default_weapon_json.get("hiddenAttributes").is_none());
+
+        let clip_source = crate::scene::protocol::ActorClipSource {
+            pap: "chara/human/c0801/animation/a0001/bt_2ff_emp/emote/b_pose01_loop.pap".into(),
+            pose_sklb: Some("chara/human/c0801/skeleton/base/b0001/skl_c0801b0001.sklb".into()),
+            record: Some(crate::scene::protocol::RecordSelector::Name("cbbm_pose01_2lp".into())),
+        };
+        let clip_json = serde_json::to_value(&clip_source).unwrap();
+        assert_eq!(
+            clip_json["poseSklb"],
+            "chara/human/c0801/skeleton/base/b0001/skl_c0801b0001.sklb"
+        );
+        assert_eq!(clip_json["record"], "cbbm_pose01_2lp");
+        let clip_roundtrip: crate::scene::protocol::ActorClipSource =
+            serde_json::from_value(clip_json).unwrap();
+        assert_eq!(clip_roundtrip, clip_source);
     }
 }

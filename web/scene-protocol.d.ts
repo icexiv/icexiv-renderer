@@ -106,6 +106,12 @@ export interface StandaloneAnimation {
   record: string;
 }
 
+export interface ActorClipSource {
+  pap: string;
+  poseSklb?: string;
+  record?: string | number;
+}
+
 export interface MeshAnimation {
   sklb: string;
   pap: string;
@@ -143,6 +149,7 @@ export interface WeaponAsset {
   model?: string;
   resident?: boolean;
   animation?: StandaloneAnimation;
+  hiddenAttributes?: string[];
 }
 
 export interface EquipmentAsset extends EquipmentPiece {

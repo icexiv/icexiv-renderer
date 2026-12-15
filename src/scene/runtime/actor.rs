@@ -278,6 +278,7 @@ impl Scene {
             }
             entity.bind_points = bundle.bind_points.into();
             entity.damage_bounds = bundle.damage_bounds.map(std::sync::Arc::new);
+            entity.hidden_attributes = bundle.hidden_attributes;
         }
         for piece in bundle.sub_pieces {
             let (piece_model, notes) = assets.insert_loaded_model(piece.model);
@@ -412,6 +413,7 @@ impl Scene {
             entity.prepared_options = bundle.options.with_component_preview_layout(false);
             entity.bind_points = bundle.bind_points.into();
             entity.damage_bounds = bundle.damage_bounds.map(std::sync::Arc::new);
+            entity.hidden_attributes = bundle.hidden_attributes;
         }
         for piece in bundle.sub_pieces {
             let (piece_model, notes) = assets.insert_loaded_model(piece.model);
@@ -791,6 +793,7 @@ mod tests {
             collision: None,
             center_on_target_ring: true,
             action_pose_mode: ActionPoseMode::RootTransform,
+            hidden_attributes: Default::default(),
         };
         let mut assets = Assets::new();
         let mut scene = Scene::new();

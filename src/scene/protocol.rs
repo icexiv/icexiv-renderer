@@ -104,6 +104,17 @@ pub struct StandaloneAnimationSpec {
     pub record: String,
 }
 
+/// One PAP clip reference for an actor (optionally retargeted from `pose_sklb`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActorClipSource {
+    pub pap: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pose_sklb: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record: Option<RecordSelector>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MeshAnimationSpec {
@@ -185,6 +196,8 @@ pub enum EntityAssetSpec {
         resident: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         animation: Option<StandaloneAnimationSpec>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        hidden_attributes: Vec<String>,
     },
     Equipment {
         #[serde(flatten)]

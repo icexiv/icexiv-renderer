@@ -1157,6 +1157,7 @@ fn retail_color_table_regression() -> Result<()> {
                     stain_ids: [0; 2],
                     item_id: if name == "compat" { 45068 } else { 0 },
                     resident: false,
+                    hidden_attributes: Vec::new(),
                 }
                 .load(&mut game, None)?
                 .model

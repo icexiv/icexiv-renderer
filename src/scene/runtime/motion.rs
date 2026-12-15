@@ -3,6 +3,52 @@ use super::*;
 
 pub(super) type PoseSampler = Box<dyn FnMut(f64) -> Result<Vec<f32>, SceneError>>;
 
+pub(super) enum PendingLoop {
+    Animation {
+        record: usize,
+    },
+    ActorSampler {
+        duration: f64,
+        sampler: PoseSampler,
+    },
+}
+
+pub(in crate::scene) fn rest_locals(rig: &ModelSkeleton) -> Vec<f32> {
+    rig.rest_pose
+        .iter()
+        .flat_map(|b| b.translation.into_iter().chain(b.rotation).chain(b.scale))
+        .collect()
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn load_actor_pap_clip(
+    sklb: &[u8],
+    pap: Vec<u8>,
+    record: Option<&super::super::protocol::RecordSelector>,
+) -> Result<(String, crate::animation::PapPose), crate::animation::AnimationError> {
+    use super::super::protocol::RecordSelector;
+    match record.cloned().unwrap_or(RecordSelector::Index(0)) {
+        RecordSelector::Name(name) => {
+            let pose = crate::animation::PapPose::named(sklb, pap, name.as_bytes())?;
+            Ok((name, pose))
+        }
+        RecordSelector::Index(index) => {
+            let resolved_name = crate::animation::parse_pap(&pap)
+                .ok()
+                .and_then(|parsed| {
+                    parsed
+                        .records()
+                        .nth(index)
+                        .map(|r| String::from_utf8_lossy(r.name).into_owned())
+                })
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| index.to_string());
+            let pose = crate::animation::PapPose::new(sklb, pap, index)?;
+            Ok((resolved_name, pose))
+        }
+    }
+}
+
 pub(super) fn valid_transform(matrix: Mat4) -> bool {
     matrix.is_finite()
         && matrix.determinant().abs() > 1e-8
@@ -19,12 +65,67 @@ impl Scene {
     pub(super) fn evaluate_motion(&mut self, assets: &Assets) -> Result<(), SceneError> {
         let scene_time = self.clock.host_tick as f64 / 60. - self.motion_origin;
         for index in 0..self.entities.len() {
-            let entity = &self.entities[index];
-            let input = match (entity.motion.clock, entity.parent) {
-                (Some(MotionClockMode::Parent), Some(id)) => self.entities[self.indices[&id]].clock,
+            let id = self.entities[index].id;
+            let input = match (self.entities[index].motion.clock, self.entities[index].parent) {
+                (Some(MotionClockMode::Parent), Some(pid)) => self.entities[self.indices[&pid]].clock,
                 _ => scene_time,
             };
-            let duration = if let Some(state) = &entity.animation {
+            let paused = self.entities[index].motion.paused.unwrap_or(false);
+            let mut elapsed = self.entities[index].motion.time.unwrap_or_default()
+                + if paused {
+                    0.
+                } else {
+                    input - self.entities[index].clip_origin
+                };
+
+            let intro_duration = if self.pending_loops.contains_key(&id) {
+                if let Some(state) = &self.entities[index].animation {
+                    let set = assets.animations(state.binding.animations)?;
+                    let clip = set.animations.get(state.binding.record).ok_or_else(|| {
+                        SceneError::InvalidAnimation {
+                            record: state.binding.record,
+                            reason: "animation record is absent".to_owned(),
+                        }
+                    })?;
+                    Some(f64::from(clip.duration_ms) / 1000.)
+                } else {
+                    self.entities[index].duration
+                }
+            } else {
+                None
+            };
+
+            if let Some(intro_dur) = intro_duration
+                && intro_dur > 0.
+                && elapsed >= intro_dur
+                && let Some(next) = self.pending_loops.remove(&id)
+            {
+                let entity = &mut self.entities[index];
+                elapsed -= intro_dur;
+                if !paused {
+                    entity.clip_origin += intro_dur;
+                } else {
+                    entity.motion.time = Some(elapsed);
+                }
+                match next {
+                    PendingLoop::Animation { record } => {
+                        if let Some(state) = &mut entity.animation {
+                            state.binding.record = record;
+                            state.binding.offset = 0.;
+                            state.binding.looping = true;
+                        }
+                    }
+                    PendingLoop::ActorSampler { duration, sampler } => {
+                        entity.duration = Some(duration);
+                        self.actor_samplers.insert(id, sampler);
+                    }
+                }
+                if !self.transitioned_entities.contains(&id) {
+                    self.transitioned_entities.push(id);
+                }
+            }
+
+            let duration = if let Some(state) = &self.entities[index].animation {
                 let binding = &state.binding;
                 let set = assets.animations(binding.animations)?;
                 let clip = set.animations.get(binding.record).ok_or_else(|| {
@@ -37,17 +138,13 @@ impl Scene {
                     .looping
                     .then_some(f64::from(clip.duration_ms) / 1000.)
             } else {
-                entity.duration
+                self.entities[index].duration
             };
             let entity = &mut self.entities[index];
             entity.motion_input = input;
-            entity.clock = entity.motion.time.unwrap_or_default()
-                + if entity.motion.paused.unwrap_or(false) {
-                    0.
-                } else {
-                    input
-                };
-            if let Some(duration) = duration
+            entity.clock = elapsed.max(0.);
+            if !self.pending_loops.contains_key(&id)
+                && let Some(duration) = duration
                 && duration > 0.
                 && entity.clock > duration
             {
@@ -80,6 +177,11 @@ impl Scene {
             return Err(SceneError::InvalidDelta);
         }
         for entity in &mut self.entities {
+            if entity.motion.clock != Some(MotionClockMode::Parent)
+                && !entity.motion.paused.unwrap_or(false)
+            {
+                entity.clip_origin = 0.;
+            }
             if let Some(actor) = &mut entity.actor { actor.physics.reset(); }
         }
         self.motion_origin = self.clock.host_tick as f64 / 60. - seconds;
@@ -87,6 +189,27 @@ impl Scene {
         self.refresh_collision();
         self.revision += 1;
         Ok(())
+    }
+
+    /// Returns true if `id` is currently playing a one-shot intro clip queued to
+    /// transition automatically into a looping clip.
+    pub fn has_pending_loop(&self, id: InstanceId) -> bool {
+        self.pending_loops.contains_key(&id)
+    }
+
+    /// Drain the IDs of entities whose one-shot intro clip finished and handed
+    /// off to their looping clip since the last call.
+    pub fn take_transitioned_entities(&mut self) -> Vec<InstanceId> {
+        std::mem::take(&mut self.transitioned_entities)
+    }
+
+    fn current_motion_input(&self, id: InstanceId) -> f64 {
+        let scene_time = self.clock.host_tick as f64 / 60. - self.motion_origin;
+        let entity = self.entity(id).expect("validated entity id");
+        match (entity.motion.clock, entity.parent) {
+            (Some(MotionClockMode::Parent), Some(pid)) => self.entities[self.indices[&pid]].clock,
+            _ => scene_time,
+        }
     }
 
     /// Host-provided base pose using ten local TRS floats per bone, in skeleton order.
@@ -109,7 +232,178 @@ impl Scene {
         entity.actor.as_mut().unwrap().physics.reset();
         entity.duration = duration;
         self.actor_samplers.insert(owner, Box::new(sampler));
+        self.pending_loops.remove(&owner);
+        self.transitioned_entities.retain(|&e| e != owner);
         self.revision += 1;
+        Ok(())
+    }
+
+    /// Install an actor pose sampler, optionally preceded by a one-shot intro
+    /// sampler that plays for `intro_duration` seconds before seamlessly handing
+    /// off to the looping sampler. Resets the entity's clip clock to 0.
+    pub fn set_actor_sampler_with_intro(
+        &mut self,
+        owner: InstanceId,
+        loop_duration: Option<f64>,
+        loop_sampler: impl FnMut(f64) -> Result<Vec<f32>, SceneError> + 'static,
+        intro: Option<(f64, Box<dyn FnMut(f64) -> Result<Vec<f32>, SceneError>>)>,
+    ) -> Result<(), SceneError> {
+        let entity = self.entity(owner).ok_or_else(|| unknown(owner))?;
+        if entity.actor.is_none() {
+            return Err(SceneError::Actor {
+                reason: "pose sampler requires an actor".to_owned(),
+            });
+        }
+        if loop_duration.is_some_and(|t| !t.is_finite() || t <= 0.) {
+            return Err(SceneError::InvalidMotion {
+                entity: owner.0.to_string(),
+                reason: "invalid actor motion duration".into(),
+            });
+        }
+        if let Some((intro_dur, _)) = &intro {
+            if !intro_dur.is_finite() || *intro_dur <= 0. {
+                return Err(SceneError::InvalidMotion {
+                    entity: owner.0.to_string(),
+                    reason: "invalid actor intro duration".into(),
+                });
+            }
+            if loop_duration.is_none() {
+                return Err(SceneError::InvalidMotion {
+                    entity: owner.0.to_string(),
+                    reason: "actor intro transition requires a finite loop duration".into(),
+                });
+            }
+        }
+        let input = self.current_motion_input(owner);
+        let active_duration = intro.as_ref().map(|(d, _)| *d).or(loop_duration);
+        let entity = self.entity_mut(owner).unwrap();
+        let actor = entity.actor.as_mut().unwrap();
+        actor.physics.reset();
+        actor.pose_override = None;
+        if entity.motion.paused.unwrap_or(false) {
+            entity.motion.time = Some(0.);
+            entity.clip_origin = 0.;
+        } else {
+            entity.motion.time = None;
+            entity.clip_origin = input;
+            entity.motion_input = input;
+        }
+        entity.clock = 0.;
+        entity.duration = active_duration;
+        self.pending_loops.remove(&owner);
+        self.transitioned_entities.retain(|&e| e != owner);
+        match intro {
+            Some((_, intro_sampler)) => {
+                self.actor_samplers.insert(owner, intro_sampler);
+                self.pending_loops.insert(
+                    owner,
+                    PendingLoop::ActorSampler {
+                        duration: loop_duration.expect("validated loop duration"),
+                        sampler: Box::new(loop_sampler),
+                    },
+                );
+            }
+            None => {
+                self.actor_samplers.insert(owner, Box::new(loop_sampler));
+            }
+        }
+        self.revision += 1;
+        Ok(())
+    }
+
+    /// Replace an actor's PAP clip in place without rebuilding the model,
+    /// equipment, materials, attached children, or resident VFX.
+    ///
+    /// Both `loop_clip` and optional `intro_clip` are retargeted onto `owner`'s
+    /// base skeleton. When `intro_clip` is supplied, it plays once and then
+    /// automatically transitions into `loop_clip` with zero dropped frame time.
+    pub fn set_actor_clip(
+        &mut self,
+        assets: &Assets,
+        owner: InstanceId,
+        mut loop_clip: crate::animation::PapPose,
+        mut intro_clip: Option<crate::animation::PapPose>,
+    ) -> Result<(), SceneError> {
+        let entity = self.entity(owner).ok_or_else(|| unknown(owner))?;
+        if entity.actor.is_none() {
+            return Err(SceneError::Actor {
+                reason: "set_actor_clip requires an actor".to_owned(),
+            });
+        }
+        let skeleton_id = entity.skeleton.ok_or_else(|| SceneError::Actor {
+            reason: "actor has no base skeleton".to_owned(),
+        })?;
+        let skeleton = assets.skeleton(skeleton_id)?;
+        let names = skeleton.bone_names.clone();
+        let rest = rest_locals(skeleton);
+
+        let loop_duration = loop_clip.duration_seconds();
+        if !loop_duration.is_finite() || loop_duration <= 0. {
+            return Err(SceneError::InvalidMotion {
+                entity: owner.0.to_string(),
+                reason: "invalid actor clip duration".into(),
+            });
+        }
+        // Validate retargeting on frame 0 before mutating live scene state.
+        loop_clip
+            .sample(0.)
+            .and_then(|_| loop_clip.retargeted_local_pose(names.iter().map(String::as_bytes), &rest))
+            .map_err(|e| SceneError::Actor {
+                reason: e.to_string(),
+            })?;
+
+        let intro = if let Some(mut intro) = intro_clip.take() {
+            let intro_duration = intro.duration_seconds();
+            if !intro_duration.is_finite() || intro_duration <= 0. {
+                return Err(SceneError::InvalidMotion {
+                    entity: owner.0.to_string(),
+                    reason: "invalid actor intro duration".into(),
+                });
+            }
+            intro
+                .sample(0.)
+                .and_then(|_| {
+                    intro.retargeted_local_pose(names.iter().map(String::as_bytes), &rest)
+                })
+                .map_err(|e| SceneError::Actor {
+                    reason: e.to_string(),
+                })?;
+            let intro_names = names.clone();
+            let intro_rest = rest.clone();
+            let sampler: PoseSampler = Box::new(move |time| {
+                let t = time.clamp(0., intro.duration_seconds());
+                intro
+                    .sample(t)
+                    .and_then(|_| {
+                        intro.retargeted_local_pose(
+                            intro_names.iter().map(String::as_bytes),
+                            &intro_rest,
+                        )
+                    })
+                    .map_err(|e| SceneError::Actor {
+                        reason: e.to_string(),
+                    })
+            });
+            Some((intro_duration, sampler))
+        } else {
+            None
+        };
+
+        let loop_sampler = move |time: f64| {
+            let t = time.clamp(0., loop_clip.duration_seconds());
+            loop_clip
+                .sample(t)
+                .and_then(|_| {
+                    loop_clip.retargeted_local_pose(names.iter().map(String::as_bytes), &rest)
+                })
+                .map_err(|e| SceneError::Actor {
+                    reason: e.to_string(),
+                })
+        };
+
+        self.set_actor_sampler_with_intro(owner, Some(loop_duration), loop_sampler, intro)?;
+        self.evaluate_motion(assets)?;
+        self.refresh_collision();
         Ok(())
     }
 
@@ -140,21 +434,57 @@ impl Scene {
         duration: Option<f64>,
         synced: bool,
     ) -> Result<(), SceneError> {
-        let entity = self.entity_mut(id).ok_or_else(|| unknown(id))?;
+        self.select_motion_record_with_intro(assets, id, name, None, duration, synced)
+    }
+
+    /// Select a playable record from the entity's PAP, optionally playing a one-shot
+    /// `intro_name` record from the same PAP before automatically looping `name`.
+    pub fn select_motion_record_with_intro(
+        &mut self,
+        assets: &Assets,
+        id: InstanceId,
+        name: &str,
+        intro_name: Option<&str>,
+        duration: Option<f64>,
+        synced: bool,
+    ) -> Result<(), SceneError> {
+        let input = if self.entity(id).is_some() {
+            self.current_motion_input(id)
+        } else {
+            return Err(unknown(id));
+        };
+        let entity = self.entity_mut(id).unwrap();
         let invalid = |reason: &str| SceneError::InvalidMotion {
             entity: id.0.to_string(),
             reason: reason.to_owned(),
         };
+        let mut pending = None;
         if let Some(state) = &mut entity.animation {
             let clips = &assets.animations(state.binding.animations)?.animations;
-            let record = clips
-                .iter()
-                .position(|clip| {
-                    clip.name == name && clip.duration_ms.is_finite() && clip.duration_ms > 0.
-                })
-                .ok_or_else(|| invalid(&format!("no playable record {name}")))?;
-            state.binding.record = record;
-            state.binding.offset = 0.;
+            let find_playable = |record_name: &str| {
+                clips
+                    .iter()
+                    .position(|clip| {
+                        clip.name == record_name
+                            && clip.duration_ms.is_finite()
+                            && clip.duration_ms > 0.
+                    })
+                    .ok_or_else(|| invalid(&format!("no playable record {record_name}")))
+            };
+            let loop_record = find_playable(name)?;
+            if let Some(intro) = intro_name {
+                let intro_record = find_playable(intro)?;
+                state.binding.record = intro_record;
+                state.binding.offset = 0.;
+                state.binding.looping = false;
+                pending = Some(PendingLoop::Animation {
+                    record: loop_record,
+                });
+            } else {
+                state.binding.record = loop_record;
+                state.binding.offset = 0.;
+                state.binding.looping = true;
+            }
         } else if entity.actor.is_some() {
             if duration.is_some_and(|d| !d.is_finite() || d <= 0.) {
                 return Err(invalid("invalid record duration"));
@@ -166,11 +496,21 @@ impl Scene {
             return Err(invalid("entity has no motion source"));
         }
         if let Some(actor) = &mut entity.actor { actor.physics.reset(); }
-        entity.motion.time = Some(if entity.motion.paused.unwrap_or(false) || synced {
-            0.
+        if entity.motion.paused.unwrap_or(false) || synced {
+            entity.motion.time = Some(0.);
+            entity.clip_origin = 0.;
         } else {
-            -entity.motion_input
-        });
+            entity.motion.time = None;
+            entity.clip_origin = input;
+            entity.motion_input = input;
+        }
+        entity.clock = 0.;
+        if let Some(next) = pending {
+            self.pending_loops.insert(id, next);
+        } else {
+            self.pending_loops.remove(&id);
+        }
+        self.transitioned_entities.retain(|&e| e != id);
         Ok(())
     }
 
@@ -470,5 +810,215 @@ mod tests {
         scene.advance(&assets, 0.).unwrap();
         assert!(scene.action(owner).is_none());
         assert!(scene.entity(child).is_none());
+    }
+
+    fn test_actor_skeleton() -> ModelSkeleton {
+        use crate::assets::formats::havok::skeleton::BoneTransform;
+        ModelSkeleton {
+            bone_names: vec!["n_root".into(), "n_buki_r".into()],
+            parent_indices: vec![-1, 0],
+            rest_pose: vec![BoneTransform::IDENTITY, BoneTransform::IDENTITY],
+            body_scaling: None,
+        }
+    }
+
+    fn locals_with_hand_x(x: f32) -> Vec<f32> {
+        vec![
+            0., 0., 0., 0., 0., 0., 1., 1., 1., 1.,
+            x, 0., 0., 0., 0., 0., 1., 1., 1., 1.,
+        ]
+    }
+
+    #[test]
+    fn actor_sampler_intro_transitions_seamlessly_to_loop_without_rebuilding_entity() {
+        let mut assets = Assets::new();
+        let mut scene = Scene::new();
+        let actor = scene
+            .spawn(
+                &mut assets,
+                EntitySpec {
+                    name: Some("wearer".into()),
+                    ..Default::default()
+                },
+                crate::scene::actor::ActorAssets {
+                    physics: Default::default(),
+                    model: crate::scene::empty_model_data(),
+                    skeleton: test_actor_skeleton(),
+                    partials: Vec::new(),
+                    options: Default::default(),
+                    bind_points: Vec::new(),
+                    damage_bounds: Default::default(),
+                    vfx_mounts: Default::default(),
+                },
+            )
+            .unwrap();
+        let weapon = scene
+            .add_entity(EntitySpec {
+                name: Some("item".into()),
+                parent: Some(actor),
+                anchor_bone: Some("n_buki_r".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let model_before = scene.entity(actor).unwrap().model;
+        let skel_before = scene.entity(actor).unwrap().skeleton;
+
+        // Advance scene clock to 2.0s before switching clips.
+        scene.step_ticks(&assets, 120).unwrap();
+
+        // Install an intro (0.5s: x = 1 + t) -> loop (1.0s: x = 10 + t).
+        let intro: PoseSampler = Box::new(|t| Ok(locals_with_hand_x(1.0 + t as f32)));
+        scene
+            .set_actor_sampler_with_intro(
+                actor,
+                Some(1.0),
+                |t| Ok(locals_with_hand_x(10.0 + t as f32)),
+                Some((0.5, intro)),
+            )
+            .unwrap();
+        scene.advance(&assets, 0.).unwrap();
+
+        // Entity model, skeleton, and attached weapon were preserved in place.
+        assert_eq!(scene.entity(actor).unwrap().model, model_before);
+        assert_eq!(scene.entity(actor).unwrap().skeleton, skel_before);
+        assert_eq!(scene.entity(weapon).unwrap().parent, Some(actor));
+        assert!(scene.has_pending_loop(actor));
+        assert!((scene.entity(actor).unwrap().clock - 0.0).abs() < 1e-6);
+        assert!((scene.entity(weapon).unwrap().world_transform.w_axis.x - 1.0).abs() < 1e-4);
+
+        // Halfway through intro (0.25s = 15 ticks).
+        scene.step_ticks(&assets, 15).unwrap();
+        assert!(scene.has_pending_loop(actor));
+        assert!(scene.take_transitioned_entities().is_empty());
+        assert!((scene.entity(actor).unwrap().clock - 0.25).abs() < 1e-5);
+        assert!((scene.entity(weapon).unwrap().world_transform.w_axis.x - 1.25).abs() < 1e-4);
+
+        // Step past intro end (16 more ticks => 31/60s = 0.516667s >= 0.5s).
+        scene.step_ticks(&assets, 16).unwrap();
+        assert!(!scene.has_pending_loop(actor));
+        assert_eq!(scene.take_transitioned_entities(), vec![actor]);
+        let expected_loop_t = 31.0 / 60.0 - 0.5;
+        assert!((scene.entity(actor).unwrap().clock - expected_loop_t).abs() < 1e-5);
+        assert!(
+            (scene.entity(weapon).unwrap().world_transform.w_axis.x - (10.0 + expected_loop_t as f32))
+                .abs()
+                < 1e-4
+        );
+
+        // Stepping one full loop period wraps smoothly without re-emitting transition.
+        scene.step_ticks(&assets, 60).unwrap();
+        assert!(scene.take_transitioned_entities().is_empty());
+        assert!((scene.entity(actor).unwrap().clock - expected_loop_t).abs() < 1e-4);
+
+        // Seeking after clip switch seeks cleanly to positive target seconds.
+        scene.seek_motion(&assets, 0.4).unwrap();
+        assert!((scene.entity(actor).unwrap().clock - 0.4).abs() < 1e-5);
+        assert!((scene.entity(weapon).unwrap().world_transform.w_axis.x - 10.4).abs() < 1e-4);
+
+        // Starting another intro then immediately replacing it cancels the pending intro.
+        let intro2: PoseSampler = Box::new(|_| Ok(locals_with_hand_x(50.0)));
+        scene
+            .set_actor_sampler_with_intro(
+                actor,
+                Some(1.0),
+                |_| Ok(locals_with_hand_x(60.0)),
+                Some((0.5, intro2)),
+            )
+            .unwrap();
+        assert!(scene.has_pending_loop(actor));
+        scene
+            .set_actor_sampler_with_intro(actor, Some(1.0), |_| Ok(locals_with_hand_x(7.0)), None)
+            .unwrap();
+        assert!(!scene.has_pending_loop(actor));
+        scene.step_ticks(&assets, 60).unwrap();
+        assert!((scene.entity(weapon).unwrap().world_transform.w_axis.x - 7.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn select_motion_record_with_intro_transitions_weapon_animation_to_loop() {
+        use crate::assets::formats::havok::animation::{ModelAnimation, ModelAnimationSet};
+        let mut assets = Assets::new();
+        let skel_id = assets.intern_skeleton(test_actor_skeleton());
+        let clip = |name: &str, duration_ms: f32| ModelAnimation {
+            name: name.into(),
+            duration_ms,
+        };
+        let mut set = ModelAnimationSet::empty();
+        set.animations = vec![
+            clip("cbnw_id0", 500.0),
+            clip("cbbw_activ", 500.0),
+            clip("cbbw_id0", 2000.0),
+        ];
+        let anim_id = assets.insert_animations(AssetId::from_key("weapon-pap"), set);
+        let mut scene = Scene::new();
+        let weapon = scene
+            .add_entity(EntitySpec {
+                name: Some("item".into()),
+                skeleton: Some(skel_id),
+                animation: Some(AnimationBinding {
+                    animations: anim_id,
+                    record: 0,
+                    offset: 0.0,
+                    looping: true,
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+
+        // Advance 1.0s before switching.
+        scene.step_ticks(&assets, 60).unwrap();
+
+        // Unknown intro fails atomically without altering current animation.
+        assert!(
+            scene
+                .select_motion_record_with_intro(
+                    &assets,
+                    weapon,
+                    "cbbw_id0",
+                    Some("missing_intro"),
+                    None,
+                    false,
+                )
+                .is_err()
+        );
+        assert_eq!(scene.entity(weapon).unwrap().animation.as_ref().unwrap().binding.record, 0);
+
+        // Play cbbw_activ (0.5s) once, then automatically loop cbbw_id0 (2.0s).
+        scene
+            .select_motion_record_with_intro(
+                &assets,
+                weapon,
+                "cbbw_id0",
+                Some("cbbw_activ"),
+                None,
+                false,
+            )
+            .unwrap();
+        let binding = &scene.entity(weapon).unwrap().animation.as_ref().unwrap().binding;
+        assert_eq!(binding.record, 1);
+        assert!(!binding.looping);
+        assert!(scene.has_pending_loop(weapon));
+        assert!((scene.entity(weapon).unwrap().clock - 0.0).abs() < 1e-6);
+
+        // Mid-intro (0.25s).
+        scene.step_ticks(&assets, 15).unwrap();
+        assert_eq!(scene.entity(weapon).unwrap().animation.as_ref().unwrap().binding.record, 1);
+        assert!(scene.has_pending_loop(weapon));
+        assert!(scene.take_transitioned_entities().is_empty());
+
+        // Cross intro boundary (31/60s >= 0.5s) -> transitions to cbbw_id0 (record 2, looping).
+        scene.step_ticks(&assets, 16).unwrap();
+        let binding = &scene.entity(weapon).unwrap().animation.as_ref().unwrap().binding;
+        assert_eq!(binding.record, 2);
+        assert!(binding.looping);
+        assert!(!scene.has_pending_loop(weapon));
+        assert_eq!(scene.take_transitioned_entities(), vec![weapon]);
+        let expected_t = 31.0 / 60.0 - 0.5;
+        assert!((scene.entity(weapon).unwrap().clock - expected_t).abs() < 1e-5);
+
+        // Loop wraps cleanly around 2.0s duration.
+        scene.step_ticks(&assets, 120).unwrap();
+        assert!(scene.take_transitioned_entities().is_empty());
+        assert!((scene.entity(weapon).unwrap().clock - expected_t).abs() < 1e-4);
     }
 }

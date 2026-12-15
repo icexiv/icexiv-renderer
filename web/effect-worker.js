@@ -74,7 +74,7 @@ const ACTION_COMMANDS = new Set([
   "setActionOccurrenceEnabled", "actionElements", "directionalGoal", "actionTarget",
 ]);
 const DIRECT_COMMANDS = new Set([
-  "setResidentEnabled", "replayResident", "reparent", "setEntityVisible", "setTerrainPlateEdges", "entityWorld",
+  "setResidentEnabled", "replayResident", "reparent", "setEntityVisible", "setAttributeVisible", "setTerrainPlateEdges", "entityWorld",
   "randomState", "actorClothState", "setActorCloth", "actorPartialRigs", "actorPartialSkeleton", "setActorPartialPose",
   "clearActorPartial", "selectAnimation", "seekMotion", "setRenderSetting", "sceneEnvironment", "setColorLut", "setDepthOfField", "resetTemporalHistory",
 ]);
@@ -383,6 +383,12 @@ async function dispatch(m) {
           undefined, undefined, m.pap,
         );
         break;
+      case "setActorClip": {
+        const read = remoteResources(m.id, "actorClip");
+        const {id, ...payload} = m;
+        value = await command(payload, read);
+        break;
+      }
       case "frame": {
         value = draw(m);
         const sequence = sequences.get(m.entity ?? focus);

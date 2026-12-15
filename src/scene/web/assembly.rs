@@ -39,6 +39,22 @@ struct ActorClips {
     clips: BTreeMap<String, PapPose>,
 }
 
+enum ActorPlayback {
+    /// Multi-record PAP installed at scene build time (supports `follow_records`).
+    Map(Rc<RefCell<ActorClips>>),
+    /// Hot-swapped actor clip (optionally playing a one-shot intro before looping).
+    HotSwapped {
+        active_record: String,
+        active_duration: f64,
+        loop_record: String,
+        loop_duration: f64,
+    },
+}
+
+struct ActorRigMeta {
+    sklb: String,
+}
+
 struct FollowRecords {
     records: BTreeMap<String, String>,
     fallback: String,
@@ -48,7 +64,9 @@ struct FollowRecords {
 pub(super) struct ViewportScene {
     pub(super) assets: Assets,
     pub(super) scene: Scene,
-    actor_clips: HashMap<InstanceId, Rc<RefCell<ActorClips>>>,
+    actor_rigs: HashMap<InstanceId, ActorRigMeta>,
+    actor_clips: HashMap<InstanceId, ActorPlayback>,
+    actor_clip_generations: HashMap<InstanceId, u64>,
     follow: HashMap<InstanceId, FollowRecords>,
     pub(super) actions: HashMap<InstanceId, ActionMeta>,
     pub(super) stopping_actions: HashMap<InstanceId, Vec<(AssetId, Option<AssetId>)>>,
@@ -131,6 +149,7 @@ impl ViewportScene {
         };
         let id = self.scene.spawn(&mut self.assets, spec, bundle)?;
         if let Some((names, rest, sklb, pap, pose_sklb, record)) = actor_rig_info {
+            self.actor_rigs.insert(id, ActorRigMeta { sklb: sklb.clone() });
             let (pap, record, rig) = if let Some(clip) = motion.clip {
                 (
                     Some(clip.pap),
@@ -170,7 +189,8 @@ impl ViewportScene {
                     record: name,
                     clips,
                 }));
-                self.actor_clips.insert(id, state.clone());
+                self.actor_clips
+                    .insert(id, ActorPlayback::Map(state.clone()));
                 self.scene
                     .set_actor_sampler(id, Some(duration), move |time| {
                         let mut state = state.borrow_mut();
@@ -222,15 +242,175 @@ impl ViewportScene {
                     "clips":clips.iter().filter(|c| c.duration_ms > 0. && c.duration_ms.is_finite())
                         .map(|c| json!({"name":c.name,"duration":f64::from(c.duration_ms)/1000.})).collect::<Vec<_>>() }));
             } else if let Some(actor) = self.actor_clips.get(&entity.id) {
-                let actor = actor.borrow();
-                animations.insert(id, json!({"record":actor.record, "clips":actor.clips.iter()
-                    .map(|(name,c)| json!({"name":name,"duration":c.duration_seconds()})).collect::<Vec<_>>() }));
+                match actor {
+                    ActorPlayback::Map(state) => {
+                        let actor = state.borrow();
+                        animations.insert(id, json!({"record":actor.record, "clips":actor.clips.iter()
+                            .map(|(name,c)| json!({"name":name,"duration":c.duration_seconds()})).collect::<Vec<_>>() }));
+                    }
+                    ActorPlayback::HotSwapped {
+                        active_record,
+                        active_duration,
+                        ..
+                    } => {
+                        animations.insert(
+                            id,
+                            json!({"record": active_record, "clips": [{"name": active_record, "duration": active_duration}]}),
+                        );
+                    }
+                }
             }
         }
         Ok(json!({"animations":animations,"residents":self.residents()}))
     }
 
-    pub(super) fn select_animation(&mut self, entity: &str, record: &str) -> Result<Value> {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn set_actor_clip(
+        &mut self,
+        entity: &str,
+        pap: &str,
+        pose_sklb: Option<&str>,
+        record: Option<RecordSelector>,
+        intro: Option<ActorClipSource>,
+        generation: Option<u64>,
+        read: &js_sys::Function,
+    ) -> Result<Value> {
+        let id = self.id(entity)?;
+        let base_sklb = self
+            .actor_rigs
+            .get(&id)
+            .map(|meta| meta.sklb.clone())
+            .with_context(|| format!("entity {entity} is not an actor"))?;
+
+        if let Some(seq) = generation {
+            let current = self.actor_clip_generations.entry(id).or_insert(0);
+            if seq <= *current {
+                return Ok(json!({"applied": false}));
+            }
+            *current = seq;
+        }
+
+        let loop_sklb_path = pose_sklb.unwrap_or(&base_sklb).to_owned();
+        let loop_pap_path = pap.to_owned();
+        let intro_paths = intro.as_ref().map(|src| {
+            (
+                src.pose_sklb.as_deref().unwrap_or(&base_sklb).to_owned(),
+                src.pap.clone(),
+            )
+        });
+
+        let mut unique_paths: Vec<String> = Vec::new();
+        let mut push_unique = |path: &str| {
+            if !unique_paths.iter().any(|p| p == path) {
+                unique_paths.push(path.to_owned());
+            }
+        };
+        push_unique(&loop_sklb_path);
+        push_unique(&loop_pap_path);
+        if let Some((ref intro_sklb, ref intro_pap)) = intro_paths {
+            push_unique(intro_sklb);
+            push_unique(intro_pap);
+        }
+
+        let source = GroupResource::new(entity, read);
+        let requests: Vec<_> = unique_paths
+            .iter()
+            .map(|p| crate::assets::AssetRequest::required(p.as_str()))
+            .collect();
+        let responses = source.read_batch(&requests).await;
+        let mut files: HashMap<String, Vec<u8>> = HashMap::with_capacity(unique_paths.len());
+        for (path, resp) in unique_paths.into_iter().zip(responses) {
+            match resp {
+                Ok(crate::assets::AssetResponse::Found(bytes)) => {
+                    files.insert(path, bytes);
+                }
+                Ok(crate::assets::AssetResponse::NotFound) => {
+                    anyhow::bail!("missing resource: {path}");
+                }
+                Err(crate::assets::ResourceError::Cancelled { .. }) => {
+                    return Ok(json!({"applied": false}));
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
+        match source.confirm().await {
+            Ok(()) => {}
+            Err(crate::assets::ResourceError::Cancelled { .. }) => {
+                return Ok(json!({"applied": false}));
+            }
+            Err(err) => return Err(err.into()),
+        }
+
+        if let Some(seq) = generation
+            && self.actor_clip_generations.get(&id).copied().unwrap_or(0) > seq
+        {
+            return Ok(json!({"applied": false}));
+        }
+        if self.scene.entity(id).is_none() {
+            return Ok(json!({"applied": false}));
+        }
+
+        let loop_sklb_bytes = &files[&loop_sklb_path];
+        let loop_pap_bytes = files[&loop_pap_path].clone();
+        let (loop_name, loop_pose) = crate::scene::runtime::motion::load_actor_pap_clip(
+            loop_sklb_bytes,
+            loop_pap_bytes,
+            record.as_ref(),
+        )?;
+        let loop_duration = loop_pose.duration_seconds();
+
+        let (intro_meta, intro_pose) = if let (Some(src), Some((intro_sklb_path, intro_pap_path))) =
+            (intro.as_ref(), intro_paths.as_ref())
+        {
+            let intro_sklb_bytes = &files[intro_sklb_path];
+            let intro_pap_bytes = files[intro_pap_path].clone();
+            let (intro_name, intro_pose) = crate::scene::runtime::motion::load_actor_pap_clip(
+                intro_sklb_bytes,
+                intro_pap_bytes,
+                src.record.as_ref(),
+            )?;
+            let intro_duration = intro_pose.duration_seconds();
+            (Some((intro_name, intro_duration)), Some(intro_pose))
+        } else {
+            (None, None)
+        };
+
+        self.scene
+            .set_actor_clip(&self.assets, id, loop_pose, intro_pose)?;
+
+        self.follow.remove(&id);
+        let (active_record, active_duration, has_intro) = match intro_meta {
+            Some((name, dur)) => (name, dur, true),
+            None => (loop_name.clone(), loop_duration, false),
+        };
+        let playback = json!({
+            "record": active_record,
+            "clips": [{"name": active_record, "duration": active_duration}],
+        });
+        self.actor_clips.insert(
+            id,
+            ActorPlayback::HotSwapped {
+                active_record,
+                active_duration,
+                loop_record: loop_name.clone(),
+                loop_duration,
+            },
+        );
+        Ok(json!({
+            "applied": true,
+            "playback": playback,
+            "loopRecord": loop_name,
+            "loopDuration": loop_duration,
+            "hasIntro": has_intro,
+        }))
+    }
+
+    pub(super) fn select_animation(
+        &mut self,
+        entity: &str,
+        record: &str,
+        intro_record: Option<&str>,
+    ) -> Result<Value> {
         let root = self.id(entity)?;
         let mut changes = Vec::new();
         let mut chosen = HashMap::from([(root, record.to_owned())]);
@@ -249,39 +429,94 @@ impl ViewportScene {
                 );
             }
             if let Some(record) = chosen.get(&e.id) {
-                let duration = if let Some(actor) = self.actor_clips.get(&e.id) {
-                    Some(
+                let duration = match self.actor_clips.get(&e.id) {
+                    Some(ActorPlayback::Map(actor)) => Some(
                         actor
                             .borrow()
                             .clips
                             .get(record)
                             .with_context(|| format!("no actor record {record}"))?
                             .duration_seconds(),
-                    )
-                } else {
-                    None
+                    ),
+                    Some(ActorPlayback::HotSwapped {
+                        active_record,
+                        active_duration,
+                        ..
+                    }) => {
+                        ensure!(
+                            active_record == record,
+                            "no actor record {record}"
+                        );
+                        Some(*active_duration)
+                    }
+                    None => None,
                 };
                 changes.push((e.id, e.name.clone(), record.clone(), duration));
             }
         }
-        for (id, _, name, duration) in &changes {
-            self.scene.select_motion_record(
+        let mut reported = Vec::with_capacity(changes.len());
+        for (id, entity_name, name, duration) in &changes {
+            let intro = (*id == root).then_some(intro_record).flatten();
+            self.scene.select_motion_record_with_intro(
                 &self.assets,
                 *id,
                 name,
+                intro,
                 *duration,
                 *id != root,
             )?;
-            if let Some(actor) = self.actor_clips.get(id) {
+            if let Some(ActorPlayback::Map(actor)) = self.actor_clips.get(id) {
                 actor.borrow_mut().record = name.clone();
             }
+            let active_name = match (intro, self.scene.entity(*id).and_then(|e| e.animation.as_ref())) {
+                (Some(intro_name), Some(_)) => intro_name.to_owned(),
+                _ => name.clone(),
+            };
+            reported.push((entity_name.clone(), active_name));
         }
-        Ok(json!(
-            changes
-                .into_iter()
-                .map(|(_, id, name, _)| (id, name))
-                .collect::<Vec<_>>()
-        ))
+        Ok(json!(reported))
+    }
+
+    fn collect_transitions(&mut self) -> Result<Vec<Value>> {
+        let transitioned = self.scene.take_transitioned_entities();
+        if transitioned.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::with_capacity(transitioned.len());
+        for id in transitioned {
+            let Some(entity) = self.scene.entity(id) else {
+                continue;
+            };
+            let Some(name) = entity.name.clone() else {
+                continue;
+            };
+            if let Some(state) = &entity.animation {
+                let clips = &self.assets.animations(state.binding.animations)?.animations;
+                if let Some(clip) = clips.get(state.binding.record) {
+                    out.push(json!({
+                        "entity": name,
+                        "record": clip.name,
+                    }));
+                }
+            } else if let Some(ActorPlayback::HotSwapped {
+                active_record,
+                active_duration,
+                loop_record,
+                loop_duration,
+            }) = self.actor_clips.get_mut(&id)
+            {
+                *active_record = loop_record.clone();
+                *active_duration = *loop_duration;
+                out.push(json!({
+                    "entity": name,
+                    "playback": {
+                        "record": active_record,
+                        "clips": [{"name": active_record, "duration": active_duration}],
+                    },
+                }));
+            }
+        }
+        Ok(out)
     }
 
     pub(super) fn finish_frame(&mut self, frame: &FrameInput) -> Result<Value> {
@@ -316,18 +551,26 @@ impl ViewportScene {
             }
             self.actions.remove(&id);
         }
-        if let Some(name) = &frame.entity {
+        let transitions = self.collect_transitions()?;
+        let mut out = if let Some(name) = &frame.entity {
             let id = self.id(name)?;
             let action = self.scene.action(id).context("entity has no action")?;
-            return Ok(
-                json!({"age":self.scene.action_age(id),"actionId":self.actions.get(&id).and_then(|a| a.id.as_deref()),"finished":self.scene.action_finished(id),
-                "count":action.diagnostics.len(),"warnings":action.diagnostics.get(frame.since..).unwrap_or_default()}),
-            );
+            json!({
+                "age": self.scene.action_age(id),
+                "actionId": self.actions.get(&id).and_then(|a| a.id.as_deref()),
+                "finished": self.scene.action_finished(id),
+                "count": action.diagnostics.len(),
+                "warnings": action.diagnostics.get(frame.since..).unwrap_or_default(),
+            })
+        } else if let Some(name) = &frame.transport {
+            json!({"standaloneTime": self.scene.entity(self.id(name)?).unwrap().clock})
+        } else {
+            json!({})
+        };
+        if !transitions.is_empty() {
+            out["transitions"] = json!(transitions);
         }
-        if let Some(name) = &frame.transport {
-            return Ok(json!({"standaloneTime":self.scene.entity(self.id(name)?).unwrap().clock}));
-        }
-        Ok(json!({}))
+        Ok(out)
     }
 }
 

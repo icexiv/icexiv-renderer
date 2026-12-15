@@ -297,6 +297,7 @@ fn gpu_declarative_two_entity_updates_and_three_clocks() -> Result<()> {
         model: None,
         resident: true,
         animation: None,
+        hidden_attributes: Vec::new(),
     };
     for (name, x, asset) in [("scroll", -1., scroll), ("weapon", 1., weapon)] {
         doc.entities.push(SceneEntityDoc {

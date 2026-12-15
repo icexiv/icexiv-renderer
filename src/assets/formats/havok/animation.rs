@@ -62,7 +62,7 @@ impl fmt::Debug for ModelAnimationSet {
 }
 
 impl ModelAnimationSet {
-    fn empty() -> Self {
+    pub(crate) fn empty() -> Self {
         Self {
             animations: Vec::new(),
             paps: Vec::new(),
