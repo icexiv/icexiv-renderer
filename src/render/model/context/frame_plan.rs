@@ -1,0 +1,372 @@
+use super::*;
+use std::ops::Range;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Resource {
+    Shadow,
+    Ssao,
+    PointShadow,
+    WaterDepth,
+    DecalSeed,
+    Mirror,
+    SceneColor,
+    SceneDepth,
+    SkinGuide,
+    Snapshot,
+    SoftDepth,
+    Refraction,
+    Accumulation,
+    HistoryColor,
+    TemporalHistory,
+    Mask,
+    PostPingPong,
+    Output,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Phase {
+    PointShadow,
+    Shadow,
+    Ssao,
+    DecalSeed,
+    WaterDepth,
+    Mirror,
+    Opaque,
+    SkinGuide,
+    Diffusion,
+    Fog,
+    FogBlend,
+    Refraction,
+    DitherDepth,
+    Transparent,
+    Accumulate,
+    Composite,
+    Additive,
+    Snapshot,
+    SoftDepth,
+    Vfx(VfxDrawSegment),
+    Mask,
+    HistoryCopy,
+    Effects,
+    Lens,
+    Bloom,
+    Grade,
+    Compose,
+}
+
+impl Phase {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::PointShadow => "PointShadow",
+            Self::Shadow => "Shadow",
+            Self::Ssao => "Ssao",
+            Self::DecalSeed => "DecalSeed",
+            Self::WaterDepth => "WaterDepth",
+            Self::Mirror => "Mirror",
+            Self::Opaque => "Opaque",
+            Self::SkinGuide => "SkinGuide",
+            Self::Diffusion => "Diffusion",
+            Self::Fog => "Fog",
+            Self::FogBlend => "FogBlend",
+            Self::Refraction => "Refraction",
+            Self::DitherDepth => "DitherDepth",
+            Self::Transparent => "Transparent",
+            Self::Accumulate => "Accumulate",
+            Self::Composite => "Composite",
+            Self::Additive => "Additive",
+            Self::Snapshot => "Snapshot",
+            Self::SoftDepth => "SoftDepth",
+            Self::Vfx(_) => "Vfx",
+            Self::Mask => "Mask",
+            Self::HistoryCopy => "HistoryCopy",
+            Self::Effects => "Effects",
+            Self::Lens => "Lens",
+            Self::Bloom => "Bloom",
+            Self::Grade => "Grade",
+            Self::Compose => "Compose",
+        }
+    }
+}
+#[derive(Default, Debug, Clone, Copy)]
+struct Resources(u32);
+impl Resources {
+    fn push(&mut self, r: Resource) {
+        self.0 |= 1 << (r as u32);
+    }
+    fn contains(self, r: Resource) -> bool {
+        self.0 & (1 << (r as u32)) != 0
+    }
+}
+impl From<&[Resource]> for Resources {
+    fn from(items: &[Resource]) -> Self {
+        let mut set = Self::default();
+        for &r in items {
+            set.push(r);
+        }
+        set
+    }
+}
+
+pub(super) struct Features {
+    pub point: bool,
+    pub material: bool,
+    pub water: bool,
+    pub mirror: bool,
+    pub diffuse: bool,
+    pub fog: bool,
+    pub refract: bool,
+    pub mask: Option<SceneInputs>,
+    pub effects: bool,
+    pub grade: bool,
+    pub material_history: bool,
+    pub additive: bool,
+    pub dither: bool,
+}
+
+#[derive(Debug)]
+pub(super) struct Node {
+    pub phase: Phase,
+    pub range: Range<usize>,
+    reads: Resources,
+    writes: Resources,
+    pub resolve: bool,
+}
+
+#[derive(Default, Debug)]
+pub(super) struct FramePlan {
+    pub nodes: Vec<Node>,
+}
+
+impl FramePlan {
+    pub fn add(&mut self, phase: Phase, reads: &[Resource], writes: &[Resource]) -> &mut Node {
+        self.nodes.push(Node {
+            phase,
+            reads: reads.into(),
+            writes: writes.into(),
+            range: 0..0,
+            resolve: false,
+        });
+        self.nodes.last_mut().unwrap()
+    }
+    pub fn active(&self, phase: Phase) -> bool {
+        self.nodes.iter().any(|n| n.phase == phase)
+    }
+    fn reads(&self, r: Resource) -> bool {
+        self.nodes.iter().any(|n| n.reads.contains(r))
+    }
+    // A snapshot closes a color version. Only its last attachment writer
+    // resolves it. Later writes still load the multisampled attachment.
+    fn resolve_versions(&mut self) {
+        use Resource::*;
+        let mut needed = true;
+        for n in self.nodes.iter_mut().rev() {
+            if n.writes.contains(SceneColor) {
+                n.resolve = needed;
+                needed = false;
+            }
+            if n.reads.contains(SceneColor) {
+                needed = true;
+            }
+        }
+    }
+    pub fn build(
+        options: ModelRenderOptions,
+        features: Features,
+        transparent: &[SceneTransparentDraw],
+        weighted: impl Fn(&SceneTransparentDraw) -> bool,
+        draws: &[(usize, VfxDrawItem)],
+        batches: &[&VfxParticles],
+    ) -> Self {
+        let Features {
+            point,
+            material,
+            water,
+            mirror,
+            diffuse,
+            fog,
+            refract,
+            mask,
+            effects,
+            grade,
+            material_history,
+            additive,
+            dither,
+        } = features;
+        use Phase as P;
+        use Resource::*;
+        let mut plan = Self::default();
+        let mut inputs = Vec::new();
+        for (enabled, phase, output) in [
+            (point, P::PointShadow, PointShadow),
+            (options.shadows_enabled, P::Shadow, Shadow),
+            (options.ssao_enabled, P::Ssao, Ssao),
+            (material, P::DecalSeed, DecalSeed),
+            (water, P::WaterDepth, WaterDepth),
+            (mirror, P::Mirror, Mirror),
+        ] {
+            if enabled {
+                plan.add(phase, &[], &[output]);
+                if !matches!(output, WaterDepth | Mirror) {
+                    inputs.push(output);
+                }
+            }
+        }
+        plan.add(P::Opaque, &inputs, &[SceneColor, SceneDepth]);
+        if diffuse {
+            plan.add(P::SkinGuide, &[SceneDepth], &[SkinGuide]);
+            plan.add(P::Diffusion, &[SceneColor, SkinGuide], &[SceneColor]);
+        }
+        if fog {
+            plan.add(P::Fog, &[SceneDepth], &[SceneColor]);
+            plan.add(P::FogBlend, &[SceneDepth], &[SceneColor, SceneDepth]);
+        }
+        if refract {
+            plan.add(P::Refraction, &[SceneColor, SceneDepth], &[Refraction]);
+            if dither {
+                plan.add(P::DitherDepth, &[SceneDepth], &[SceneDepth]);
+            }
+            inputs.push(Refraction);
+            if mirror {
+                inputs.push(Mirror);
+            }
+        }
+        inputs.push(SceneDepth);
+        let mut start = 0;
+        for run in transparent.chunk_by(|a, b| weighted(a) == weighted(b)) {
+            let end = start + run.len();
+            if weighted(&run[0]) {
+                plan.add(P::Accumulate, &inputs, &[Accumulation]).range = start..end;
+                plan.add(P::Composite, &[Accumulation], &[SceneColor]);
+            } else {
+                plan.add(P::Transparent, &inputs, &[SceneColor, SceneDepth])
+                    .range = start..end;
+            }
+            start = end;
+        }
+        if additive {
+            plan.add(P::Additive, &[SceneDepth], &[SceneColor]);
+        }
+        let inputs = |(i, item): &(usize, VfxDrawItem)| batches[*i].scene_inputs[item.group()];
+        if draws.iter().any(|d| inputs(d).current) || mask.is_some_and(|m| m.current) {
+            plan.add(P::Snapshot, &[SceneColor], &[Snapshot]);
+        }
+        start = 0;
+        for segment in draws.chunk_by(|a, b| a.1.segment() == b.1.segment()) {
+            let kind = segment[0].1.segment();
+            let mut reads = Resources::default();
+            reads.push(SceneDepth);
+            if segment.iter().any(|d| inputs(d).current) {
+                reads.push(Snapshot);
+            }
+            if segment.iter().any(|d| inputs(d).previous) {
+                reads.push(HistoryColor);
+            }
+            if kind == VfxDrawSegment::Soft {
+                plan.add(P::SoftDepth, &[SceneDepth], &[SoftDepth]).range = start..start + 1;
+                reads.push(SoftDepth);
+            }
+            if kind == VfxDrawSegment::Decal && water {
+                reads.push(WaterDepth);
+            }
+            let node = plan.add(P::Vfx(kind), &[], &[SceneColor]);
+            node.reads = reads;
+            if kind != VfxDrawSegment::Decal {
+                node.writes.push(SceneDepth);
+            }
+            node.range = start..start + segment.len();
+            start += segment.len();
+        }
+        if let Some(m) = mask {
+            let n = plan.add(P::Mask, &[], &[Mask]);
+            if m.current {
+                n.reads.push(Snapshot);
+            }
+            if m.previous {
+                n.reads.push(HistoryColor);
+            }
+        }
+        if material_history && material {
+            plan.nodes
+                .iter_mut()
+                .find(|n| n.phase == P::DecalSeed)
+                .unwrap()
+                .reads
+                .push(HistoryColor);
+        }
+        plan.finish(options, effects, grade);
+        plan
+    }
+    fn finish(&mut self, options: ModelRenderOptions, effects: bool, grade: bool) {
+        use Phase as P;
+        use Resource::*;
+        if self.reads(HistoryColor) {
+            self.add(P::HistoryCopy, &[SceneColor], &[HistoryColor]);
+        }
+        if effects {
+            self.add(P::Effects, &[SceneColor], &[PostPingPong]);
+        }
+        if options.taa_enabled || options.depth_of_field.is_some() {
+            let lens = self.add(P::Lens, &[SceneDepth, SceneColor], &[PostPingPong]);
+            if options.taa_enabled {
+                lens.reads.push(TemporalHistory);
+                lens.writes.push(TemporalHistory);
+            }
+        }
+        self.add(P::Bloom, &[SceneColor], &[PostPingPong]);
+        self.add(
+            if grade { P::Grade } else { P::Compose },
+            &[SceneColor, PostPingPong],
+            &[Output],
+        );
+        self.resolve_versions();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn last_writer_resolves_each_sampled_version() {
+        let mut plan = FramePlan::default();
+        for phase in [
+            Phase::Opaque,
+            Phase::Transparent,
+            Phase::Snapshot,
+            Phase::Vfx(VfxDrawSegment::Soft),
+        ] {
+            if phase == Phase::Snapshot {
+                plan.add(phase, &[Resource::SceneColor], &[Resource::Snapshot]);
+            } else {
+                plan.add(phase, &[], &[Resource::SceneColor]);
+            }
+        }
+        plan.finish(Default::default(), false, false);
+        assert_eq!(
+            plan.nodes
+                .iter()
+                .filter(|n| n.resolve)
+                .map(|n| n.phase)
+                .collect::<Vec<_>>(),
+            [Phase::Transparent, Phase::Vfx(VfxDrawSegment::Soft)]
+        );
+    }
+    #[test]
+    fn only_previous_scene_consumers_schedule_history_copy() {
+        for history in [false, true] {
+            let mut plan = FramePlan::default();
+            if history {
+                plan.add(Phase::Mask, &[Resource::HistoryColor], &[Resource::Mask]);
+            }
+            plan.finish(
+                ModelRenderOptions {
+                    taa_enabled: true,
+                    ..Default::default()
+                },
+                false,
+                false,
+            );
+            assert_eq!(plan.active(Phase::HistoryCopy), history);
+            assert!(plan.reads(Resource::TemporalHistory));
+        }
+    }
+}

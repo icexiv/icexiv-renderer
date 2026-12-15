@@ -235,13 +235,27 @@ pub(super) struct SceneLightCameras {
     active: bool,
 }
 
+pub(super) fn vfx_camera_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    buffer: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("AVFX camera"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: buffer.as_entire_binding(),
+        }],
+    })
+}
+
 impl SceneLightCameras {
     pub(super) fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         layout: &wgpu::BindGroupLayout,
-        shadow_depth: &wgpu::Buffer,
         camera: &mut CameraUniform,
         batches: &[&super::VfxParticles],
     ) -> [Option<crate::assets::VfxPointShadow>; 2] {
@@ -281,7 +295,7 @@ impl SceneLightCameras {
                 .filter(|(_, e)| e.affect_other_vfx)
                 .map(|(_, e)| *e),
         );
-        self.write_slot(0, &shared, device, queue, layout, shadow_depth);
+        self.write_slot(0, &shared, device, queue, layout);
         for &(key, effect) in &lights {
             if effect.affect_other_vfx || self.local_slots.contains_key(&key) {
                 continue;
@@ -296,7 +310,7 @@ impl SceneLightCameras {
             );
             apply_lights(&mut local, selected.map(|(_, e)| *e));
             let slot = self.local_slots.len() + 1;
-            self.write_slot(slot, &local, device, queue, layout, shadow_depth);
+            self.write_slot(slot, &local, device, queue, layout);
             self.local_slots.insert(key, slot);
         }
         shadows
@@ -309,7 +323,6 @@ impl SceneLightCameras {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         layout: &wgpu::BindGroupLayout,
-        shadow_depth: &wgpu::Buffer,
     ) {
         use wgpu::util::DeviceExt;
         if let Some((buffer, _)) = self.slots.get(slot) {
@@ -320,14 +333,7 @@ impl SceneLightCameras {
                 contents: bytemuck::bytes_of(camera),
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("AVFX document lighting"),
-                layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: buffer.as_entire_binding(),
-                }, wgpu::BindGroupEntry { binding: 2, resource: shadow_depth.as_entire_binding() }],
-            });
+            let group=vfx_camera_group(device,layout,&buffer);
             self.slots.push((buffer, group));
         }
     }

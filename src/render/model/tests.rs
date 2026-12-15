@@ -16,8 +16,7 @@ use crate::render::{
 fn shader_fn_body<'a>(shader: &'a str, name: &str) -> &'a str {
     shader
         .split_once(&format!("fn {name}"))
-        .and_then(|(_, rest)| rest.split_once("\nfn "))
-        .map(|(body, _)| body)
+        .map(|(_, rest)| rest.split_once("\nfn ").map_or(rest, |(body, _)| body))
         .unwrap_or_else(|| panic!("shader is missing fn {name}"))
 }
 
@@ -50,7 +49,7 @@ impl ModelRenderData for ComponentTestModel {
 
 #[test]
 fn model_shader_keeps_surface_pipeline_stages_separate() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let shade_material = shader_fn_body(shader, "shade_material");
     assert!(shader_fn_body(shader, "fs_main").contains("shade_material("));
 
@@ -71,15 +70,16 @@ fn model_shader_keeps_surface_pipeline_stages_separate() {
         shade_material.lines().count() < 70,
         "shade_material grew back into a monolith"
     );
+    let shader = MaterialLayoutKind::OpticalGlass.source(false);
     assert!(shader.contains("refract(-view, normal"));
     assert!(shader.contains("material.glass_optics.y / max(abs(dot(ray, normal))"));
 }
 
 #[test]
 fn model_shader_keeps_modern_colortable_shaping_explicit() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     assert!(
-        shader.contains("let base_weight = 1.0 - clamp(source_blend, 0.0, 1.0);"),
+        shader.contains("1.0 - clamp(index.g, 0.0, 1.0)"),
         "ColorTable blend must retain the installed inverted index weight"
     );
     assert!(
@@ -91,9 +91,8 @@ fn model_shader_keeps_modern_colortable_shaping_explicit() {
         "modern shaping must preserve the installed anisotropy exponent"
     );
     assert!(
-        shader.contains(
-            "let shaping_anisotropy = max(load_packed_specular(specular_uv, 0u).a, 0.0);",
-        ) && shader.contains("1.0 / shaping_anisotropy"),
+        shader.contains("let shaping_anisotropy = max(color_table[out.a].specular.a, 0.0);",)
+            && shader.contains("1.0 / shaping_anisotropy"),
         "modern shaping exponent must come from installed A-row specular alpha"
     );
     assert!(
@@ -104,7 +103,7 @@ fn model_shader_keeps_modern_colortable_shaping_explicit() {
 
 #[test]
 fn model_shader_routes_character_vertex_color_independently_from_bg_apply_vertex_color() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr_debug.wgsl"));
     let surface_state = shader
         .split_once("fn resolve_surface_state")
         .and_then(|(_, rest)| rest.split_once("fn fresnel_schlick"))
@@ -128,7 +127,7 @@ fn model_shader_routes_character_vertex_color_independently_from_bg_apply_vertex
 
 #[test]
 fn model_shader_keeps_unverified_specular_color_mask_out_of_final() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     assert!(
         shader.contains("specular_color_mask: vec4<f32>"),
         "the parsed constant must remain available in the material uniform"
@@ -141,7 +140,7 @@ fn model_shader_keeps_unverified_specular_color_mask_out_of_final() {
 
 #[test]
 fn model_shader_limits_texture_mip_bias_to_verified_character_samplers() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let samples = shader
         .split_once("fn resolve_surface_samples")
         .and_then(|(_, rest)| rest.split_once("struct SurfaceState"))
@@ -152,7 +151,10 @@ fn model_shader_limits_texture_mip_bias_to_verified_character_samplers() {
         .and_then(|(_, rest)| rest.split_once("@fragment\nfn fs_main"))
         .map(|(section, _)| section)
         .expect("dither depth section");
-    let lightshaft = shader_fn_body(shader, "fs_lightshaft");
+    let lightshaft = shader_fn_body(
+        MaterialLayoutKind::SpecialLightShaft.source(false),
+        "fs_lightshaft",
+    );
     let properties = shader
         .split_once("fn resolve_material_properties")
         .and_then(|(_, rest)| rest.split_once("fn resolve_specular_mask_factor"))
@@ -161,7 +163,7 @@ fn model_shader_limits_texture_mip_bias_to_verified_character_samplers() {
 
     for required in [
         "out.normal = textureSampleBias(normal_texture",
-        "return textureSampleBias(base_color_texture",
+        "diffuse = textureSampleBias(base_color_texture",
         "return textureSampleBias(mask_texture",
         "return select(0.0, clamp(material.surface_params.y, -16.0, 15.99), material.surface_params.w > 0.5)",
     ] {
@@ -189,7 +191,7 @@ fn model_shader_limits_texture_mip_bias_to_verified_character_samplers() {
 
 #[test]
 fn model_shader_composes_colorset_diffuse_at_source_resolution() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let compose = shader
         .split_once("fn sample_color_table_base")
         .and_then(|(_, rest)| rest.split_once("fn sample_color_table_specular"))
@@ -197,19 +199,19 @@ fn model_shader_composes_colorset_diffuse_at_source_resolution() {
         .expect("color table base sample section");
 
     for required in [
-        "material.colorset_params.x > 0.5",
+        "material.tile_lod_params.w > 0.5",
         "textureSampleBias(base_color_texture, base_color_sampler, uv, mip_bias)",
-        "load_colorset_diffuse(uv, 0u)",
-        "load_colorset_diffuse(uv, 1u)",
-        "return diffuse * row_color;",
+        "mix(color_table[pair.a].diffuse.rgb, color_table[pair.b].diffuse.rgb, pair.weight)",
+        "diffuse.rgb * color, diffuse.a",
     ] {
         assert!(
             compose.contains(required),
             "Compatibility base × colorset must compose in the shader: {required}"
         );
     }
-    // The A/B ramp texel addressing stays the deliberate floor + mip 0 form.
-    assert!(shader.contains("fn packed_ramp_texel"));
+    assert!(
+        shader.contains("textureSampleLevel(color_table_index_texture, nearest_repeat, uv, 0.0)")
+    );
     assert!(
         !compose.contains("textureLoad(base_color_texture"),
         "the full-resolution diffuse must use the filtered sampler path"
@@ -217,54 +219,27 @@ fn model_shader_composes_colorset_diffuse_at_source_resolution() {
 }
 
 #[test]
-fn model_shader_stays_within_material_binding_budget() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
-    let material_bindings = shader.matches("@group(1) @binding").count();
-    let overlay_bindings = shader.matches("@group(3) @binding").count();
-    let texture_bindings = shader
-        .lines()
-        .filter(|line| line.contains("var ") && (line.contains(": texture_2d") || line.contains(": texture_cube")))
-        .count();
-    let sampler_bindings = shader
-        .lines()
-        .filter(|line| line.contains("var ") && line.contains(": sampler"))
-        .count();
-    assert_eq!(
-        material_bindings + overlay_bindings,
-        texture_bindings + sampler_bindings + 6,
-        "three uniforms, two material storage buffers and a read-only tile matrix"
-    );
-    assert_eq!(overlay_bindings, 4);
-    assert!(shader.contains("var<storage, read> colorset_diffuse_words"));
-    // Self-imposed conservative budget (formerly the WebGL2 limits; the
-    // renderer now requires WebGPU everywhere but keeps the ceiling to
-    // stop bind-group sprawl).
-    assert!(
-        texture_bindings <= 16,
-        "material bind group budget allows at most 16 sampled textures per stage, found {texture_bindings}"
-    );
-    assert!(
-        sampler_bindings <= 16,
-        "material bind group budget allows at most 16 samplers per stage, found {sampler_bindings}"
-    );
-    // Binding 15 also carries the differently sized Aura map or skin face paint.
-    assert!(
-        shader.contains("var colorset_diffuse_texture: texture_2d<f32>;")
-            && !shader.contains("material_map_texture")
-            && !shader.contains("material_map_sampler"),
-        "binding 15 must be the colorset diffuse ramp and the material map binding must be gone"
-    );
+fn model_shader_uses_sampled_arrays_and_independent_dissolve() {
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
+    for declaration in [
+        "var directional_shadows: texture_depth_2d_array",
+        "var point_shadows: texture_depth_2d_array",
+        "var shadow_sampler: sampler_comparison",
+        "var sphere_array: texture_2d_array<f32>",
+        "var dissolve_noise: texture_2d<f32>",
+        "var dissolve_distortion: texture_2d<f32>",
+        "var dissolve_sampler: sampler",
+    ] {
+        assert!(shader.contains(declaration), "{declaration}");
+    }
+    assert!(shader.contains("var<uniform> color_table: array<ColorTableRow, 32>"));
+    assert!(shader.contains("var<storage, read> crest_words"));
 }
 
 #[test]
-fn model_shader_keeps_face_decal_on_array_layer_zero() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
-    assert!(shader.contains("var surface_overlay_texture: texture_2d_array<f32>;"));
-    assert!(
-        shader.contains(
-            "textureSample(surface_overlay_texture, surface_overlay_sampler, decal_uv, 0)"
-        )
-    );
+fn model_shader_keeps_face_decal_independent_of_overlay() {
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_organic.wgsl"));
+    assert!(shader.contains("textureSample(face_decal_texture, linear_clamp, decal_uv)"));
 }
 
 #[test]
@@ -386,8 +361,8 @@ fn aura_bind_group_can_draw_matching_model_surface() {
         AvfxColorCurve, AvfxCurve, AvfxCurveKey, AvfxEmitter, AvfxEmitterItem, AvfxFile,
         AvfxParticle, AvfxParticleData, AvfxParticleDataModelSkin, AvfxParticleTexture,
         AvfxTimeline, AvfxTimelineItem, AvfxUvSet, EmitterType, ParticleType, VfxPlayback,
-        VfxTextureRgba, WeaponVfxAttachment, WeaponVfxAttachments, WeaponVfxData,
-        WeaponVfxModelTargets,
+        VfxTextureRgba, ModelVfxAttachment, ModelVfxAttachments, ModelVfxData,
+        ModelVfxModelTargets,
     };
 
     let constant = |value| AvfxCurve {
@@ -419,10 +394,10 @@ fn aura_bind_group_can_draw_matching_model_surface() {
         textures: Vec::new(),
         meshes: vec![mesh],
     };
-    let mounts = WeaponVfxAttachments {
-        attachments: vec![WeaponVfxAttachment {
+    let mounts = ModelVfxAttachments {
+        attachments: vec![ModelVfxAttachment {
             model_path: "target.mdl".into(),
-            data: WeaponVfxData {
+            data: ModelVfxData {
                 avfx_path: "aura.avfx".into(),
                 file: AvfxFile {
                     timelines: vec![AvfxTimeline {
@@ -493,7 +468,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
                 ..Default::default()
             },
         }],
-        model_skin_targets: WeaponVfxModelTargets {
+        model_skin_targets: ModelVfxModelTargets {
             weapon: Some("target.mdl".into()),
             ..Default::default()
         },
@@ -509,7 +484,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
             .with_output_dir(model_skin_snapshot_dir())
             .with_viewport(96, 96)
             .with_hdr_scene_capture()
-            .with_weapon_vfx(mounts.clone(), 0.1);
+            .with_model_vfx(mounts.clone(), 0.1);
         let baseline = render_model_snapshot_with_options(options.clone(), &model)
             .expect("draw model with default overlay bind group")
             .hdr_scene_rgba
@@ -613,7 +588,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
         .with_viewport(128, 96)
         .with_camera(0.0, 0.0, 3.2, [0.0; 2])
         .with_hdr_scene_capture()
-        .with_weapon_vfx(dual_mounts, 0.1);
+        .with_model_vfx(dual_mounts, 0.1);
     let dual_baseline = render_model_snapshot_with_options(dual_options.clone(), &dual_model)
         .expect("draw both model targets without Aura")
         .hdr_scene_rgba
@@ -659,7 +634,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
     }
     let body_pixels = |flags: &[i32], enabled: bool| {
         let mut body_mounts = mounts.clone();
-        body_mounts.model_skin_targets = WeaponVfxModelTargets {
+        body_mounts.model_skin_targets = ModelVfxModelTargets {
             body: vec!["body.mdl".into()],
             ..Default::default()
         };
@@ -679,7 +654,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
             .with_viewport(128, 96)
             .with_camera(0.0, 0.0, 3.2, [0.0; 2])
             .with_hdr_scene_capture()
-            .with_weapon_vfx(body_mounts, 0.1);
+            .with_model_vfx(body_mounts, 0.1);
         render_model_snapshot_with_options(if enabled { options.with_all_unambiguous_auras() } else { options }, &body_model)
             .expect("render body Aura").hdr_scene_rgba.unwrap()
     };
@@ -719,7 +694,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
                 .with_output_dir(model_skin_snapshot_dir())
                 .with_viewport(96, 96)
                 .with_hdr_scene_capture()
-                .with_weapon_vfx(attachment, 0.1)
+                .with_model_vfx(attachment, 0.1)
                 .with_aura_definition(0, 0),
             &model,
         )
@@ -774,7 +749,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
                 ..Default::default()
             })
             .with_hdr_scene_capture()
-            .with_weapon_vfx(attachment, 0.1)
+            .with_model_vfx(attachment, 0.1)
             .with_aura_definition(0, 0),
             &roll_model,
         )
@@ -829,7 +804,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
                     ..Default::default()
                 })
                 .with_hdr_scene_capture()
-                .with_weapon_vfx(attachment, 0.1)
+                .with_model_vfx(attachment, 0.1)
                 .with_aura_definition(0, 0),
             &model,
         )
@@ -868,7 +843,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
                 .with_viewport(96, 96)
                 .with_camera(0.0, 0.0, 3.2, [0.0; 2])
                 .with_hdr_scene_capture()
-                .with_weapon_vfx(attachment, 0.1)
+                .with_model_vfx(attachment, 0.1)
                 .with_aura_definition(0, 0),
             &normal_model,
         )
@@ -888,14 +863,18 @@ fn aura_bind_group_can_draw_matching_model_surface() {
         "normal-derived triplanar weights must match the client L2 normalization"
     );
 
-    model.materials[0].color_table_rows = Some(vec![crate::render::ColorTableRowColors::default()]);
-    model.materials[0].emissive_texture = Some(0);
-    model.materials[0].material_properties_texture = Some(1);
-    let mut emissive_texture = test_texture(crate::render::ModelTextureKind::Emissive);
-    emissive_texture.rgba = vec![0, 180, 0, 255];
-    let mut properties_texture = test_texture(crate::render::ModelTextureKind::MaterialProperties);
-    properties_texture.rgba = vec![0, 128, 128, 255];
-    model.textures = vec![emissive_texture, properties_texture];
+    model.materials[0].color_table_rows = Some(vec![
+        crate::render::ColorTableRowColors {
+            diffuse: [1.; 3],
+            emissive: [0., 0.456, 0.],
+            roughness: 0.5,
+            gloss_strength: 0.5,
+            ..Default::default()
+        };
+        2
+    ]);
+    model.materials[0].index_texture = Some(0);
+    model.textures = vec![test_texture(crate::render::ModelTextureKind::Index)];
     let render_mode = |cm, enabled, dynamic_green| {
         let mut attachment = mounts.clone();
         let AvfxParticleData::ModelSkin(data) =
@@ -911,7 +890,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
             .with_output_dir(model_skin_snapshot_dir())
             .with_viewport(96, 96)
             .with_hdr_scene_capture()
-            .with_weapon_vfx(attachment, 0.1)
+            .with_model_vfx(attachment, 0.1)
             .with_aura_definition(0, 0)
             .with_render_options(ModelRenderOptions {
                 instance_env_parameter_w: f32::from(enabled),
@@ -962,7 +941,7 @@ fn aura_first_plane_uses_zy_model_position() {
         AvfxColorCurve, AvfxCurve, AvfxCurveKey, AvfxEmitter, AvfxEmitterItem, AvfxFile,
         AvfxParticle, AvfxParticleData, AvfxParticleDataModelSkin, AvfxParticleTexture,
         AvfxTimeline, AvfxTimelineItem, AvfxUvSet, EmitterType, ParticleType, VfxTextureRgba,
-        WeaponVfxAttachment, WeaponVfxAttachments, WeaponVfxData, WeaponVfxModelTargets,
+        ModelVfxAttachment, ModelVfxAttachments, ModelVfxData, ModelVfxModelTargets,
     };
 
     let constant = |value| AvfxCurve {
@@ -993,10 +972,10 @@ fn aura_first_plane_uses_zy_model_position() {
         textures: Vec::new(),
         meshes: vec![mesh],
     };
-    let mut mounts = WeaponVfxAttachments {
-        attachments: vec![WeaponVfxAttachment {
+    let mut mounts = ModelVfxAttachments {
+        attachments: vec![ModelVfxAttachment {
             model_path: "target.mdl".into(),
-            data: WeaponVfxData {
+            data: ModelVfxData {
                 avfx_path: "aura-zy.avfx".into(),
                 file: AvfxFile {
                     timelines: vec![AvfxTimeline {
@@ -1059,7 +1038,7 @@ fn aura_first_plane_uses_zy_model_position() {
                 ..Default::default()
             },
         }],
-        model_skin_targets: WeaponVfxModelTargets {
+        model_skin_targets: ModelVfxModelTargets {
             weapon: Some("target.mdl".into()),
             ..Default::default()
         },
@@ -1093,7 +1072,7 @@ fn aura_first_plane_uses_zy_model_position() {
                 .with_output_dir(model_skin_snapshot_dir())
                 .with_viewport(96, 96)
                 .with_hdr_scene_capture()
-                .with_weapon_vfx(attachment, 0.1)
+                .with_model_vfx(attachment, 0.1)
                 .with_aura_definition(0, 0),
             &model,
         )
@@ -1124,7 +1103,7 @@ fn aura_first_plane_uses_zy_model_position() {
 
 #[test]
 fn model_aura_uses_unskinned_position_in_projection() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     assert!(shader.contains("out.model_position = input.position;"));
     let aura = shader_fn_body(shader, "resolve_aura_surface_color");
     assert!(aura.contains("let position = input.model_position;"));
@@ -1134,7 +1113,7 @@ fn model_aura_uses_unskinned_position_in_projection() {
 
 #[test]
 fn model_aura_triplanar_weights_use_euclidean_length() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let aura = shader_fn_body(shader, "resolve_aura_surface_color");
     assert!(aura.contains("let weight_length = length(source_weights);"));
     assert!(aura.contains("source_weights / max(weight_length, 1e-6)"));
@@ -1142,7 +1121,7 @@ fn model_aura_triplanar_weights_use_euclidean_length() {
 
 #[test]
 fn model_aura_projection_uses_client_plane_axis_order() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let projection = shader_fn_body(shader, "aura_triplanar");
     for plane in ["position.zy", "position.xz", "position.xy"] {
         assert!(
@@ -1154,15 +1133,16 @@ fn model_aura_projection_uses_client_plane_axis_order() {
 
 #[test]
 fn model_shader_applies_verified_tile_mip_bias_only_to_tile_arrays() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let tile = shader
         .split_once("fn resolve_tile_array")
         .and_then(|(_, rest)| rest.split_once("fn tile_array_layer"))
         .map(|(section, _)| section)
         .expect("tile array section");
-    let detail = shader
+    let detail = MaterialLayoutKind::EnvironmentBg(BgMap::Secondary)
+        .source(false)
         .split_once("fn resolve_detail_array")
-        .and_then(|(_, rest)| rest.split_once("struct PairAtlasCoordinates"))
+        .and_then(|(_, rest)| rest.split_once("\n}"))
         .map(|(section, _)| section)
         .expect("detail array section");
 
@@ -1170,10 +1150,10 @@ fn model_shader_applies_verified_tile_mip_bias_only_to_tile_arrays() {
         "min(length(tile_matrix.xz), length(tile_matrix.yw)) * 0.0078125",
         "max(log2(max(matrix_scale, 1e-8)), 0.0)",
         "matrix_bias + material.tile_lod_params.x",
-        "normal_coordinates_a.ddx * exp2(resolve_tile_lod_bias(extra.tile_matrix_a))",
-        "normal_coordinates_b.ddx * exp2(resolve_tile_lod_bias(extra.tile_matrix_b))",
-        "orb_coordinates_a.ddx * exp2(resolve_tile_lod_bias(extra.tile_matrix_a))",
-        "orb_coordinates_b.ddx * exp2(resolve_tile_lod_bias(extra.tile_matrix_b))",
+        "exp2(resolve_tile_lod_bias(extra.tile_matrix_a))",
+        "exp2(resolve_tile_lod_bias(extra.tile_matrix_b))",
+        "textureSampleGrad(tile_normal_array, linear_repeat",
+        "textureSampleGrad(tile_orb_array, linear_repeat",
         "out.normal = normalize(mix(normal_a, normal_b, ramp_blend))",
         "out.orb = mix(",
     ] {
@@ -1182,7 +1162,8 @@ fn model_shader_applies_verified_tile_mip_bias_only_to_tile_arrays() {
             "verified TileMipBiasOffset path must preserve {required}"
         );
     }
-    assert!(tile.contains("textureSampleGrad"));
+    assert_eq!(tile.matches("textureSampleGrad").count(),4);
+    assert_eq!(detail.matches("textureSampleGrad").count(),4);
     assert!(
         !detail.contains("resolve_tile_lod_bias") && !detail.contains("material.tile_lod_params"),
         "TileMipBiasOffset must not expand to the BG detail array samplers"
@@ -1191,7 +1172,7 @@ fn model_shader_applies_verified_tile_mip_bias_only_to_tile_arrays() {
 
 #[test]
 fn model_shader_uses_camera_aware_energy_conserving_metal_lighting() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let surface_output = shader_fn_body(shader, "resolve_surface_output");
 
     for required in [
@@ -1214,7 +1195,7 @@ fn model_shader_uses_camera_aware_energy_conserving_metal_lighting() {
 
 #[test]
 fn model_shader_applies_normal_light_once_per_direct_term() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let surface_output = shader_fn_body(shader, "resolve_surface_output");
     let direct_diffuse = surface_output
         .split_once("let direct_diffuse")
@@ -1239,8 +1220,8 @@ fn model_shader_applies_normal_light_once_per_direct_term() {
 }
 
 #[test]
-fn model_shader_consumes_only_baked_specular_alpha_as_anisotropy() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+fn model_shader_consumes_only_color_table_specular_alpha_as_anisotropy() {
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     for required in [
         "specular: vec4<f32>",
         "clamp(samples.specular.a, 0.0, 1.0)",
@@ -1268,36 +1249,34 @@ fn model_material_visibility_and_wind_require_runtime_inputs() {
     .normalized();
     assert_eq!(bad.ambient_visibility, 1.);
     assert_eq!(bad.material_wind, [1., 0., 2.]);
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     assert!(shader.contains("input.color1.r * input.color1.r"));
     assert!(shader.contains("material.surface_params.x"));
 }
 
 #[test]
 fn character_cloth_uses_view_normal_and_selected_sphere_layer() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let cloth = shader_fn_body(shader, "character_cloth_lighting");
     assert!(cloth.contains("extra.sheen.rgb"));
     assert!(cloth.contains("dot(normal, camera.view_right.xyz)"));
     assert!(cloth.contains("sample_sphere("));
-    assert!(shader.contains("select(a.x, b.x, color_table_weight > 0.5)"));
+    assert!(shader.contains("select(a.sphere.x, b.sphere.x, pair.weight > 0.5)"));
 }
 
 #[test]
-fn equipment_crest_storage_preserves_the_ramp_and_indexes_linear_mips() {
+fn equipment_crest_storage_indexes_its_own_linear_mips() {
     let mut crest = test_texture(ModelTextureKind::BaseColor);
     crest.width = 2;
     crest.rgba = vec![255, 0, 0, 255, 0, 0, 255, 0];
-    let ramp = [1u32, 1, 0x3c003c00, 0x3c003c00];
-    let mut bytes = bytemuck::cast_slice(&ramp).to_vec();
+    let mut bytes = Vec::new();
     append_crest_storage(&mut bytes, &crest);
-    assert_eq!(bytes.len() as u64, 16 + crest_storage_size(&crest));
+    assert_eq!(bytes.len() as u64, crest_storage_size(&crest));
     let words: &[u32] = bytemuck::cast_slice(&bytes);
-    assert_eq!(&words[..4], &ramp);
-    assert_eq!(&words[4..9], &[2, 7, 13, 2, 1]);
-    assert_eq!(&words[9..13], &[0x00003c00, 0x3c000000, 0, 0x00003c00]);
-    assert_eq!(&words[13..15], &[1, 1]);
-    let red = f16::from_bits(words[15] as u16).to_f32();
+    assert_eq!(&words[..5], &[2, 3, 9, 2, 1]);
+    assert_eq!(&words[5..9], &[0x00003c00, 0x3c000000, 0, 0x00003c00]);
+    assert_eq!(&words[9..11], &[1, 1]);
+    let red = f16::from_bits(words[11] as u16).to_f32();
     assert!((red - 0.5).abs() < 0.005);
 }
 
@@ -1381,7 +1360,7 @@ fn toon_diffuse_curve_has_three_plateaus_across_interpolated_normals() -> anyhow
 
 #[test]
 fn model_shader_composes_colortable_lighting_fields_independently() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let surface_output = shader_fn_body(shader, "resolve_surface_output");
 
     // MeddleTools character topology keeps modern Roughness independent
@@ -1453,7 +1432,7 @@ fn model_shader_composes_colortable_lighting_fields_independently() {
 
 #[test]
 fn model_shader_uses_proven_legacy_camera_reflection_lobe() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let lobe = shader
         .split_once("fn legacy_camera_reflection_lobe")
         .and_then(|(_, rest)| rest.split_once("fn ggx_anisotropic_distribution"))
@@ -1477,7 +1456,7 @@ fn model_shader_uses_proven_legacy_camera_reflection_lobe() {
 
 #[test]
 fn model_shader_applies_bg_uv_scales_only_to_bg_textures() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_bg.wgsl"));
     // 六个可缩放采样点直乘 uv_scale(mask/emissive/material map 不缩放)。
     for required in [
         "resolve_uv(input, material.uv_sources0.x, material.uv_scroll_masks0.x) * material.uv_scale_a.xy",
@@ -1496,7 +1475,7 @@ fn model_shader_applies_bg_uv_scales_only_to_bg_textures() {
 
 #[test]
 fn model_shader_irise_ring_follows_meddletools_node_semantics() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_organic.wgsl"));
     let family = shader_fn_body(shader, "resolve_character_family_base");
     // 分侧：顶点色 G>0.5 选右眼色（单眼材质双眼共享）。
     for required in [
@@ -1536,7 +1515,7 @@ fn model_shader_irise_ring_follows_meddletools_node_semantics() {
 
 #[test]
 fn model_shader_uses_emissive_texture_or_fallback_without_empirical_gates() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let emissive = shader
         .split_once("fn resolve_emissive")
         .and_then(|(_, rest)| rest.split_once("fn resolve_shader_diffuse_tint"))
@@ -1579,7 +1558,7 @@ fn model_shader_uses_emissive_texture_or_fallback_without_empirical_gates() {
 
 #[test]
 fn model_shader_scales_only_character_colortable_emissive_by_lit_luminance() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let surface = shader_fn_body(shader, "resolve_surface_output");
     for required in [
         "out.emissive_texture_term = samples.emissive * material.emissive_color.a;",
@@ -1607,7 +1586,7 @@ fn model_shader_scales_only_character_colortable_emissive_by_lit_luminance() {
 
 #[test]
 fn model_aura_emissive_keeps_runtime_gate_and_combine_modes() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let aura = shader_fn_body(shader, "resolve_aura_surface_color");
     for required in [
         "camera.instance_env_parameter.x > 0.0",
@@ -1626,7 +1605,7 @@ fn model_aura_emissive_keeps_runtime_gate_and_combine_modes() {
 
 #[test]
 fn model_shader_does_not_invent_generic_multi_diffuse_mask_blending() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let generic_tint = shader
         .split_once("fn resolve_shader_diffuse_tint")
         .and_then(|(_, rest)| rest.split_once("fn resolve_lightshaft_color"))
@@ -1650,7 +1629,7 @@ fn model_shader_does_not_invent_generic_multi_diffuse_mask_blending() {
 
 #[test]
 fn model_shader_preserves_verified_water_deep_color_as_linear_hdr() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_water.wgsl"));
     let surface = shader
         .split_once("fn resolve_surface_state")
         .and_then(|(_, rest)| rest.split_once("fn fresnel_schlick"))
@@ -1665,7 +1644,7 @@ fn model_shader_preserves_verified_water_deep_color_as_linear_hdr() {
 
 #[test]
 fn model_shader_applies_verified_bg_detail_composition_in_final() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_bg_debug.wgsl"));
     let surface = shader
         .split_once("fn resolve_surface_state")
         .and_then(|(_, rest)| rest.split_once("fn resolve_surface_output"))
@@ -1704,7 +1683,7 @@ fn model_shader_applies_verified_bg_detail_composition_in_final() {
 
 #[test]
 fn model_shader_keeps_unverified_alpha_shaping_out_of_final() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let alpha = shader
         .split_once("fn resolve_surface_alpha")
         .and_then(|(_, rest)| rest.split_once("fn ordered_dither_threshold"))
@@ -1721,7 +1700,7 @@ fn model_shader_keeps_unverified_alpha_shaping_out_of_final() {
 
 #[test]
 fn model_shader_orients_two_sided_normals_toward_the_viewer() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_bg.wgsl"));
     let resolve_normal = shader
         .split_once("fn resolve_normal")
         .and_then(|(_, rest)| rest.split_once("\nfn resolve_uv"))
@@ -1815,7 +1794,7 @@ fn bloom_uses_scene_linear_threshold_in_the_post_pass() {
             "bloom pass must contain {required}"
         );
     }
-    let model_shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let model_shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     assert!(
         !model_shader.contains("bright"),
         "material shader must not own bright-pass extraction anymore"
@@ -2244,7 +2223,7 @@ fn model_pipeline_blend_modes_report_blend_and_depth_policy() {
 
 #[test]
 fn model_shader_uses_installed_dither_texture_thresholds() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     assert!(shader.contains("const DITHER_4X4 = array<f32, 16>("));
     assert!(shader.contains("const BAYER_4X4 = array<f32, 16>("));
     for value in [
@@ -2447,7 +2426,7 @@ fn preview_lighting_contract_is_explicit_and_stable() {
     ]);
     assert!(actual.abs_diff_eq(expected, 1.0e-6));
 
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     for constant in [
         "PREVIEW_KEY_COLOR",
         "PREVIEW_DIRECT_DIFFUSE_SCALE",
@@ -2657,7 +2636,7 @@ fn unsupported_inputs_diagnostic_color_prioritizes_visible_families() {
 
 #[test]
 fn model_shader_exposes_unsupported_inputs_debug_view() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr_debug.wgsl"));
     assert!(
         shader.contains("unsupported_color: vec4<f32>"),
         "material uniform must carry the unsupported-input diagnostic color"
@@ -2681,6 +2660,25 @@ fn lightshaft_dedicated_pipeline_is_only_used_for_final_rendering() {
     assert!(!lightshaft_uses_dedicated_pipeline(
         ModelDebugMode::MeshRole
     ));
+}
+
+#[test]
+fn shared_surface_samplers_preserve_index_and_map_filtering() {
+    let roles = PreparedTextureSamplingSet::default();
+    for role in [roles.base_color, roles.normal, roles.mask, roles.specular, roles.emissive] {
+        let sampler = sampler_descriptor_for_sampling("shared", role);
+        assert_eq!(sampler.address_mode_u, wgpu::AddressMode::Repeat);
+        assert_eq!(sampler.address_mode_v, wgpu::AddressMode::Repeat);
+        assert_eq!(sampler.min_filter, wgpu::FilterMode::Linear);
+        assert_eq!(sampler.mag_filter, wgpu::FilterMode::Linear);
+        assert_eq!(sampler.mipmap_filter, wgpu::MipmapFilterMode::Linear);
+    }
+    let index = sampler_descriptor_for_sampling("index", roles.index);
+    assert_eq!(index.address_mode_u, wgpu::AddressMode::Repeat);
+    assert_eq!(index.address_mode_v, wgpu::AddressMode::Repeat);
+    assert_eq!(index.mag_filter, wgpu::FilterMode::Nearest);
+    assert_eq!(index.min_filter, wgpu::FilterMode::Nearest);
+    assert_eq!(index.mipmap_filter, wgpu::MipmapFilterMode::Nearest);
 }
 
 #[test]
@@ -2927,7 +2925,7 @@ fn rgba_mip_chain_downsamples_each_texture_semantic() {
 }
 
 #[test]
-fn array_pair_mips_preserve_halves_layers_and_packed_normal_payloads() {
+fn array_mips_preserve_layers_and_packed_normal_payloads() {
     let texture = |kind, rgba| crate::render::ModelTexture {
         path: format!("synthetic/{kind:?}.tex"),
         kind,
@@ -2956,31 +2954,21 @@ fn array_pair_mips_preserve_halves_layers_and_packed_normal_payloads() {
         ],
     );
 
-    let levels = array_pair_mip_chain(
-        &first,
-        &second,
-        RgbaMipSemantic::PackedNormalRg,
-        RgbaMipSemantic::LinearData,
+    let pixels = |t, semantic| {
+        array_layer_mips(t, semantic)
+            .map(|levels| {
+                assert_eq!((levels[1].width, levels[1].height), (1, 1));
+                levels[1].rgba.clone()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        pixels(&first, RgbaMipSemantic::PackedNormalRg),
+        [vec![128, 128, 112, 128], vec![128, 128, 200, 64]]
     );
     assert_eq!(
-        levels
-            .iter()
-            .map(|level| (level.width, level.height))
-            .collect::<Vec<_>>(),
-        [(4, 4), (2, 2)]
-    );
-    assert_eq!(
-        levels[1]
-            .rgba
-            .chunks_exact(4)
-            .map(|pixel| pixel.to_vec())
-            .collect::<Vec<_>>(),
-        [
-            vec![128, 128, 112, 128],
-            vec![25, 0, 0, 255],
-            vec![128, 128, 200, 64],
-            vec![65, 0, 0, 255],
-        ]
+        pixels(&second, RgbaMipSemantic::LinearData),
+        [vec![25, 0, 0, 255], vec![65, 0, 0, 255]]
     );
 }
 
@@ -2993,34 +2981,6 @@ fn rgba_mip_chain_reaches_one_by_one_for_odd_dimensions() {
             .map(|level| (level.width, level.height))
             .collect::<Vec<_>>(),
         [(3, 5), (1, 2), (1, 1)]
-    );
-}
-
-#[test]
-fn material_extra_texture_flags_require_loaded_textures() {
-    let mut material = fallback_material();
-    material.tile_properties_texture = Some(0);
-    material.sheen_properties_texture = Some(1);
-    material.sphere_properties_texture = Some(99);
-    material.tile_matrix_texture = Some(2);
-    let model = crate::render::ModelData {
-        bounds: crate::render::ModelBounds::default(),
-        materials: vec![material.clone()],
-        textures: vec![
-            test_texture(crate::render::ModelTextureKind::TileProperties),
-            test_texture(crate::render::ModelTextureKind::SheenProperties),
-            test_texture(crate::render::ModelTextureKind::TileMatrixProperties),
-        ],
-        meshes: Vec::new(),
-    };
-
-    assert_eq!(
-        material_extra_texture_flags(
-            &material,
-            &model,
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal),
-        ),
-        [1.0, 1.0, 0.0, 1.0]
     );
 }
 
@@ -3074,135 +3034,25 @@ fn material_tile_lod_params_require_a_ready_tile_array() {
         [0.0; 4]
     );
 
-    material.tile_properties_texture = Some(0);
-    material.tile_matrix_texture = Some(1);
-    let mut tile = test_texture(crate::render::ModelTextureKind::TileProperties);
-    let mut matrix = test_texture(crate::render::ModelTextureKind::TileMatrixProperties);
-    tile.path = "renamed://tile-properties".to_string();
-    matrix.path = "renamed://tile-matrix".to_string();
-    model.textures = vec![tile.clone(), matrix.clone()];
-    assert_eq!(
-        material_tile_lod_params(&material, &model, prepared),
-        [0.0, 0.0, 0.0, 0.0]
-    );
-
-    tile.texel_layout = crate::render::ModelTextureTexelLayout::ColorTableTileRampAb;
-    model.textures = vec![tile.clone(), matrix.clone()];
-    assert_eq!(
-        material_tile_lod_params(&material, &model, prepared),
-        [0.0, 0.0, 0.0, 0.0]
-    );
-
-    matrix.texel_layout = crate::render::ModelTextureTexelLayout::ColorTableTileRampAb;
-    model.textures = vec![tile.clone(), matrix.clone()];
-    assert_eq!(
-        material_tile_lod_params(&material, &model, prepared),
-        [0.0, 0.0, 0.0, 1.0]
-    );
-
+    model.textures = vec![test_texture(crate::render::ModelTextureKind::Index)];
+    material.index_texture = Some(0);
     material.shader_package_name = Some("character.shpk".to_string());
-    material.base_color_texture = Some(2);
-    material.specular_texture = Some(3);
-    material.material_properties_texture = Some(4);
-    material.sheen_properties_texture = Some(5);
-    material.sphere_properties_texture = Some(6);
-    let generic_kinds = [
-        crate::render::ModelTextureKind::BaseColor,
-        crate::render::ModelTextureKind::Specular,
-        crate::render::ModelTextureKind::MaterialProperties,
-        crate::render::ModelTextureKind::SheenProperties,
-        crate::render::ModelTextureKind::SphereProperties,
-    ];
-    model.textures.extend(generic_kinds.into_iter().map(|kind| {
-        let mut texture = test_texture(kind);
-        texture.texel_layout = crate::render::ModelTextureTexelLayout::ColorTableRampAb;
-        texture
-    }));
+    material.color_table_rows = Some(vec![Default::default(); 32]);
     assert_eq!(
         material_tile_lod_params(&material, &model, prepared),
-        [0.0, 1.0, 1.0, 1.0]
+        [0., 16., 1., 0.]
     );
-
-    // A full-resolution base diffuse is not an A/B ramp: without the side-car
-    // colorset ramp the packed base lookup stays off and the shader
-    // composition flag stays clear.
-    model.textures[2].texel_layout = crate::render::ModelTextureTexelLayout::Standard;
-    assert_eq!(
-        material_tile_lod_params(&material, &model, prepared),
-        [0.0, 0.0, 0.0, 1.0]
-    );
-    assert_eq!(material_colorset_params(&material, &model), [0.0; 4]);
-    // The colorset-diffuse ramp moves the A/B base lookup off the diffuse and
-    // selects the shader composition branch.
-    material.colorset_diffuse_texture = Some(2);
-    model.textures[2].texel_layout = crate::render::ModelTextureTexelLayout::ColorTableRampAb;
-    assert_eq!(
-        material_tile_lod_params(&material, &model, prepared),
-        [0.0, 1.0, 1.0, 1.0]
-    );
-    assert_eq!(
-        material_colorset_params(&material, &model),
-        [1.0, 0.0, 0.0, 0.0]
-    );
-    material.colorset_diffuse_texture = None;
-
     material.shader_package_name = Some("characterlegacy.shpk".to_string());
+    material.color_table_rows = Some(vec![Default::default(); 16]);
+    material.base_color_texture = Some(0);
     assert_eq!(
         material_tile_lod_params(&material, &model, prepared),
-        [0.0, 1.0, 0.0, 1.0]
+        [0., 8., 0., 1.]
     );
-
-    matrix.kind = crate::render::ModelTextureKind::SheenProperties;
-    model.textures = vec![tile, matrix];
+    material.index_texture = None;
     assert_eq!(
         material_tile_lod_params(&material, &model, prepared),
-        [0.0, 0.0, 0.0, 0.0]
-    );
-}
-
-#[test]
-fn tile_matrix_texture_pixels_preserve_float_channels_and_fallbacks() {
-    let mut texture = test_texture(crate::render::ModelTextureKind::TileMatrixProperties);
-    texture.rgba = vec![255, 64, 128, 191];
-    texture.rgba_f32 = Some(vec![[2.0, -0.5, 0.25, 1.5]]);
-    assert_eq!(
-        tile_matrix_texture_pixels(Some(&texture)),
-        (1, 1, vec![[2.0, -0.5, 0.25, 1.5]])
-    );
-
-    texture.rgba_f32 = Some(vec![[f32::NAN, -0.5, f32::INFINITY, 1.5]]);
-    let (_, _, pixels) = tile_matrix_texture_pixels(Some(&texture));
-    assert_eq!(pixels[0], [1.0, -0.5, 128.0 / 255.0, 1.5]);
-
-    texture.rgba_f32 = Some(Vec::new());
-    let (_, _, pixels) = tile_matrix_texture_pixels(Some(&texture));
-    assert_eq!(pixels[0], [1.0, 64.0 / 255.0, 128.0 / 255.0, 191.0 / 255.0]);
-    assert_eq!(
-        tile_matrix_texture_pixels(None),
-        (1, 1, vec![[1.0, 0.0, 0.0, 1.0]])
-    );
-}
-
-#[test]
-fn float_ramp_texture_pixels_preserve_hdr_channels_and_fallbacks() {
-    let mut texture = test_texture(crate::render::ModelTextureKind::SheenProperties);
-    texture.rgba = vec![26, 51, 255, 255];
-    texture.rgba_f32 = Some(vec![[0.1, 0.2, 4.0, 1.0]]);
-    assert_eq!(
-        float_ramp_texture_pixels(Some(&texture), [0.0, 0.0, 0.0, 1.0]),
-        (1, 1, vec![[0.1, 0.2, 4.0, 1.0]])
-    );
-
-    texture.rgba_f32 = Some(vec![[f32::NAN, 0.2, f32::INFINITY, 1.0]]);
-    let (_, _, pixels) = float_ramp_texture_pixels(Some(&texture), [0.0, 0.0, 0.0, 1.0]);
-    assert_eq!(pixels[0], [26.0 / 255.0, 0.2, 1.0, 1.0]);
-
-    texture.rgba_f32 = Some(Vec::new());
-    let (_, _, pixels) = float_ramp_texture_pixels(Some(&texture), [0.0, 0.0, 0.0, 1.0]);
-    assert_eq!(pixels[0], [26.0 / 255.0, 51.0 / 255.0, 1.0, 1.0]);
-    assert_eq!(
-        float_ramp_texture_pixels(None, [0.0, 0.0, 0.0, 1.0]),
-        (1, 1, vec![[0.0, 0.0, 0.0, 1.0]])
+        [0.; 4]
     );
 }
 
@@ -3266,7 +3116,7 @@ fn vertex_mode_and_bg_glare_preserve_gpu_defaults_and_floor() {
         ([0.25, 1., 4., 2. / 255.], [0.2, 0.3, 0.4, 0.])
     );
     material.shader_package_name = Some("bgprop.shpk".into());
-    assert_eq!(params(&material, MaterialShaderFamily::Bg).0[3], -1.);
+    assert_eq!(params(&material, MaterialShaderFamily::Bg).0[3], 0.);
 }
 
 #[test]
@@ -3279,7 +3129,7 @@ fn material_toon_sheen_sphere_params_preserve_shader_inputs() {
         [50.0, 2.5, 4.0e-45, 0.0]
     );
     assert_eq!(
-        material_sheen_sphere_params(&material, prepared),
+        material_sheen_sphere_params(&material),
         [1.0, 0.0, 0.0, 0.0]
     );
 
@@ -3303,7 +3153,7 @@ fn material_toon_sheen_sphere_params_preserve_shader_inputs() {
         [64.0, 3.5, 2.0, 0.0]
     );
     assert_eq!(
-        material_sheen_sphere_params(&material, prepared),
+        material_sheen_sphere_params(&material),
         [0.8, 3.0, 0.0, 0.0]
     );
 
@@ -3323,16 +3173,16 @@ fn material_toon_sheen_sphere_params_preserve_shader_inputs() {
         [50.0, 2.5, 4.0e-45, 0.0]
     );
     assert_eq!(
-        material_sheen_sphere_params(&material, prepared),
+        material_sheen_sphere_params(&material),
         [1.0, 0.0, 0.0, 0.0]
     );
 
-    let mut baked_anisotropy = prepared;
-    baked_anisotropy.texture_sampling.specular.color_space = PreparedTextureColorSpace::Srgb;
+    material.index_texture = Some(0);
+    material.color_table_rows = Some(vec![Default::default(); 32]);
     assert_eq!(
-        material_sheen_sphere_params(&material, baked_anisotropy),
+        material_sheen_sphere_params(&material),
         [1.0, 0.0, 1.0, 0.0],
-        "only a baked ColorTable specular ramp may expose alpha as anisotropy"
+        "only an indexed ColorTable may expose alpha as anisotropy"
     );
 }
 
@@ -3680,7 +3530,7 @@ fn material_optics_movement_and_shaft_are_family_gated() {
     );
     let wind = material_movement_and_shaft(&m, MaterialShaderFamily::Hair);
     assert!((wind[1] - 0.05).abs() < 1e-6);
-    assert_eq!((wind[0], wind[3]), (1., -1.));
+    assert_eq!((wind[0], wind[3]), (1., 0.));
     let shaft = material_movement_and_shaft(&m, MaterialShaderFamily::LightShaft);
     assert_eq!((shaft[0], shaft[2], shaft[3]), (0., 0.025, 0.5));
     m.shader_package_name = Some("lightshaft.shpk".into());
@@ -3766,11 +3616,6 @@ fn material_uv_source_params_preserve_prepared_texture_sources() {
                 secondary_specular: PreparedUvSource::Uv0,
                 emissive: PreparedUvSource::Uv1,
                 environment: PreparedUvSource::Uv0,
-                material_properties: PreparedUvSource::Uv0,
-                tile_properties: PreparedUvSource::Uv1,
-                sheen_properties: PreparedUvSource::Uv2,
-                sphere_properties: PreparedUvSource::Uv3,
-                tile_matrix: PreparedUvSource::Uv0,
                 index: PreparedUvSource::Uv1,
                 other: PreparedUvSource::Uv2,
             },
@@ -3796,7 +3641,7 @@ fn material_uv_source_params_preserve_prepared_texture_sources() {
         (
             [0.0, 1.0, 2.0, 3.0],
             [3.0, 2.0, 1.0, 0.0],
-            [1.0, 2.0, 3.0, 0.0],
+            [0.0; 4],
             [1.0, 2.0, 0.0, 0.0]
         )
     );
@@ -3847,10 +3692,6 @@ fn secondary_scroll_maps_reuse_extra_bindings_with_presence_flags() {
     assert_eq!(
         material_secondary_map_params(&material, &model, prepared),
         [1.0, 1.0, 0.0, 1.0]
-    );
-    assert_eq!(
-        material_extra_texture_flags(&material, &model, prepared),
-        [0.0; 4]
     );
     assert_eq!(material_uv_source_params(prepared).2, [1.0, 1.0, 1.0, 0.0]);
     assert_eq!(
@@ -4018,6 +3859,7 @@ fn flatten_model_filters_non_surface_roles_but_keeps_additive_lightshafts() {
     assert_eq!(batches.len(), 4);
     assert_eq!(batches[0].pass(), PreparedRenderPass::Opaque);
     assert_eq!(batches[1].pass(), PreparedRenderPass::AdditiveLightShaft);
+    assert_eq!(batches[1].layout, MaterialLayoutKind::SpecialLightShaft);
     assert_eq!(batches[2].pass(), PreparedRenderPass::Opaque);
     assert_eq!(batches[3].pass(), PreparedRenderPass::Glass);
     assert_eq!(
@@ -4593,9 +4435,9 @@ fn test_batch(material_slot: usize, pass: PreparedRenderPass, center: [f32; 3]) 
         lod_group: 0,
         model_path: "test.mdl".to_string(),
         material_slot,
+        layout: MaterialLayoutKind::CharacterPbr(PbrMap::Multi),
         material_bind_group_index: material_slot,
         aura_surface_compatible: false,
-        face_decal_overlay: false,
         dissolve_surface_compatible: false,
         aura_parts: 0,
         draw_role: ModelMeshDrawRole::Normal,
@@ -4861,10 +4703,10 @@ fn mounted_scene_effect_changes_hdr_pixels_only_during_its_owner_lifetime() {
     };
     let baseline = render(options.clone());
     for (ty, data) in filters {
-        let mut mounts = WeaponVfxAttachments {
-            attachments: vec![WeaponVfxAttachment {
+        let mut mounts = ModelVfxAttachments {
+            attachments: vec![ModelVfxAttachment {
                 model_path: "effector.mdl".into(),
-                data: WeaponVfxData {
+                data: ModelVfxData {
                     file: AvfxFile {
                         timelines: vec![AvfxTimeline {
                             binder_index: -1,
@@ -4898,12 +4740,12 @@ fn mounted_scene_effect_changes_hdr_pixels_only_during_its_owner_lifetime() {
             }],
             ..Default::default()
         };
-        let before = render(options.clone().with_weapon_vfx(mounts.clone(), 0.));
+        let before = render(options.clone().with_model_vfx(mounts.clone(), 0.));
         assert!(before == baseline);
-        let during = render(options.clone().with_weapon_vfx(mounts.clone(), 0.2));
-        let mut after_options = options.clone().with_weapon_vfx(mounts.clone(), 1.);
-        after_options.weapon_vfx_camera_inputs = (0..=30)
-            .map(|frame| crate::render::test_support::WeaponVfxCameraInput {
+        let during = render(options.clone().with_model_vfx(mounts.clone(), 0.2));
+        let mut after_options = options.clone().with_model_vfx(mounts.clone(), 1.);
+        after_options.model_vfx_camera_inputs = (0..=30)
+            .map(|frame| crate::render::test_support::ModelVfxCameraInput {
                 time: frame as f32 / 30.,
                 yaw: 0.,
                 pitch: 0.,
@@ -4929,15 +4771,15 @@ fn mounted_scene_effect_changes_hdr_pixels_only_during_its_owner_lifetime() {
             // An unmasked parallel effect without AStr has zero merge coverage.
             blur.angle_strength = None;
             pair.attachments.push(suppressed);
-            assert!(render(options.clone().with_weapon_vfx(pair.clone(), 0.2)) == baseline);
+            assert!(render(options.clone().with_model_vfx(pair.clone(), 0.2)) == baseline);
             pair.attachments.reverse();
-            assert!(render(options.clone().with_weapon_vfx(pair, 0.2)) == during);
+            assert!(render(options.clone().with_model_vfx(pair, 0.2)) == during);
         }
         assert!(after == baseline, "EfVT {ty} outlived its emitter");
         if ty < 2 {
             mounts.attachments[0].data.file.effectors[0].affect_game = false;
             assert!(
-                render(options.clone().with_weapon_vfx(mounts.clone(), 0.2)) == baseline,
+                render(options.clone().with_model_vfx(mounts.clone(), 0.2)) == baseline,
                 "private light reached model"
             );
             if ty == 1 {
@@ -4962,15 +4804,15 @@ fn mounted_scene_effect_changes_hdr_pixels_only_during_its_owner_lifetime() {
                 });
                 let mut receiver_only = mounts.clone();
                 receiver_only.attachments = vec![receiver.clone()];
-                let unlit = render(options.clone().with_weapon_vfx(receiver_only, 0.2));
+                let unlit = render(options.clone().with_model_vfx(receiver_only, 0.2));
                 assert!(unlit != baseline, "receiver quad missing");
                 mounts.attachments.push(receiver);
                 assert!(
-                    render(options.clone().with_weapon_vfx(mounts.clone(), 0.2)) == unlit,
+                    render(options.clone().with_model_vfx(mounts.clone(), 0.2)) == unlit,
                     "private light reached another Document"
                 );
                 mounts.attachments[0].data.file.effectors[0].affect_other_vfx = true;
-                let shared = render(options.clone().with_weapon_vfx(mounts.clone(), 0.2));
+                let shared = render(options.clone().with_model_vfx(mounts.clone(), 0.2));
                 assert!(shared != unlit, "shared light missed another Document");
                 let mut own = mounts.attachments.remove(0).data.file.effectors.remove(0);
                 own.affect_other_vfx = false;
@@ -4978,7 +4820,7 @@ fn mounted_scene_effect_changes_hdr_pixels_only_during_its_owner_lifetime() {
                 file.effectors.push(own);
                 file.emitters[0].effector_index = 0;
                 assert!(
-                    render(options.clone().with_weapon_vfx(mounts, 0.2)) == shared,
+                    render(options.clone().with_model_vfx(mounts, 0.2)) == shared,
                     "owner missed its private light"
                 );
             }
@@ -5129,100 +4971,193 @@ fn check_parallel_or_radial_hdr(base: &[[f32; 4]], actual: &[[f32; 4]], parallel
 #[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
 #[test]
 fn retail_point_light_character_shadow_changes_receiver_hdr() -> anyhow::Result<()> {
-    use crate::assets::{resource::{Resource, SqPackResource}, *};
+    use crate::assets::{
+        resource::{Resource, SqPackResource},
+        *,
+    };
     use crate::render::test_support;
-    use crate::scene::timeline::{ActionPlayer, Preview, Event};
+    use crate::scene::timeline::{ActionPlayer, Event, Preview};
     use serde_json::json;
 
     let path = "vfx/ws/wax_ws_s15/eff/wax_ws_s15c3x.avfx";
     let mut game = SqPackResource::from_existing(std::env::var("XIV_GAME_DIR")?);
     let file = AvfxFile::parse(&game.read(path)?).map_err(anyhow::Error::msg)?;
     let mut playback = VfxPlayback::new(VfxRuntime::new(&file));
-    for _ in 0..30 { playback.advance(1. / 30.).map_err(anyhow::Error::msg)?; }
+    for _ in 0..30 {
+        playback.advance(1. / 30.).map_err(anyhow::Error::msg)?;
+    }
     let mut lights = Vec::new();
     playback.visit_scene_effects(|e| lights.push(e));
-    assert!(lights.iter().any(|e| matches!(e.kind, VfxSceneEffectKind::PointLight { shadow: Some(s), intensity, .. }
-        if s.character && !s.map && s.near == 0.5 && s.far == 15. && intensity[0] > 1.)));
+    assert!(lights.iter().any(
+        |e| matches!(e.kind, VfxSceneEffectKind::PointLight { shadow: Some(s), intensity, .. }
+        if s.character && !s.map && s.near == 0.5 && s.far == 15. && intensity[0] > 1.)
+    ));
     test_support::require_gpu_test_opt_in().map_err(anyhow::Error::msg)?;
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_limits: ModelRenderContext::required_limits(adapter.limits()), ..Default::default()
+        required_limits: ModelRenderContext::required_limits(adapter.limits()),
+        ..Default::default()
     }))?;
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-    let target = test_support::create_target_texture(&device, 192, 192, format);
-    let depth = test_support::create_depth_texture(&device, 192, 192, 1).create_view(&Default::default());
-    let binding = |origin| json!({"origin":origin,"kind":0,"id":-1});
-    let event: Event = serde_json::from_value(json!({
-        "chain":[{"tmb":"point-shadow.tmb","actor":0,"track":0,"command":1,"actor_start":0,"track_start":0,
-            "start":0,"duration":120,"ability_delay":0,"conditions":null}],
-        "avfx":path,"targets":[binding(1),binding(2)],"scale":[1,1,1],"rotation_radians":[0,0,0],
-        "position":[0,0,0],"color":[1,1,1,1],"visibility":0
-    }))?;
-    let config: Preview = serde_json::from_value(json!({"units_per_second":30,
+    for samples in [1, 4] {
+        let target = test_support::create_target_texture(&device, 384, 384, format);
+        let depth = test_support::create_depth_texture(&device, 384, 384, samples)
+            .create_view(&Default::default());
+        let binding = |origin| json!({"origin":origin,"kind":0,"id":-1});
+        let event: Event = serde_json::from_value(json!({
+            "chain":[{"tmb":"point-shadow.tmb","actor":0,"track":0,"command":1,"actor_start":0,"track_start":0,
+                "start":0,"duration":120,"ability_delay":0,"conditions":null}],
+            "avfx":path,"targets":[binding(1),binding(2)],"scale":[1,1,1],"rotation_radians":[0,0,0],
+            "position":[0,0,0],"color":[1,1,1,1],"visibility":0
+        }))?;
+        let config: Preview = serde_json::from_value(json!({"units_per_second":30,
         "bindings":[{"target":binding(1),"position":[0,0,0]},{"target":binding(2),"position":[0,0,0]}]}))?;
-    let (mut action, _) = ActionPlayer::load(vec![event], config, |name| Ok(game.read(name)?))?;
-    for f in 0..=30 { action.advance_to(f as f64 / 30.)?; }
-    let plane = |path: &str, center: [f32; 3], extent: f32| {
-        let mut mesh = test_mesh("normal", 0.);
-        mesh.path = format!("{path}#mesh0");
-        mesh.vertices = [[-1.,-1.],[1.,-1.],[1.,1.],[-1.,1.]].map(|[x,y]| {
-            let mut vertex = test_vertex([center[0]+extent*x, center[1]+extent*y, center[2]]);
-            vertex.normal = [0.,0.,1.];
-            vertex
-        }).to_vec();
-        mesh.indices = vec![0,1,2,0,2,3];
-        mesh
-    };
-    let receiver = "bgcommon/test/shadow_receiver.mdl";
-    let render = |caster: &str, shadow_enabled: bool| -> anyhow::Result<Vec<[f32;4]>> {
-        let model = crate::render::ModelData { bounds: Default::default(), materials: vec![fallback_material()],
-            textures: vec![], meshes: vec![plane(receiver, [0.,0.,0.], 1.8), plane(caster, [0.,0.7,0.6], 0.22)] };
-        let mut renderer = ModelRenderer::new(device.clone(), queue.clone(), format, &model);
-        let mut batch = renderer.context().create_vfx_particles(&[], &[]);
-        action.sample_scene_effects(&mut batch, 0);
-        assert!(batch.scene_effects.iter().any(|(_,_,e)| matches!(e.kind, VfxSceneEffectKind::PointLight { shadow: Some(_), .. })));
-        if !shadow_enabled {
-            for (_,_,effect) in &mut batch.scene_effects {
-                if let VfxSceneEffectKind::PointLight { shadow, .. } = &mut effect.kind { *shadow = None; }
+        let (mut action, _) = ActionPlayer::load(vec![event], config, |name| Ok(game.read(name)?))?;
+        for f in 0..=30 {
+            action.advance_to(f as f64 / 30.)?;
+        }
+        let plane = |path: &str, center: [f32; 3], extent: f32| {
+            let mut mesh = test_mesh("normal", 0.);
+            mesh.path = format!("{path}#mesh0");
+            mesh.vertices = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]]
+                .map(|[x, y]| {
+                    let mut vertex =
+                        test_vertex([center[0] + extent * x, center[1] + extent * y, center[2]]);
+                    vertex.normal = [0., 0., 1.];
+                    vertex
+                })
+                .to_vec();
+            mesh.indices = vec![0, 1, 2, 0, 2, 3];
+            mesh
+        };
+        let receiver = "bgcommon/test/shadow_receiver.mdl";
+        let render = |caster: &str, shadow_enabled: bool| -> anyhow::Result<Vec<[f32; 4]>> {
+            let model = crate::render::ModelData {
+                bounds: Default::default(),
+                materials: vec![fallback_material()],
+                textures: vec![],
+                meshes: vec![
+                    plane(receiver, [0., 0., 0.], 1.8),
+                    plane(caster, [0., 0.7, 0.6], 0.22),
+                ],
+            };
+            let mut renderer = ModelRenderer::new_with_skeleton_and_prepared_options_and_msaa(
+                device.clone(),
+                queue.clone(),
+                format,
+                &model,
+                Default::default(),
+                None,
+                samples,
+            );
+            let mut batch = renderer.context().create_vfx_particles(&[], &[]);
+            action.sample_scene_effects(&mut batch, 0);
+            assert!(batch.scene_effects.iter().any(|(_, _, e)| matches!(
+                e.kind,
+                VfxSceneEffectKind::PointLight {
+                    shadow: Some(_),
+                    ..
+                }
+            )));
+            if !shadow_enabled {
+                for (_, _, effect) in &mut batch.scene_effects {
+                    if let VfxSceneEffectKind::PointLight { shadow, .. } = &mut effect.kind {
+                        *shadow = None;
+                    }
+                }
+            }
+            renderer.render_to(
+                &target.create_view(&Default::default()),
+                &depth,
+                [384, 384],
+                0.,
+                0.,
+                2.8,
+                [0.; 2],
+                Default::default(),
+                Some(&batch),
+            );
+            if caster.starts_with("chara/")
+                && let Some(dir) = std::env::var_os("XIV_FRAME_IMAGES")
+            {
+                let name = if shadow_enabled {
+                    "point-shadow"
+                } else {
+                    "point-lit"
+                };
+                let rgba = test_support::read_texture_rgba(renderer.context(), &target, 384, 384)?;
+                std::fs::write(
+                    std::path::Path::new(&dir).join(format!("{name}-{samples}.rgba")),
+                    rgba,
+                )?;
+            }
+            if let Some(dir) = std::env::var_os("XIV_PIPELINE_IMAGES") {
+                if caster.starts_with("chara/") {
+                    let name = if shadow_enabled {
+                        "shadow-on.png"
+                    } else {
+                        "shadow-off.png"
+                    };
+                    let rgba =
+                        test_support::read_texture_rgba(renderer.context(), &target, 384, 384)?;
+                    image::save_buffer(
+                        std::path::Path::new(&dir).join(name),
+                        &rgba,
+                        384,
+                        384,
+                        image::ColorType::Rgba8,
+                    )?;
+                }
+            }
+            Ok(test_support::read_texture_rgba16f(
+                renderer.context(),
+                renderer.hdr_scene_texture().unwrap(),
+                384,
+                384,
+            )?)
+        };
+        let character = "chara/test/shadow_caster.mdl";
+        let map = "bgcommon/test/shadow_caster.mdl";
+        let lit = render(character, false)?;
+        let shaded = render(character, true)?;
+        let map_only = render(map, true)?;
+        let map_control = render(map, false)?;
+        assert_eq!(
+            map_only, map_control,
+            "character-only light selected a map caster"
+        );
+        assert_eq!(map_control, lit);
+        let darkened = shaded
+            .iter()
+            .zip(&lit)
+            .filter(|(a, b)| b[0] - a[0] > 0.008)
+            .count();
+        let brightened = shaded
+            .iter()
+            .zip(&lit)
+            .filter(|(a, b)| a[0] - b[0] > 0.008)
+            .count();
+        eprintln!("retail frame 30: {darkened} darker HDR pixels, {brightened} brighter");
+        assert!(darkened > 40 && brightened == 0);
+        // Compare neighboring receiver pixels in the difference image so the
+        // caster outline and shading shared by the control cancel out.
+        let delta: Vec<_> = lit.iter().zip(&shaded).map(|(a, b)| a[0] - b[0]).collect();
+        // Interior of the foreground caster. It is directly illuminated and must
+        // retain the unshadowed reference even where it slopes in atlas space.
+        for y in 134..154 {
+            for x in 182..202 {
+                assert!(delta[y * 384 + x].abs() < 0.001, "self-shadow at ({x},{y})");
             }
         }
-        renderer.render_to(&target.create_view(&Default::default()), &depth, [192,192], 0.,0.,2.8,[0.;2],Default::default(), Some(&batch));
-        if let Some(dir) = std::env::var_os("XIV_PIPELINE_IMAGES") {
-            if caster.starts_with("chara/") {
-                let name = if shadow_enabled { "shadow-on.png" } else { "shadow-off.png" };
-                let rgba = test_support::read_texture_rgba(renderer.context(), &target, 192, 192)?;
-                image::save_buffer(std::path::Path::new(&dir).join(name), &rgba, 192, 192, image::ColorType::Rgba8)?;
-            }
-        }
-        Ok(test_support::read_texture_rgba16f(renderer.context(), renderer.hdr_scene_texture().unwrap(), 192, 192)?)
-    };
-    let character = "chara/test/shadow_caster.mdl";
-    let map = "bgcommon/test/shadow_caster.mdl";
-    let lit = render(character, false)?;
-    let shaded = render(character, true)?;
-    let map_only = render(map, true)?;
-    let map_control = render(map, false)?;
-    assert_eq!(map_only, map_control, "character-only light selected a map caster");
-    assert_eq!(map_control, lit);
-    let darkened = shaded.iter().zip(&lit).filter(|(a,b)| b[0] - a[0] > 0.008).count();
-    let brightened = shaded.iter().zip(&lit).filter(|(a,b)| a[0] - b[0] > 0.008).count();
-    eprintln!("retail frame 30: {darkened} darker HDR pixels, {brightened} brighter");
-    assert!(darkened > 40 && brightened == 0);
-    // Compare neighboring receiver pixels in the difference image so the
-    // caster outline and shading shared by the control cancel out.
-    let delta: Vec<_> = lit.iter().zip(&shaded).map(|(a,b)| a[0] - b[0]).collect();
-    // Interior of the foreground caster. It is directly illuminated and must
-    // retain the unshadowed reference even where it slopes in atlas space.
-    for y in 67..77 {
-        for x in 91..101 {
-            assert!(delta[y * 192 + x].abs() < 0.001, "self-shadow at ({x},{y})");
-        }
+        let sharp_edges = delta
+            .chunks_exact(384)
+            .flat_map(|row| row.windows(2))
+            .filter(|pair| (pair[0] - pair[1]).abs() > 0.02)
+            .count();
+        eprintln!("shadow horizontal neighbor contrast >0.02 HDR: {sharp_edges}");
+        assert!(sharp_edges > 10);
     }
-    let sharp_edges = delta.chunks_exact(192).flat_map(|row| row.windows(2))
-        .filter(|pair| (pair[0] - pair[1]).abs() > 0.02).count();
-    eprintln!("shadow horizontal neighbor contrast >0.02 HDR: {sharp_edges}");
-    assert!(sharp_edges > 10);
     Ok(())
 }
 
@@ -5293,7 +5228,7 @@ fn crystal_cube_tex_faces_mips_and_reflected_views() -> anyhow::Result<()> {
         label: Some("production crystal sample with fixed surface normal"),
         source: wgpu::ShaderSource::Wgsl(
             concat!(
-                include_str!(concat!(env!("OUT_DIR"), "/model.wgsl")),
+                include_str!(concat!(env!("OUT_DIR"), "/model_crystal.wgsl")),
                 r#"
 @group(0) @binding(3) var<storage, read> views: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read_write> observed: array<u32>;
@@ -5302,7 +5237,7 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
     let v = normalize(views[id.x].xyz);
     let n = vec3<f32>(0, 1, 0);
     let rgb = crystal_base_color(vec3<f32>(0), v, n, 1.0, vec4<f32>(0., 0., 0., 1.));
-    let mip = textureSampleLevel(environment_cube, environment_sampler, reflect(-v,n), 1.0);
+    let mip = textureSampleLevel(environment_cube, linear_repeat, reflect(-v,n), 1.0);
     observed[id.x] = pack4x8unorm(vec4<f32>(sqrt(rgb), mip.r));
 }"#
             )
@@ -5352,11 +5287,11 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
         1,
         &[
             wgpu::BindGroupEntry {
-                binding: 13,
+                binding: 18,
                 resource: wgpu::BindingResource::Sampler(&sampler),
             },
             wgpu::BindGroupEntry {
-                binding: 32,
+                binding: 14,
                 resource: wgpu::BindingResource::TextureView(&view),
             },
         ],
@@ -5426,7 +5361,7 @@ fn model_pipeline_blend_multiply_preserves_dst_alpha_and_disables_depth_write() 
 
 #[test]
 fn model_shader_skins_bitangent_and_uses_retail_tile_and_multi_formulas() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_bg.wgsl"));
     for required in [
         "skinned_bitangent += w * (linear * bitangent);",
         "out.bitangent = skinned_bitangent;",
@@ -5443,7 +5378,10 @@ fn model_shader_skins_bitangent_and_uses_retail_tile_and_multi_formulas() {
         "tangent_normal.y * camera.options.y",
     ] {
         assert!(
-            shader.contains(required),
+            shader.contains(required)
+                || MaterialLayoutKind::CharacterPbr(PbrMap::Multi)
+                    .source(false)
+                    .contains(required),
             "compiled model.wgsl must include retail DXBC-verified fragment: {required}"
         );
     }

@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 use super::chara::{CharacterAssemblyLoadRequest, DressedEquipmentPiece, load_character_assembly_from_resource};
 use super::mesh::meshes_from_mdl_bytes;
 use super::outfit::{DressedCharacterData, DressedCharacterLoadRequest, DressedPieceLoad, EquipmentMaterialRange, apply_dressed_visibility, load_dressed_character_scene_from_resource, load_dressed_character_with_skeleton_from_resource, plan_dressed_concealment};
-use super::texture::fallback_weapon_material;
-use super::staining::{WeaponStainingTemplates, apply_weapon_model_stains};
+use super::texture::fallback_model_material;
+use super::staining::{StainingTemplates, apply_model_stains};
 use super::staining::apply_dressed_piece_stains;
 
 
@@ -609,7 +609,7 @@ fn dyeable_material(name: &str) -> ModelMaterial {
         gloss: false,
         specular_strength: false,
     };
-    let mut material = fallback_weapon_material(0, 0, name.to_string(), [0.5; 3]);
+    let mut material = fallback_model_material(0, 0, name.to_string(), [0.5; 3]);
     material.path = Some(format!("chara/equipment/{name}"));
     material.has_color_dye_table = true;
     material.color_dye_table = Some(ModelColorDyeTable::Legacy(vec![dye_row.clone(), dye_row]));
@@ -617,23 +617,6 @@ fn dyeable_material(name: &str) -> ModelMaterial {
     material.index_texture = Some(0);
     material.texture_indices = vec![0];
     material
-}
-
-/// 按材质路径片段找重烘焙的 colorset-diffuse 贴图内容（切片重染色与整
-/// 模型重染色的贴图索引不同，按内容比较）。
-fn baked_colorset_diffuse_rgba<'a>(
-    model: &'a LoadedModel,
-    material_fragment: &str,
-) -> &'a [u8] {
-    &model
-        .textures
-        .iter()
-        .find(|texture| {
-            texture.path.contains(material_fragment)
-                && texture.path.ends_with("#colorset-diffuse")
-        })
-        .expect("baked colorset diffuse texture")
-        .rgba
 }
 
 #[test]
@@ -684,7 +667,7 @@ fn apply_dressed_piece_stains_restains_only_target_slice() {
         ],
         hidden_body_attributes: Vec::new(),
     };
-    let templates = WeaponStainingTemplates::from_load_results(
+    let templates = StainingTemplates::from_load_results(
         Ok(staining_fixture(42, [0.8, 0.4, 0.2], [0.1, 0.9, 0.3])),
         Err("not needed".to_string()),
     );
@@ -703,14 +686,14 @@ fn apply_dressed_piece_stains_restains_only_target_slice() {
         Some(2)
     );
     // 目标切片染色结果与整模型染色一致（同基准色表 + 同模板）。
-    let whole = apply_weapon_model_stains(&base.model, [1, 0], &templates);
+    let whole = apply_model_stains(&base.model, [1, 0], &templates);
     assert_eq!(
         stained_b.materials[2].staining_application,
         whole.materials[2].staining_application
     );
     assert_eq!(
-        baked_colorset_diffuse_rgba(&stained_b, "piece-b"),
-        baked_colorset_diffuse_rgba(&whole, "piece-b")
+        stained_b.materials[2].active_color_table(),
+        whole.materials[2].active_color_table()
     );
 
     // 同切片换色：只影响目标切片，且两行 stain 产出不同颜色。
@@ -718,17 +701,17 @@ fn apply_dressed_piece_stains_restains_only_target_slice() {
     assert_eq!(stained_b2.materials[0], base.model.materials[0]);
     assert_eq!(stained_b2.materials[1], base.model.materials[1]);
     assert_ne!(
-        baked_colorset_diffuse_rgba(&stained_b, "piece-b"),
-        baked_colorset_diffuse_rgba(&stained_b2, "piece-b")
+        stained_b.materials[2].active_color_table(),
+        stained_b2.materials[2].active_color_table()
     );
 
-    // 清除染色：恢复基准色表（重烘焙贴图与未染色整模型一致）。
+    // 清除染色：恢复基准色表。
     let reset = apply_dressed_piece_stains(&base, 20, [0, 0], &templates);
-    let neutral = apply_weapon_model_stains(&base.model, [0, 0], &templates);
+    let neutral = apply_model_stains(&base.model, [0, 0], &templates);
     assert!(reset.materials[2].staining_application.is_none());
     assert_eq!(
-        baked_colorset_diffuse_rgba(&reset, "piece-b"),
-        baked_colorset_diffuse_rgba(&neutral, "piece-b")
+        reset.materials[2].active_color_table(),
+        neutral.materials[2].active_color_table()
     );
 
     // 未知 item_id：原样返回。

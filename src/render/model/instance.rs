@@ -118,6 +118,11 @@ pub(crate) fn flatten_model_with_options_and_skeleton<M: ModelRenderData + ?Size
             group.max = group.max.max(position);
         }
         draw_batches.push(DrawBatch {
+            layout: if prepared_material.render_pass == PreparedRenderPass::AdditiveLightShaft {
+                MaterialLayoutKind::SpecialLightShaft
+            } else {
+                MaterialLayoutKind::for_material(model.materials().get(prepared_mesh.material_slot))
+            },
             lod: mesh.lod.level,
             lod_group,
             model_path: path.to_owned(),
@@ -134,7 +139,6 @@ pub(crate) fn flatten_model_with_options_and_skeleton<M: ModelRenderData + ?Size
                 })
             }),
             dissolve_surface_compatible: model.materials().get(prepared_mesh.material_slot).is_some_and(material_accepts_dissolve),
-            face_decal_overlay: model.materials().get(prepared_mesh.material_slot).is_some_and(material_uses_face_decal_overlay),
             aura_surface_compatible: model
                 .materials()
                 .get(prepared_mesh.material_slot)
@@ -204,17 +208,12 @@ pub(crate) fn material_accepts_dissolve(material: &ModelMaterial) -> bool {
         | "bguvscroll.shpk" | "crystal.shpk")
 }
 
-pub(crate) fn material_uses_face_decal_overlay(material: &ModelMaterial) -> bool {
-    material.colorset_diffuse_texture.is_some()
-        && material_character_color_channels(material).decal_uv[3] > 0.
-}
-
 pub(crate) fn material_accepts_aura(material: &ModelMaterial) -> bool {
     material.shader_package_name.as_deref().is_some_and(|name| {
         ["skin.shpk", "character.shpk", "characterlegacy.shpk"]
             .iter()
             .any(|family| name.eq_ignore_ascii_case(family))
-    }) && !material_uses_face_decal_overlay(material)
+    })
 }
 
 /// mesh 的 bone_table 名按表序并入实例 joint 表（去重，首见顺序）。skeleton
@@ -533,7 +532,7 @@ pub(crate) fn draw_model_batch_range<'a>(
     palette: &wgpu::BindGroup,
     material_bind_groups: &'a [MaterialBindings],
     surface_overlay_bind_groups: &'a [wgpu::BindGroup],
-    auras: &'a [&'a WeaponVfxAuraResource],
+    auras: &'a [&'a ModelVfxAuraResource],
     dissolves: &'a [&'a VfxDissolveResource],
     batch: &DrawBatch,
     indices: std::ops::Range<u32>,
@@ -550,10 +549,7 @@ pub(crate) fn draw_model_batch_range<'a>(
         .filter(|r| r.owner_palette == *palette && batch.accepts_dissolve_target(&r.target_model_path))
         .min_by_key(|r| (std::cmp::Reverse(r.priority.get()), r.creation_order.get()))
         .filter(|r| batch.matches_aura_parts(r.body_filter));
-    let dissolve_overlay = dissolve
-        .filter(|_| !batch.face_decal_overlay)
-        .and_then(|r| r.sampled_overlay(material_bind_group?));
-    let overlay_bind_group = aura.map(|r| &r.overlay_bind_group).or(dissolve_overlay).or_else(|| {
+    let overlay_bind_group = aura.map(|r| &r.overlay_bind_group).or_else(|| {
         surface_overlay_bind_groups
             .get(batch.material_bind_group_index)
             .or_else(|| surface_overlay_bind_groups.first())
@@ -563,10 +559,7 @@ pub(crate) fn draw_model_batch_range<'a>(
         let palette = dissolve.map_or(palette, |r| &r.bind_group);
         render_pass.set_bind_group(2, palette, &[]);
         let index = batch.material_bind_group_index;
-        let separate = aura.and_then(|a| a.texture.separate.as_ref().map(|(_, view)| view));
-        let override_group = dissolve
-            .and_then(|r| r.material_group(index, bind_group, separate))
-            .or_else(|| aura.and_then(|a| a.material_group(index, bind_group)));
+        let override_group = aura.and_then(|a| a.material_group(index, bind_group));
         render_pass.set_bind_group(1, override_group.as_ref().unwrap_or(&bind_group.group), &[]);
         render_pass.set_bind_group(3, overlay_bind_group, &[]);
         render_pass.draw_indexed(indices, 0, 0..1);
@@ -584,13 +577,13 @@ pub(crate) struct ModelLodGroup {
 
 #[derive(Clone, Debug)]
 pub(crate) struct DrawBatch {
+    pub(crate) layout: MaterialLayoutKind,
     pub(crate) lod: u8,
     pub(crate) lod_group: usize,
     pub(crate) model_path: String,
     pub(crate) material_slot: usize,
     pub(crate) material_bind_group_index: usize,
     pub(crate) aura_surface_compatible: bool,
-    pub(crate) face_decal_overlay: bool,
     pub(crate) dissolve_surface_compatible: bool,
     pub(crate) aura_parts: u32,
     pub(crate) draw_role: ModelMeshDrawRole,

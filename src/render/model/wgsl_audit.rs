@@ -23,12 +23,8 @@ const COMPILED_WGSL_SHADERS: &[(&str, &str)] = &[
         include_str!(concat!(env!("OUT_DIR"), "/lens_4x.wgsl")),
     ),
     (
-        "model.wgsl",
-        include_str!(concat!(env!("OUT_DIR"), "/model.wgsl")),
-    ),
-    (
-        "model_hardware_dissolve.wgsl",
-        include_str!(concat!(env!("OUT_DIR"), "/model_hardware_dissolve.wgsl")),
+        "sky.wgsl",
+        include_str!(concat!(env!("OUT_DIR"), "/sky.wgsl")),
     ),
     (
         "oit.wgsl",
@@ -68,6 +64,11 @@ const COMPILED_WGSL_SHADERS: &[(&str, &str)] = &[
     ),
 ];
 
+const MATERIAL_SHADERS: &[(&str, &str)] =
+    include!(concat!(env!("OUT_DIR"), "/material_inventory.rs"));
+fn shaders() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    COMPILED_WGSL_SHADERS.iter().chain(MATERIAL_SHADERS)
+}
 const IMPLICIT_DERIVATIVE_BUILTINS: &[&str] = &[
     "dpdx",
     "dpdxCoarse",
@@ -242,11 +243,14 @@ fn find_short_circuit_derivative_calls(wgsl: &str) -> Vec<(usize, String, String
 fn compiled_shader_inventory_matches_build_rs() {
     let build_rs = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("build.rs"))
         .expect("build.rs must be readable");
-    let expected = extract_build_rs_artifacts(&build_rs);
-    let actual: BTreeSet<String> = COMPILED_WGSL_SHADERS
-        .iter()
-        .map(|(name, _)| (*name).to_owned())
-        .collect();
+    let mut expected = extract_build_rs_artifacts(&build_rs);
+    expected.insert("vertical_fog.wgsl".into());
+    expected.extend(
+        include_str!(concat!(env!("OUT_DIR"), "/materials.txt"))
+            .lines()
+            .map(str::to_owned),
+    );
+    let actual: BTreeSet<String> = shaders().map(|(name, _)| (*name).to_owned()).collect();
     assert_eq!(
         actual, expected,
         "COMPILED_WGSL_SHADERS in wgsl_audit.rs must match every artifact compiled by build.rs"
@@ -259,7 +263,7 @@ fn all_compiled_wgsl_parse_and_validate_with_naga() {
         wgpu::naga::valid::ValidationFlags::all(),
         wgpu::naga::valid::Capabilities::all(),
     );
-    for (name, source) in COMPILED_WGSL_SHADERS {
+    for (name, source) in shaders() {
         let module = wgpu::naga::front::wgsl::parse_str(source).unwrap_or_else(|err| {
             panic!("{name}: WGSL parse failed:\n{}", err.emit_to_string(source))
         });
@@ -269,17 +273,14 @@ fn all_compiled_wgsl_parse_and_validate_with_naga() {
                 err.emit_to_string(source)
             )
         });
-        // The optional native dissolve layout requires an explicitly larger device.
-        if *name != "model_hardware_dissolve.wgsl" {
-            check_webgpu_limits(name, &module, &info);
-        }
+        check_webgpu_limits(name, &module, &info);
     }
 }
 
 #[test]
 fn no_implicit_derivative_builtins_on_short_circuit_rhs() {
     let mut violations = Vec::new();
-    for (name, source) in COMPILED_WGSL_SHADERS {
+    for (name, source) in shaders() {
         for (line, builtin, snippet) in find_short_circuit_derivative_calls(source) {
             violations.push(format!(
                 "{name}:{line}: `{builtin}` on RHS of short-circuit operator: {snippet}"
@@ -323,6 +324,8 @@ fn check_webgpu_limits(
     use wgpu::naga::{Binding, ImageClass, ShaderStage, TypeInner};
     for (index, entry) in module.entry_points.iter().enumerate() {
         let usage = info.get_entry_point(index);
+        let mut by_group = [[0u32; 4]; 4];
+        let mut buffers = 0;
         let (mut sampled, mut samplers, mut storage, mut groups) = (0, 0, 0, 0);
         for (handle, global) in module.global_variables.iter() {
             let Some(binding) = &global.binding else {
@@ -332,13 +335,27 @@ fn check_webgpu_limits(
                 continue;
             }
             groups = groups.max(binding.group + 1);
+            let counts = &mut by_group[binding.group as usize];
+            if matches!(global.space, wgpu::naga::AddressSpace::Storage { .. }) {
+                buffers += 1;
+                counts[3] += 1;
+            }
             match module.types[global.ty].inner {
                 TypeInner::Image {
                     class: ImageClass::Storage { .. },
                     ..
-                } => storage += 1,
-                TypeInner::Image { .. } => sampled += 1,
-                TypeInner::Sampler { .. } => samplers += 1,
+                } => {
+                    storage += 1;
+                    counts[2] += 1
+                }
+                TypeInner::Image { .. } => {
+                    sampled += 1;
+                    counts[0] += 1
+                }
+                TypeInner::Sampler { .. } => {
+                    samplers += 1;
+                    counts[1] += 1
+                }
                 _ => {}
             }
         }
@@ -367,7 +384,16 @@ fn check_webgpu_limits(
             _ => {}
         }
         let slots = [sampled, samplers, storage, groups, varyings as u32];
-        eprintln!("{name} {} {slots:?}", entry.name);
+        let (functions, expressions) = reachable_counts(module, &entry.function);
+        eprintln!(
+            "NAGA {name} {} {slots:?} storage buffers {buffers} groups {by_group:?} calls {functions} expressions {expressions}",
+            entry.name
+        );
+        assert!(buffers <= 8);
+        if name.starts_with("model_") {
+            assert!(varyings <= if name.contains("_debug") { 13 } else { 12 });
+            assert!(samplers <= 7 && storage <= 2 && buffers <= 4);
+        }
         assert!(
             slots
                 .into_iter()
@@ -377,4 +403,281 @@ fn check_webgpu_limits(
             entry.name,
         );
     }
+}
+
+#[test]
+fn static_noise_is_separate_from_camera_uploads() {
+    use super::{CLIENT_BG_NOISE, CameraUniform};
+    assert_eq!(std::mem::size_of::<CameraUniform>(), 1504);
+    assert_eq!(std::mem::size_of_val(&CLIENT_BG_NOISE), 2048);
+    let module = wgpu::naga::front::wgsl::parse_str(include_str!(concat!(
+        env!("OUT_DIR"),
+        "/model_bg.wgsl"
+    )))
+    .unwrap();
+    let noise = module
+        .global_variables
+        .iter()
+        .find(|(_, v)| v.name.as_deref() == Some("bg_noise_table"))
+        .unwrap()
+        .1;
+    assert_eq!(noise.space, wgpu::naga::AddressSpace::Uniform);
+    assert_eq!(
+        noise.binding,
+        Some(wgpu::naga::ResourceBinding {
+            group: 0,
+            binding: 5
+        })
+    );
+}
+
+#[test]
+fn skin_guide_excludes_lighting_and_visibility_bindings() {
+    use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
+    for (name, source) in
+        shaders().filter(|(n, _)| n.starts_with("model_organic") || n.starts_with("model_skinaura"))
+    {
+        let module = wgpu::naga::front::wgsl::parse_str(source).unwrap();
+        let info = Validator::new(ValidationFlags::all(), Capabilities::all())
+            .validate(&module)
+            .unwrap();
+        let index = module
+            .entry_points
+            .iter()
+            .position(|e| e.name == "fs_skin_guide")
+            .unwrap();
+        let usage = info.get_entry_point(index);
+        let used: Vec<_> = module
+            .global_variables
+            .iter()
+            .filter(|(h, v)| v.binding.is_some() && !usage[*h].is_empty())
+            .map(|(_, v)| v.name.as_deref().unwrap())
+            .collect();
+        eprintln!("{name} skin guide {} {used:?}", used.len());
+        assert!(used.len() <= 21);
+        for required in ["camera", "material", "base_color_texture", "dissolve"] {
+            assert!(used.contains(&required));
+        }
+        for excluded in [
+            "directional_shadows",
+            "point_shadows",
+            "ssao_tex",
+            "environment_cube",
+            "specular_texture",
+            "bg_noise_table",
+            "sphere_array",
+        ] {
+            assert!(!used.contains(&excluded));
+        }
+    }
+}
+
+fn reachable_counts(module: &wgpu::naga::Module, entry: &wgpu::naga::Function) -> (usize, usize) {
+    use wgpu::naga::{Block, Function, Handle, Module, Statement};
+    fn visit(module: &Module, block: &Block, seen: &mut BTreeSet<Handle<Function>>) {
+        for statement in block.iter() {
+            match statement {
+                Statement::Call { function, .. } if seen.insert(*function) => {
+                    visit(module, &module.functions[*function].body, seen)
+                }
+                Statement::Block(inner) => visit(module, inner, seen),
+                Statement::If { accept, reject, .. } => {
+                    visit(module, accept, seen);
+                    visit(module, reject, seen);
+                }
+                Statement::Switch { cases, .. } => {
+                    for case in cases {
+                        visit(module, &case.body, seen);
+                    }
+                }
+                Statement::Loop {
+                    body, continuing, ..
+                } => {
+                    visit(module, body, seen);
+                    visit(module, continuing, seen);
+                }
+                _ => (),
+            }
+        }
+    }
+    let mut seen = BTreeSet::new();
+    visit(module, &entry.body, &mut seen);
+    (
+        1 + seen.len(),
+        entry.expressions.len()
+            + seen
+                .iter()
+                .map(|&f| module.functions[f].expressions.len())
+                .sum::<usize>(),
+    )
+}
+
+// Device limits apply to every visible layout entry, including bindings a particular entry point never reads.
+fn layout_counts(
+    kind: super::MaterialLayoutKind,
+    groups: &[Vec<wgpu::BindGroupLayoutEntry>; 4],
+    stage: wgpu::ShaderStages,
+) -> [[usize; 4]; 4] {
+    use super::MaterialLayoutKind as L;
+    use wgpu::BindingType as Type;
+    let counts = groups.each_ref().map(|entries| {
+        let mut count = [0; 4];
+        for e in entries.iter().filter(|e| e.visibility.contains(stage)) {
+            let i = match e.ty {
+                Type::Texture { .. } => 0,
+                Type::Sampler(_) => 1,
+                Type::StorageTexture { .. } => 2,
+                Type::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { .. },
+                    ..
+                } => 3,
+                _ => continue,
+            };
+            count[i] += 1;
+        }
+        count
+    });
+    let limit = match kind {
+        L::CharacterPbr(_) | L::CharacterStockings => 16,
+        L::OpticalWater => 11,
+        L::OpticalCrystal => 12,
+        L::SpecialLightShaft => 8,
+        _ => 15,
+    };
+    for (i, limit) in [limit, 16, 4, 8].into_iter().enumerate() {
+        assert!(
+            counts.iter().map(|g| g[i]).sum::<usize>() <= limit,
+            "{kind:?} {stage:?} {counts:?}"
+        );
+    }
+    counts
+}
+
+#[test]
+fn material_layout_budgets_and_semantic_varyings() {
+    use super::MaterialLayoutKind as L;
+    assert_eq!(MATERIAL_SHADERS.len(), 32);
+    use wgpu::naga::{Binding, TypeInner};
+    let mut meanings = std::collections::BTreeMap::new();
+    for &kind in L::ALL {
+        let slots = kind.bindings();
+
+        for debug in [false, true] {
+            let shader = kind.source(debug);
+            let module = wgpu::naga::front::wgsl::parse_str(shader).unwrap();
+            let mut bytes = 0;
+            for (_, g) in module.global_variables.iter() {
+                let Some(binding) = &g.binding else { continue };
+                if binding.group != 1 {
+                    continue;
+                }
+                let id = binding.binding;
+                assert!(slots.contains(&id), "{kind:?} {id} {:?}", g.name);
+                let name = g.name.as_deref().unwrap();
+                assert_eq!(meanings.entry(id).or_insert_with(|| name.to_owned()), name);
+                if id == 0
+                    && let TypeInner::Struct { span, .. } = module.types[g.ty].inner
+                {
+                    bytes = span;
+                }
+            }
+            let info = wgpu::naga::valid::Validator::new(
+                wgpu::naga::valid::ValidationFlags::all(),
+                wgpu::naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap();
+            for (index, ep) in module.entry_points.iter().enumerate() {
+                if ep.stage != wgpu::naga::ShaderStage::Fragment {
+                    continue;
+                }
+                let groups = super::context::pipeline_entries(kind, &ep.name);
+                let counts = layout_counts(kind, &groups, wgpu::ShaderStages::FRAGMENT);
+                let usage = info.get_entry_point(index);
+                for (handle, global) in module.global_variables.iter() {
+                    if let Some(binding) = global.binding
+                        && !usage[handle].is_empty()
+                    {
+                        assert!(
+                            groups[binding.group as usize]
+                                .iter()
+                                .any(|e| e.binding == binding.binding
+                                    && e.visibility.contains(wgpu::ShaderStages::FRAGMENT)),
+                            "{kind:?} {} {binding:?} {counts:?}",
+                            ep.name
+                        );
+                    }
+                }
+            }
+            assert!((16..1552).contains(&bytes));
+            let vertex = module
+                .entry_points
+                .iter()
+                .find(|e| e.name == "vs_main")
+                .unwrap();
+            let TypeInner::Struct { members, .. } =
+                &module.types[vertex.function.result.as_ref().unwrap().ty].inner
+            else {
+                panic!()
+            };
+            let names = members
+                .iter()
+                .filter(|m| matches!(m.binding, Some(Binding::Location { .. })))
+                .map(|m| m.name.as_deref().unwrap())
+                .collect::<Vec<_>>();
+            assert!(
+                !names.contains(&"flow0")
+                    && !names.contains(&"flow1")
+                    && !shader.contains("debug_flow")
+            );
+            assert_eq!(
+                names.contains(&"debug_attribute"),
+                debug && kind != L::VerticalFog
+            );
+            if debug {
+                continue;
+            }
+            assert!((4..=12).contains(&names.len()));
+            let expected: &[&str] = match kind {
+                L::CharacterStockings => &["underlay_frame", "underlay_color"],
+                L::CharacterOrganic(_) => {
+                    &["face_paint_uv", "wrinkle_weights", "wrinkle_weights_extra"]
+                }
+                L::OpticalWater => &["water_column"],
+                L::OpticalCrystal => &["crystal_emission", "crystal_gain"],
+                L::SpecialLightShaft => {
+                    assert_eq!(names.len(), 4);
+                    &["uv0", "uv1", "color", "modulation"]
+                }
+                _ => &[],
+            };
+            for attr in expected {
+                assert!(names.contains(attr));
+            }
+            let entry = match kind {
+                L::SpecialLightShaft => "fs_lightshaft",
+                L::VerticalFog => "fs_vertical_fog",
+                L::OpticalWater | L::OpticalGlass => "fs_refract",
+                _ => "fs_main",
+            };
+            let groups = super::context::pipeline_entries(kind, entry);
+            let vs = layout_counts(kind, &groups, wgpu::ShaderStages::VERTEX);
+            let fs = layout_counts(kind, &groups, wgpu::ShaderStages::FRAGMENT);
+            assert_eq!(vs[0], [1, 1, 0, 0]);
+            let textures = fs[1][0];
+            let peak: usize = fs.iter().map(|g| g[0]).sum();
+            eprintln!("LAYOUT {kind:?} VS {vs:?} FS {fs:?}");
+            let fragment = module
+                .entry_points
+                .iter()
+                .find(|e| e.name == entry)
+                .unwrap();
+            let (functions, expressions) = reachable_counts(&module, &fragment.function);
+            eprintln!(
+                "BUDGET | {kind:?} | {entry} | {textures} | {peak} | {} | {bytes} | {functions} | {expressions} | {slots:?} | {names:?} |",
+                names.len()
+            );
+        }
+    }
+    eprintln!("SEMANTICS {meanings:?}");
 }

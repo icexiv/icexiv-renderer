@@ -157,10 +157,10 @@ pub(crate) fn camera_uniform_and_vfx_view(
         point_shadow_size: [0; 4],
         cascade_projection: [[[0.; 4]; 4]; 2],
         cascade_params: [0.; 4],
-        visibility_layout: [0; 4],
+        wave_area: [0.; 4],
+        wave_params: [0.; 4],
         occlusion_params: [0.; 4],
         bg_wind: [options.bg_wind_secondary[0], options.bg_wind_secondary[1], options.bg_wind_secondary[2], options.bg_wind_speed],
-        bg_noise_table: CLIENT_BG_NOISE,
         env_rotation: options.env_rotation.to_array(),
         water_plane: [0.; 4],
         material_optics: [options.skin_diffusion_strength, f32::from(options.water_screen_reflections), 0., 0.],
@@ -240,10 +240,10 @@ pub(crate) struct CameraUniform {
     pub(crate) weather_fog_scatter: [f32; 4],
     pub(crate) cascade_projection: [[[f32; 4]; 4]; 2],
     pub(crate) cascade_params: [f32; 4],
-    pub(crate) visibility_layout: [u32; 4],
+    pub(crate) wave_area: [f32; 4],
+    pub(crate) wave_params: [f32; 4],
     pub(crate) occlusion_params: [f32; 4],
     pub(crate) bg_wind: [f32; 4],
-    pub(crate) bg_noise_table: [[u32; 4]; 128],
     pub(crate) vertical_fog_instance: [[f32; 4]; 2],
     pub(crate) env_rotation: [f32; 4],
     pub(crate) material_optics: [f32; 4],
@@ -621,7 +621,7 @@ mod tests {
         for (name, shader) in [
             (
                 "model",
-                include_str!(concat!(env!("OUT_DIR"), "/model.wgsl")),
+                include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl")),
             ),
             ("vfx", include_str!(concat!(env!("OUT_DIR"), "/vfx.wgsl"))),
             (
@@ -770,5 +770,82 @@ mod tests {
         assert_eq!(norm.background_color, Some([1.0, 0.0, 0.0, 0.8]));
         assert_eq!(norm.key_light_intensity, 4.0);
         assert_eq!(norm.ambient_intensity, 0.0);
+    }
+}
+
+/// Eight vec4 columns per row, in the order of ColorTableRow in bindings.wesl.
+/// Keep the matrix at full precision. Match the original UNORM8 tile transfer.
+pub(crate) fn gpu_color_table(
+    rows: &[crate::assets::model::ColorTableRowColors],
+) -> [[[f32; 4]; 8]; 32] {
+    let mut table = [[[0.; 4]; 8]; 32];
+    for (dst, row) in table.iter_mut().zip(rows) {
+        let rgb = |[r, g, b]: [f32; 3], a| [r, g, b, a];
+        *dst = [
+            rgb(row.diffuse, 1.),
+            rgb(row.specular, row.anisotropy),
+            rgb(row.emissive, row.scalar3),
+            [
+                row.metalness,
+                row.roughness,
+                row.gloss_strength,
+                row.specular_strength,
+            ],
+            [row.tile_index / 64., row.tile_alpha, 0., 1.],
+            [row.sheen_rate, row.sheen_tint, row.sheen_aperture, 1.],
+            [
+                row.sphere_index / 255.,
+                row.sphere_mask,
+                row.scroll_slot,
+                1.,
+            ],
+            row.tile_matrix,
+        ];
+        // Preserve the original RGBA16F transfer precision for row colors.
+        for column in [0, 1, 2, 3, 5, 6] {
+            dst[column] = dst[column].map(|c| f16::from_f32(c).to_f32());
+        }
+        for c in &mut dst[4][..2] {
+            *c = f32::from(unorm_byte(*c)) / 255.;
+        }
+    }
+    table
+}
+
+#[test]
+fn gpu_color_table_layout_preserves_hdr_and_discrete_fields() {
+    let row = crate::assets::model::ColorTableRowColors {
+        diffuse: [2., 0.5, 1.],
+        specular: [0., 1., 3.],
+        anisotropy: 4.,
+        emissive: [5., 6., 7.],
+        metalness: 0.25,
+        roughness: 0.5,
+        gloss_strength: 8.,
+        specular_strength: 9.,
+        sheen_rate: 0.5,
+        sheen_tint: 0.25,
+        sheen_aperture: 4.,
+        sphere_index: 255.,
+        sphere_mask: -0.5,
+        scroll_slot: 2.,
+        tile_index: 32.,
+        tile_alpha: 1.,
+        tile_matrix: [1.1, -0.4, 0.25, 2.],
+        ..Default::default()
+    };
+    for count in [16, 32] {
+        let table = gpu_color_table(&vec![row; count]);
+        assert_eq!(std::mem::size_of_val(&table), 4096);
+        let last = table[count - 1];
+        assert_eq!(last[0], [2., 0.5, 1., 1.]);
+        assert_eq!(last[1], [0., 1., 3., 4.]);
+        assert_eq!(last[2][..3], row.emissive);
+        assert_eq!(last[3], [0.25, 0.5, 8., 9.]);
+        assert_eq!(last[4][..2], [128. / 255., 1.]);
+        assert_eq!(last[5], [0.5, 0.25, 4., 1.]);
+        assert_eq!(last[6], [1., -0.5, 2., 1.]);
+        assert_eq!(last[7], row.tile_matrix);
+        assert!(table[count..].iter().all(|row| *row == [[0.; 4]; 8]));
     }
 }

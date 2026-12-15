@@ -112,7 +112,7 @@ impl Oit {
 
     pub(super) fn begin<'a>(
         &self,
-        encoder: &'a mut wgpu::CommandEncoder,
+        encoder: &'a mut FrameEncoder,
         depth: &wgpu::TextureView,
     ) -> wgpu::RenderPass<'a> {
         let attachments = [0, 1, 2].map(|i| {

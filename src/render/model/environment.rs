@@ -29,14 +29,14 @@ impl ModelRenderContext {
         sample: WeatherLighting,
     ) -> bool {
         if self
-            .sky_textures
+            .gpu.sky_textures
             .as_ref()
             .is_some_and(|s| s.ids == sample.cloud_ids)
         {
             return true;
         }
-        self.sky_textures = self.read_sky(source, sample.cloud_ids).await;
-        self.sky_textures.is_some()
+        self.gpu.sky_textures = self.read_sky(source, sample.cloud_ids).await;
+        self.gpu.sky_textures.is_some()
     }
 
     async fn read_sky(&self, source: &impl AsyncResource, ids: [u32; 2]) -> Option<SkyTextures> {
@@ -56,12 +56,12 @@ impl ModelRenderContext {
             let data = decode_tex_bytes_rgba_with_layout(&source.read(&path).await.ok()?)?;
             if data.array_size != 1
                 || u32::from(data.width.max(data.height))
-                    > self.device.limits().max_texture_dimension_2d
+                    > self.gpu.device.limits().max_texture_dimension_2d
             {
                 return None;
             }
-            let texture = self.device.create_texture_with_data(
-                &self.queue,
+            let texture = self.gpu.device.create_texture_with_data(
+                &self.gpu.queue,
                 &wgpu::TextureDescriptor {
                     label: Some(&path),
                     size: wgpu::Extent3d {
@@ -85,7 +85,7 @@ impl ModelRenderContext {
             );
             views.push(Some(texture.create_view(&Default::default())));
         }
-        let sampler = self.device.create_sampler(&wgpu::SamplerDescriptor {
+        let sampler = self.gpu.device.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: wgpu::AddressMode::Repeat,
             address_mode_v: wgpu::AddressMode::Repeat,
             mag_filter: wgpu::FilterMode::Linear,
@@ -93,19 +93,19 @@ impl ModelRenderContext {
             ..Default::default()
         });
         // Reuse the four 2D bindings in main.wesl with a sky-only layout.
-        let slots = [1, 3, 4, 5];
+        let slots = [1, 2, 3, 4];
         let mut entries = slots
             .into_iter()
             .map(vfx_scene_texture_layout_entry)
             .collect::<Vec<_>>();
         entries.push(wgpu::BindGroupLayoutEntry {
-            binding: 2,
+            binding: 18,
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
         });
         let layout = self
-            .device
+            .gpu.device
             .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("sky textures"),
                 entries: &entries,
@@ -121,10 +121,10 @@ impl ModelRenderContext {
             })
             .collect::<Vec<_>>();
         bindings.push(wgpu::BindGroupEntry {
-            binding: 2,
+            binding: 18,
             resource: wgpu::BindingResource::Sampler(&sampler),
         });
-        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let group = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sky textures"),
             layout: &layout,
             entries: &bindings,
@@ -134,7 +134,7 @@ impl ModelRenderContext {
 
     pub(super) fn sky_layers(&self, options: ModelRenderOptions) -> Option<&SkyTextures> {
         let weather = options.weather?;
-        self.sky_textures
+        self.gpu.sky_textures
             .as_ref()
             .filter(|s| s.ids == weather.cloud_ids)
     }

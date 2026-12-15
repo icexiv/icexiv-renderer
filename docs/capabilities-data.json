@@ -1675,7 +1675,7 @@
               ],
               "tests": [
                 "character_scroll_variant_and_slot_constants_parse_all_dxbc_values",
-                "dawntrail_color_table_rows_preserve_scroll_slot_in_float_sphere_ramp",
+                "dawntrail_color_table_rows_preserve_scroll_slot_and_signed_mask",
                 "gpu_character_scroll_dual_layer_uv1_animation_and_blend_modes"
               ]
             },

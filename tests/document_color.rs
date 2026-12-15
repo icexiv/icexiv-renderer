@@ -12,72 +12,31 @@ use wgpu as w;
 #[test]
 #[ignore = "requires XIV_GAME_DIR and native wgpu"]
 fn c012_shared_asset_pixels() -> Result<()> {
-    with_compositor(TextureBudget::Adapter, check_action_pixels)
+    with_compositor(check_action_pixels)
 }
 
 #[test]
-#[ignore = "requires XIV_GAME_DIR and native wgpu"]
+#[cfg_attr(not(feature = "gpu-tests"), ignore)]
 fn dissolve_at_webgpu_texture_limits() -> Result<()> {
-    with_compositor(TextureBudget::Minimum, |game, player, pixels| {
+    with_compositor(|game, player, pixels| {
         action_dissolve::check(game, player, pixels)
     })
 }
 
 #[test]
-#[ignore = "requires XIV_GAME_DIR and native wgpu"]
-fn simultaneous_aura_and_dissolve_at_both_budgets() -> Result<()> {
-    let limited = with_compositor(TextureBudget::Minimum, action_dissolve::combined)?;
-    let reference = with_compositor(
-        TextureBudget::IndependentDissolve,
-        action_dissolve::combined,
-    )?;
-    ensure!(
-        limited.len() == reference.len(),
-        "both binding budgets must render every frame"
-    );
-    for (index, (actual, expected)) in limited.iter().zip(reference).enumerate() {
-        let different = actual
-            .chunks_exact(4)
-            .zip(expected.chunks_exact(4))
-            .filter(|(a, b)| a != b)
-            .count();
-        ensure!(
-            different == 0,
-            "Aura/Dissolve overlap changed {different} pixels with the binding budget at sample {index}"
-        );
-    }
-    Ok(())
-}
-
-enum TextureBudget {
-    Adapter,
-    Minimum,
-    IndependentDissolve,
+#[cfg_attr(not(feature = "gpu-tests"), ignore)]
+fn simultaneous_aura_and_dissolve_at_webgpu_limits() -> Result<()> {
+    with_compositor(action_dissolve::combined).map(|_| ())
 }
 
 fn with_compositor<T>(
-    budget: TextureBudget,
     check: impl FnOnce(&mut SqPackResource, &mut Viewport, &dyn Fn() -> Result<Vec<u8>>) -> Result<T>,
 ) -> Result<T> {
     let mut game = SqPackResource::from_existing(&std::env::var("XIV_GAME_DIR")?);
     let instance = w::Instance::new(w::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-    let mut limits = icexiv_renderer::render::Renderer::required_limits(adapter.limits());
-    match budget {
-        TextureBudget::Adapter => (),
-        TextureBudget::Minimum => {
-            limits.max_sampled_textures_per_shader_stage = 16;
-            limits.max_samplers_per_shader_stage = 16;
-        }
-        TextureBudget::IndependentDissolve => {
-            // This native-only reference opts into the independent texture bindings.
-            ensure!(adapter.limits().max_sampled_textures_per_shader_stage >= 18
-                && adapter.limits().max_samplers_per_shader_stage >= 17,
-                "the reference requires a GPU with at least 18 sampled textures and 17 samplers");
-            limits.max_sampled_textures_per_shader_stage = 18;
-            limits.max_samplers_per_shader_stage = 17;
-        }
-    }
+    let limits = icexiv_renderer::render::Renderer::required_limits(adapter.limits());
+    ensure!(limits.max_sampled_textures_per_shader_stage <= 16 && limits.max_samplers_per_shader_stage <= 16);
     let (dev, queue) = pollster::block_on(adapter.request_device(&w::DeviceDescriptor {
         required_limits: limits,
         ..Default::default()

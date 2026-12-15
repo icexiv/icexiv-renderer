@@ -4,21 +4,21 @@ use crate::assets::character_make::CharacterAppearanceColors;
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WeaponCatalogPackage {
+pub struct ModelCatalogPackage {
     pub generated_at: String,
     pub game_version: String,
     pub source: String,
-    pub counts: WeaponCatalogCounts,
+    pub counts: ModelCatalogCounts,
     #[serde(default)]
     pub stains: Vec<Stain>,
-    pub items: Vec<WeaponCatalogItem>,
+    pub items: Vec<ModelCatalogItem>,
 }
 
-pub const WEAPON_CATALOG_SCHEMA_REVISION: u32 = 2;
+pub const MODEL_CATALOG_SCHEMA_REVISION: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WeaponCatalogCounts {
+pub struct ModelCatalogCounts {
     pub items: usize,
     #[serde(default)]
     pub stains: usize,
@@ -38,7 +38,7 @@ pub struct Stain {
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WeaponCatalogItem {
+pub struct ModelCatalogItem {
     pub id: u32,
     pub name: String,
     pub description: String,
@@ -52,7 +52,7 @@ pub struct WeaponCatalogItem {
     pub model_sub: u64,
 }
 
-impl WeaponCatalogItem {
+impl ModelCatalogItem {
     pub fn primary_model(&self) -> PackedModelId {
         PackedModelId::from_raw(self.model_main)
     }
@@ -744,17 +744,6 @@ impl Default for VerticalFogMaterial {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelMaterial {
-    /// Preview toon diffuse levels. Zero (default) keeps the retail material path.
-    #[serde(default, skip_serializing_if = "is_zero_u8")]
-    pub toon_bands: u8,
-    /// Retail characterinc diffuse/specular ramp, selected by the two ToonIndex constants.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub toon_ramp_texture: Option<usize>,
-    /// Composed company crest on this material's second UV set.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub crest_texture: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vertical_fog: Option<VerticalFogMaterial>,
     pub slot: usize,
     pub material_index: u16,
     pub name: String,
@@ -772,6 +761,79 @@ pub struct ModelMaterial {
     pub draw_depth_mode: MaterialDrawDepthMode,
     #[serde(default)]
     pub lighting_mode: MaterialLightingMode,
+    #[serde(default)]
+    pub transparency: f32,
+    #[serde(default = "default_material_alpha_aperture")]
+    pub alpha_aperture: f32,
+    #[serde(default)]
+    pub alpha_offset: f32,
+    /// Descriptive name for material constant 0xAD94E254. Installed character
+    /// pixel shaders use it as `mix(vertex_alpha, 1, value)` before combining
+    /// vertex alpha with the selected texture alpha channel.
+    #[serde(default)]
+    pub vertex_alpha_to_one: f32,
+    #[serde(default = "default_material_shadow_alpha_threshold")]
+    pub shadow_alpha_threshold: f32,
+    #[serde(default = "default_material_normal_scale")]
+    pub normal_scale: f32,
+    #[serde(default = "default_material_shader_diffuse_color")]
+    pub shader_diffuse_color: [f32; 4],
+    #[serde(default = "default_material_shader_emissive_color")]
+    pub shader_emissive_color: [f32; 4],
+    #[serde(default = "default_material_ssao_mask")]
+    pub ssao_mask: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ambient_occlusion_mask: Option<f32>,
+    #[serde(default)]
+    pub texture_mip_bias: f32,
+    #[serde(default)]
+    pub shadow_pos_offset: f32,
+    #[serde(default)]
+    pub uv_scroll: [f32; 4],
+    #[serde(default = "default_material_opacity")]
+    pub opacity: f32,
+    #[serde(default = "default_render_backfaces")]
+    pub render_backfaces: bool,
+    #[serde(default)]
+    pub apply_vertex_color: bool,
+    pub fallback_color: [f32; 3],
+    pub diffuse_color: [f32; 3],
+    pub specular_color: [f32; 3],
+    pub emissive_color: [f32; 3],
+    pub roughness: f32,
+    pub metalness: f32,
+    #[serde(default)]
+    pub texture_indices: Vec<usize>,
+    #[serde(default)]
+    pub base_color_texture: Option<usize>,
+    #[serde(default)]
+    pub normal_texture: Option<usize>,
+    #[serde(default)]
+    pub mask_texture: Option<usize>,
+    #[serde(default)]
+    pub specular_texture: Option<usize>,
+    #[serde(default)]
+    pub emissive_texture: Option<usize>,
+    #[serde(flatten)]
+    pub package: MaterialPackageFields,
+}
+
+/// Lossless storage for the original flat JSON schema. Some packages include
+/// unused constants which must survive an inspector round trip.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MaterialPackageFields {
+    /// Preview toon diffuse levels. Zero (default) keeps the retail material path.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub toon_bands: u8,
+    /// Retail characterinc diffuse/specular ramp, selected by the two ToonIndex constants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toon_ramp_texture: Option<usize>,
+    /// Composed company crest on this material's second UV set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crest_texture: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertical_fog: Option<VerticalFogMaterial>,
     #[serde(default)]
     pub specular_type: MaterialSpecularType,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -800,8 +862,6 @@ pub struct ModelMaterial {
     /// `characterscroll.shpk` UV1 scroll slot 1 (`[scale_u, scale_v, speed_u, speed_v]`).
     #[serde(default = "default_material_character_scroll_slot")]
     pub character_scroll_slot1: [f32; 4],
-    #[serde(default)]
-    pub transparency: f32,
     #[serde(default = "default_material_water_deep_color")]
     pub water_deep_color: [f32; 4],
     #[serde(default = "default_material_water_refraction_color")]
@@ -814,17 +874,6 @@ pub struct ModelMaterial {
     pub water_optics: Option<WaterOptics>,
     #[serde(default = "default_lip_roughness_scale")]
     pub lip_roughness_scale: f32,
-    #[serde(default = "default_material_alpha_aperture")]
-    pub alpha_aperture: f32,
-    #[serde(default)]
-    pub alpha_offset: f32,
-    /// Descriptive name for material constant 0xAD94E254. Installed character
-    /// pixel shaders use it as `mix(vertex_alpha, 1, value)` before combining
-    /// vertex alpha with the selected texture alpha channel.
-    #[serde(default)]
-    pub vertex_alpha_to_one: f32,
-    #[serde(default = "default_material_shadow_alpha_threshold")]
-    pub shadow_alpha_threshold: f32,
     #[serde(default = "default_material_glass_ior")]
     pub glass_ior: f32,
     #[serde(default = "default_material_glass_thickness_max")]
@@ -836,8 +885,6 @@ pub struct ModelMaterial {
     /// crystal.shpk material buffer byte 356 (0xEEF5665F).
     #[serde(default)]
     pub crystal_env_blend: f32,
-    #[serde(default = "default_material_normal_scale")]
-    pub normal_scale: f32,
     #[serde(default = "default_material_normal_scale")]
     pub multi_normal_scale: f32,
     #[serde(default = "default_material_normal_scale")]
@@ -879,11 +926,7 @@ pub struct ModelMaterial {
     #[serde(default = "default_material_detail_color_strength")]
     pub detail_color_strength: [f32; 4],
     #[serde(default = "default_material_shader_diffuse_color")]
-    pub shader_diffuse_color: [f32; 4],
-    #[serde(default = "default_material_shader_diffuse_color")]
     pub shader_multi_diffuse_color: [f32; 4],
-    #[serde(default = "default_material_shader_emissive_color")]
-    pub shader_emissive_color: [f32; 4],
     #[serde(default = "default_material_shader_emissive_color")]
     pub shader_multi_emissive_color: [f32; 4],
     #[serde(default = "default_material_outline_color")]
@@ -892,16 +935,8 @@ pub struct ModelMaterial {
     pub outline_width: f32,
     #[serde(default = "default_material_specular_color_mask")]
     pub specular_color_mask: [f32; 4],
-    #[serde(default = "default_material_ssao_mask")]
-    pub ssao_mask: f32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ambient_occlusion_mask: Option<f32>,
-    #[serde(default)]
-    pub texture_mip_bias: f32,
     #[serde(default)]
     pub tile_mip_bias_offset: f32,
-    #[serde(default)]
-    pub shadow_pos_offset: f32,
     #[serde(default = "default_material_vertex_movement")]
     pub vertex_movement_scale: f32,
     #[serde(default = "default_material_vertex_movement")]
@@ -910,8 +945,6 @@ pub struct ModelMaterial {
     pub detail_color_uv_scale: [f32; 4],
     #[serde(default = "default_material_detail_uv_scale")]
     pub detail_normal_uv_scale: [f32; 4],
-    #[serde(default)]
-    pub uv_scroll: [f32; 4],
     /// bg 域逐贴图 UV 缩放:每常量 4 浮点 = map0.xy + map1.xy(缺省 1)。
     #[serde(default = "default_material_uv_scale")]
     pub color_uv_scale: [f32; 4],
@@ -952,12 +985,6 @@ pub struct ModelMaterial {
     pub lightshaft_angle_clip: f32,
     #[serde(default = "default_material_lightshaft_near_clip")]
     pub lightshaft_near_clip: f32,
-    #[serde(default = "default_material_opacity")]
-    pub opacity: f32,
-    #[serde(default = "default_render_backfaces")]
-    pub render_backfaces: bool,
-    #[serde(default)]
-    pub apply_vertex_color: bool,
     #[serde(default)]
     pub has_color_dye_table: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -973,29 +1000,16 @@ pub struct ModelMaterial {
     pub character_colors: Option<ModelMaterialCharacterColors>,
     #[serde(default)]
     pub texture_arrays: ModelMaterialTextureArrays,
-    pub fallback_color: [f32; 3],
-    pub diffuse_color: [f32; 3],
-    pub specular_color: [f32; 3],
-    pub emissive_color: [f32; 3],
-    pub roughness: f32,
-    pub metalness: f32,
-    #[serde(default)]
-    pub texture_indices: Vec<usize>,
-    #[serde(default)]
-    pub base_color_texture: Option<usize>,
-    /// Compatibility `base × colorset` 组合在 shader 内逐像素执行时的
-    /// ColorTable diffuse ramp（`baked://…#colorset-diffuse`）；base 保持
-    /// 原始全分辨率 diffuse。无真实 diffuse 的材质不设置此字段，base 即 ramp。
+    /// Min/max G for each indexed pair, computed once so restaining need not scan texels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub colorset_diffuse_texture: Option<usize>,
+    pub color_table_coverage: Option<ColorTableCoverage>,
+    /// STM overrides only. The original rows remain immutable for dye reset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stained_color_table_rows: Option<Vec<ColorTableRowColors>>,
     #[serde(default)]
     pub secondary_base_color_texture: Option<usize>,
     #[serde(default)]
-    pub normal_texture: Option<usize>,
-    #[serde(default)]
     pub secondary_normal_texture: Option<usize>,
-    #[serde(default)]
-    pub mask_texture: Option<usize>,
     #[serde(default)]
     pub skin_diffuse_texture: Option<usize>,
     #[serde(default)]
@@ -1007,11 +1021,7 @@ pub struct ModelMaterial {
     #[serde(default)]
     pub multi_map_texture: Option<usize>,
     #[serde(default)]
-    pub specular_texture: Option<usize>,
-    #[serde(default)]
     pub secondary_specular_texture: Option<usize>,
-    #[serde(default)]
-    pub emissive_texture: Option<usize>,
     #[serde(default)]
     pub environment_texture: Option<usize>,
     /// Explicit `g_SamplerCatchlight` (`0xFEA0F3D2`) texture used by
@@ -1019,16 +1029,6 @@ pub struct ModelMaterial {
     /// (view-space normal MatCap reflection map).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catchlight_texture: Option<usize>,
-    #[serde(default)]
-    pub material_properties_texture: Option<usize>,
-    #[serde(default)]
-    pub tile_properties_texture: Option<usize>,
-    #[serde(default)]
-    pub sheen_properties_texture: Option<usize>,
-    #[serde(default)]
-    pub sphere_properties_texture: Option<usize>,
-    #[serde(default)]
-    pub tile_matrix_texture: Option<usize>,
     #[serde(default)]
     pub index_texture: Option<usize>,
     #[serde(default)]
@@ -1041,6 +1041,187 @@ pub struct ModelMaterial {
     pub water_caustics_texture: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrinkle_mask_texture: Option<usize>,
+}
+
+/// The render-facing material has one package. Derive it on demand so edits to
+/// the public asset fields (including the shader package) cannot leave stale
+/// family flags in an asset, an inspector preview or a prepared draw.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MaterialKind<'a> {
+    CharacterPbr(CharacterPbrParams<'a>),
+    CharacterOrganic(OrganicParams<'a>),
+    EnvironmentBg(BgParams<'a>),
+    Optical(OpticalParams<'a>),
+    Special(SpecialParams<'a>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CharacterPbrParams<'a> {
+    pub shader: CharacterShader,
+    pub rows: Option<&'a [ColorTableRowColors]>,
+    pub crest: Option<usize>,
+    pub multi_map: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CharacterShader {
+    Standard,
+    Toon(usize),
+    Transparency,
+    Stockings,
+    Scroll {
+        slots: [[f32; 4]; 2],
+        catchlight: Option<usize>,
+    },
+    Reflection {
+        catchlight: Option<usize>,
+    },
+    Tattoo(MaterialDecalColorMode),
+    Occlusion,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OrganicParams<'a> {
+    Skin {
+        wrinkle: Option<(usize, usize)>,
+        paint: Option<usize>,
+        lip_roughness: f32,
+    },
+    Hair {
+        colors: Option<&'a ModelMaterialCharacterColors>,
+    },
+    Iris {
+        ring_color: [f32; 4],
+        reflection: Option<usize>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BgParams<'a> {
+    pub crest: Option<usize>,
+    pub surface: Option<&'a BgSurfaceParameters>,
+    pub secondary: [Option<usize>; 3],
+    pub scroll: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OpticalParams<'a> {
+    Water {
+        optics: Option<&'a WaterOptics>,
+        second_wave: Option<usize>,
+        whitecap: Option<usize>,
+    },
+    Glass {
+        ior: f32,
+        thickness: f32,
+        rows: Option<&'a [ColorTableRowColors]>,
+    },
+    Crystal {
+        environment: Option<usize>,
+        blend: f32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SpecialParams<'a> {
+    LightShaft { ray: [f32; 4], color: [f32; 4] },
+    VerticalFog(Option<&'a VerticalFogMaterial>),
+}
+
+impl ModelMaterial {
+    pub fn kind(&self) -> MaterialKind<'_> {
+        use CharacterShader as C;
+        use MaterialShaderFamily as F;
+        let family = material_shader_family(self.shader_package_name.as_deref());
+        match family {
+            F::Skin => MaterialKind::CharacterOrganic(OrganicParams::Skin {
+                wrinkle: self.secondary_normal_texture.zip(self.wrinkle_mask_texture),
+                paint: self.character_colors.as_ref().and_then(|c| c.decal_texture),
+                lip_roughness: self.lip_roughness_scale,
+            }),
+            F::Hair => MaterialKind::CharacterOrganic(OrganicParams::Hair {
+                colors: self.character_colors.as_ref(),
+            }),
+            F::Iris => MaterialKind::CharacterOrganic(OrganicParams::Iris {
+                ring_color: self.iris_ring_color,
+                reflection: self.texture_arrays.sphere_map,
+            }),
+            F::Bg | F::BgUvScroll => MaterialKind::EnvironmentBg(BgParams {
+                crest: self
+                    .crest_texture
+                    .filter(|_| self.shader_package_name.as_deref() == Some("bgcrestchange.shpk")),
+                surface: self.bg_surface.as_ref(),
+                secondary: [
+                    self.secondary_base_color_texture,
+                    self.secondary_normal_texture,
+                    self.secondary_specular_texture,
+                ],
+                scroll: family == F::BgUvScroll,
+            }),
+            F::Water => MaterialKind::Optical(OpticalParams::Water {
+                optics: self.water_optics.as_ref(),
+                second_wave: self.water_wave1_texture,
+                whitecap: self.water_whitecap_texture,
+            }),
+            F::CharacterGlass => MaterialKind::Optical(OpticalParams::Glass {
+                ior: self.glass_ior,
+                thickness: self.glass_thickness_max,
+                rows: self.active_color_table(),
+            }),
+            F::Crystal => MaterialKind::Optical(OpticalParams::Crystal {
+                environment: self.environment_texture,
+                blend: self.crystal_env_blend,
+            }),
+            F::LightShaft => MaterialKind::Special(SpecialParams::LightShaft {
+                ray: self.lightshaft_ray,
+                color: self.lightshaft_color,
+            }),
+            F::VerticalFog => {
+                MaterialKind::Special(SpecialParams::VerticalFog(self.vertical_fog.as_ref()))
+            }
+            family => {
+                let shader = match family {
+                    F::CharacterStockings => C::Stockings,
+                    F::CharacterTransparency => C::Transparency,
+                    F::CharacterScroll => C::Scroll {
+                        slots: [self.character_scroll_slot0, self.character_scroll_slot1],
+                        catchlight: self.catchlight_texture,
+                    },
+                    F::CharacterReflection => C::Reflection {
+                        catchlight: self.catchlight_texture.or(self.base_color_texture),
+                    },
+                    F::CharacterTattoo => C::Tattoo(self.decal_color_mode),
+                    F::CharacterOcclusion => C::Occlusion,
+                    F::Unknown => C::Unknown,
+                    _ => self
+                        .toon_ramp_texture
+                        .filter(|_| self.toon_bands == 0)
+                        .map_or(C::Standard, C::Toon),
+                };
+                MaterialKind::CharacterPbr(CharacterPbrParams {
+                    shader,
+                    rows: self.active_color_table(),
+                    crest: self.crest_texture,
+                    multi_map: self.multi_map_texture,
+                })
+            }
+        }
+    }
+}
+
+// Field access compatibility for consumers editing the historic flat asset.
+// The tag is derived from shader_package_name, never stored a second time.
+impl std::ops::Deref for ModelMaterial {
+    type Target = MaterialPackageFields;
+    fn deref(&self) -> &Self::Target {
+        &self.package
+    }
+}
+impl std::ops::DerefMut for ModelMaterial {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.package
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
@@ -1573,11 +1754,6 @@ pub struct PreparedTextureScrollSet {
     pub secondary_specular: bool,
     pub emissive: bool,
     pub environment: bool,
-    pub material_properties: bool,
-    pub tile_properties: bool,
-    pub sheen_properties: bool,
-    pub sphere_properties: bool,
-    pub tile_matrix: bool,
     pub index: bool,
     pub other: bool,
 }
@@ -1603,11 +1779,6 @@ pub struct PreparedTextureUvSources {
     pub emissive: PreparedUvSource,
     #[serde(default)]
     pub environment: PreparedUvSource,
-    pub material_properties: PreparedUvSource,
-    pub tile_properties: PreparedUvSource,
-    pub sheen_properties: PreparedUvSource,
-    pub sphere_properties: PreparedUvSource,
-    pub tile_matrix: PreparedUvSource,
     pub index: PreparedUvSource,
     pub other: PreparedUvSource,
 }
@@ -1629,11 +1800,6 @@ impl Default for PreparedTextureUvSources {
             secondary_specular: PreparedUvSource::Uv0,
             emissive: PreparedUvSource::Uv0,
             environment: PreparedUvSource::Uv0,
-            material_properties: PreparedUvSource::Uv0,
-            tile_properties: PreparedUvSource::Uv0,
-            sheen_properties: PreparedUvSource::Uv0,
-            sphere_properties: PreparedUvSource::Uv0,
-            tile_matrix: PreparedUvSource::Uv0,
             index: PreparedUvSource::Uv0,
             other: PreparedUvSource::Uv0,
         }
@@ -1845,8 +2011,6 @@ pub enum PreparedRuntimeFallback {
 #[serde(rename_all = "camelCase")]
 pub struct PreparedTextureBindings {
     pub base_color: Option<usize>,
-    #[serde(default)]
-    pub colorset_diffuse: Option<usize>,
     pub secondary_base_color: Option<usize>,
     pub normal: Option<usize>,
     pub secondary_normal: Option<usize>,
@@ -1864,11 +2028,6 @@ pub struct PreparedTextureBindings {
     pub emissive: Option<usize>,
     #[serde(default)]
     pub environment: Option<usize>,
-    pub material_properties: Option<usize>,
-    pub tile_properties: Option<usize>,
-    pub sheen_properties: Option<usize>,
-    pub sphere_properties: Option<usize>,
-    pub tile_matrix: Option<usize>,
     pub index: Option<usize>,
     #[serde(default)]
     pub water_wave: Option<usize>,
@@ -1903,11 +2062,6 @@ pub struct PreparedTextureSamplingSet {
     pub emissive: PreparedTextureSampling,
     #[serde(default = "default_environment_texture_sampling")]
     pub environment: PreparedTextureSampling,
-    pub material_properties: PreparedTextureSampling,
-    pub tile_properties: PreparedTextureSampling,
-    pub sheen_properties: PreparedTextureSampling,
-    pub sphere_properties: PreparedTextureSampling,
-    pub tile_matrix: PreparedTextureSampling,
     pub index: PreparedTextureSampling,
     #[serde(default = "default_water_texture_sampling")]
     pub water_wave: PreparedTextureSampling,
@@ -1947,15 +2101,6 @@ impl Default for PreparedTextureSamplingSet {
             ),
             emissive: prepared_texture_sampling_for_kind(ModelTextureKind::Emissive),
             environment: prepared_texture_sampling_for_kind(ModelTextureKind::Environment),
-            material_properties: prepared_texture_sampling_for_kind(
-                ModelTextureKind::MaterialProperties,
-            ),
-            tile_properties: prepared_texture_sampling_for_kind(ModelTextureKind::TileProperties),
-            sheen_properties: prepared_texture_sampling_for_kind(ModelTextureKind::SheenProperties),
-            sphere_properties: prepared_texture_sampling_for_kind(
-                ModelTextureKind::SphereProperties,
-            ),
-            tile_matrix: prepared_texture_sampling_for_kind(ModelTextureKind::TileMatrixProperties),
             index: prepared_texture_sampling_for_kind(ModelTextureKind::Index),
             water_wave: prepared_texture_sampling_for_kind(ModelTextureKind::WaterWave),
             water_wave1: prepared_texture_sampling_for_kind(ModelTextureKind::WaterWaveSecondary),
@@ -2223,11 +2368,6 @@ pub fn prepare_model_for_render_with_options<M: ModelRenderData + ?Sized>(
                         model.materials().get(mesh.material_slot),
                         model.textures(),
                     );
-                prepared_material.texture_sampling.specular.color_space =
-                    prepared_specular_texture_color_space(
-                        model.materials().get(mesh.material_slot),
-                        model.textures(),
-                    );
                 let (sheen_lighting, sphere_lighting) = material_extra_lighting_inputs(
                     model.materials().get(mesh.material_slot),
                     model.textures(),
@@ -2475,26 +2615,52 @@ fn prepared_material_texture_sampling(
     sampling
 }
 
-/// Baked ColorTable specular ramps are identified separately from the original
-/// packed `g_SamplerSpecularMap0`. Their compatibility bytes are sRGB-encoded,
-/// while canonical loader output also carries linear float RGB plus unclamped
-/// anisotropy Alpha; the renderer prefers that float payload.
-fn prepared_specular_texture_color_space(
-    material: Option<&ModelMaterial>,
-    textures: &[ModelTexture],
-) -> PreparedTextureColorSpace {
-    let is_baked_color_table_ramp = material
-        .and_then(|material| material.specular_texture)
-        .and_then(|index| textures.get(index))
-        .is_some_and(|texture| {
-            texture.kind == ModelTextureKind::Specular
-                && texture.path.starts_with("baked://")
-                && texture.path.contains("#colorset-")
-        });
-    if is_baked_color_table_ramp {
-        PreparedTextureColorSpace::Srgb
-    } else {
-        PreparedTextureColorSpace::NonColor
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ColorTableCoverage([[u8; 2]; 16]);
+
+impl ColorTableCoverage {
+    pub(crate) fn from_index(rows: usize, rgba: &[u8]) -> Self {
+        let mut ranges = [[255, 0]; 16];
+        let last = (rows / 2).saturating_sub(1).min(15);
+        for pixel in rgba.chunks_exact(4) {
+            let pair = (usize::from(pixel[0]) * last + 127) / 255;
+            let [lo, hi] = &mut ranges[pair];
+            *lo = (*lo).min(pixel[1]);
+            *hi = (*hi).max(pixel[1]);
+        }
+        Self(ranges)
+    }
+
+    // The blend is affine, so each channel reaches its maximum at an endpoint.
+    pub(crate) fn emits(&self, rows: &[ColorTableRowColors]) -> bool {
+        rows.chunks_exact(2).zip(self.0).any(|(pair, [lo, hi])| {
+            lo <= hi && [lo, hi].into_iter().any(|g| {
+                let t = 1. - f32::from(g) / 255.;
+                (0..3).any(|i| {
+                    let a = pair[0].emissive[i];
+                    a + (pair[1].emissive[i] - a) * t > 0.001
+                })
+            })
+        })
+    }
+}
+
+impl ModelMaterial {
+    pub(crate) fn has_emission_map(&self) -> bool {
+        self.emissive_texture.is_some() || self.active_color_table().is_some_and(|rows| {
+            self.color_table_coverage.map_or_else(
+                || rows.iter().any(|r| r.emissive.iter().any(|&c| c > 0.001)),
+                |usage| usage.emits(rows),
+            )
+        })
+    }
+
+    pub(crate) fn active_color_table(&self) -> Option<&[ColorTableRowColors]> {
+        self.index_texture?;
+        self.stained_color_table_rows
+            .as_deref()
+            .or(self.color_table_rows.as_deref())
+            .filter(|rows| (2..=32).contains(&rows.len()) && rows.len() % 2 == 0)
     }
 }
 
@@ -2505,55 +2671,26 @@ fn material_extra_lighting_inputs(
     let Some(material) = material else {
         return (false, false);
     };
-    let sheen_lighting = material_scalar_differs(material.sheen_rate, 0.0)
-        || prepared_texture_channel_has_nonzero_value(
-            material.sheen_properties_texture,
-            textures,
-            ModelTextureKind::SheenProperties,
-            0,
-        );
-    (
-        sheen_lighting,
-        material_has_sphere_input(material, textures),
-    )
+    let sheen = material_scalar_differs(material.sheen_rate, 0.0)
+        || material
+            .active_color_table()
+            .is_some_and(|rows| rows.iter().any(|r| r.sheen_rate.abs() > 0.000_001));
+    (sheen, material_has_sphere_input(material, textures))
 }
 
 pub(crate) fn material_has_sphere_input(
     material: &ModelMaterial,
     textures: &[ModelTexture],
 ) -> bool {
-    let iris_layer = material_shader_family(material.shader_package_name.as_deref())
-        == MaterialShaderFamily::Iris
-        && material.sphere_map_index >= 0.0;
-    iris_layer
-        || prepared_texture_channel_has_nonzero_value(
-            material.sphere_properties_texture,
-            textures,
-            ModelTextureKind::SphereProperties,
-            1,
-        )
-}
-
-fn prepared_texture_channel_has_nonzero_value(
-    texture_index: Option<usize>,
-    textures: &[ModelTexture],
-    expected_kind: ModelTextureKind,
-    channel: usize,
-) -> bool {
-    texture_index
-        .and_then(|index| textures.get(index))
-        .filter(|texture| texture.kind == expected_kind)
-        .is_some_and(|texture| {
-            texture
-                .rgba
-                .chunks_exact(4)
-                .any(|pixel| pixel[channel] != 0)
-                || texture.rgba_f32.as_ref().is_some_and(|pixels| {
-                    pixels
-                        .iter()
-                        .any(|pixel| pixel[channel].is_finite() && pixel[channel].abs() > 0.000_001)
-                })
-        })
+    (material_shader_family(material.shader_package_name.as_deref()) == MaterialShaderFamily::Iris
+        && material.sphere_map_index >= 0.0)
+        || (material
+            .index_texture
+            .and_then(|i| textures.get(i))
+            .is_some()
+            && material
+                .active_color_table()
+                .is_some_and(|rows| rows.iter().any(|r| r.sphere_mask.abs() > 0.000_001)))
 }
 
 fn material_has_nondefault_toon_inputs(material: &ModelMaterial) -> bool {
@@ -2661,7 +2798,6 @@ pub fn prepared_texture_bindings(material: Option<&ModelMaterial>) -> PreparedTe
 
     PreparedTextureBindings {
         base_color: material.base_color_texture,
-        colorset_diffuse: material.colorset_diffuse_texture,
         secondary_base_color: material.secondary_base_color_texture,
         normal: material.normal_texture,
         secondary_normal: material.secondary_normal_texture,
@@ -2675,11 +2811,6 @@ pub fn prepared_texture_bindings(material: Option<&ModelMaterial>) -> PreparedTe
         secondary_specular: material.secondary_specular_texture,
         emissive: material.emissive_texture,
         environment: material.environment_texture,
-        material_properties: material.material_properties_texture,
-        tile_properties: material.tile_properties_texture,
-        sheen_properties: material.sheen_properties_texture,
-        sphere_properties: material.sphere_properties_texture,
-        tile_matrix: material.tile_matrix_texture,
         index: material.index_texture,
         water_wave: material.water_wave_texture,
         water_wave1: material.water_wave1_texture,
@@ -2749,11 +2880,6 @@ fn prepared_material_uses_scroll(
         ),
         (scroll.emissive, textures.emissive),
         (scroll.environment, textures.environment),
-        (scroll.material_properties, textures.material_properties),
-        (scroll.tile_properties, textures.tile_properties),
-        (scroll.sheen_properties, textures.sheen_properties),
-        (scroll.sphere_properties, textures.sphere_properties),
-        (scroll.tile_matrix, textures.tile_matrix),
         (scroll.index, textures.index),
         (scroll.other, textures.other),
     ]
@@ -2776,13 +2902,8 @@ pub fn prepared_material_feature_flags(
 ) -> PreparedMaterialFeatureFlags {
     let uv_sources = prepared_material_uv_sources(material, shader_family, texture_bindings);
     let mut flags = PreparedMaterialFeatureFlags {
-        uses_color_table: texture_bindings.index.is_some()
-            || texture_bindings.material_properties.is_some()
-            || texture_bindings.tile_properties.is_some()
-            || texture_bindings.sheen_properties.is_some()
-            || texture_bindings.sphere_properties.is_some()
-            || texture_bindings.tile_matrix.is_some(),
-        uses_tile: texture_bindings.tile_properties.is_some(),
+        uses_color_table: texture_bindings.index.is_some(),
+        uses_tile: material.is_some_and(|m| m.active_color_table().is_some()),
         uses_detail: texture_bindings.multi_map.is_some(),
         uses_environment_map: texture_bindings.environment.is_some(),
         uses_secondary_maps: (material.is_some_and(|m| {
@@ -3183,10 +3304,6 @@ pub fn prepared_texture_sampling_for_kind(kind: ModelTextureKind) -> PreparedTex
             address_mode: PreparedTextureAddressMode::ClampToEdge,
         },
         ModelTextureKind::Index
-        | ModelTextureKind::TileProperties
-        | ModelTextureKind::SheenProperties
-        | ModelTextureKind::SphereProperties
-        | ModelTextureKind::TileMatrixProperties
         | ModelTextureKind::TileNormalArray
         | ModelTextureKind::TileOrbArray
         | ModelTextureKind::DetailDiffuseArray
@@ -3202,7 +3319,6 @@ pub fn prepared_texture_sampling_for_kind(kind: ModelTextureKind) -> PreparedTex
         | ModelTextureKind::Mask
         | ModelTextureKind::MaterialMap
         | ModelTextureKind::MultiMap
-        | ModelTextureKind::MaterialProperties
         | ModelTextureKind::WaterWave
         | ModelTextureKind::WaterWaveSecondary
         | ModelTextureKind::WaterWhitecap
@@ -3611,10 +3727,6 @@ impl ModelTexture {
 pub enum ModelTextureTexelLayout {
     #[default]
     Standard,
-    /// Per source index texel, generic ColorTable A and B values occupy adjacent X texels.
-    ColorTableRampAb,
-    /// Per source index texel, ColorTable A and B values occupy adjacent X texels.
-    ColorTableTileRampAb,
     /// RGBA8 base mip in consecutive Z slices. Width and height describe one slice.
     Volume,
 }
@@ -3642,16 +3754,6 @@ pub enum ModelTextureKind {
     Emissive,
     /// Explicit `g_SamplerEnvMap` texture used by BG/crystal environment mapping.
     Environment,
-    /// ColorTable 派生出的物理参数贴图，通道为 metalness / roughness / gloss / specular strength。
-    MaterialProperties,
-    /// ColorTable 派生出的 tile 参数贴图，通道为 tile index / tile alpha / 1 / 1。
-    TileProperties,
-    /// ColorTable 派生出的 sheen 参数贴图，通道为 sheen rate / tint / aperture / 1。
-    SheenProperties,
-    /// ColorTable 派生出的 sphere map 参数贴图，通道为 sphere index / sphere mask / 1 / 1。
-    SphereProperties,
-    /// ColorTable 派生出的 tile matrix 参数贴图，通道为 UU / UV / VU / VV。
-    TileMatrixProperties,
     /// ColorTable 行索引贴图 (`_id.tex`)，本身不是颜色，用于逐像素查调色板
     Index,
     TileNormalArray,
@@ -3889,688 +3991,6 @@ impl Default for ColorTableRowColors {
             tile_matrix: [1.0, 0.0, 0.0, 1.0],
         }
     }
-}
-
-/// 由 ColorTable + 索引贴图烘焙出的贴图（RGBA8，与索引贴图同尺寸）。
-///
-/// `diffuse_rgba` / `specular_rgba` / `emissive_rgba` 的 RGB 为 sRGB 编码；
-/// `diffuse_rgba` 的 Alpha 固定为不透明；ColorTable TileAlpha 是 tile 属性，不是材质透明度。
-/// diffuse/specular float payload 的 RGB 为未 clamp 的线性值；specular Alpha 额外保留
-/// 未 clamp 的 ColorTable Anisotropy。RGBA8 版本只作为兼容 payload，不能表达 installed HDR。
-/// `material_rgba` 保留兼容线性 unorm；float payload 的通道顺序对齐 MeddleTools:
-/// metalness / roughness / gloss strength / specular strength，并避免 installed
-/// GlossStrength/SpecularStrength 超过 1 时被静默截断。
-/// 额外的 ColorTable 语义贴图提供线性 unorm fallback；SheenProperties 的
-/// 第三通道是 ColorTable SheenAptitude，不是材质常量 `g_SheenAperture`；
-/// SphereProperties 与 TileMatrixProperties 同时保留未 clamp 的 float 通道。
-/// TileIndex 与 SphereIndex 在调用前已从 Dawntrail half bits 解码，
-/// bake 时分别按 0..64 与 0..255 归一化。
-#[derive(Clone, Debug, PartialEq)]
-pub struct BakedColorTableMaps {
-    pub diffuse_rgba: Vec<u8>,
-    /// Linear ColorTable diffuse RGB plus opaque alpha.
-    pub diffuse_rgba_f32: Vec<[f32; 4]>,
-    pub diffuse_ab_rgba: Vec<u8>,
-    /// Adjacent A/B linear ColorTable diffuse RGB plus opaque alpha.
-    pub diffuse_ab_rgba_f32: Vec<[f32; 4]>,
-    pub specular_rgba: Vec<u8>,
-    /// Linear ColorTable specular RGB plus unclamped Anisotropy alpha.
-    pub specular_rgba_f32: Vec<[f32; 4]>,
-    pub specular_ab_rgba: Vec<u8>,
-    /// Adjacent A/B linear specular RGB plus unclamped Anisotropy alpha.
-    pub specular_ab_rgba_f32: Vec<[f32; 4]>,
-    pub material_rgba: Vec<u8>,
-    pub material_rgba_f32: Vec<[f32; 4]>,
-    pub material_ab_rgba: Vec<u8>,
-    pub material_ab_rgba_f32: Vec<[f32; 4]>,
-    pub tile_properties_rgba: Vec<u8>,
-    /// TileIndex/TileAlpha A and B ramps packed as two horizontal texels per
-    /// source index pixel. The third channel stores the original index-texture
-    /// G value; the runtime shader derives the A-to-B interpolation factor as
-    /// `1 - G`.
-    pub tile_properties_ab_rgba: Vec<u8>,
-    pub sheen_properties_rgba: Vec<u8>,
-    pub sheen_properties_rgba_f32: Vec<[f32; 4]>,
-    pub sheen_properties_ab_rgba: Vec<u8>,
-    pub sheen_properties_ab_rgba_f32: Vec<[f32; 4]>,
-    pub sphere_properties_rgba: Vec<u8>,
-    pub sphere_properties_rgba_f32: Vec<[f32; 4]>,
-    pub sphere_properties_ab_rgba: Vec<u8>,
-    pub sphere_properties_ab_rgba_f32: Vec<[f32; 4]>,
-    pub tile_matrix_rgba: Vec<u8>,
-    pub tile_matrix_rgba_f32: Vec<[f32; 4]>,
-    /// TileMatrix A and B ramps packed as two horizontal texels per source
-    /// index pixel, preserving the non-linear array sampling order.
-    pub tile_matrix_ab_rgba: Vec<u8>,
-    pub tile_matrix_ab_rgba_f32: Vec<[f32; 4]>,
-    /// 所有行 emissive 全黑时为 None
-    pub emissive_rgba: Option<Vec<u8>>,
-    /// Linear emissive RGB preserving values above display white.
-    pub emissive_rgba_f32: Option<Vec<[f32; 4]>>,
-    pub emissive_ab_rgba: Option<Vec<u8>>,
-    /// Adjacent A/B linear emissive RGB preserving HDR values.
-    pub emissive_ab_rgba_f32: Option<Vec<[f32; 4]>>,
-}
-
-/// 按 `_id.tex` 逐像素查 ColorTable 烘焙 diffuse / emissive 贴图。
-///
-/// MeddleTools 的 ColorTable ramp 语义按偶/奇行拆成 A/B ramp；这里用 R 通道选择行对，
-/// 行对 i 对应表中第 2i 与 2i+1 行；DXBC 使用 `1 - G` 作为从偶数 A 行
-/// 到奇数 B 行的线性插值因子。
-/// Dawntrail 通常是 32 行、16 个行对，R 通道以 17 为步长；Legacy 是 16 行、8 个行对。
-/// `rows` 为 ColorTable 全部行；`id_rgba` 为索引贴图 RGBA8 数据。
-/// 超大型索引贴图（常见于 2048² 服装）会同时产生二十余张 RGBA/float
-/// 烘焙图，Web 端可能直接 OOM；超过预算时返回 None，让调用方保留未烘焙
-/// 材质而不是终止整个 WASM 进程。
-pub const MAX_COLOR_TABLE_BAKE_PIXELS: usize = 1024 * 1024;
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct BakedColorTableAbMaps {
-    pub diffuse_ab_rgba: Vec<u8>,
-    pub diffuse_ab_rgba_f32: Vec<[f32; 4]>,
-    pub specular_ab_rgba: Vec<u8>,
-    pub specular_ab_rgba_f32: Vec<[f32; 4]>,
-    pub material_ab_rgba: Vec<u8>,
-    pub material_ab_rgba_f32: Vec<[f32; 4]>,
-    pub tile_properties_ab_rgba: Vec<u8>,
-    pub sheen_properties_ab_rgba: Vec<u8>,
-    pub sheen_properties_ab_rgba_f32: Vec<[f32; 4]>,
-    pub sphere_properties_ab_rgba: Vec<u8>,
-    pub sphere_properties_ab_rgba_f32: Vec<[f32; 4]>,
-    pub tile_matrix_ab_rgba: Vec<u8>,
-    pub tile_matrix_ab_rgba_f32: Vec<[f32; 4]>,
-    pub emissive_ab_rgba: Option<Vec<u8>>,
-    pub emissive_ab_rgba_f32: Option<Vec<[f32; 4]>>,
-}
-
-struct PrecomputedColorTablePair {
-    row_a: ColorTableRowColors,
-    row_b: ColorTableRowColors,
-    diffuse_a_u8: [u8; 4],
-    diffuse_b_u8: [u8; 4],
-    diffuse_ab_u8: [u8; 8],
-    diffuse_a_f32: [f32; 4],
-    diffuse_b_f32: [f32; 4],
-    specular_a_u8: [u8; 4],
-    specular_b_u8: [u8; 4],
-    specular_ab_u8: [u8; 8],
-    specular_a_f32: [f32; 4],
-    specular_b_f32: [f32; 4],
-    material_a_u8: [u8; 4],
-    material_b_u8: [u8; 4],
-    material_ab_u8: [u8; 8],
-    material_a_f32: [f32; 4],
-    material_b_f32: [f32; 4],
-    tile_a_rg: [u8; 2],
-    tile_b_rg: [u8; 2],
-    tile_a_u8: [u8; 4],
-    tile_b_u8: [u8; 4],
-    sheen_a_u8: [u8; 4],
-    sheen_b_u8: [u8; 4],
-    sheen_ab_u8: [u8; 8],
-    sheen_a_f32: [f32; 4],
-    sheen_b_f32: [f32; 4],
-    sphere_a_u8: [u8; 4],
-    sphere_b_u8: [u8; 4],
-    sphere_ab_u8: [u8; 8],
-    sphere_a_f32: [f32; 4],
-    sphere_b_f32: [f32; 4],
-    sphere_a_ab_f32: [f32; 4],
-    sphere_b_ab_f32: [f32; 4],
-    tile_matrix_a_u8: [u8; 4],
-    tile_matrix_b_u8: [u8; 4],
-    tile_matrix_ab_u8: [u8; 8],
-    emissive_a_u8: [u8; 4],
-    emissive_b_u8: [u8; 4],
-    emissive_ab_u8: [u8; 8],
-    emissive_a_f32: [f32; 4],
-    emissive_b_f32: [f32; 4],
-    can_emit: bool,
-}
-
-fn concat_u8_4(a: [u8; 4], b: [u8; 4]) -> [u8; 8] {
-    [a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]]
-}
-
-fn build_pair_lut(pair_count: usize) -> [usize; 256] {
-    let mut lut = [0usize; 256];
-    let last_pair = (pair_count - 1) as f32;
-    for (byte, slot) in lut.iter_mut().enumerate() {
-        *slot = (((byte as f32 / 255.0) * last_pair).round() as usize).min(pair_count - 1);
-    }
-    lut
-}
-
-fn precompute_color_table_pairs(rows: &[ColorTableRowColors]) -> (Vec<PrecomputedColorTablePair>, bool) {
-    let pair_count = rows.len() / 2;
-    let mut pairs = Vec::with_capacity(pair_count);
-    let mut any_can_emit = false;
-    for pair in 0..pair_count {
-        let row_a = rows[pair * 2];
-        let row_b = rows[pair * 2 + 1];
-        let diffuse_a_u8 = encode_srgb_pixel(row_a.diffuse, 1.0);
-        let diffuse_b_u8 = encode_srgb_pixel(row_b.diffuse, 1.0);
-        let specular_a_u8 = encode_srgb_pixel(row_a.specular, row_a.anisotropy);
-        let specular_b_u8 = encode_srgb_pixel(row_b.specular, row_b.anisotropy);
-        let material_a_f32 = [
-            row_a.metalness,
-            row_a.roughness,
-            row_a.gloss_strength,
-            row_a.specular_strength,
-        ];
-        let material_b_f32 = [
-            row_b.metalness,
-            row_b.roughness,
-            row_b.gloss_strength,
-            row_b.specular_strength,
-        ];
-        let material_a_u8 = encode_unorm_pixel(material_a_f32);
-        let material_b_u8 = encode_unorm_pixel(material_b_f32);
-        let tile_a_u8 = encode_unorm_pixel([row_a.tile_index / 64.0, row_a.tile_alpha, 1.0, 1.0]);
-        let tile_b_u8 = encode_unorm_pixel([row_b.tile_index / 64.0, row_b.tile_alpha, 1.0, 1.0]);
-        let sheen_a_f32 = [row_a.sheen_rate, row_a.sheen_tint, row_a.sheen_aperture, 1.0];
-        let sheen_b_f32 = [row_b.sheen_rate, row_b.sheen_tint, row_b.sheen_aperture, 1.0];
-        let sheen_a_u8 = encode_unorm_pixel(sheen_a_f32);
-        let sheen_b_u8 = encode_unorm_pixel(sheen_b_f32);
-        let sphere_a_f32 = [row_a.sphere_index / 255.0, row_a.sphere_mask, 1.0, 1.0];
-        let sphere_b_f32 = [row_b.sphere_index / 255.0, row_b.sphere_mask, 1.0, 1.0];
-        let sphere_a_u8 = encode_unorm_pixel(sphere_a_f32);
-        let sphere_b_u8 = encode_unorm_pixel(sphere_b_f32);
-        let sphere_a_ab_f32 = [
-            row_a.sphere_index / 255.0,
-            row_a.sphere_mask,
-            row_a.scroll_slot,
-            1.0,
-        ];
-        let sphere_b_ab_f32 = [
-            row_b.sphere_index / 255.0,
-            row_b.sphere_mask,
-            row_b.scroll_slot,
-            1.0,
-        ];
-        let tile_matrix_a_u8 = encode_unorm_pixel(row_a.tile_matrix);
-        let tile_matrix_b_u8 = encode_unorm_pixel(row_b.tile_matrix);
-        let emissive_a_u8 = encode_srgb_pixel(row_a.emissive, 1.0);
-        let emissive_b_u8 = encode_srgb_pixel(row_b.emissive, 1.0);
-        let can_emit = row_a.emissive.iter().any(|&value| value > 0.001)
-            || row_b.emissive.iter().any(|&value| value > 0.001);
-        any_can_emit |= can_emit;
-
-        pairs.push(PrecomputedColorTablePair {
-            row_a,
-            row_b,
-            diffuse_a_u8,
-            diffuse_b_u8,
-            diffuse_ab_u8: concat_u8_4(diffuse_a_u8, diffuse_b_u8),
-            diffuse_a_f32: [row_a.diffuse[0], row_a.diffuse[1], row_a.diffuse[2], 1.0],
-            diffuse_b_f32: [row_b.diffuse[0], row_b.diffuse[1], row_b.diffuse[2], 1.0],
-            specular_a_u8,
-            specular_b_u8,
-            specular_ab_u8: concat_u8_4(specular_a_u8, specular_b_u8),
-            specular_a_f32: [
-                row_a.specular[0],
-                row_a.specular[1],
-                row_a.specular[2],
-                row_a.anisotropy,
-            ],
-            specular_b_f32: [
-                row_b.specular[0],
-                row_b.specular[1],
-                row_b.specular[2],
-                row_b.anisotropy,
-            ],
-            material_a_u8,
-            material_b_u8,
-            material_ab_u8: concat_u8_4(material_a_u8, material_b_u8),
-            material_a_f32,
-            material_b_f32,
-            tile_a_rg: [tile_a_u8[0], tile_a_u8[1]],
-            tile_b_rg: [tile_b_u8[0], tile_b_u8[1]],
-            tile_a_u8,
-            tile_b_u8,
-            sheen_a_u8,
-            sheen_b_u8,
-            sheen_ab_u8: concat_u8_4(sheen_a_u8, sheen_b_u8),
-            sheen_a_f32,
-            sheen_b_f32,
-            sphere_a_u8,
-            sphere_b_u8,
-            sphere_ab_u8: concat_u8_4(sphere_a_u8, sphere_b_u8),
-            sphere_a_f32,
-            sphere_b_f32,
-            sphere_a_ab_f32,
-            sphere_b_ab_f32,
-            tile_matrix_a_u8,
-            tile_matrix_b_u8,
-            tile_matrix_ab_u8: concat_u8_4(tile_matrix_a_u8, tile_matrix_b_u8),
-            emissive_a_u8,
-            emissive_b_u8,
-            emissive_ab_u8: concat_u8_4(emissive_a_u8, emissive_b_u8),
-            emissive_a_f32: [row_a.emissive[0], row_a.emissive[1], row_a.emissive[2], 1.0],
-            emissive_b_f32: [row_b.emissive[0], row_b.emissive[1], row_b.emissive[2], 1.0],
-            can_emit,
-        });
-    }
-    (pairs, any_can_emit)
-}
-
-/// Fast path for [`bake_weapon_color_table_textures`]: bakes only the `*_ab_*`
-/// pair textures actually uploaded to the GPU, using precomputed per-pair row
-/// values (zero per-pixel `powf`, zero unused blended buffers).
-pub(crate) fn bake_color_table_ab_maps(
-    rows: &[ColorTableRowColors],
-    id_rgba: &[u8],
-    bake_emissive: bool,
-) -> Option<BakedColorTableAbMaps> {
-    if rows.len() < 2 || rows.len() % 2 != 0 || id_rgba.len() % 4 != 0 {
-        return None;
-    }
-
-    let pair_count = rows.len() / 2;
-    let pixel_count = id_rgba.len() / 4;
-    if pixel_count > MAX_COLOR_TABLE_BAKE_PIXELS {
-        return None;
-    }
-
-    let pair_lut = build_pair_lut(pair_count);
-    let (pairs, any_can_emit) = precompute_color_table_pairs(rows);
-    let track_emissive = bake_emissive && any_can_emit;
-
-    let mut diffuse_ab_rgba = Vec::with_capacity(pixel_count * 8);
-    let mut diffuse_ab_rgba_f32 = Vec::with_capacity(pixel_count * 2);
-    let mut specular_ab_rgba = Vec::with_capacity(pixel_count * 8);
-    let mut specular_ab_rgba_f32 = Vec::with_capacity(pixel_count * 2);
-    let mut material_ab_rgba = Vec::with_capacity(pixel_count * 8);
-    let mut material_ab_rgba_f32 = Vec::with_capacity(pixel_count * 2);
-    let mut tile_properties_ab_rgba = Vec::with_capacity(pixel_count * 8);
-    let mut sheen_properties_ab_rgba = Vec::with_capacity(pixel_count * 8);
-    let mut sheen_properties_ab_rgba_f32 = Vec::with_capacity(pixel_count * 2);
-    let mut sphere_properties_ab_rgba = Vec::with_capacity(pixel_count * 8);
-    let mut sphere_properties_ab_rgba_f32 = Vec::with_capacity(pixel_count * 2);
-    let mut tile_matrix_ab_rgba = Vec::with_capacity(pixel_count * 8);
-    let mut tile_matrix_ab_rgba_f32 = Vec::with_capacity(pixel_count * 2);
-    let mut emissive_ab_rgba = if track_emissive {
-        Vec::with_capacity(pixel_count * 8)
-    } else {
-        Vec::new()
-    };
-    let mut emissive_ab_rgba_f32 = if track_emissive {
-        Vec::with_capacity(pixel_count * 2)
-    } else {
-        Vec::new()
-    };
-    let mut has_emissive = false;
-
-    for pixel in id_rgba.chunks_exact(4) {
-        let pair = &pairs[pair_lut[pixel[0] as usize]];
-        let source_blend_u8 = pixel[1];
-
-        diffuse_ab_rgba.extend_from_slice(&pair.diffuse_ab_u8);
-        diffuse_ab_rgba_f32.push(pair.diffuse_a_f32);
-        diffuse_ab_rgba_f32.push(pair.diffuse_b_f32);
-
-        specular_ab_rgba.extend_from_slice(&pair.specular_ab_u8);
-        specular_ab_rgba_f32.push(pair.specular_a_f32);
-        specular_ab_rgba_f32.push(pair.specular_b_f32);
-
-        material_ab_rgba.extend_from_slice(&pair.material_ab_u8);
-        material_ab_rgba_f32.push(pair.material_a_f32);
-        material_ab_rgba_f32.push(pair.material_b_f32);
-
-        tile_properties_ab_rgba.extend_from_slice(&[
-            pair.tile_a_rg[0],
-            pair.tile_a_rg[1],
-            source_blend_u8,
-            255,
-            pair.tile_b_rg[0],
-            pair.tile_b_rg[1],
-            source_blend_u8,
-            255,
-        ]);
-
-        sheen_properties_ab_rgba.extend_from_slice(&pair.sheen_ab_u8);
-        sheen_properties_ab_rgba_f32.push(pair.sheen_a_f32);
-        sheen_properties_ab_rgba_f32.push(pair.sheen_b_f32);
-
-        sphere_properties_ab_rgba.extend_from_slice(&pair.sphere_ab_u8);
-        sphere_properties_ab_rgba_f32.push(pair.sphere_a_ab_f32);
-        sphere_properties_ab_rgba_f32.push(pair.sphere_b_ab_f32);
-
-        tile_matrix_ab_rgba.extend_from_slice(&pair.tile_matrix_ab_u8);
-        tile_matrix_ab_rgba_f32.push(pair.row_a.tile_matrix);
-        tile_matrix_ab_rgba_f32.push(pair.row_b.tile_matrix);
-
-        if track_emissive {
-            if !has_emissive && pair.can_emit {
-                let blend = 1.0 - (source_blend_u8 as f32 / 255.0);
-                let emissive = lerp_color(pair.row_a.emissive, pair.row_b.emissive, blend);
-                if emissive.iter().any(|value| *value > 0.001) {
-                    has_emissive = true;
-                }
-            }
-            emissive_ab_rgba.extend_from_slice(&pair.emissive_ab_u8);
-            emissive_ab_rgba_f32.push(pair.emissive_a_f32);
-            emissive_ab_rgba_f32.push(pair.emissive_b_f32);
-        }
-    }
-
-    Some(BakedColorTableAbMaps {
-        diffuse_ab_rgba,
-        diffuse_ab_rgba_f32,
-        specular_ab_rgba,
-        specular_ab_rgba_f32,
-        material_ab_rgba,
-        material_ab_rgba_f32,
-        tile_properties_ab_rgba,
-        sheen_properties_ab_rgba,
-        sheen_properties_ab_rgba_f32,
-        sphere_properties_ab_rgba,
-        sphere_properties_ab_rgba_f32,
-        tile_matrix_ab_rgba,
-        tile_matrix_ab_rgba_f32,
-        emissive_ab_rgba: has_emissive.then_some(emissive_ab_rgba),
-        emissive_ab_rgba_f32: has_emissive.then_some(emissive_ab_rgba_f32),
-    })
-}
-
-pub fn bake_color_table_maps(
-    rows: &[ColorTableRowColors],
-    id_rgba: &[u8],
-) -> Option<BakedColorTableMaps> {
-    if rows.len() < 2 || rows.len() % 2 != 0 || id_rgba.len() % 4 != 0 {
-        return None;
-    }
-
-    let pair_count = rows.len() / 2;
-    let pixel_count = id_rgba.len() / 4;
-    if pixel_count > MAX_COLOR_TABLE_BAKE_PIXELS {
-        return None;
-    }
-
-    let pair_lut = build_pair_lut(pair_count);
-    let (pairs, any_can_emit) = precompute_color_table_pairs(rows);
-
-    let mut diffuse_rgba = Vec::with_capacity(pixel_count * 4);
-    let mut diffuse_rgba_f32 = Vec::with_capacity(pixel_count);
-    let mut diffuse_ab_rgba = Vec::with_capacity(pixel_count * 8);
-    let mut diffuse_ab_rgba_f32 = Vec::with_capacity(pixel_count * 2);
-    let mut specular_rgba = Vec::with_capacity(pixel_count * 4);
-    let mut specular_rgba_f32 = Vec::with_capacity(pixel_count);
-    let mut specular_ab_rgba = Vec::with_capacity(pixel_count * 8);
-    let mut specular_ab_rgba_f32 = Vec::with_capacity(pixel_count * 2);
-    let mut material_rgba = Vec::with_capacity(pixel_count * 4);
-    let mut material_rgba_f32 = Vec::with_capacity(pixel_count);
-    let mut material_ab_rgba = Vec::with_capacity(pixel_count * 8);
-    let mut material_ab_rgba_f32 = Vec::with_capacity(pixel_count * 2);
-    let mut tile_properties_rgba = Vec::with_capacity(pixel_count * 4);
-    let mut tile_properties_ab_rgba = Vec::with_capacity(pixel_count * 8);
-    let mut sheen_properties_rgba = Vec::with_capacity(pixel_count * 4);
-    let mut sheen_properties_rgba_f32 = Vec::with_capacity(pixel_count);
-    let mut sheen_properties_ab_rgba = Vec::with_capacity(pixel_count * 8);
-    let mut sheen_properties_ab_rgba_f32 = Vec::with_capacity(pixel_count * 2);
-    let mut sphere_properties_rgba = Vec::with_capacity(pixel_count * 4);
-    let mut sphere_properties_rgba_f32 = Vec::with_capacity(pixel_count);
-    let mut sphere_properties_ab_rgba = Vec::with_capacity(pixel_count * 8);
-    let mut sphere_properties_ab_rgba_f32 = Vec::with_capacity(pixel_count * 2);
-    let mut tile_matrix_rgba = Vec::with_capacity(pixel_count * 4);
-    let mut tile_matrix_rgba_f32 = Vec::with_capacity(pixel_count);
-    let mut tile_matrix_ab_rgba = Vec::with_capacity(pixel_count * 8);
-    let mut tile_matrix_ab_rgba_f32 = Vec::with_capacity(pixel_count * 2);
-    let mut emissive_rgba = if any_can_emit {
-        Vec::with_capacity(pixel_count * 4)
-    } else {
-        Vec::new()
-    };
-    let mut emissive_rgba_f32 = if any_can_emit {
-        Vec::with_capacity(pixel_count)
-    } else {
-        Vec::new()
-    };
-    let mut emissive_ab_rgba = if any_can_emit {
-        Vec::with_capacity(pixel_count * 8)
-    } else {
-        Vec::new()
-    };
-    let mut emissive_ab_rgba_f32 = if any_can_emit {
-        Vec::with_capacity(pixel_count * 2)
-    } else {
-        Vec::new()
-    };
-    let mut has_emissive = false;
-
-    for pixel in id_rgba.chunks_exact(4) {
-        let pair = &pairs[pair_lut[pixel[0] as usize]];
-        let source_blend_u8 = pixel[1];
-
-        diffuse_ab_rgba.extend_from_slice(&pair.diffuse_ab_u8);
-        diffuse_ab_rgba_f32.push(pair.diffuse_a_f32);
-        diffuse_ab_rgba_f32.push(pair.diffuse_b_f32);
-
-        specular_ab_rgba.extend_from_slice(&pair.specular_ab_u8);
-        specular_ab_rgba_f32.push(pair.specular_a_f32);
-        specular_ab_rgba_f32.push(pair.specular_b_f32);
-
-        material_ab_rgba.extend_from_slice(&pair.material_ab_u8);
-        material_ab_rgba_f32.push(pair.material_a_f32);
-        material_ab_rgba_f32.push(pair.material_b_f32);
-
-        tile_properties_ab_rgba.extend_from_slice(&[
-            pair.tile_a_rg[0],
-            pair.tile_a_rg[1],
-            source_blend_u8,
-            255,
-            pair.tile_b_rg[0],
-            pair.tile_b_rg[1],
-            source_blend_u8,
-            255,
-        ]);
-
-        sheen_properties_ab_rgba.extend_from_slice(&pair.sheen_ab_u8);
-        sheen_properties_ab_rgba_f32.push(pair.sheen_a_f32);
-        sheen_properties_ab_rgba_f32.push(pair.sheen_b_f32);
-
-        sphere_properties_ab_rgba.extend_from_slice(&pair.sphere_ab_u8);
-        sphere_properties_ab_rgba_f32.push(pair.sphere_a_ab_f32);
-        sphere_properties_ab_rgba_f32.push(pair.sphere_b_ab_f32);
-
-        tile_matrix_ab_rgba.extend_from_slice(&pair.tile_matrix_ab_u8);
-        tile_matrix_ab_rgba_f32.push(pair.row_a.tile_matrix);
-        tile_matrix_ab_rgba_f32.push(pair.row_b.tile_matrix);
-
-        if source_blend_u8 == 255 {
-            diffuse_rgba.extend_from_slice(&pair.diffuse_a_u8);
-            diffuse_rgba_f32.push(pair.diffuse_a_f32);
-            specular_rgba.extend_from_slice(&pair.specular_a_u8);
-            specular_rgba_f32.push(pair.specular_a_f32);
-            material_rgba.extend_from_slice(&pair.material_a_u8);
-            material_rgba_f32.push(pair.material_a_f32);
-            tile_properties_rgba.extend_from_slice(&pair.tile_a_u8);
-            sheen_properties_rgba.extend_from_slice(&pair.sheen_a_u8);
-            sheen_properties_rgba_f32.push(pair.sheen_a_f32);
-            sphere_properties_rgba.extend_from_slice(&pair.sphere_a_u8);
-            sphere_properties_rgba_f32.push(pair.sphere_a_f32);
-            tile_matrix_rgba.extend_from_slice(&pair.tile_matrix_a_u8);
-            tile_matrix_rgba_f32.push(pair.row_a.tile_matrix);
-            if any_can_emit {
-                if !has_emissive && pair.row_a.emissive.iter().any(|&value| value > 0.001) {
-                    has_emissive = true;
-                }
-                emissive_rgba.extend_from_slice(&pair.emissive_a_u8);
-                emissive_rgba_f32.push(pair.emissive_a_f32);
-                emissive_ab_rgba.extend_from_slice(&pair.emissive_ab_u8);
-                emissive_ab_rgba_f32.push(pair.emissive_a_f32);
-                emissive_ab_rgba_f32.push(pair.emissive_b_f32);
-            }
-        } else if source_blend_u8 == 0 {
-            diffuse_rgba.extend_from_slice(&pair.diffuse_b_u8);
-            diffuse_rgba_f32.push(pair.diffuse_b_f32);
-            specular_rgba.extend_from_slice(&pair.specular_b_u8);
-            specular_rgba_f32.push(pair.specular_b_f32);
-            material_rgba.extend_from_slice(&pair.material_b_u8);
-            material_rgba_f32.push(pair.material_b_f32);
-            tile_properties_rgba.extend_from_slice(&pair.tile_b_u8);
-            sheen_properties_rgba.extend_from_slice(&pair.sheen_b_u8);
-            sheen_properties_rgba_f32.push(pair.sheen_b_f32);
-            sphere_properties_rgba.extend_from_slice(&pair.sphere_b_u8);
-            sphere_properties_rgba_f32.push(pair.sphere_b_f32);
-            tile_matrix_rgba.extend_from_slice(&pair.tile_matrix_b_u8);
-            tile_matrix_rgba_f32.push(pair.row_b.tile_matrix);
-            if any_can_emit {
-                if !has_emissive && pair.row_b.emissive.iter().any(|&value| value > 0.001) {
-                    has_emissive = true;
-                }
-                emissive_rgba.extend_from_slice(&pair.emissive_b_u8);
-                emissive_rgba_f32.push(pair.emissive_b_f32);
-                emissive_ab_rgba.extend_from_slice(&pair.emissive_ab_u8);
-                emissive_ab_rgba_f32.push(pair.emissive_a_f32);
-                emissive_ab_rgba_f32.push(pair.emissive_b_f32);
-            }
-        } else {
-            let source_blend = source_blend_u8 as f32 / 255.0;
-            // Installed character/legacy DXBC samples the even row at A and the
-            // odd row at B, then uses `1 - index.G` as the A-to-B interpolation
-            // factor.
-            let blend = 1.0 - source_blend;
-            let row_a = pair.row_a;
-            let row_b = pair.row_b;
-
-            let diffuse = lerp_color(row_a.diffuse, row_b.diffuse, blend);
-            let specular = lerp_color(row_a.specular, row_b.specular, blend);
-            let metalness = lerp_value(row_a.metalness, row_b.metalness, blend);
-            let roughness = lerp_value(row_a.roughness, row_b.roughness, blend);
-            let gloss_strength = lerp_value(row_a.gloss_strength, row_b.gloss_strength, blend);
-            let specular_strength =
-                lerp_value(row_a.specular_strength, row_b.specular_strength, blend);
-            let anisotropy = lerp_value(row_a.anisotropy, row_b.anisotropy, blend);
-            let tile_index = lerp_value(row_a.tile_index, row_b.tile_index, blend);
-            let tile_alpha = lerp_value(row_a.tile_alpha, row_b.tile_alpha, blend);
-            let sheen_rate = lerp_value(row_a.sheen_rate, row_b.sheen_rate, blend);
-            let sheen_tint = lerp_value(row_a.sheen_tint, row_b.sheen_tint, blend);
-            let sheen_aperture = lerp_value(row_a.sheen_aperture, row_b.sheen_aperture, blend);
-            let sphere_index = lerp_value(row_a.sphere_index, row_b.sphere_index, blend);
-            let sphere_mask = lerp_value(row_a.sphere_mask, row_b.sphere_mask, blend);
-            let tile_matrix = lerp_color4(row_a.tile_matrix, row_b.tile_matrix, blend);
-
-            push_srgb_pixel(&mut diffuse_rgba, diffuse, 1.0);
-            diffuse_rgba_f32.push([diffuse[0], diffuse[1], diffuse[2], 1.0]);
-            push_srgb_pixel(&mut specular_rgba, specular, anisotropy);
-            specular_rgba_f32.push([specular[0], specular[1], specular[2], anisotropy]);
-            let material = [metalness, roughness, gloss_strength, specular_strength];
-            push_unorm_pixel(&mut material_rgba, material);
-            material_rgba_f32.push(material);
-            push_unorm_pixel(
-                &mut tile_properties_rgba,
-                [tile_index / 64.0, tile_alpha, 1.0, 1.0],
-            );
-            let sheen_properties = [sheen_rate, sheen_tint, sheen_aperture, 1.0];
-            sheen_properties_rgba_f32.push(sheen_properties);
-            push_unorm_pixel(&mut sheen_properties_rgba, sheen_properties);
-            let sphere_properties = [sphere_index / 255.0, sphere_mask, 1.0, 1.0];
-            sphere_properties_rgba_f32.push(sphere_properties);
-            push_unorm_pixel(&mut sphere_properties_rgba, sphere_properties);
-            tile_matrix_rgba_f32.push(tile_matrix);
-            push_unorm_pixel(&mut tile_matrix_rgba, tile_matrix);
-
-            if any_can_emit {
-                let emissive = lerp_color(row_a.emissive, row_b.emissive, blend);
-                if !has_emissive && emissive.iter().any(|value| *value > 0.001) {
-                    has_emissive = true;
-                }
-                push_srgb_pixel(&mut emissive_rgba, emissive, 1.0);
-                emissive_rgba_f32.push([emissive[0], emissive[1], emissive[2], 1.0]);
-                emissive_ab_rgba.extend_from_slice(&pair.emissive_ab_u8);
-                emissive_ab_rgba_f32.push(pair.emissive_a_f32);
-                emissive_ab_rgba_f32.push(pair.emissive_b_f32);
-            }
-        }
-    }
-
-    Some(BakedColorTableMaps {
-        diffuse_rgba,
-        diffuse_rgba_f32,
-        diffuse_ab_rgba,
-        diffuse_ab_rgba_f32,
-        specular_rgba,
-        specular_rgba_f32,
-        specular_ab_rgba,
-        specular_ab_rgba_f32,
-        material_rgba,
-        material_rgba_f32,
-        material_ab_rgba,
-        material_ab_rgba_f32,
-        tile_properties_rgba,
-        tile_properties_ab_rgba,
-        sheen_properties_rgba,
-        sheen_properties_rgba_f32,
-        sheen_properties_ab_rgba,
-        sheen_properties_ab_rgba_f32,
-        sphere_properties_rgba,
-        sphere_properties_rgba_f32,
-        sphere_properties_ab_rgba,
-        sphere_properties_ab_rgba_f32,
-        tile_matrix_rgba,
-        tile_matrix_rgba_f32,
-        tile_matrix_ab_rgba,
-        tile_matrix_ab_rgba_f32,
-        emissive_rgba: has_emissive.then_some(emissive_rgba),
-        emissive_rgba_f32: has_emissive.then_some(emissive_rgba_f32),
-        emissive_ab_rgba: has_emissive.then_some(emissive_ab_rgba),
-        emissive_ab_rgba_f32: has_emissive.then_some(emissive_ab_rgba_f32),
-    })
-}
-
-fn lerp_color(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
-    let t = t.clamp(0.0, 1.0);
-    [
-        a[0] + (b[0] - a[0]) * t,
-        a[1] + (b[1] - a[1]) * t,
-        a[2] + (b[2] - a[2]) * t,
-    ]
-}
-
-fn lerp_value(a: f32, b: f32, t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    a + (b - a) * t
-}
-
-fn lerp_color4(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
-    let t = t.clamp(0.0, 1.0);
-    [
-        a[0] + (b[0] - a[0]) * t,
-        a[1] + (b[1] - a[1]) * t,
-        a[2] + (b[2] - a[2]) * t,
-        a[3] + (b[3] - a[3]) * t,
-    ]
-}
-
-#[inline]
-fn encode_srgb_pixel(linear: [f32; 3], alpha: f32) -> [u8; 4] {
-    [
-        linear_to_srgb_u8(linear[0]),
-        linear_to_srgb_u8(linear[1]),
-        linear_to_srgb_u8(linear[2]),
-        (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
-    ]
-}
-
-#[inline]
-fn encode_unorm_pixel(linear: [f32; 4]) -> [u8; 4] {
-    [
-        (linear[0].clamp(0.0, 1.0) * 255.0).round() as u8,
-        (linear[1].clamp(0.0, 1.0) * 255.0).round() as u8,
-        (linear[2].clamp(0.0, 1.0) * 255.0).round() as u8,
-        (linear[3].clamp(0.0, 1.0) * 255.0).round() as u8,
-    ]
-}
-
-#[inline]
-fn push_srgb_pixel(rgba: &mut Vec<u8>, linear: [f32; 3], alpha: f32) {
-    rgba.extend_from_slice(&encode_srgb_pixel(linear, alpha));
-}
-
-#[inline]
-fn push_unorm_pixel(rgba: &mut Vec<u8>, linear: [f32; 4]) {
-    rgba.extend_from_slice(&encode_unorm_pixel(linear));
 }
 
 fn linear_to_srgb(value: f32) -> f32 {
@@ -5211,3437 +4631,5 @@ fn push_unique_path(paths: &mut Vec<String>, path: String) {
 }
 
 #[cfg(test)]
-mod color_table_bake_tests {
-    use super::*;
-
-    #[test]
-    fn weapon_meshes_are_assigned_to_distinct_main_and_sub_components() {
-        let mut primary = test_model_mesh(Some("normal"), 0);
-        primary.path = "chara/weapon/w1801/obj/body/b0123/model/w1801b0123.mdl".to_string();
-        let mut secondary = test_model_mesh(Some("normal"), 0);
-        secondary.path = "chara/weapon/w1851/obj/body/b0123/model/w1851b0123.mdl".to_string();
-        let model = LoadedModel {
-            item_id: 45056,
-            item_name: "聚餐之幻梦".to_string(),
-            model_main: PackedModelId::from_raw(0x0000_0001_007B_0709),
-            model_sub: Some(PackedModelId::from_raw(0x0000_0001_007B_073B)),
-            stain_ids: [0, 0],
-            load_diagnostics: Vec::new(),
-            loaded_paths: Vec::new(),
-            bounds: ModelBounds::default(),
-            materials: Vec::new(),
-            textures: Vec::new(),
-            meshes: vec![primary, secondary],
-        };
-
-        assert_eq!(model.mesh_component_index(0), 0);
-        assert_eq!(model.mesh_component_index(1), 1);
-    }
-
-    #[test]
-    fn furniture_meshes_are_assigned_components_by_mdl_order() {
-        let mesh = |path: &str| {
-            let mut mesh = test_model_mesh(Some("normal"), 0);
-            mesh.path = path.to_string();
-            mesh
-        };
-        let model = LoadedModel {
-            item_id: 19770,
-            item_name: "测试家具".to_string(),
-            model_main: PackedModelId::from_raw(42),
-            model_sub: None,
-            stain_ids: [0, 0],
-            load_diagnostics: Vec::new(),
-            loaded_paths: Vec::new(),
-            bounds: ModelBounds::default(),
-            materials: Vec::new(),
-            textures: Vec::new(),
-            meshes: vec![
-                mesh("bgcommon/hou/indoor/general/002a/model/fun_b0_m0042_a.mdl"),
-                mesh("bgcommon/hou/indoor/general/002a/model/fun_b0_m0042_a.mdl#part-1-submesh-0"),
-                mesh("bgcommon/hou/indoor/general/002a/model/fun_b0_m0042_b.mdl"),
-            ],
-        };
-
-        assert_eq!(model.mesh_component_index(0), 0);
-        assert_eq!(model.mesh_component_index(1), 0);
-        assert_eq!(model.mesh_component_index(2), 1);
-    }
-
-    #[test]
-    fn mesh_draw_role_maps_mdl_categories_to_render_decisions() {
-        assert_eq!(
-            mesh_draw_role_for_category(Some("normal")),
-            ModelMeshDrawRole::Normal
-        );
-        assert_eq!(
-            mesh_draw_role_for_category(Some("glass")),
-            ModelMeshDrawRole::Glass
-        );
-        assert_eq!(
-            mesh_draw_role_for_category(Some("lightShaft")),
-            ModelMeshDrawRole::LightShaft
-        );
-        assert_eq!(
-            mesh_draw_role_for_category(Some("shadow")),
-            ModelMeshDrawRole::ShadowOnly
-        );
-        assert_eq!(
-            mesh_draw_role_for_category(Some("terrainShadow")),
-            ModelMeshDrawRole::ShadowOnly
-        );
-        assert_eq!(
-            mesh_draw_role_for_category(Some("verticalFog")),
-            ModelMeshDrawRole::VerticalFog
-        );
-        assert_eq!(
-            mesh_draw_role_for_category(Some("materialChange")),
-            ModelMeshDrawRole::MaterialChange
-        );
-        assert_eq!(
-            mesh_draw_role_for_category(Some("crestChange")),
-            ModelMeshDrawRole::CrestChange
-        );
-        assert_eq!(mesh_draw_role_for_category(None), ModelMeshDrawRole::Normal);
-    }
-
-    #[test]
-    fn prepared_material_maps_alpha_modes_and_draw_roles() {
-        assert_eq!(
-            test_prepared_render_pass(
-                MaterialAlphaMode::Opaque,
-                MaterialRenderMode::Opaque,
-                ModelMeshDrawRole::Normal
-            ),
-            PreparedRenderPass::Opaque
-        );
-        assert_eq!(
-            test_prepared_render_pass(
-                MaterialAlphaMode::Mask,
-                MaterialRenderMode::Opaque,
-                ModelMeshDrawRole::Normal
-            ),
-            PreparedRenderPass::Cutout
-        );
-        assert_eq!(
-            test_prepared_render_pass(
-                MaterialAlphaMode::Blend,
-                MaterialRenderMode::Transparent,
-                ModelMeshDrawRole::Normal
-            ),
-            PreparedRenderPass::Transparent
-        );
-        assert_eq!(
-            test_prepared_render_pass(
-                MaterialAlphaMode::Glass,
-                MaterialRenderMode::Glass,
-                ModelMeshDrawRole::Normal
-            ),
-            PreparedRenderPass::Glass
-        );
-        assert_eq!(
-            test_prepared_render_pass(
-                MaterialAlphaMode::Opaque,
-                MaterialRenderMode::Opaque,
-                ModelMeshDrawRole::Glass
-            ),
-            PreparedRenderPass::Glass
-        );
-        assert_eq!(
-            test_prepared_render_pass(
-                MaterialAlphaMode::Opaque,
-                MaterialRenderMode::Opaque,
-                ModelMeshDrawRole::LightShaft
-            ),
-            PreparedRenderPass::AdditiveLightShaft
-        );
-        assert_eq!(
-            test_prepared_render_pass(
-                MaterialAlphaMode::Mask,
-                MaterialRenderMode::Opaque,
-                ModelMeshDrawRole::LightShaft
-            ),
-            PreparedRenderPass::AdditiveLightShaft
-        );
-        assert_eq!(
-            test_prepared_render_pass(
-                MaterialAlphaMode::Opaque,
-                MaterialRenderMode::Opaque,
-                ModelMeshDrawRole::CrestChange
-            ),
-            PreparedRenderPass::Transparent
-        );
-    }
-
-    #[test]
-    fn prepared_character_alpha_policy_uses_shader_family_inputs() {
-        let mut material = test_material();
-        material.shader_package_name = Some("characterglass.shpk".to_string());
-        material.draw_depth_mode = MaterialDrawDepthMode::Dither;
-        let prepared = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-        assert_eq!(prepared.render_pass, PreparedRenderPass::Glass);
-        assert_eq!(
-            prepared.alpha_policy.source,
-            PreparedAlphaSource::NormalBlue
-        );
-        assert_eq!(
-            prepared.alpha_policy.draw_depth_mode,
-            MaterialDrawDepthMode::Dither
-        );
-        assert!(prepared.alpha_policy.lighting_enabled);
-
-        material.shader_package_name = Some("charactertransparency.shpk".to_string());
-        material.lighting_mode = MaterialLightingMode::Disabled;
-        let prepared = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-        assert_eq!(prepared.render_pass, PreparedRenderPass::Transparent);
-        assert_eq!(
-            prepared.alpha_policy.source,
-            PreparedAlphaSource::NormalBlue
-        );
-        assert!(!prepared.alpha_policy.lighting_enabled);
-
-        material.shader_package_name = Some("characterstockings.shpk".to_string());
-        material.alpha_mode = MaterialAlphaMode::Blend;
-        let prepared = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-        assert_eq!(prepared.render_pass, PreparedRenderPass::Opaque);
-        assert_eq!(prepared.alpha_policy.source, PreparedAlphaSource::Opaque);
-
-        material.alpha_mode = MaterialAlphaMode::Mask;
-        let prepared = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-        assert_eq!(prepared.render_pass, PreparedRenderPass::Opaque);
-        assert!(prepared.unsupported_inputs.incomplete_shader_family_logic);
-
-        material.shader_package_name = Some("charactertattoo.shpk".to_string());
-        material.alpha_mode = MaterialAlphaMode::Blend;
-        let prepared = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-        assert_eq!(prepared.render_pass, PreparedRenderPass::Transparent);
-        assert_eq!(
-            prepared.alpha_policy.source,
-            PreparedAlphaSource::NormalAlpha
-        );
-        assert!(prepared.unsupported_inputs.runtime_option_color);
-        assert!(prepared.unsupported_inputs.runtime_decal_color);
-    }
-
-    #[test]
-    fn prepared_water_uses_material_transparency_and_primary_wave_binding() {
-        let mut material = test_material();
-        material.shader_package_name = Some("water.shpk".to_string());
-        material.transparency = 0.4;
-        material.water_wave_texture = Some(7);
-        material.water_wave1_texture = Some(8);
-        material.water_whitecap_texture = Some(9);
-
-        let prepared = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-        assert_eq!(prepared.render_pass, PreparedRenderPass::Transparent);
-        assert_eq!(prepared.shader_family, MaterialShaderFamily::Water);
-        assert_eq!(
-            prepared.alpha_policy.source,
-            PreparedAlphaSource::MaterialTransparency
-        );
-        assert_eq!(prepared.texture_bindings.water_wave, Some(7));
-        assert_eq!(prepared.texture_bindings.water_wave1, Some(8));
-        assert_eq!(prepared.texture_bindings.water_whitecap, Some(9));
-
-        // Shallow fractions still blend when the authored maximum is fully opaque.
-        material.transparency = 1.0;
-        assert_eq!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal).render_pass,
-            PreparedRenderPass::Transparent
-        );
-    }
-
-    #[test]
-    fn prepared_material_preserves_culling_and_missing_material_defaults() {
-        let mut material = test_material();
-        material.render_backfaces = false;
-        material.shader_package_name = Some("character.shpk".to_string());
-
-        assert_eq!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal),
-            PreparedMaterial {
-                render_pass: PreparedRenderPass::Opaque,
-                shader_family: MaterialShaderFamily::Character,
-                flow_mode: MaterialFlowMode::Standard,
-                value_mode: MaterialValueMode::Single,
-                value_mode_raw: None,
-                sub_color_mode: MaterialSubColorMode::None,
-                decal_color_mode: MaterialDecalColorMode::Off,
-                decal_color_mode_raw: None,
-                skin_value_mode: MaterialSkinValueMode::None,
-                lightshaft_type: MaterialLightShaftType::None,
-                lightshaft_type_raw: None,
-                alpha_policy: PreparedMaterialAlphaPolicy::default(),
-                texture_bindings: PreparedTextureBindings::default(),
-                texture_sampling: PreparedTextureSamplingSet::default(),
-                uv_sources: PreparedMaterialUvSources::default(),
-                feature_flags: PreparedMaterialFeatureFlags {
-                    uses_vertex_color: true,
-                    ..PreparedMaterialFeatureFlags::default()
-                },
-                unsupported_inputs: PreparedMaterialUnsupportedInputs::default(),
-                resource_availability: PreparedMaterialResourceAvailability::default(),
-                runtime_fallbacks: PreparedMaterialRuntimeFallbacks::default(),
-                runtime_input_requirements: PreparedMaterialRuntimeInputRequirements::default(),
-                render_backfaces: false,
-            }
-        );
-        assert_eq!(
-            prepare_material_for_draw_role(None, ModelMeshDrawRole::Normal),
-            PreparedMaterial {
-                render_pass: PreparedRenderPass::Opaque,
-                shader_family: MaterialShaderFamily::Unknown,
-                flow_mode: MaterialFlowMode::Standard,
-                value_mode: MaterialValueMode::Single,
-                value_mode_raw: None,
-                sub_color_mode: MaterialSubColorMode::None,
-                decal_color_mode: MaterialDecalColorMode::Off,
-                decal_color_mode_raw: None,
-                skin_value_mode: MaterialSkinValueMode::None,
-                lightshaft_type: MaterialLightShaftType::None,
-                lightshaft_type_raw: None,
-                alpha_policy: PreparedMaterialAlphaPolicy::default(),
-                texture_bindings: PreparedTextureBindings::default(),
-                texture_sampling: PreparedTextureSamplingSet::default(),
-                uv_sources: PreparedMaterialUvSources::default(),
-                feature_flags: PreparedMaterialFeatureFlags::default(),
-                unsupported_inputs: PreparedMaterialUnsupportedInputs::default(),
-                resource_availability: PreparedMaterialResourceAvailability::default(),
-                runtime_fallbacks: PreparedMaterialRuntimeFallbacks::default(),
-                runtime_input_requirements: PreparedMaterialRuntimeInputRequirements::default(),
-                render_backfaces: true,
-            }
-        );
-    }
-
-    #[test]
-    fn prepared_render_pass_reports_pipeline_class() {
-        assert!(PreparedRenderPass::Opaque.uses_opaque_pipeline());
-        assert!(!PreparedRenderPass::Cutout.uses_opaque_pipeline());
-        assert!(PreparedRenderPass::Cutout.uses_cutout_pipeline());
-        assert!(!PreparedRenderPass::Opaque.sorts_back_to_front());
-        assert!(!PreparedRenderPass::Cutout.sorts_back_to_front());
-        assert!(PreparedRenderPass::Transparent.uses_transparent_pipeline());
-        assert!(!PreparedRenderPass::Glass.uses_transparent_pipeline());
-        assert!(PreparedRenderPass::Glass.uses_glass_pipeline());
-        assert!(PreparedRenderPass::Transparent.sorts_back_to_front());
-        assert!(PreparedRenderPass::Glass.sorts_back_to_front());
-        assert!(PreparedRenderPass::AdditiveLightShaft.uses_additive_pipeline());
-        assert!(!PreparedRenderPass::AdditiveLightShaft.uses_opaque_pipeline());
-        assert!(!PreparedRenderPass::AdditiveLightShaft.uses_cutout_pipeline());
-        assert!(!PreparedRenderPass::AdditiveLightShaft.uses_transparent_pipeline());
-        assert!(!PreparedRenderPass::AdditiveLightShaft.uses_glass_pipeline());
-        assert!(!PreparedRenderPass::AdditiveLightShaft.sorts_back_to_front());
-    }
-
-    #[test]
-    fn prepared_material_copies_texture_bindings() {
-        let mut material = test_material();
-        material.base_color_texture = Some(1);
-        material.normal_texture = Some(2);
-        material.mask_texture = Some(3);
-        material.skin_diffuse_texture = Some(22);
-        material.skin_normal_texture = Some(23);
-        material.skin_mask_texture = Some(24);
-        material.material_map_texture = Some(4);
-        material.multi_map_texture = Some(5);
-        material.specular_texture = Some(6);
-        material.emissive_texture = Some(7);
-        material.environment_texture = Some(21);
-        material.material_properties_texture = Some(8);
-        material.tile_properties_texture = Some(9);
-        material.sheen_properties_texture = Some(10);
-        material.sphere_properties_texture = Some(11);
-        material.tile_matrix_texture = Some(12);
-        material.index_texture = Some(13);
-        material.texture_arrays.tile_normal = Some(14);
-        material.texture_arrays.tile_orb = Some(15);
-        material.texture_arrays.detail_diffuse = Some(16);
-        material.texture_arrays.detail_normal = Some(17);
-        material.water_wave_texture = Some(18);
-        material.water_wave1_texture = Some(19);
-        material.water_whitecap_texture = Some(20);
-
-        assert_eq!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .texture_bindings,
-            PreparedTextureBindings {
-                base_color: Some(1),
-                colorset_diffuse: None,
-                secondary_base_color: None,
-                normal: Some(2),
-                secondary_normal: None,
-                mask: Some(3),
-                skin_diffuse: Some(22),
-                skin_normal: Some(23),
-                skin_mask: Some(24),
-                material_map: Some(4),
-                multi_map: Some(5),
-                specular: Some(6),
-                secondary_specular: None,
-                emissive: Some(7),
-                environment: Some(21),
-                material_properties: Some(8),
-                tile_properties: Some(9),
-                sheen_properties: Some(10),
-                sphere_properties: Some(11),
-                tile_matrix: Some(12),
-                index: Some(13),
-                water_wave: Some(18),
-                water_wave1: Some(19),
-                water_whitecap: Some(20),
-                tile_normal_array: Some(14),
-                tile_orb_array: Some(15),
-                detail_diffuse_array: Some(16),
-                detail_normal_array: Some(17),
-            }
-        );
-        assert_eq!(
-            prepared_texture_bindings(None),
-            PreparedTextureBindings::default()
-        );
-        let prepared = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-        assert_eq!(
-            prepared.uv_sources.textures.base_color,
-            PreparedUvSource::Uv0
-        );
-        assert_eq!(
-            prepared.uv_sources.textures.skin_diffuse,
-            PreparedUvSource::Uv2
-        );
-        assert_eq!(
-            prepared.uv_sources.textures.skin_normal,
-            PreparedUvSource::Uv2
-        );
-        assert_eq!(
-            prepared.uv_sources.textures.skin_mask,
-            PreparedUvSource::Uv2
-        );
-        assert!(prepared.unsupported_inputs.skin_sampler_composition);
-    }
-
-    #[test]
-    fn prepared_material_reports_material_feature_flags() {
-        let mut material = test_material();
-        material.apply_vertex_color = true;
-        material.has_color_dye_table = true;
-        material.material_properties_texture = Some(8);
-        material.tile_properties_texture = Some(9);
-        material.multi_map_texture = Some(10);
-        material.detail_id = 3.0;
-        material.detail_color_uv_scale = [8.0, 4.0, 4.0, 4.0];
-        material.uv_scroll = [-1.0, 2.0, 0.0, 0.0];
-        material.toon_bands = 3;
-        material.outline_width = 0.01;
-        material.shader_package_name = Some("character.shpk".to_string());
-
-        assert_eq!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .feature_flags,
-            PreparedMaterialFeatureFlags {
-                uses_vertex_color: true,
-                uses_color_table: true,
-                uses_tile: true,
-                uses_detail: true,
-                uses_scroll: false,
-                uses_flow: false,
-                uses_dye: true,
-                uses_outline: true,
-                uses_toon: true,
-                uses_secondary_maps: false,
-                uses_environment_map: false,
-            }
-        );
-
-        material.toon_bands = 0;
-        material.shader_package_name = Some("bg.shpk".to_string());
-        assert!(
-            !prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .feature_flags
-                .uses_outline
-        );
-
-        material = test_material();
-        material.color_dye_table = Some(ModelColorDyeTable::Opaque);
-        let prepared = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-        assert!(prepared.feature_flags.uses_dye);
-        assert!(!prepared.unsupported_inputs.dye_application);
-
-        material.staining_application = Some(ModelStainingApplication {
-            stain_ids: [1, 0],
-            template_path: String::new(),
-            report: StainingApplicationReport::default(),
-            error: Some("opaque ColorDyeTable cannot be applied".to_string()),
-        });
-        assert!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .dye_application
-        );
-
-        material = test_material();
-        material.shader_package_name = Some("characterScroll.shpk".to_string());
-        assert_eq!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .feature_flags,
-            PreparedMaterialFeatureFlags {
-                uses_vertex_color: true,
-                ..PreparedMaterialFeatureFlags::default()
-            }
-        );
-        material.uv_scroll = [-1.0, 2.0, 0.0, 0.0];
-        assert!(
-            !prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .feature_flags
-                .uses_scroll
-        );
-        material = test_material();
-        material.shader_package_name = Some("bguvscroll.shpk".to_string());
-        material.base_color_texture = Some(1);
-        assert!(
-            !prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .feature_flags
-                .uses_scroll
-        );
-        material.uv_scroll = [-1.0, 2.0, 0.0, 0.0];
-        assert!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .feature_flags
-                .uses_scroll
-        );
-        material = test_material();
-        material.shader_package_name = Some("lightshaft.shpk".to_string());
-        material.lightshaft_tex_anim = [0.5, 0.0, 0.0, 0.0];
-        material.secondary_base_color_texture = Some(1);
-        assert_eq!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::LightShaft)
-                .feature_flags,
-            PreparedMaterialFeatureFlags {
-                uses_secondary_maps: true,
-                ..PreparedMaterialFeatureFlags::default()
-            }
-        );
-        assert_eq!(
-            prepare_material_for_draw_role(None, ModelMeshDrawRole::Normal).feature_flags,
-            PreparedMaterialFeatureFlags::default()
-        );
-    }
-
-    #[test]
-    fn prepared_material_reports_unsupported_runtime_inputs() {
-        let mut material = test_material();
-        material.has_color_dye_table = true;
-        material.index_texture = Some(4);
-        material.tile_index = 3.0;
-        material.multi_map_texture = Some(5);
-        material.shader_package_name = Some("characterReflection.shpk".to_string());
-        material.staining_application = Some(ModelStainingApplication {
-            stain_ids: [1, 0],
-            template_path: "chara/base_material/stainingtemplate_gud.stm".to_string(),
-            report: StainingApplicationReport {
-                rows_skipped_missing_template: 1,
-                ..StainingApplicationReport::default()
-            },
-            error: None,
-        });
-
-        assert_eq!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::CrestChange)
-                .unsupported_inputs,
-            PreparedMaterialUnsupportedInputs {
-                dye_application: true,
-                runtime_color_table: true,
-                decal_or_crest: true,
-                runtime_material_change: false,
-                runtime_option_color: false,
-                runtime_decal_color: false,
-                runtime_decal_texture: false,
-                runtime_skin_color: false,
-                runtime_skin_material: false,
-                skin_sampler_composition: false,
-                runtime_sub_color: false,
-                tile_array: true,
-                detail_array: true,
-                detail_composition: false,
-                incomplete_shader_family_logic: true,
-                secondary_map_blend: false,
-                environment_mapping: false,
-                multi_map_interpretation: true,
-                multi_color_composition: false,
-                character_reflection: true,
-                character_scroll_variant: false,
-                glass_shader_parameters: false,
-                ambient_occlusion_mask: false,
-                ssao_mask: false,
-                sheen_lighting: false,
-                sphere_lighting: false,
-                toon_lighting: false,
-                lightshaft_clip: false,
-                decal_color_mode: false,
-                alpha_multi_values: false,
-                alpha_shaping: false,
-                vertex_color_composition: false,
-                specular_color_mask_composition: false,
-                outline_composition: false,
-                legacy_specular_type: false,
-                legacy_gloss_composition: false,
-                tile_mip_bias_offset: false,
-                vertex_movement_parameters: false,
-            }
-        );
-        assert_eq!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::CrestChange)
-                .runtime_input_requirements,
-            PreparedMaterialRuntimeInputRequirements {
-                on_render_material_output: true,
-                gpu_color_table_texture: true,
-                resolved_resource_handles: true,
-                ..PreparedMaterialRuntimeInputRequirements::default()
-            }
-        );
-        assert_eq!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::MaterialChange)
-                .unsupported_inputs,
-            PreparedMaterialUnsupportedInputs {
-                dye_application: true,
-                runtime_color_table: true,
-                decal_or_crest: false,
-                runtime_material_change: false,
-                runtime_option_color: false,
-                runtime_decal_color: false,
-                runtime_decal_texture: false,
-                runtime_skin_color: false,
-                runtime_skin_material: false,
-                skin_sampler_composition: false,
-                runtime_sub_color: false,
-                tile_array: true,
-                detail_array: true,
-                detail_composition: false,
-                incomplete_shader_family_logic: true,
-                secondary_map_blend: false,
-                environment_mapping: false,
-                multi_map_interpretation: true,
-                multi_color_composition: false,
-                character_reflection: true,
-                character_scroll_variant: false,
-                glass_shader_parameters: false,
-                ambient_occlusion_mask: false,
-                ssao_mask: false,
-                sheen_lighting: false,
-                sphere_lighting: false,
-                toon_lighting: false,
-                lightshaft_clip: false,
-                decal_color_mode: false,
-                alpha_multi_values: false,
-                alpha_shaping: false,
-                vertex_color_composition: false,
-                specular_color_mask_composition: false,
-                outline_composition: false,
-                legacy_specular_type: false,
-                legacy_gloss_composition: false,
-                tile_mip_bias_offset: false,
-                vertex_movement_parameters: false,
-            }
-        );
-
-        material = test_material();
-        material.shader_package_name = Some("charactertattoo.shpk".to_string());
-        let tattoo = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-        assert!(tattoo.unsupported_inputs.runtime_option_color);
-        assert!(tattoo.unsupported_inputs.runtime_decal_color);
-        assert!(!tattoo.unsupported_inputs.runtime_decal_texture);
-        assert!(!tattoo.unsupported_inputs.decal_color_mode);
-        assert!(!tattoo.unsupported_inputs.runtime_skin_material);
-        assert_eq!(
-            tattoo.runtime_input_requirements,
-            PreparedMaterialRuntimeInputRequirements {
-                character_instance_state: true,
-                ..PreparedMaterialRuntimeInputRequirements::default()
-            }
-        );
-
-        material.shader_package_name = Some("characterstockings.shpk".to_string());
-        let stockings = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-        assert!(!stockings.unsupported_inputs.runtime_option_color);
-        assert!(!stockings.unsupported_inputs.runtime_decal_color);
-        assert!(stockings.unsupported_inputs.runtime_skin_material);
-        assert_eq!(
-            stockings.runtime_input_requirements,
-            PreparedMaterialRuntimeInputRequirements {
-                on_render_material_output: true,
-                resolved_resource_handles: true,
-                ..PreparedMaterialRuntimeInputRequirements::default()
-            }
-        );
-
-        material.shader_package_name = Some("skin.shpk".to_string());
-        let skin = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-        assert_eq!(skin.shader_family, MaterialShaderFamily::Skin);
-        assert!(skin.unsupported_inputs.runtime_skin_color);
-        assert!(!skin.unsupported_inputs.runtime_decal_color);
-        assert!(!skin.unsupported_inputs.runtime_decal_texture);
-        assert!(!skin.unsupported_inputs.decal_color_mode);
-        assert!(!skin.unsupported_inputs.runtime_skin_material);
-        assert!(skin.unsupported_inputs.incomplete_shader_family_logic);
-        assert_eq!(
-            skin.runtime_input_requirements,
-            PreparedMaterialRuntimeInputRequirements {
-                character_instance_state: true,
-                ..PreparedMaterialRuntimeInputRequirements::default()
-            }
-        );
-
-        material.decal_color_mode = MaterialDecalColorMode::Alpha;
-        material.decal_color_mode_raw = Some(0x5842_65DD);
-        let skin_decal = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-        assert_eq!(skin_decal.decal_color_mode, MaterialDecalColorMode::Alpha);
-        assert_eq!(skin_decal.decal_color_mode_raw, Some(0x5842_65DD));
-        assert!(skin_decal.unsupported_inputs.runtime_decal_color);
-        assert!(skin_decal.unsupported_inputs.runtime_decal_texture);
-        assert!(skin_decal.unsupported_inputs.decal_color_mode);
-        assert_eq!(
-            skin_decal.runtime_input_requirements,
-            PreparedMaterialRuntimeInputRequirements {
-                character_instance_state: true,
-                on_render_material_output: true,
-                resolved_resource_handles: true,
-                ..PreparedMaterialRuntimeInputRequirements::default()
-            }
-        );
-
-        material.shader_package_name = Some("crystal.shpk".to_string());
-        material.environment_texture = Some(9);
-        let crystal = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-        assert_eq!(crystal.shader_family, MaterialShaderFamily::Crystal);
-        assert!(crystal.feature_flags.uses_environment_map);
-        assert!(crystal.unsupported_inputs.environment_mapping);
-        assert!(crystal.unsupported_inputs.incomplete_shader_family_logic);
-
-        material = test_material();
-        material.shader_package_name = Some("character.shpk".to_string());
-        material.sub_color_mode = MaterialSubColorMode::Face;
-        let sub_color = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-        assert_eq!(sub_color.sub_color_mode, MaterialSubColorMode::Face);
-        assert!(sub_color.unsupported_inputs.runtime_sub_color);
-
-        material.sub_color_mode = MaterialSubColorMode::None;
-        material.shader_package_name = Some("characterocclusion.shpk".to_string());
-        let occlusion = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-        assert!(occlusion.unsupported_inputs.runtime_sub_color);
-
-        material.shader_package_name = Some("characterreflection.shpk".to_string());
-        let reflection = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-        assert!(reflection.unsupported_inputs.character_reflection);
-        assert!(reflection.unsupported_inputs.incomplete_shader_family_logic);
-
-        material.shader_package_name = Some("characterglass.shpk".to_string());
-        let glass = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-        assert!(glass.unsupported_inputs.glass_shader_parameters);
-        assert!(glass.unsupported_inputs.incomplete_shader_family_logic);
-
-        material.shader_package_name = Some("characterscroll.shpk".to_string());
-        let scroll = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-        assert!(scroll.unsupported_inputs.character_scroll_variant);
-        assert!(scroll.unsupported_inputs.incomplete_shader_family_logic);
-
-        material.shader_package_name = Some("lightshaft.shpk".to_string());
-        material.lightshaft_type = MaterialLightShaftType::Type1;
-        material.lightshaft_type_raw = Some(0xC601_7195);
-        material.lightshaft_angle_clip = 0.4;
-        material.lightshaft_near_clip = 1.25;
-        let lightshaft =
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::LightShaft);
-        assert_eq!(lightshaft.lightshaft_type, MaterialLightShaftType::Type1);
-        assert_eq!(lightshaft.lightshaft_type_raw, Some(0xC601_7195));
-        assert!(!lightshaft.unsupported_inputs.lightshaft_clip);
-        assert!(lightshaft.unsupported_inputs.incomplete_shader_family_logic);
-
-        material.ambient_occlusion_mask = Some(0.5);
-        assert!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .ambient_occlusion_mask
-        );
-
-        material.ssao_mask = 0.9;
-        assert!(
-            !prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .ssao_mask
-        );
-
-        material.shader_package_name = Some("character.shpk".to_string());
-        material.toon_index = 3.0;
-        assert!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .toon_lighting
-        );
-        material.toon_index = 0.0;
-        assert!(
-            !prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .toon_lighting
-        );
-        material.shader_package_name = Some("bg.shpk".to_string());
-        material.toon_index = 3.0;
-        assert!(
-            !prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .toon_lighting
-        );
-
-        assert_eq!(
-            prepare_material_for_draw_role(None, ModelMeshDrawRole::Normal).unsupported_inputs,
-            PreparedMaterialUnsupportedInputs::default()
-        );
-    }
-
-    #[test]
-    fn prepared_material_reports_latent_legacy_constant_inputs() {
-        let mut material = test_material();
-        let unsupported =
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs;
-        assert!(!unsupported.legacy_specular_type);
-        assert!(!unsupported.legacy_gloss_composition);
-        assert!(!unsupported.tile_mip_bias_offset);
-        assert!(!unsupported.vertex_movement_parameters);
-
-        material.specular_type = MaterialSpecularType::Mask;
-        material.specular_type_raw = Some(0xA02F_4828);
-        assert!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .legacy_specular_type
-        );
-
-        material.shader_package_name = Some("characterlegacy.shpk".to_string());
-        material.value_mode = MaterialValueMode::Compatibility;
-        assert!(
-            !prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .legacy_specular_type
-        );
-        assert!(
-            !prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .legacy_gloss_composition
-        );
-        material.color_table_rows = Some(vec![ColorTableRowColors::default()]);
-        let legacy = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-        assert!(legacy.unsupported_inputs.legacy_gloss_composition);
-        assert_eq!(
-            legacy.runtime_input_requirements,
-            PreparedMaterialRuntimeInputRequirements {
-                material_dynamic_emissive_color: true,
-                instance_mul_color: true,
-                instance_camera_light_parameters: true,
-                model_wetness_parameters: true,
-                scene_ambient_parameters: true,
-                reflection_array_texture: true,
-                ..PreparedMaterialRuntimeInputRequirements::default()
-            }
-        );
-        let mut modern = material.clone();
-        modern.shader_package_name = Some("character.shpk".to_string());
-        let modern = prepare_material_for_draw_role(Some(&modern), ModelMeshDrawRole::Normal);
-        assert!(!modern.unsupported_inputs.legacy_gloss_composition);
-        assert_eq!(
-            modern.runtime_input_requirements,
-            PreparedMaterialRuntimeInputRequirements {
-                material_dynamic_emissive_color: true,
-                instance_mul_color: true,
-                instance_camera_light_parameters: true,
-                ..PreparedMaterialRuntimeInputRequirements::default()
-            }
-        );
-        material.value_mode = MaterialValueMode::MultiMaterial;
-        assert!(
-            !prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .legacy_specular_type
-        );
-        material.value_mode = MaterialValueMode::Single;
-        assert!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .legacy_specular_type
-        );
-
-        material.specular_type = MaterialSpecularType::Unknown;
-        material.specular_type_raw = Some(0xDEAD_BEEF);
-        assert!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .legacy_specular_type
-        );
-
-        material.specular_type = MaterialSpecularType::Default;
-        material.specular_type_raw = None;
-        material.tile_mip_bias_offset = 0.25;
-        assert!(
-            !prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .tile_mip_bias_offset
-        );
-
-        material.tile_mip_bias_offset = 0.0;
-        material.shader_package_name = Some("hair.shpk".into());
-        material.vertex_movement_scale = 0.5;
-        assert!(
-            !prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .vertex_movement_parameters
-        );
-
-        material.vertex_movement_scale = 1.0;
-        material.vertex_movement_max_length = 2.0;
-        assert!(
-            !prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .vertex_movement_parameters
-        );
-    }
-
-    #[test]
-    fn prepared_material_reports_shared_array_availability_and_runtime_fallbacks() {
-        let mut material = test_material();
-        material.texture_arrays.tile_normal = Some(1);
-        material.texture_arrays.tile_orb = Some(2);
-        material.texture_arrays.detail_diffuse = Some(3);
-
-        let prepared =
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::CrestChange);
-        assert_eq!(
-            prepared.resource_availability,
-            PreparedMaterialResourceAvailability {
-                tile_array_complete: true,
-                detail_array_complete: false,
-                tile_array: PreparedTextureArrayResource {
-                    status: PreparedTextureArrayStatus::Unvalidated,
-                    layer_count: None,
-                },
-                detail_array: PreparedTextureArrayResource::default(),
-            }
-        );
-        assert_eq!(
-            prepared.runtime_fallbacks,
-            PreparedMaterialRuntimeFallbacks {
-                decal_or_crest: PreparedRuntimeFallback::TransparentTexture,
-                material_change: PreparedRuntimeFallback::NotRequired,
-            }
-        );
-
-        assert_eq!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::MaterialChange)
-                .runtime_fallbacks,
-            PreparedMaterialRuntimeFallbacks {
-                decal_or_crest: PreparedRuntimeFallback::NotRequired,
-                material_change: PreparedRuntimeFallback::BaseMaterial,
-            }
-        );
-
-        material.texture_arrays.detail_normal = Some(4);
-        material.multi_map_texture = Some(5);
-        let prepared = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-        assert!(!prepared.unsupported_inputs.tile_array);
-        assert!(!prepared.unsupported_inputs.detail_array);
-        assert!(prepared.unsupported_inputs.multi_map_interpretation);
-    }
-
-    #[test]
-    fn prepared_model_validates_texture_array_resources() {
-        let mut material = test_material();
-        material.shader_package_name = Some("character.shpk".to_string());
-        material.tile_properties_texture = Some(4);
-        material.multi_map_texture = Some(5);
-        material.texture_arrays.tile_normal = Some(0);
-        material.texture_arrays.tile_orb = Some(1);
-        material.texture_arrays.detail_diffuse = Some(2);
-        material.texture_arrays.detail_normal = Some(3);
-        let textures = vec![
-            test_array_texture(ModelTextureKind::TileNormalArray, 4),
-            test_array_texture(ModelTextureKind::TileOrbArray, 4),
-            test_array_texture(ModelTextureKind::DetailDiffuseArray, 8),
-            test_array_texture(ModelTextureKind::DetailNormalArray, 8),
-        ];
-        let prepare = |material: ModelMaterial, textures: Vec<ModelTexture>| {
-            prepare_model_for_render(&ModelData {
-                bounds: ModelBounds::default(),
-                materials: vec![material],
-                textures,
-                meshes: vec![test_model_mesh(Some("normal"), 0)],
-            })
-            .meshes[0]
-                .prepared_material
-        };
-
-        let prepared = prepare(material.clone(), textures.clone());
-        assert_eq!(
-            prepared.resource_availability.tile_array,
-            PreparedTextureArrayResource {
-                status: PreparedTextureArrayStatus::Ready,
-                layer_count: Some(4),
-            }
-        );
-        assert_eq!(
-            prepared.resource_availability.detail_array,
-            PreparedTextureArrayResource {
-                status: PreparedTextureArrayStatus::Ready,
-                layer_count: Some(8),
-            }
-        );
-        assert!(!prepared.unsupported_inputs.tile_array);
-        assert!(!prepared.unsupported_inputs.detail_array);
-
-        let mut missing_material = material.clone();
-        missing_material.texture_arrays.tile_normal = Some(99);
-        let prepared = prepare(missing_material, textures.clone());
-        assert_eq!(
-            prepared.resource_availability.tile_array.status,
-            PreparedTextureArrayStatus::MissingTexture
-        );
-        assert!(prepared.unsupported_inputs.tile_array);
-
-        let mut wrong_kind = textures.clone();
-        wrong_kind[0].kind = ModelTextureKind::BaseColor;
-        assert_eq!(
-            prepare(material.clone(), wrong_kind)
-                .resource_availability
-                .tile_array
-                .status,
-            PreparedTextureArrayStatus::WrongTextureKind
-        );
-
-        let mut invalid_layout = textures.clone();
-        invalid_layout[0].rgba.pop();
-        assert_eq!(
-            prepare(material.clone(), invalid_layout)
-                .resource_availability
-                .tile_array
-                .status,
-            PreparedTextureArrayStatus::InvalidLayout
-        );
-
-        let mut incompatible_pair = textures.clone();
-        incompatible_pair[1] = test_array_texture(ModelTextureKind::TileOrbArray, 3);
-        assert_eq!(
-            prepare(material.clone(), incompatible_pair)
-                .resource_availability
-                .tile_array
-                .status,
-            PreparedTextureArrayStatus::IncompatiblePair
-        );
-
-        let mut non_canonical = textures.clone();
-        non_canonical.extend([textures[0].clone(), textures[1].clone()]);
-        material.texture_arrays.tile_normal = Some(4);
-        material.texture_arrays.tile_orb = Some(5);
-        assert_eq!(
-            prepare(material, non_canonical)
-                .resource_availability
-                .tile_array
-                .status,
-            PreparedTextureArrayStatus::NonCanonicalBinding
-        );
-    }
-
-    #[test]
-    fn prepared_specular_color_space_separates_baked_ramp_from_packed_map() {
-        let specular_texture = |path: &str| ModelTexture {
-            path: path.to_string(),
-            kind: ModelTextureKind::Specular,
-            cube_mips: Vec::new(),
-            texel_layout: ModelTextureTexelLayout::Standard,
-            width: 1,
-            height: 1,
-            array_size: 1,
-            array_layer_height: 0,
-            rgba: vec![128; 4],
-            rgba_f32: None,
-            bc: None,
-        };
-        let prepare = |texture: ModelTexture| {
-            let mut material = test_material();
-            material.shader_package_name = Some("character.shpk".to_string());
-            material.specular_texture = Some(0);
-            prepare_model_for_render(&ModelData {
-                bounds: ModelBounds::default(),
-                materials: vec![material],
-                textures: vec![texture],
-                meshes: vec![test_model_mesh(Some("normal"), 0)],
-            })
-            .meshes[0]
-                .prepared_material
-        };
-
-        let baked = prepare(specular_texture("baked://test.mtrl#colorset-specular"));
-        assert_eq!(
-            baked.texture_sampling.specular.color_space,
-            PreparedTextureColorSpace::Srgb,
-            "baked ColorTable specular ramps carry sRGB RGB and need GPU sRGB decoding"
-        );
-
-        let packed = prepare(specular_texture(
-            "chara/weapon/w0101/obj/body/b0001/texture/w01b0001b_s.tex",
-        ));
-        assert_eq!(
-            packed.texture_sampling.specular.color_space,
-            PreparedTextureColorSpace::NonColor,
-            "packed g_SamplerSpecularMap0 data is Non-Color"
-        );
-
-        let mut wrong_kind = specular_texture("baked://test.mtrl#colorset-specular");
-        wrong_kind.kind = ModelTextureKind::MaterialProperties;
-        assert_eq!(
-            prepare(wrong_kind).texture_sampling.specular.color_space,
-            PreparedTextureColorSpace::NonColor
-        );
-    }
-
-    #[test]
-    fn prepared_model_reports_missing_sphere_array_for_active_mask() {
-        let extra_texture = |kind| ModelTexture {
-            path: "baked://test.mtrl#colorset-extra".to_string(),
-            kind,
-            cube_mips: Vec::new(),
-            texel_layout: ModelTextureTexelLayout::Standard,
-            width: 1,
-            height: 1,
-            array_size: 1,
-            array_layer_height: 0,
-            rgba: vec![0, 0, 0, 255],
-            rgba_f32: None,
-            bc: None,
-        };
-        let mut material = test_material();
-        material.shader_package_name = Some("character.shpk".to_string());
-        material.sheen_properties_texture = Some(0);
-        material.sphere_properties_texture = Some(1);
-        let prepare = |material: ModelMaterial, textures: Vec<ModelTexture>| {
-            prepare_model_for_render(&ModelData {
-                bounds: ModelBounds::default(),
-                materials: vec![material],
-                textures,
-                meshes: vec![test_model_mesh(Some("normal"), 0)],
-            })
-            .meshes[0]
-                .prepared_material
-                .unsupported_inputs
-        };
-        let neutral = vec![
-            extra_texture(ModelTextureKind::SheenProperties),
-            extra_texture(ModelTextureKind::SphereProperties),
-        ];
-        let unsupported = prepare(material.clone(), neutral.clone());
-        assert!(!unsupported.sheen_lighting);
-        assert!(!unsupported.sphere_lighting);
-
-        let mut active_sheen = neutral.clone();
-        active_sheen[0].rgba[0] = 1;
-        let unsupported = prepare(material.clone(), active_sheen);
-        assert!(!unsupported.sheen_lighting);
-        assert!(!unsupported.sphere_lighting);
-
-        let mut active_sphere = neutral.clone();
-        active_sphere[1].rgba[1] = 1;
-        let unsupported = prepare(material.clone(), active_sphere);
-        assert!(!unsupported.sheen_lighting);
-        assert!(unsupported.sphere_lighting);
-
-        let mut signed = neutral.clone();
-        signed[1].rgba_f32 = Some(vec![[0.0, -0.5, 0.0, 1.0]]);
-        assert!(prepare(material.clone(), signed.clone()).sphere_lighting);
-        let mut array = extra_texture(ModelTextureKind::SphereMapArray);
-        array.array_size = 2;
-        array.array_layer_height = 1;
-        array.height = 2;
-        array.rgba = vec![255; 8];
-        signed.push(array);
-        material.texture_arrays.sphere_map = Some(2);
-        assert!(!prepare(material.clone(), signed).sphere_lighting);
-
-        material.sheen_rate = 0.25;
-        material.sphere_map_index = 2.0;
-        let unsupported = prepare(material, neutral);
-        assert!(!unsupported.sheen_lighting);
-        assert!(!unsupported.sphere_lighting);
-    }
-
-    #[test]
-    fn prepared_texture_sampling_covers_every_texture_kind() {
-        let sphere = prepared_texture_sampling_for_kind(ModelTextureKind::SphereMapArray);
-        assert_eq!(sphere.filter, PreparedTextureFilter::Linear);
-        assert_eq!(sphere.address_mode, PreparedTextureAddressMode::ClampToEdge);
-        let expected = [
-            (ModelTextureKind::SphereMapArray, PreparedTextureColorSpace::NonColor),
-            (ModelTextureKind::BaseColor, PreparedTextureColorSpace::Srgb),
-            (
-                ModelTextureKind::SecondaryBaseColor,
-                PreparedTextureColorSpace::Srgb,
-            ),
-            (
-                ModelTextureKind::Normal,
-                PreparedTextureColorSpace::NonColor,
-            ),
-            (
-                ModelTextureKind::SecondaryNormal,
-                PreparedTextureColorSpace::NonColor,
-            ),
-            (ModelTextureKind::Mask, PreparedTextureColorSpace::NonColor),
-            (
-                ModelTextureKind::MaterialMap,
-                PreparedTextureColorSpace::NonColor,
-            ),
-            (
-                ModelTextureKind::MultiMap,
-                PreparedTextureColorSpace::NonColor,
-            ),
-            (
-                ModelTextureKind::Specular,
-                PreparedTextureColorSpace::NonColor,
-            ),
-            (
-                ModelTextureKind::SecondarySpecular,
-                PreparedTextureColorSpace::NonColor,
-            ),
-            (ModelTextureKind::Emissive, PreparedTextureColorSpace::Srgb),
-            (
-                ModelTextureKind::Environment,
-                PreparedTextureColorSpace::NonColor,
-            ),
-            (
-                ModelTextureKind::MaterialProperties,
-                PreparedTextureColorSpace::NonColor,
-            ),
-            (
-                ModelTextureKind::TileProperties,
-                PreparedTextureColorSpace::NonColor,
-            ),
-            (
-                ModelTextureKind::SheenProperties,
-                PreparedTextureColorSpace::NonColor,
-            ),
-            (
-                ModelTextureKind::SphereProperties,
-                PreparedTextureColorSpace::NonColor,
-            ),
-            (
-                ModelTextureKind::TileMatrixProperties,
-                PreparedTextureColorSpace::NonColor,
-            ),
-            (ModelTextureKind::Index, PreparedTextureColorSpace::NonColor),
-            (
-                ModelTextureKind::TileNormalArray,
-                PreparedTextureColorSpace::NonColor,
-            ),
-            (
-                ModelTextureKind::TileOrbArray,
-                PreparedTextureColorSpace::NonColor,
-            ),
-            (
-                ModelTextureKind::DetailDiffuseArray,
-                PreparedTextureColorSpace::NonColor,
-            ),
-            (
-                ModelTextureKind::DetailNormalArray,
-                PreparedTextureColorSpace::NonColor,
-            ),
-            (
-                ModelTextureKind::WaterWave,
-                PreparedTextureColorSpace::NonColor,
-            ),
-            (
-                ModelTextureKind::WaterWaveSecondary,
-                PreparedTextureColorSpace::NonColor,
-            ),
-            (
-                ModelTextureKind::WaterWhitecap,
-                PreparedTextureColorSpace::NonColor,
-            ),
-            (ModelTextureKind::Other, PreparedTextureColorSpace::NonColor),
-        ];
-        for (kind, color_space) in expected {
-            let sampling = prepared_texture_sampling_for_kind(kind);
-            assert_eq!(
-                sampling.color_space, color_space,
-                "{kind:?} must keep its documented sampling color space"
-            );
-        }
-    }
-
-    #[test]
-    fn prepared_material_treats_index_texture_as_color_table_input() {
-        let mut material = test_material();
-        material.index_texture = Some(3);
-
-        assert_eq!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .feature_flags
-                .uses_color_table,
-            true
-        );
-    }
-
-    #[test]
-    fn prepared_material_reports_texture_and_scroll_uv_sources() {
-        let mut material = test_material();
-        material.shader_package_name = Some("bguvscroll.shpk".to_string());
-        material.base_color_texture = Some(1);
-        material.normal_texture = Some(2);
-        material.multi_map_texture = Some(3);
-        material.material_properties_texture = Some(4);
-        material.specular_texture = Some(5);
-
-        assert_eq!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal).uv_sources,
-            PreparedMaterialUvSources {
-                textures: PreparedTextureUvSources {
-                    base_color: PreparedUvSource::Uv0,
-                    secondary_base_color: PreparedUvSource::Uv1,
-                    normal: PreparedUvSource::Uv0,
-                    secondary_normal: PreparedUvSource::Uv1,
-                    mask: PreparedUvSource::Uv0,
-                    skin_diffuse: PreparedUvSource::Uv2,
-                    skin_normal: PreparedUvSource::Uv2,
-                    skin_mask: PreparedUvSource::Uv2,
-                    material_map: PreparedUvSource::Uv0,
-                    multi_map: PreparedUvSource::Uv0,
-                    specular: PreparedUvSource::Uv0,
-                    secondary_specular: PreparedUvSource::Uv1,
-                    emissive: PreparedUvSource::Uv0,
-                    environment: PreparedUvSource::Uv0,
-                    material_properties: PreparedUvSource::Uv0,
-                    tile_properties: PreparedUvSource::Uv0,
-                    sheen_properties: PreparedUvSource::Uv0,
-                    sphere_properties: PreparedUvSource::Uv0,
-                    tile_matrix: PreparedUvSource::Uv0,
-                    index: PreparedUvSource::Uv0,
-                    other: PreparedUvSource::Uv0,
-                },
-                scroll: PreparedTextureScrollSet {
-                    base_color: true,
-                    normal: true,
-                    specular: true,
-                    ..PreparedTextureScrollSet::default()
-                },
-                uv0_scroll: PreparedUvSource::Uv0,
-                uv1_scroll: PreparedUvSource::Uv1,
-            }
-        );
-        assert_eq!(
-            prepare_material_for_draw_role(None, ModelMeshDrawRole::Normal).uv_sources,
-            PreparedMaterialUvSources::default()
-        );
-    }
-
-    #[test]
-    fn prepared_bguvscroll_routes_secondary_maps_to_uv1_scroll() {
-        let mut material = test_material();
-        material.shader_package_name = Some("bguvscroll.shpk".to_string());
-        material.value_mode = MaterialValueMode::Multi;
-        material.secondary_base_color_texture = Some(6);
-        material.secondary_normal_texture = Some(7);
-        material.secondary_specular_texture = Some(8);
-        material.uv_scroll = [0.0, 0.0, -0.5, 0.25];
-
-        let prepared = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-        assert!(prepared.feature_flags.uses_secondary_maps);
-        assert!(prepared.feature_flags.uses_scroll);
-        assert_eq!(
-            prepared.uv_sources.textures.secondary_base_color,
-            PreparedUvSource::Uv1
-        );
-        assert_eq!(
-            prepared.uv_sources.textures.secondary_normal,
-            PreparedUvSource::Uv1
-        );
-        assert_eq!(
-            prepared.uv_sources.textures.secondary_specular,
-            PreparedUvSource::Uv1
-        );
-        assert!(prepared.uv_sources.scroll.secondary_base_color);
-        assert!(prepared.uv_sources.scroll.secondary_normal);
-        assert!(prepared.uv_sources.scroll.secondary_specular);
-        assert!(!prepared.unsupported_inputs.secondary_map_blend);
-
-        material.value_mode = MaterialValueMode::AlphaMulti;
-        material.value_mode_raw = Some(0x9418_20BE);
-        let unsupported_alpha_multi =
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-        assert_eq!(unsupported_alpha_multi.value_mode, MaterialValueMode::AlphaMulti);
-        assert_eq!(unsupported_alpha_multi.value_mode_raw, Some(0x9418_20BE));
-        assert!(!unsupported_alpha_multi.feature_flags.uses_secondary_maps);
-        assert!(!unsupported_alpha_multi.feature_flags.uses_scroll);
-        assert!(unsupported_alpha_multi.unsupported_inputs.secondary_map_blend);
-        assert!(unsupported_alpha_multi.unsupported_inputs.alpha_multi_values);
-
-        for (mode, raw) in [
-            (MaterialValueMode::AlphaMulti2, 0xE49A_D72B),
-            (MaterialValueMode::AlphaMulti3, 0x939D_E7BD),
-        ] {
-            material.value_mode = mode;
-            material.value_mode_raw = Some(raw);
-            let supported =
-                prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-            assert_eq!(supported.value_mode, mode);
-            assert_eq!(supported.value_mode_raw, Some(raw));
-            assert!(supported.feature_flags.uses_secondary_maps);
-            assert!(supported.feature_flags.uses_scroll);
-            assert!(!supported.unsupported_inputs.secondary_map_blend);
-            assert!(!supported.unsupported_inputs.alpha_multi_values);
-        }
-
-        material.value_mode = MaterialValueMode::Single;
-        material.value_mode_raw = Some(0x669A_451B);
-        let single = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-        assert!(!single.unsupported_inputs.alpha_multi_values);
-
-        material.secondary_base_color_texture = None;
-        material.secondary_normal_texture = None;
-        material.secondary_specular_texture = None;
-        material.value_mode = MaterialValueMode::AlphaMulti3;
-        material.value_mode_raw = Some(0x939D_E7BD);
-        let alpha_multi_without_map1 =
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-        assert!(
-            alpha_multi_without_map1
-                .unsupported_inputs
-                .alpha_multi_values
-        );
-        assert!(
-            !alpha_multi_without_map1
-                .unsupported_inputs
-                .secondary_map_blend
-        );
-    }
-
-    #[test]
-    fn prepared_material_reports_unverified_multi_color_composition() {
-        let mut material = test_material();
-        material.shader_package_name = Some("character.shpk".to_string());
-        assert!(
-            !prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .multi_color_composition
-        );
-
-        material.shader_multi_diffuse_color = [0.25, 0.5, 1.0, 1.0];
-        assert!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .multi_color_composition
-        );
-
-        material.shader_package_name = Some("bguvscroll.shpk".to_string());
-        material.value_mode = MaterialValueMode::Multi;
-        material.secondary_base_color_texture = Some(6);
-        assert!(
-            !prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .multi_color_composition,
-            "verified BG Map0/Map1 diffuse mix may consume g_MultiDiffuseColor"
-        );
-
-        material.shader_multi_emissive_color = [1.0, 0.2, 0.1, 1.0];
-        assert!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .multi_color_composition,
-            "g_MultiEmissiveColor has no implemented secondary emissive composition"
-        );
-    }
-
-    #[test]
-    fn prepared_material_marks_verified_bg_detail_composition_supported() {
-        let mut material = test_material();
-        material.shader_package_name = Some("bg.shpk".to_string());
-        assert!(
-            !prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .detail_composition
-        );
-
-        material.detail_id = 2.0;
-        material.texture_arrays.detail_diffuse = Some(7);
-        material.texture_arrays.detail_normal = Some(8);
-        assert!(
-            !prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .detail_composition,
-            "BG detail composition is verified against retail bg.shpk PS972/974/976 DXBC"
-        );
-    }
-
-    #[test]
-    fn prepared_material_reports_unverified_alpha_shaping() {
-        let mut material = test_material();
-        material.shader_package_name = Some("character.shpk".to_string());
-        assert!(
-            !prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .alpha_shaping
-        );
-
-        material.alpha_aperture = 1.0;
-        assert!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .alpha_shaping
-        );
-
-        material.alpha_aperture = 2.0;
-        material.alpha_offset = 0.05;
-        assert!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .alpha_shaping
-        );
-
-        material.alpha_offset = f32::NAN;
-        assert!(
-            !prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .alpha_shaping,
-            "non-finite values fall back during uniform encoding and must not create false diagnostics"
-        );
-    }
-
-    #[test]
-    fn prepared_material_reports_unverified_vertex_color_composition() {
-        let mut material = test_material();
-        material.shader_package_name = Some("bg.shpk".to_string());
-        assert!(
-            !prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .vertex_color_composition
-        );
-
-        material.apply_vertex_color = true;
-        let prepared = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-        assert!(prepared.feature_flags.uses_vertex_color);
-        assert!(prepared.unsupported_inputs.vertex_color_composition);
-
-        material.shader_package_name = Some("character.shpk".to_string());
-        assert!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .vertex_color_composition,
-            "an unexpected key on another family must remain visible instead of enabling a generic tint"
-        );
-    }
-
-    #[test]
-    fn prepared_material_reports_unverified_specular_color_mask_composition() {
-        let mut material = test_material();
-        material.shader_package_name = Some("character.shpk".to_string());
-        assert!(
-            !prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .specular_color_mask_composition
-        );
-
-        material.specular_color_mask = [0.25, 0.5, 0.75, 0.125];
-        assert!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .specular_color_mask_composition
-        );
-
-        material.specular_color_mask = [f32::NAN, 1.0, 1.0, 1.0];
-        assert!(
-            !prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .unsupported_inputs
-                .specular_color_mask_composition,
-            "non-finite values fall back during uniform encoding and must not create false diagnostics"
-        );
-    }
-
-    #[test]
-    fn prepared_material_reports_unverified_outline_composition() {
-        let mut material = test_material();
-        material.shader_package_name = Some("character.shpk".to_string());
-        let default = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-        assert!(!default.feature_flags.uses_outline);
-        assert!(!default.unsupported_inputs.outline_composition);
-
-        material.outline_width = 0.02;
-        material.outline_color = [0.1, 0.2, 0.3, 1.0];
-        let prepared = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-        assert!(!prepared.feature_flags.uses_outline);
-        assert!(prepared.unsupported_inputs.outline_composition);
-
-        material.outline_width = f32::NAN;
-        material.outline_color = [f32::NAN, 0.0, 0.0, 1.0];
-        let non_finite = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-        assert!(!non_finite.feature_flags.uses_outline);
-        assert!(
-            !non_finite.unsupported_inputs.outline_composition,
-            "non-finite values fall back during uniform encoding and must not create false diagnostics"
-        );
-    }
-
-    #[test]
-    fn prepared_model_reports_mesh_level_draw_decisions() {
-        let mut glass_material = test_material();
-        glass_material.shader_package_name = Some("characterglass.shpk".to_string());
-        let mut normal_mesh = test_model_mesh(None, 0);
-        normal_mesh.submesh = Some(ModelSubmeshInfo {
-            attribute_index_mask: 0,
-            attribute_index_mask_hex: "0x00000000".to_string(),
-            attribute_names: Vec::new(),
-            ..test_model_submesh_info()
-        });
-        let model = crate::assets::ModelData {
-            bounds: crate::assets::ModelBounds::default(),
-            materials: vec![test_material(), glass_material],
-            textures: Vec::new(),
-            meshes: vec![
-                normal_mesh,
-                test_model_mesh(Some("glass"), 1),
-                test_model_mesh(Some("lightShaft"), 99),
-            ],
-        };
-
-        let prepared = prepare_model_for_render(&model);
-        assert_eq!(prepared.meshes.len(), 3);
-        assert_eq!(
-            prepared.runtime_geometry_requirements,
-            PreparedModelRuntimeGeometryRequirements::default()
-        );
-        assert_eq!(prepared.meshes[0].mesh_index, 0);
-        assert_eq!(prepared.meshes[0].material_slot, 0);
-        assert_eq!(prepared.meshes[0].draw_role, ModelMeshDrawRole::Normal);
-        assert!(prepared.meshes[0].renders_in_main_pass);
-        assert_eq!(
-            prepared.meshes[0].visibility,
-            PreparedMeshVisibility::default()
-        );
-        assert_eq!(
-            prepared.meshes[0].submesh,
-            Some(ModelSubmeshInfo {
-                attribute_index_mask: 0,
-                attribute_index_mask_hex: "0x00000000".to_string(),
-                attribute_names: Vec::new(),
-                ..test_model_submesh_info()
-            })
-        );
-        assert_eq!(
-            prepared.meshes[0].prepared_material.render_pass,
-            PreparedRenderPass::Opaque
-        );
-
-        assert_eq!(prepared.meshes[1].mesh_index, 1);
-        assert_eq!(prepared.meshes[1].draw_role, ModelMeshDrawRole::Glass);
-        assert!(prepared.meshes[1].renders_in_main_pass);
-        assert_eq!(
-            prepared.meshes[1].prepared_material.shader_family,
-            MaterialShaderFamily::CharacterGlass
-        );
-        assert_eq!(
-            prepared.meshes[1].prepared_material.render_pass,
-            PreparedRenderPass::Glass
-        );
-
-        assert_eq!(prepared.meshes[2].mesh_index, 2);
-        assert_eq!(prepared.meshes[2].material_slot, 99);
-        assert_eq!(prepared.meshes[2].draw_role, ModelMeshDrawRole::LightShaft);
-        assert!(!prepared.meshes[2].renders_in_main_pass);
-        assert_eq!(
-            prepared.meshes[2].prepared_material.render_pass,
-            PreparedRenderPass::AdditiveLightShaft
-        );
-        assert_eq!(
-            prepared.meshes[2].prepared_material.shader_family,
-            MaterialShaderFamily::Unknown
-        );
-    }
-
-    #[test]
-    fn prepared_model_applies_explicit_enabled_attribute_mask() {
-        let mut visible_mesh = test_model_mesh(None, 0);
-        visible_mesh.submesh = Some(test_model_submesh_info());
-        let mut hidden_mesh = test_model_mesh(None, 0);
-        hidden_mesh.submesh = Some(test_model_submesh_info());
-        let mut no_attribute_mesh = test_model_mesh(None, 0);
-        no_attribute_mesh.submesh = Some(ModelSubmeshInfo {
-            attribute_index_mask: 0,
-            attribute_index_mask_hex: "0x00000000".to_string(),
-            attribute_names: Vec::new(),
-            ..test_model_submesh_info()
-        });
-        let model = crate::assets::ModelData {
-            bounds: crate::assets::ModelBounds::default(),
-            materials: vec![test_material()],
-            textures: Vec::new(),
-            meshes: vec![visible_mesh, hidden_mesh, no_attribute_mesh],
-        };
-
-        let prepared = prepare_model_for_render_with_options(
-            &model,
-            PreparedModelOptions::default().with_enabled_attribute_mask(0x0000_0005),
-        );
-        assert!(
-            !prepared
-                .runtime_geometry_requirements
-                .enabled_attribute_mask
-        );
-        assert!(prepared.meshes[0].renders_in_main_pass);
-        assert_eq!(
-            prepared.meshes[0].visibility,
-            PreparedMeshVisibility {
-                submesh_attributes_visible: true,
-                enabled_attribute_mask: Some(0x0000_0005),
-                missing_attribute_mask: 0,
-            }
-        );
-        assert!(prepared.meshes[2].renders_in_main_pass);
-
-        let prepared = prepare_model_for_render_with_options(
-            &model,
-            PreparedModelOptions::default().with_enabled_attribute_mask(0x0000_0001),
-        );
-        assert!(!prepared.meshes[1].renders_in_main_pass);
-        assert_eq!(
-            prepared.meshes[1].visibility,
-            PreparedMeshVisibility {
-                submesh_attributes_visible: false,
-                enabled_attribute_mask: Some(0x0000_0001),
-                missing_attribute_mask: 0x0000_0004,
-            }
-        );
-        assert!(prepared.meshes[2].renders_in_main_pass);
-    }
-
-    #[test]
-    fn prepared_model_applies_enabled_attribute_names_per_mdl_local_order() {
-        // 按名启用（角色拼装）：同一数值掩码在不同 MDL 本地 attribute 表序下
-        // 含义不同——名随掩码置位升序 zip 对应。两个 mesh 同为 mask 0x3，但
-        // 名表 ["atr_kao","atr_fv_c"] 与 ["atr_sta","atr_bak"] 各自独立判定。
-        let mut face_mesh = test_model_mesh(None, 0);
-        face_mesh.submesh = Some(ModelSubmeshInfo {
-            attribute_index_mask: 0x0000_0003,
-            attribute_index_mask_hex: "0x00000003".to_string(),
-            attribute_names: vec!["atr_kao".to_string(), "atr_fv_c".to_string()],
-            ..test_model_submesh_info()
-        });
-        let mut hair_mesh = test_model_mesh(None, 0);
-        hair_mesh.submesh = Some(ModelSubmeshInfo {
-            attribute_index_mask: 0x0000_0003,
-            attribute_index_mask_hex: "0x00000003".to_string(),
-            attribute_names: vec!["atr_sta".to_string(), "atr_bak".to_string()],
-            ..test_model_submesh_info()
-        });
-        let model = crate::assets::ModelData {
-            bounds: crate::assets::ModelBounds::default(),
-            materials: vec![test_material()],
-            textures: Vec::new(),
-            meshes: vec![face_mesh, hair_mesh],
-        };
-
-        let prepared = prepare_model_for_render_with_options(
-            &model,
-            PreparedModelOptions::default().with_enabled_attribute_names(vec![
-                "atr_kao".to_string(),
-                "atr_sta".to_string(),
-                "atr_bak".to_string(),
-            ]),
-        );
-        assert!(
-            !prepared
-                .runtime_geometry_requirements
-                .enabled_attribute_mask
-        );
-        // 脸：atr_fv_c 未启用 → 缺 bit1；发：两个名都启用 → 可见。
-        assert!(!prepared.meshes[0].renders_in_main_pass);
-        assert_eq!(
-            prepared.meshes[0].visibility,
-            PreparedMeshVisibility {
-                submesh_attributes_visible: false,
-                enabled_attribute_mask: None,
-                missing_attribute_mask: 0x0000_0002,
-            }
-        );
-        assert!(prepared.meshes[1].renders_in_main_pass);
-        assert_eq!(
-            prepared.meshes[1].visibility,
-            PreparedMeshVisibility {
-                submesh_attributes_visible: true,
-                enabled_attribute_mask: None,
-                missing_attribute_mask: 0,
-            }
-        );
-    }
-
-    #[test]
-    fn prepared_model_hides_attribute_submeshes_by_default() {
-        // 游戏内属性部件默认全部未启用：未显式给出 enabled_attribute_mask 时
-        // 带 attribute 的 submesh 隐藏（如自走人偶的 atr_bv_a 变体部件），
-        // 无 attribute 的 submesh 不受影响。
-        let mut tagged_mesh = test_model_mesh(None, 0);
-        tagged_mesh.submesh = Some(test_model_submesh_info());
-        let mut untagged_mesh = test_model_mesh(None, 0);
-        untagged_mesh.submesh = Some(ModelSubmeshInfo {
-            attribute_index_mask: 0,
-            attribute_index_mask_hex: "0x00000000".to_string(),
-            attribute_names: Vec::new(),
-            ..test_model_submesh_info()
-        });
-        let model = crate::assets::ModelData {
-            bounds: crate::assets::ModelBounds::default(),
-            materials: vec![test_material()],
-            textures: Vec::new(),
-            meshes: vec![tagged_mesh, untagged_mesh],
-        };
-
-        let prepared = prepare_model_for_render(&model);
-        assert!(
-            prepared
-                .runtime_geometry_requirements
-                .enabled_attribute_mask
-        );
-        assert!(!prepared.meshes[0].renders_in_main_pass);
-        assert_eq!(
-            prepared.meshes[0].visibility,
-            PreparedMeshVisibility {
-                submesh_attributes_visible: false,
-                enabled_attribute_mask: Some(0),
-                missing_attribute_mask: 0x0000_0005,
-            }
-        );
-        assert!(prepared.meshes[1].renders_in_main_pass);
-        assert_eq!(
-            prepared.meshes[1].visibility.submesh_attributes_visible,
-            true
-        );
-
-        let prepared = prepare_model_for_render_with_options(
-            &model,
-            PreparedModelOptions::default().with_enabled_attribute_mask(0x0000_0005),
-        );
-        assert!(prepared.meshes[0].renders_in_main_pass);
-    }
-
-    #[test]
-    fn prepared_model_maps_imc_variant_bits_by_attribute_name_not_local_index() {
-        // Mirrors weapon #148 (w0401b0004 v4, IMC 0x3F9: bit0=1 atr_bv_a, bit1=0 atr_bv_b, bit2=0 atr_bv_c)
-        // where MDL local bits are [0: atr_lod, 1: atr_bv_b, 2: atr_bv_a, 3: atr_bv_c].
-        let make_mesh = |mask: u32, names: &[&str]| {
-            let mut m = test_model_mesh(None, 0);
-            m.submesh = Some(ModelSubmeshInfo {
-                imc_attribute_mask: Some(0x3F9),
-                attribute_index_mask: mask,
-                attribute_index_mask_hex: format!("0x{mask:08X}"),
-                attribute_names: names.iter().map(|n| (*n).to_string()).collect(),
-                ..test_model_submesh_info()
-            });
-            m
-        };
-        let model = crate::assets::ModelData {
-            bounds: crate::assets::ModelBounds::default(),
-            materials: vec![test_material()],
-            textures: Vec::new(),
-            meshes: vec![
-                make_mesh(0b0001, &["atr_lod"]),
-                make_mesh(0b0010, &["atr_bv_b"]),
-                make_mesh(0b0100, &["atr_bv_a"]),
-                make_mesh(0b1000, &["atr_bv_c"]),
-                make_mesh(0b0101, &["atr_lod", "atr_bv_a"]),
-            ],
-        };
-
-        let prepared = prepare_model_for_render(&model);
-        let visible: Vec<bool> = prepared
-            .meshes
-            .iter()
-            .map(|m| m.visibility.submesh_attributes_visible)
-            .collect();
-        assert_eq!(visible, vec![true, false, true, false, true]);
-        assert_eq!(prepared.meshes[1].visibility.missing_attribute_mask, 0b0010);
-        assert_eq!(prepared.meshes[3].visibility.missing_attribute_mask, 0b1000);
-
-        // Inspector all-open override (`u32::MAX`) keeps every submesh visible.
-        let inspector = prepare_model_for_render_with_options(
-            &model,
-            PreparedModelOptions::default().with_enabled_attribute_mask(u32::MAX),
-        );
-        assert!(inspector.meshes.iter().all(|m| m.renders_in_main_pass));
-    }
-
-    #[test]
-    fn model_attribute_options_aggregate_bits_across_meshes() {
-        let mut mesh_a = test_model_mesh(None, 0);
-        mesh_a.submesh = Some(ModelSubmeshInfo {
-            attribute_index_mask: 0x0000_0001,
-            attribute_index_mask_hex: "0x00000001".to_string(),
-            attribute_names: vec!["atr_a".to_string()],
-            ..test_model_submesh_info()
-        });
-        let mut mesh_b = test_model_mesh(None, 0);
-        // mask 0b101：names 按置位升序对应 bit0/bit2；bit0 的重名与 mesh_a 去重。
-        mesh_b.submesh = Some(ModelSubmeshInfo {
-            attribute_index_mask: 0x0000_0005,
-            attribute_index_mask_hex: "0x00000005".to_string(),
-            attribute_names: vec!["atr_a".to_string(), "atr_c".to_string()],
-            ..test_model_submesh_info()
-        });
-        let mut mesh_c = test_model_mesh(None, 0);
-        // 同一 bit 的另一个名字来源；mask 无对应名字的置位（bit1）允许无名。
-        mesh_c.submesh = Some(ModelSubmeshInfo {
-            attribute_index_mask: 0x0000_0007,
-            attribute_index_mask_hex: "0x00000007".to_string(),
-            attribute_names: vec!["atr_a2".to_string(), "atr_b".to_string()],
-            ..test_model_submesh_info()
-        });
-        let no_attribute_mesh = test_model_mesh(None, 0);
-        let model = crate::assets::ModelData {
-            bounds: crate::assets::ModelBounds::default(),
-            materials: vec![test_material()],
-            textures: Vec::new(),
-            meshes: vec![mesh_a, mesh_b, mesh_c, no_attribute_mesh],
-        };
-
-        assert_eq!(
-            model_attribute_options(&model),
-            [
-                ModelAttributeOption {
-                    bit: 0x0000_0001,
-                    names: vec!["atr_a".to_string(), "atr_a2".to_string()],
-                },
-                ModelAttributeOption {
-                    bit: 0x0000_0002,
-                    names: vec!["atr_b".to_string()],
-                },
-                ModelAttributeOption {
-                    bit: 0x0000_0004,
-                    names: vec!["atr_c".to_string()],
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn model_attribute_options_empty_without_attribute_submeshes() {
-        let mut mesh = test_model_mesh(None, 0);
-        mesh.submesh = Some(ModelSubmeshInfo {
-            attribute_index_mask: 0,
-            attribute_index_mask_hex: "0x00000000".to_string(),
-            attribute_names: Vec::new(),
-            ..test_model_submesh_info()
-        });
-        let model = crate::assets::ModelData {
-            bounds: crate::assets::ModelBounds::default(),
-            materials: vec![test_material()],
-            textures: Vec::new(),
-            meshes: vec![test_model_mesh(None, 0), mesh],
-        };
-
-        assert!(model_attribute_options(&model).is_empty());
-    }
-
-    #[test]
-    fn attribute_parts_only_hides_untagged_meshes() {
-        // tagged：mask 0b101（bit0/bit2，attr_a/attr_c）；untagged：mask 0。
-        let mut tagged_mesh = test_model_mesh(None, 0);
-        tagged_mesh.submesh = Some(test_model_submesh_info());
-        let mut untagged_mesh = test_model_mesh(None, 0);
-        untagged_mesh.submesh = Some(ModelSubmeshInfo {
-            attribute_index_mask: 0,
-            attribute_index_mask_hex: "0x00000000".to_string(),
-            attribute_names: Vec::new(),
-            ..test_model_submesh_info()
-        });
-        let model = crate::assets::ModelData {
-            bounds: crate::assets::ModelBounds::default(),
-            materials: vec![test_material()],
-            textures: Vec::new(),
-            meshes: vec![tagged_mesh, untagged_mesh],
-        };
-
-        // 关闭隔离时行为不变：tagged 按 mask 判定，untagged 恒可见。
-        let prepared = prepare_model_for_render_with_options(
-            &model,
-            PreparedModelOptions::default()
-                .with_enabled_attribute_mask(0x0000_0005)
-                .with_attribute_parts_only(false),
-        );
-        assert!(prepared.meshes[0].renders_in_main_pass);
-        assert!(prepared.meshes[1].renders_in_main_pass);
-
-        // 开启隔离：无属性 mesh 隐藏，带属性 mesh 按 mask 显隐。
-        let prepared = prepare_model_for_render_with_options(
-            &model,
-            PreparedModelOptions::default()
-                .with_enabled_attribute_mask(0x0000_0005)
-                .with_attribute_parts_only(true),
-        );
-        assert!(prepared.meshes[0].renders_in_main_pass);
-        assert!(!prepared.meshes[1].renders_in_main_pass);
-        assert!(!prepared.meshes[1].visibility.submesh_attributes_visible);
-
-        // bit2 未启用 → tagged mesh 隐藏（missing mask 非 0）。
-        let prepared = prepare_model_for_render_with_options(
-            &model,
-            PreparedModelOptions::default()
-                .with_enabled_attribute_mask(0x0000_0001)
-                .with_attribute_parts_only(true),
-        );
-        assert!(!prepared.meshes[0].renders_in_main_pass);
-        assert!(!prepared.meshes[1].renders_in_main_pass);
-    }
-
-    #[test]
-    fn attribute_parts_only_is_inert_without_attribute_submeshes() {
-        let model = crate::assets::ModelData {
-            bounds: crate::assets::ModelBounds::default(),
-            materials: vec![test_material()],
-            textures: Vec::new(),
-            meshes: vec![test_model_mesh(None, 0)],
-        };
-
-        let prepared = prepare_model_for_render_with_options(
-            &model,
-            PreparedModelOptions::default().with_attribute_parts_only(true),
-        );
-        assert!(prepared.meshes[0].renders_in_main_pass);
-        assert_eq!(
-            prepared.meshes[0].visibility,
-            PreparedMeshVisibility::default()
-        );
-    }
-
-    #[test]
-    fn prepared_model_reports_enabled_shape_influences_without_filtering_meshes() {
-        let mut mesh = test_model_mesh(None, 0);
-        mesh.shape_influences = vec![test_shape_info(0), test_shape_info(2)];
-        let model = crate::assets::ModelData {
-            bounds: crate::assets::ModelBounds::default(),
-            materials: vec![test_material()],
-            textures: Vec::new(),
-            meshes: vec![mesh],
-        };
-
-        let prepared = prepare_model_for_render(&model);
-
-        assert_eq!(
-            prepared.runtime_geometry_requirements,
-            PreparedModelRuntimeGeometryRequirements {
-                shape_name_id_mapping: true,
-                enabled_shape_mask: true,
-                ..PreparedModelRuntimeGeometryRequirements::default()
-            }
-        );
-
-        assert!(prepared.meshes[0].renders_in_main_pass);
-        assert_eq!(
-            prepared.meshes[0].shape_influences,
-            vec![test_shape_info(0), test_shape_info(2)]
-        );
-        assert_eq!(
-            prepared.meshes[0].shape_influence_state,
-            PreparedMeshShapeInfluences {
-                available_shape_mask: 0x0000_0005,
-                enabled_shape_mask: None,
-                active_shape_mask: 0,
-                inactive_shape_mask: 0,
-            }
-        );
-
-        let prepared = prepare_model_for_render_with_options(
-            &model,
-            PreparedModelOptions::default().with_enabled_shape_mask(0x0000_0001),
-        );
-        assert!(prepared.runtime_geometry_requirements.shape_name_id_mapping);
-        assert!(!prepared.runtime_geometry_requirements.enabled_shape_mask);
-
-        assert!(prepared.meshes[0].renders_in_main_pass);
-        assert_eq!(
-            prepared.meshes[0].shape_influence_state,
-            PreparedMeshShapeInfluences {
-                available_shape_mask: 0x0000_0005,
-                enabled_shape_mask: Some(0x0000_0001),
-                active_shape_mask: 0x0000_0001,
-                inactive_shape_mask: 0x0000_0004,
-            }
-        );
-    }
-
-    #[test]
-    fn shape_targets_add_active_position_and_normal_deltas() {
-        let mut mesh = test_model_mesh(None, 0);
-        mesh.vertices = vec![test_model_vertex()];
-        mesh.shape_targets = vec![
-            ModelShapeTarget {
-                shape: test_shape_info(0),
-                vertex_deltas: vec![ModelShapeVertexDelta {
-                    vertex_index: 0,
-                    position: [1.0, 0.0, 0.0],
-                    normal: [0.0, 1.0, -1.0],
-                }],
-            },
-            ModelShapeTarget {
-                shape: test_shape_info(1),
-                vertex_deltas: vec![ModelShapeVertexDelta {
-                    vertex_index: 0,
-                    position: [0.0, 2.0, 0.0],
-                    normal: [1.0, 0.0, 0.0],
-                }],
-            },
-        ];
-
-        assert_eq!(
-            model_mesh_vertices_with_shape_mask(&mesh, None)[0].position,
-            [0.0, 0.0, 0.0]
-        );
-        let first = model_mesh_vertices_with_shape_mask(&mesh, Some(0x1));
-        assert_eq!(first[0].position, [1.0, 0.0, 0.0]);
-        assert_eq!(first[0].normal, [0.0, 2.0, -1.0]);
-
-        let both = model_mesh_vertices_with_shape_mask(&mesh, Some(0x3));
-        assert_eq!(both[0].position, [1.0, 2.0, 0.0]);
-        assert_eq!(both[0].normal, [1.0, 2.0, -1.0]);
-    }
-
-    #[test]
-    fn prepared_model_reports_skinning_pose_and_equipment_deformer_requirements() {
-        let mut mesh = test_model_mesh(None, 0);
-        mesh.path = "chara/equipment/e0001/model/c0101e0001_glv.mdl".to_string();
-        mesh.bone_table = Some(ModelBoneTable {
-            index: 0,
-            bone_count: 1,
-            bone_indices: vec![0],
-            bone_names: vec![Some("n_hara".to_string())],
-        });
-        let mut vertex = test_model_vertex();
-        vertex.blend_weights = Some(ModelBlendWeights {
-            count: 1,
-            values: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-        });
-        vertex.blend_indices = Some(ModelBlendIndices {
-            count: 1,
-            values: [0; 8],
-        });
-        mesh.vertices = vec![vertex];
-        let model = crate::assets::ModelData {
-            bounds: crate::assets::ModelBounds::default(),
-            materials: vec![test_material()],
-            textures: Vec::new(),
-            meshes: vec![mesh],
-        };
-
-        assert_eq!(
-            prepare_model_for_render(&model).runtime_geometry_requirements,
-            PreparedModelRuntimeGeometryRequirements {
-                skeleton_pose: true,
-                skinning_matrices: true,
-                race_deformer: true,
-                ..PreparedModelRuntimeGeometryRequirements::default()
-            }
-        );
-
-        // 语义是“负载存在”而非“能力缺项”：无蒙皮负载的模型两位都是 false，
-        // 渲染侧开启蒙皮（传入骨架）由调用方视为满足，不改变本判定。
-        let plain_mesh = {
-            let mut mesh = test_model_mesh(None, 0);
-            mesh.vertices = vec![test_model_vertex()];
-            mesh
-        };
-        let plain_model = crate::assets::ModelData {
-            bounds: crate::assets::ModelBounds::default(),
-            materials: vec![test_material()],
-            textures: Vec::new(),
-            meshes: vec![plain_mesh],
-        };
-        let requirements = prepare_model_for_render(&plain_model).runtime_geometry_requirements;
-        assert!(!requirements.skeleton_pose);
-        assert!(!requirements.skinning_matrices);
-        assert!(!requirements.race_deformer);
-    }
-
-    #[test]
-    fn prepared_model_reports_mesh_level_flow_feature_flags() {
-        let mut plain_mesh = test_model_mesh(None, 0);
-        plain_mesh.vertices = vec![test_model_vertex()];
-        let mut flow_mesh = test_model_mesh(None, 0);
-        let mut flow_vertex = test_model_vertex();
-        flow_vertex.flow0 = Some([0.25, 0.5, 0.75, 1.0]);
-        flow_mesh.vertices = vec![flow_vertex];
-        let mut material = test_material();
-        material.flow_mode = MaterialFlowMode::Flow;
-        let model = crate::assets::ModelData {
-            bounds: crate::assets::ModelBounds::default(),
-            materials: vec![material],
-            textures: Vec::new(),
-            meshes: vec![plain_mesh, flow_mesh.clone()],
-        };
-
-        let prepared = prepare_model_for_render(&model);
-
-        assert!(!prepared.meshes[0].prepared_material.feature_flags.uses_flow);
-        assert!(prepared.meshes[1].prepared_material.feature_flags.uses_flow);
-
-        let mut standard_material = test_material();
-        standard_material.flow_mode = MaterialFlowMode::Standard;
-        let standard_model = crate::assets::ModelData {
-            bounds: crate::assets::ModelBounds::default(),
-            materials: vec![standard_material],
-            textures: Vec::new(),
-            meshes: vec![flow_mesh],
-        };
-        assert!(
-            !prepare_model_for_render(&standard_model).meshes[0]
-                .prepared_material
-                .feature_flags
-                .uses_flow
-        );
-
-        let mut secondary_only_mesh = test_model_mesh(None, 0);
-        let mut secondary_only_vertex = test_model_vertex();
-        secondary_only_vertex.flow1 = Some([0.25, 0.5, 0.75, 1.0]);
-        secondary_only_mesh.vertices = vec![secondary_only_vertex];
-        let mut flow_material = test_material();
-        flow_material.flow_mode = MaterialFlowMode::Flow;
-        let secondary_only_model = crate::assets::ModelData {
-            bounds: crate::assets::ModelBounds::default(),
-            materials: vec![flow_material],
-            textures: Vec::new(),
-            meshes: vec![secondary_only_mesh],
-        };
-        assert!(
-            !prepare_model_for_render(&secondary_only_model).meshes[0]
-                .prepared_material
-                .feature_flags
-                .uses_flow
-        );
-    }
-
-    #[test]
-    fn prepared_texture_sampling_matches_meddletools_role_configs() {
-        assert_eq!(
-            prepared_texture_sampling_for_kind(ModelTextureKind::BaseColor),
-            PreparedTextureSampling {
-                color_space: PreparedTextureColorSpace::Srgb,
-                filter: PreparedTextureFilter::Linear,
-                address_mode: PreparedTextureAddressMode::Repeat,
-            }
-        );
-        assert_eq!(
-            prepared_texture_sampling_for_kind(ModelTextureKind::Specular),
-            PreparedTextureSampling {
-                color_space: PreparedTextureColorSpace::NonColor,
-                filter: PreparedTextureFilter::Linear,
-                address_mode: PreparedTextureAddressMode::Repeat,
-            }
-        );
-        assert_eq!(
-            prepared_texture_sampling_for_kind(ModelTextureKind::SecondaryBaseColor),
-            prepared_texture_sampling_for_kind(ModelTextureKind::BaseColor)
-        );
-        assert_eq!(
-            prepared_texture_sampling_for_kind(ModelTextureKind::SecondaryNormal),
-            prepared_texture_sampling_for_kind(ModelTextureKind::Normal)
-        );
-        assert_eq!(
-            prepared_texture_sampling_for_kind(ModelTextureKind::SecondarySpecular),
-            prepared_texture_sampling_for_kind(ModelTextureKind::Specular)
-        );
-        assert_eq!(
-            prepared_texture_sampling_for_kind(ModelTextureKind::Environment),
-            PreparedTextureSampling {
-                color_space: PreparedTextureColorSpace::NonColor,
-                filter: PreparedTextureFilter::Linear,
-                address_mode: PreparedTextureAddressMode::Repeat,
-            }
-        );
-        assert_eq!(
-            prepared_texture_sampling_for_kind(ModelTextureKind::Normal),
-            PreparedTextureSampling {
-                color_space: PreparedTextureColorSpace::NonColor,
-                filter: PreparedTextureFilter::Linear,
-                address_mode: PreparedTextureAddressMode::Repeat,
-            }
-        );
-        assert_eq!(
-            prepared_texture_sampling_for_kind(ModelTextureKind::Mask),
-            PreparedTextureSampling {
-                color_space: PreparedTextureColorSpace::NonColor,
-                filter: PreparedTextureFilter::Linear,
-                address_mode: PreparedTextureAddressMode::Repeat,
-            }
-        );
-        assert_eq!(
-            prepared_texture_sampling_for_kind(ModelTextureKind::MaterialProperties),
-            PreparedTextureSampling {
-                color_space: PreparedTextureColorSpace::NonColor,
-                filter: PreparedTextureFilter::Linear,
-                address_mode: PreparedTextureAddressMode::Repeat,
-            }
-        );
-        assert_eq!(
-            prepared_texture_sampling_for_kind(ModelTextureKind::Index),
-            PreparedTextureSampling {
-                color_space: PreparedTextureColorSpace::NonColor,
-                filter: PreparedTextureFilter::Nearest,
-                address_mode: PreparedTextureAddressMode::Repeat,
-            }
-        );
-        assert_eq!(
-            prepared_texture_sampling_for_kind(ModelTextureKind::TileProperties),
-            PreparedTextureSampling {
-                color_space: PreparedTextureColorSpace::NonColor,
-                filter: PreparedTextureFilter::Nearest,
-                address_mode: PreparedTextureAddressMode::Repeat,
-            }
-        );
-        let array_sampling = PreparedTextureSampling {
-            color_space: PreparedTextureColorSpace::NonColor,
-            filter: PreparedTextureFilter::Nearest,
-            address_mode: PreparedTextureAddressMode::Repeat,
-        };
-        let sampling_set = PreparedTextureSamplingSet::default();
-        let water_sampling = PreparedTextureSampling {
-            color_space: PreparedTextureColorSpace::NonColor,
-            filter: PreparedTextureFilter::Linear,
-            address_mode: PreparedTextureAddressMode::Repeat,
-        };
-        assert_eq!(sampling_set.water_wave, water_sampling);
-        assert_eq!(sampling_set.water_wave1, water_sampling);
-        assert_eq!(sampling_set.water_whitecap, water_sampling);
-        assert_eq!(sampling_set.tile_normal_array, array_sampling);
-        assert_eq!(sampling_set.tile_orb_array, array_sampling);
-        assert_eq!(sampling_set.detail_diffuse_array, array_sampling);
-        assert_eq!(sampling_set.detail_normal_array, array_sampling);
-    }
-
-    #[test]
-    fn prepared_skin_face_clamps_only_base_color_sampling() {
-        let mut material = test_material();
-        material.shader_package_name = Some("skin.shpk".to_string());
-        material.skin_value_mode = MaterialSkinValueMode::Face;
-
-        let prepared = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-
-        assert_eq!(prepared.skin_value_mode, MaterialSkinValueMode::Face);
-        assert_eq!(
-            prepared.texture_sampling.base_color.address_mode,
-            PreparedTextureAddressMode::ClampToEdge
-        );
-        assert_eq!(
-            prepared.texture_sampling.normal.address_mode,
-            PreparedTextureAddressMode::Repeat
-        );
-        assert_eq!(
-            prepared.texture_sampling.index.address_mode,
-            PreparedTextureAddressMode::Repeat
-        );
-
-        material.skin_value_mode = MaterialSkinValueMode::Body;
-        assert_eq!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .texture_sampling
-                .base_color
-                .address_mode,
-            PreparedTextureAddressMode::Repeat
-        );
-
-        material.shader_package_name = Some("character.shpk".to_string());
-        material.skin_value_mode = MaterialSkinValueMode::Face;
-        assert_eq!(
-            prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal)
-                .texture_sampling
-                .base_color
-                .address_mode,
-            PreparedTextureAddressMode::Repeat
-        );
-    }
-
-    #[test]
-    fn material_shader_family_maps_known_character_shader_packages() {
-        assert_eq!(
-            material_shader_family(Some("character.shpk")),
-            MaterialShaderFamily::Character
-        );
-        assert_eq!(
-            material_shader_family(Some("characterlegacy.shpk")),
-            MaterialShaderFamily::Character
-        );
-        assert_eq!(
-            material_shader_family(Some("skin.shpk")),
-            MaterialShaderFamily::Skin
-        );
-        assert_eq!(
-            material_shader_family(Some("chara/weapon/test/CHARACTERSTOCKINGS.SHPK")),
-            MaterialShaderFamily::CharacterStockings
-        );
-        assert_eq!(
-            material_shader_family(Some("characterglass.shpk")),
-            MaterialShaderFamily::CharacterGlass
-        );
-        assert_eq!(
-            material_shader_family(Some("characterreflection.shpk")),
-            MaterialShaderFamily::CharacterReflection
-        );
-        assert_eq!(
-            material_shader_family(Some("charactertransparency.shpk")),
-            MaterialShaderFamily::CharacterTransparency
-        );
-        assert_eq!(
-            material_shader_family(Some("characterscroll.shpk")),
-            MaterialShaderFamily::CharacterScroll
-        );
-        assert_eq!(
-            material_shader_family(Some("bg.shpk")),
-            MaterialShaderFamily::Bg
-        );
-        assert_eq!(
-            material_shader_family(Some("bgprop.shpk")),
-            MaterialShaderFamily::Bg
-        );
-        assert_eq!(
-            material_shader_family(Some("bgcrestchange.shpk")),
-            MaterialShaderFamily::Bg
-        );
-        assert_eq!(
-            material_shader_family(Some("meddle crystal.shpk")),
-            MaterialShaderFamily::Crystal
-        );
-        assert_eq!(
-            material_shader_family(Some("bguvscroll.shpk")),
-            MaterialShaderFamily::BgUvScroll
-        );
-        assert_eq!(
-            material_shader_family(Some("lightshaft.shpk")),
-            MaterialShaderFamily::LightShaft
-        );
-        assert_eq!(
-            material_shader_family(Some("river.shpk")),
-            MaterialShaderFamily::Water
-        );
-        assert_eq!(
-            material_shader_family(Some("charactertattoo.shpk")),
-            MaterialShaderFamily::CharacterTattoo
-        );
-        assert_eq!(
-            material_shader_family(Some("hair.shpk")),
-            MaterialShaderFamily::Hair
-        );
-        assert_eq!(
-            material_shader_family(Some("chara/human/test/iris.shpk")),
-            MaterialShaderFamily::Iris
-        );
-        assert_eq!(
-            material_shader_family(Some("characterocclusion.shpk")),
-            MaterialShaderFamily::CharacterOcclusion
-        );
-        assert_eq!(material_shader_family(None), MaterialShaderFamily::Unknown);
-        assert_eq!(
-            material_shader_family(Some("unknown.shpk")),
-            MaterialShaderFamily::Unknown
-        );
-    }
-
-    #[test]
-    fn component_preview_layout_defaults_to_spread_with_builder_override() {
-        let options = PreparedModelOptions::default();
-        assert!(options.component_preview_layout);
-        assert!(
-            !options
-                .clone()
-                .with_component_preview_layout(false)
-                .component_preview_layout
-        );
-        assert!(
-            options
-                .with_component_preview_layout(false)
-                .with_component_preview_layout(true)
-                .component_preview_layout
-        );
-    }
-
-    #[test]
-    fn material_character_colors_store_full_appearance_and_decal_index() {
-        let mut material = test_material();
-        assert!(material.character_colors.is_none());
-        let colors = crate::assets::character_make::CharacterAppearanceColors {
-            skin: [0.5, 0.4, 0.3, 1.0],
-            main: [0.1, 0.2, 0.3, 1.0],
-            ..Default::default()
-        };
-        material.character_colors = Some(ModelMaterialCharacterColors {
-            colors,
-            decal_texture: Some(7),
-        });
-        let prepared = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
-        assert_eq!(prepared.shader_family, MaterialShaderFamily::Unknown);
-        let stored = material.character_colors.expect("character colors stored");
-        assert_eq!(stored.decal_texture, Some(7));
-        assert_eq!(stored.colors.skin, [0.5, 0.4, 0.3, 1.0]);
-    }
-
-    fn test_prepared_render_pass(
-        alpha_mode: MaterialAlphaMode,
-        render_mode: MaterialRenderMode,
-        draw_role: ModelMeshDrawRole,
-    ) -> PreparedRenderPass {
-        let mut material = test_material();
-        material.alpha_mode = alpha_mode;
-        material.render_mode = render_mode;
-        prepare_material_for_draw_role(Some(&material), draw_role).render_pass
-    }
-
-    fn test_material() -> ModelMaterial {
-        ModelMaterial {
-            slot: 0,
-            material_index: 0,
-            name: "test".to_string(),
-            path: None,
-            reference_fallback: None,
-            shader_package_name: None,
-            render_mode: MaterialRenderMode::Opaque,
-            alpha_mode: MaterialAlphaMode::Opaque,
-            alpha_threshold: 0.0,
-            draw_depth_mode: MaterialDrawDepthMode::None,
-            lighting_mode: MaterialLightingMode::Default,
-            specular_type: MaterialSpecularType::Default,
-            specular_type_raw: None,
-            flow_mode: MaterialFlowMode::Standard,
-            value_mode: MaterialValueMode::Single,
-            value_mode_raw: None,
-            sub_color_mode: MaterialSubColorMode::None,
-            decal_color_mode: MaterialDecalColorMode::Off,
-            decal_color_mode_raw: None,
-            skin_value_mode: MaterialSkinValueMode::None,
-            character_scroll_variant: MaterialCharacterScrollVariant::None,
-            character_scroll_variant_raw: None,
-            character_scroll_slot0: [1.0, 1.0, 0.0, 0.0],
-            character_scroll_slot1: [1.0, 1.0, 0.0, 0.0],
-            lightshaft_type: MaterialLightShaftType::None,
-            lightshaft_type_raw: None,
-            transparency: 0.0,
-            water_deep_color: [0.3529, 0.372_549, 0.3921, 1.0],
-            water_refraction_color: [0.4117, 0.4313, 0.4509, 1.0],
-            water_whitecap_color: [0.4509, 0.4705, 0.4901, 0.3],
-            river_whitecap: None,
-            water_optics: None,
-            lip_roughness_scale: 0.7,
-            alpha_aperture: 2.0,
-            alpha_offset: 0.0,
-            vertex_alpha_to_one: 0.0,
-            shadow_alpha_threshold: 0.5,
-            glass_ior: 1.0,
-            glass_thickness_max: 0.01,
-            toon_bands: 0,
-            toon_ramp_texture: None,
-            crest_texture: None,
-            vertical_fog: None,
-            vertex_color_emissive: false,
-            bg_surface: None,
-            crystal_env_blend: 0.0,
-            normal_scale: 1.0,
-            multi_normal_scale: 1.0,
-            detail_normal_scale: 1.0,
-            multi_detail_normal_scale: 1.0,
-            tile_index: 0.0,
-            tile_alpha: 1.0,
-            tile_scale: [16.0, 16.0],
-            toon_index: 0.0,
-            toon_light_scale: 2.0,
-            toon_light_spec_aperture: 50.0,
-            toon_reflection_scale: 2.5,
-            toon_spec_index: 4.0e-45,
-            sheen_rate: 0.0,
-            sheen_tint_rate: 0.0,
-            sheen_aperture: 1.0,
-            sphere_map_index: 0.0,
-            detail_id: 0.0,
-            multi_detail_id: 0.0,
-            detail_color: [0.5, 0.5, 0.5, 1.0],
-            multi_detail_color: [0.5, 0.5, 0.5, 1.0],
-            detail_color_strength: [0.3; 4],
-            shader_diffuse_color: [1.0, 1.0, 1.0, 1.0],
-            shader_multi_diffuse_color: [1.0, 1.0, 1.0, 1.0],
-            shader_emissive_color: [0.0, 0.0, 0.0, 1.0],
-            shader_multi_emissive_color: [0.0, 0.0, 0.0, 1.0],
-            outline_color: [0.0, 0.0, 0.0, 1.0],
-            outline_width: 0.0,
-            specular_color_mask: [1.0, 1.0, 1.0, 1.0],
-            ssao_mask: 1.0,
-            ambient_occlusion_mask: None,
-            texture_mip_bias: 0.0,
-            tile_mip_bias_offset: 0.0,
-            shadow_pos_offset: 0.0,
-            vertex_movement_scale: 1.0,
-            vertex_movement_max_length: 1.0,
-            detail_color_uv_scale: [4.0, 4.0, 4.0, 4.0],
-            detail_normal_uv_scale: [4.0, 4.0, 4.0, 4.0],
-            uv_scroll: [0.0, 0.0, 0.0, 0.0],
-            color_uv_scale: [1.0; 4],
-            normal_uv_scale: [1.0; 4],
-            specular_uv_scale: [1.0; 4],
-            white_eye_color: [1.0, 1.0, 1.0, 0.0],
-            iris_ring_color: [1.0, 1.0, 1.0, 1.0],
-            iris_ring_emissive_intensity: 0.25,
-            iris_ring_uv_radius: [0.158, 0.174],
-            iris_ring_uv_fade_width: [0.04, 0.02],
-            lightshaft_color: [1.0, 1.0, 1.0, 1.0],
-            lightshaft_tex_anim: [0.0, 0.0, 0.0, 0.0],
-            lightshaft_tex_u: [1.0, 0.0, 0.0, 0.0],
-            lightshaft_tex_v: [0.0, 1.0, 0.0, 0.0],
-            lightshaft_ray: [0.0, 0.0, 0.0, 0.0],
-            lightshaft_angle_clip: 0.0,
-            lightshaft_near_clip: 0.25,
-            opacity: 1.0,
-            render_backfaces: true,
-            apply_vertex_color: false,
-            has_color_dye_table: false,
-            color_dye_table: None,
-            color_table_rows: None,
-            staining_application: None,
-            character_colors: None,
-            texture_arrays: ModelMaterialTextureArrays::default(),
-            fallback_color: [1.0, 1.0, 1.0],
-            diffuse_color: [1.0, 1.0, 1.0],
-            specular_color: [1.0, 1.0, 1.0],
-            emissive_color: [0.0, 0.0, 0.0],
-            roughness: 0.5,
-            metalness: 0.0,
-            texture_indices: Vec::new(),
-            base_color_texture: None,
-            colorset_diffuse_texture: None,
-            secondary_base_color_texture: None,
-            normal_texture: None,
-            secondary_normal_texture: None,
-            mask_texture: None,
-            skin_diffuse_texture: None,
-            skin_normal_texture: None,
-            skin_mask_texture: None,
-            material_map_texture: None,
-            multi_map_texture: None,
-            specular_texture: None,
-            secondary_specular_texture: None,
-            emissive_texture: None,
-            environment_texture: None,
-            catchlight_texture: None,
-            material_properties_texture: None,
-            tile_properties_texture: None,
-            sheen_properties_texture: None,
-            sphere_properties_texture: None,
-            tile_matrix_texture: None,
-            index_texture: None,
-            water_wave_texture: None,
-            water_wave1_texture: None,
-            water_whitecap_texture: None,
-            water_caustics_texture: None,
-            wrinkle_mask_texture: None,
-        }
-    }
-
-    fn test_model_mesh(category: Option<&str>, material_slot: usize) -> ModelMesh {
-        ModelMesh {
-            lod: Default::default(),
-            path: "test.mdl".to_string(),
-            part_index: 0,
-            mesh_category: category.map(str::to_string),
-            submesh: None,
-            shape_influences: Vec::new(),
-            shape_targets: Vec::new(),
-            material_index: material_slot as u16,
-            material_slot,
-            material_name: "test".to_string(),
-            color: [1.0, 1.0, 1.0],
-            bone_table: None,
-            vertices: Vec::new(),
-            indices: Vec::new(),
-        }
-    }
-
-    fn test_array_texture(kind: ModelTextureKind, array_size: u16) -> ModelTexture {
-        ModelTexture {
-            path: "array.tex".to_string(),
-            kind,
-            cube_mips: Vec::new(),
-            texel_layout: ModelTextureTexelLayout::Standard,
-            width: 1,
-            height: array_size,
-            array_size,
-            array_layer_height: 1,
-            rgba: vec![128; usize::from(array_size) * 4],
-            rgba_f32: None,
-            bc: None,
-        }
-    }
-
-    fn test_model_vertex() -> ModelVertex {
-        ModelVertex {
-            position: [0.0, 0.0, 0.0],
-            blend_weights: None,
-            blend_indices: None,
-            normal: [0.0, 1.0, 0.0],
-            uv0: [0.0, 0.0],
-            uv1: [0.0, 0.0],
-            uv2: [0.0, 0.0],
-            uv3: [0.0, 0.0],
-            texcoord2: None,
-            texcoord5: None,
-            bitangent: [1.0, 0.0, 0.0, 1.0],
-            normal1: None,
-            bitangent1: None,
-            color: [1.0, 1.0, 1.0, 1.0],
-            color1: None,
-            flow0: None,
-            flow1: None,
-        }
-    }
-
-    fn test_model_submesh_info() -> ModelSubmeshInfo {
-        ModelSubmeshInfo {
-            index: 2,
-            table_index: 4,
-            imc_attribute_mask: None,
-            attribute_index_mask: 0x0000_0005,
-            attribute_index_mask_hex: "0x00000005".to_string(),
-            attribute_names: vec!["attr_a".to_string(), "attr_c".to_string()],
-            bone_start_index: 6,
-            bone_count: 2,
-        }
-    }
-
-    fn test_shape_info(index: usize) -> ModelShapeInfo {
-        let shape_index_mask = 1_u32 << index;
-        ModelShapeInfo {
-            index,
-            name: Some(format!("shape_{index}")),
-            shape_index_mask,
-            shape_index_mask_hex: format!("0x{shape_index_mask:08X}"),
-            shape_mesh_index: index + 10,
-            shape_value_count: index as u32 + 1,
-        }
-    }
-
-    fn rows_with_two_pairs() -> Vec<ColorTableRowColors> {
-        // 行对 0: 纯红 <-> 纯绿；行对 1: 纯蓝 <-> 纯蓝（带 emissive）
-        vec![
-            ColorTableRowColors {
-                diffuse: [1.0, 0.0, 0.0],
-                emissive: [0.0, 0.0, 0.0],
-                tile_alpha: 1.0,
-                ..Default::default()
-            },
-            ColorTableRowColors {
-                diffuse: [0.0, 1.0, 0.0],
-                emissive: [0.0, 0.0, 0.0],
-                tile_alpha: 0.5,
-                ..Default::default()
-            },
-            ColorTableRowColors {
-                diffuse: [0.0, 0.0, 1.0],
-                emissive: [1.0, 0.0, 0.0],
-                tile_alpha: 1.0,
-                ..Default::default()
-            },
-            ColorTableRowColors {
-                diffuse: [0.0, 0.0, 1.0],
-                emissive: [1.0, 0.0, 0.0],
-                tile_alpha: 1.0,
-                ..Default::default()
-            },
-        ]
-    }
-
-    #[test]
-    fn color_table_bake_rejects_oversized_index_texture() {
-        let pixels = MAX_COLOR_TABLE_BAKE_PIXELS + 1;
-        assert!(bake_color_table_maps(&rows_with_two_pairs(), &vec![0; pixels * 4]).is_none());
-    }
-
-    #[test]
-    fn bake_selects_row_pair_from_red_channel() {
-        // 两个像素: R=0 → 行对 0, R=255 → 行对 1；G=0 → 插值因子 1，完全取 B 行
-        let id_rgba = [0, 0, 0, 255, 255, 0, 0, 255];
-        let baked = bake_color_table_maps(&rows_with_two_pairs(), &id_rgba).expect("bake");
-
-        // 像素 0: 行对 0 的 B 行，纯绿
-        assert_eq!(&baked.diffuse_rgba[0..4], &[0, 255, 0, 255]);
-        // 像素 1: 纯蓝
-        assert_eq!(&baked.diffuse_rgba[4..8], &[0, 0, 255, 255]);
-        // 行对 1 有 emissive → 生成 emissive 贴图
-        let emissive = baked.emissive_rgba.expect("emissive map");
-        assert_eq!(&emissive[4..8], &[255, 0, 0, 255]);
-    }
-
-    #[test]
-    fn bake_uses_inverted_green_as_ab_interpolation_factor() {
-        // R=0 → 行对 0；G=255 → 插值因子 0，完全取偶数 A 行 (纯红)
-        let id_rgba = [0, 255, 0, 255];
-        let baked = bake_color_table_maps(&rows_with_two_pairs(), &id_rgba).expect("bake");
-        assert_eq!(&baked.diffuse_rgba[0..4], &[255, 0, 0, 255]);
-        // 全部像素 emissive 为 0 → 无 emissive 贴图
-        assert!(baked.emissive_rgba.is_none());
-    }
-
-    #[test]
-    fn bake_keeps_diffuse_alpha_opaque_when_tile_alpha_varies() {
-        // TileAlpha 属于 tile 属性，不是 diffuse/material alpha。
-        let id_rgba = [0, 128, 0, 255];
-        let baked = bake_color_table_maps(&rows_with_two_pairs(), &id_rgba).expect("bake");
-        assert_eq!(baked.diffuse_rgba[3], 255);
-    }
-
-    #[test]
-    fn bake_uses_anisotropy_for_specular_alpha() {
-        let rows = vec![
-            ColorTableRowColors {
-                specular: [1.0, 1.0, 1.0],
-                anisotropy: 0.1,
-                specular_strength: 0.2,
-                ..Default::default()
-            },
-            ColorTableRowColors {
-                specular: [1.0, 1.0, 1.0],
-                anisotropy: 0.25,
-                specular_strength: 0.75,
-                ..Default::default()
-            },
-        ];
-        let id_rgba = [0, 255, 0, 255];
-        let baked = bake_color_table_maps(&rows, &id_rgba).expect("bake");
-
-        assert_eq!(baked.specular_rgba[3], 26);
-        assert_eq!(baked.material_rgba[3], 51);
-    }
-
-    #[test]
-    fn bake_preserves_hdr_material_properties_float_payload() {
-        let rows = vec![
-            ColorTableRowColors {
-                metalness: 1.0,
-                roughness: 0.5,
-                gloss_strength: 193.375,
-                specular_strength: 100.0,
-                ..Default::default()
-            },
-            ColorTableRowColors {
-                metalness: 0.25,
-                roughness: 0.75,
-                gloss_strength: 2.0,
-                specular_strength: 4.0,
-                ..Default::default()
-            },
-        ];
-        let baked = bake_color_table_maps(&rows, &[0, 255, 0, 255]).expect("bake");
-
-        assert_eq!(baked.material_rgba, vec![255, 128, 255, 255]);
-        assert_eq!(baked.material_rgba_f32, vec![[1.0, 0.5, 193.375, 100.0]]);
-        assert_eq!(
-            baked.material_ab_rgba_f32,
-            vec![[1.0, 0.5, 193.375, 100.0], [0.25, 0.75, 2.0, 4.0]]
-        );
-    }
-
-    #[test]
-    fn bake_preserves_meddletools_extra_color_table_ramps() {
-        let rows = vec![
-            ColorTableRowColors {
-                tile_index: 8.0,
-                tile_alpha: 0.25,
-                sheen_rate: 0.1,
-                sheen_tint: 0.2,
-                sheen_aperture: 0.3,
-                sphere_index: 32.0,
-                sphere_mask: 0.4,
-                tile_matrix: [0.1, 0.2, 0.3, 0.4],
-                ..Default::default()
-            },
-            ColorTableRowColors {
-                tile_index: 16.0,
-                tile_alpha: 0.75,
-                sheen_rate: 0.25,
-                sheen_tint: 0.5,
-                sheen_aperture: 0.75,
-                sphere_index: 128.0,
-                sphere_mask: 0.25,
-                tile_matrix: [1.0, 0.75, 0.5, 0.25],
-                ..Default::default()
-            },
-        ];
-        let id_rgba = [0, 255, 0, 255];
-        let baked = bake_color_table_maps(&rows, &id_rgba).expect("bake");
-
-        assert_eq!(&baked.tile_properties_rgba[0..4], &[32, 64, 255, 255]);
-        assert_eq!(
-            baked.tile_properties_ab_rgba,
-            vec![32, 64, 255, 255, 64, 191, 255, 255]
-        );
-        assert_eq!(&baked.sheen_properties_rgba[0..4], &[26, 51, 77, 255]);
-        assert_eq!(baked.sheen_properties_rgba_f32, vec![[0.1, 0.2, 0.3, 1.0]]);
-        assert_eq!(&baked.sphere_properties_rgba[0..4], &[32, 102, 255, 255]);
-        assert_eq!(
-            baked.sphere_properties_rgba_f32,
-            vec![[32.0 / 255.0, 0.4, 1.0, 1.0]]
-        );
-        assert_eq!(&baked.tile_matrix_rgba[0..4], &[26, 51, 77, 102]);
-        assert_eq!(
-            baked.tile_matrix_ab_rgba_f32,
-            vec![[0.1, 0.2, 0.3, 0.4], [1.0, 0.75, 0.5, 0.25]]
-        );
-    }
-
-    #[test]
-    fn bake_preserves_hdr_sheen_aptitude_in_float_payload() {
-        let rows = vec![
-            ColorTableRowColors {
-                sheen_aperture: 4.0,
-                ..Default::default()
-            },
-            ColorTableRowColors::default(),
-        ];
-        let baked = bake_color_table_maps(&rows, &[0, 255, 0, 255]).expect("bake");
-
-        assert_eq!(&baked.sheen_properties_rgba[0..4], &[0, 0, 255, 255]);
-        assert_eq!(baked.sheen_properties_rgba_f32, vec![[0.0, 0.0, 4.0, 1.0]]);
-    }
-
-    #[test]
-    fn bake_preserves_hdr_diffuse_in_float_payload() {
-        let rows = vec![
-            ColorTableRowColors {
-                diffuse: [6.7929688, 2.0, 0.5],
-                ..Default::default()
-            },
-            ColorTableRowColors::default(),
-        ];
-        let baked = bake_color_table_maps(&rows, &[0, 255, 0, 255]).expect("bake");
-
-        assert_eq!(&baked.diffuse_rgba[0..4], &[255, 255, 188, 255]);
-        assert_eq!(baked.diffuse_rgba_f32, vec![[6.7929688, 2.0, 0.5, 1.0]]);
-        assert_eq!(
-            baked.diffuse_ab_rgba_f32,
-            vec![[6.7929688, 2.0, 0.5, 1.0], [0.0, 0.0, 0.0, 1.0]]
-        );
-    }
-
-    #[test]
-    fn bake_preserves_hdr_anisotropy_in_specular_float_payload() {
-        let rows = vec![
-            ColorTableRowColors {
-                specular: [0.25, 0.5, 0.75],
-                anisotropy: 7.0,
-                ..Default::default()
-            },
-            ColorTableRowColors::default(),
-        ];
-        let baked = bake_color_table_maps(&rows, &[0, 255, 0, 255]).expect("bake");
-
-        assert_eq!(baked.specular_rgba[3], 255);
-        assert_eq!(baked.specular_rgba_f32, vec![[0.25, 0.5, 0.75, 7.0]]);
-        assert_eq!(
-            baked.specular_ab_rgba_f32,
-            vec![[0.25, 0.5, 0.75, 7.0], [0.0, 0.0, 0.0, 0.0]]
-        );
-    }
-
-    #[test]
-    fn bake_preserves_hdr_emissive_in_float_payload() {
-        let rows = vec![
-            ColorTableRowColors {
-                emissive: [61.46875, 2.0, 0.5],
-                ..Default::default()
-            },
-            ColorTableRowColors::default(),
-        ];
-        let baked = bake_color_table_maps(&rows, &[0, 255, 0, 255]).expect("bake");
-
-        assert_eq!(
-            baked.emissive_rgba_f32,
-            Some(vec![[61.46875, 2.0, 0.5, 1.0]])
-        );
-        assert_eq!(
-            baked.emissive_ab_rgba_f32,
-            Some(vec![[61.46875, 2.0, 0.5, 1.0], [0.0, 0.0, 0.0, 1.0]])
-        );
-    }
-
-    #[test]
-    fn bake_preserves_tile_matrix_float_values() {
-        let rows = vec![
-            ColorTableRowColors {
-                tile_matrix: [2.0, -0.5, 0.25, 1.5],
-                ..Default::default()
-            },
-            ColorTableRowColors {
-                tile_matrix: [0.0, 0.0, 0.0, 0.0],
-                ..Default::default()
-            },
-        ];
-        let id_rgba = [0, 255, 0, 255];
-
-        let baked = bake_color_table_maps(&rows, &id_rgba).expect("bake");
-
-        assert_eq!(&baked.tile_matrix_rgba[0..4], &[255, 0, 64, 255]);
-        assert_eq!(baked.tile_matrix_rgba_f32, vec![[2.0, -0.5, 0.25, 1.5]]);
-        assert_eq!(
-            baked.tile_matrix_ab_rgba_f32,
-            vec![[2.0, -0.5, 0.25, 1.5], [0.0; 4]]
-        );
-    }
-
-    #[test]
-    fn bake_packs_tile_ramp_ab_texels_per_source_pixel() {
-        let rows = vec![
-            ColorTableRowColors {
-                tile_index: 8.0,
-                tile_alpha: 0.25,
-                tile_matrix: [1.0, 2.0, 3.0, 4.0],
-                ..Default::default()
-            },
-            ColorTableRowColors {
-                tile_index: 16.0,
-                tile_alpha: 0.75,
-                tile_matrix: [5.0, 6.0, 7.0, 8.0],
-                ..Default::default()
-            },
-        ];
-        let baked =
-            bake_color_table_maps(&rows, &[0, 0, 0, 255, 0, 255, 0, 255]).expect("two-pixel bake");
-
-        assert_eq!(
-            baked.tile_properties_ab_rgba,
-            vec![
-                32, 64, 0, 255, 64, 191, 0, 255, 32, 64, 255, 255, 64, 191, 255, 255,
-            ]
-        );
-        assert_eq!(
-            baked.tile_matrix_ab_rgba_f32,
-            vec![
-                [1.0, 2.0, 3.0, 4.0],
-                [5.0, 6.0, 7.0, 8.0],
-                [1.0, 2.0, 3.0, 4.0],
-                [5.0, 6.0, 7.0, 8.0],
-            ]
-        );
-    }
-
-    #[test]
-    fn bake_maps_dawntrail_pair_steps() {
-        // 32 行 = 16 个行对，R 通道以 17 为步长；第 8 对应取行 16
-        let mut rows = vec![ColorTableRowColors::default(); 32];
-        rows[16] = ColorTableRowColors {
-            diffuse: [1.0, 1.0, 1.0],
-            emissive: [0.0, 0.0, 0.0],
-            tile_alpha: 1.0,
-            ..Default::default()
-        };
-        rows[17] = rows[16];
-        let id_rgba = [8 * 17, 0, 0, 255];
-        let baked = bake_color_table_maps(&rows, &id_rgba).expect("bake");
-        assert_eq!(&baked.diffuse_rgba[0..4], &[255, 255, 255, 255]);
-    }
-
-    #[test]
-    fn bake_accepts_noisy_dawntrail_pair_steps() {
-        let mut rows = vec![ColorTableRowColors::default(); 32];
-        rows[4] = ColorTableRowColors {
-            diffuse: [1.0, 1.0, 1.0],
-            ..Default::default()
-        };
-        rows[5] = rows[4];
-
-        let id_rgba = [30, 0, 0, 255, 34, 0, 0, 255];
-        let baked = bake_color_table_maps(&rows, &id_rgba).expect("bake");
-
-        assert_eq!(&baked.diffuse_rgba[0..4], &[255, 255, 255, 255]);
-        assert_eq!(&baked.diffuse_rgba[4..8], &[255, 255, 255, 255]);
-    }
-
-    #[test]
-    fn bake_maps_legacy_pair_steps() {
-        // 16 行 Legacy ColorTable = 8 个行对，R=255 选择最后一对的偶数行 14。
-        let mut rows = vec![ColorTableRowColors::default(); 16];
-        rows[14] = ColorTableRowColors {
-            diffuse: [1.0, 1.0, 1.0],
-            ..Default::default()
-        };
-        rows[15] = ColorTableRowColors {
-            diffuse: [1.0, 0.0, 0.0],
-            ..Default::default()
-        };
-
-        let id_rgba = [255, 0, 0, 255, 255, 255, 0, 255];
-        let baked = bake_color_table_maps(&rows, &id_rgba).expect("bake");
-
-        assert_eq!(&baked.diffuse_rgba[0..4], &[255, 0, 0, 255]);
-        assert_eq!(&baked.diffuse_rgba[4..8], &[255, 255, 255, 255]);
-    }
-
-    #[test]
-    fn bake_rejects_invalid_input() {
-        assert!(bake_color_table_maps(&[], &[0, 0, 0, 255]).is_none());
-        let rows = rows_with_two_pairs();
-        assert!(bake_color_table_maps(&rows, &[0, 0, 0]).is_none());
-    }
-
-    #[test]
-    fn linear_to_srgb_u8_matches_powf_reference_with_zero_lsb_error() {
-        let reference = |v: f32| (linear_to_srgb(v).clamp(0.0, 1.0) * 255.0).round() as u8;
-
-        for edge in [
-            f32::NEG_INFINITY,
-            -1.0,
-            -0.0001,
-            -0.0,
-            0.0,
-            f32::MIN_POSITIVE,
-            0.003_130_7,
-            0.003_130_8,
-            0.003_130_9,
-            1.0,
-            1.5,
-            f32::INFINITY,
-            f32::NAN,
-        ] {
-            assert_eq!(
-                linear_to_srgb_u8(edge),
-                reference(edge),
-                "mismatch at edge value {edge:?}"
-            );
-        }
-
-        // Dense 16-bit linear sweep over [0, 1].
-        for i in 0..=65536u32 {
-            let v = i as f32 / 65536.0;
-            assert_eq!(
-                linear_to_srgb_u8(v),
-                reference(v),
-                "mismatch at dense sample {v} (bits=0x{:08x})",
-                v.to_bits()
-            );
-        }
-
-        // Check every LUT bin boundary and +/- 32 ULPs around every rounding threshold.
-        let lut = LinearToSrgbU8Lut::get();
-        for &threshold_bits in &lut.thresholds[..255] {
-            let start = threshold_bits.saturating_sub(32);
-            let end = threshold_bits.saturating_add(32).min(LinearToSrgbU8Lut::ONE_BITS);
-            for bits in start..=end {
-                let v = f32::from_bits(bits);
-                assert_eq!(
-                    linear_to_srgb_u8(v),
-                    reference(v),
-                    "mismatch near threshold bits=0x{bits:08x} ({v})"
-                );
-            }
-        }
-        for bin in 0..LinearToSrgbU8Lut::BIN_COUNT {
-            let b0 = ((LinearToSrgbU8Lut::BASE_BIN + bin as u32) << 16)
-                .max(LinearToSrgbU8Lut::MIN_POW_BITS);
-            let b1 = (b0 + 0xffff).min(LinearToSrgbU8Lut::ONE_BITS);
-            for bits in [b0, b0 + 1, b0 + 0x7fff, b1.saturating_sub(1), b1] {
-                let v = f32::from_bits(bits);
-                assert_eq!(
-                    linear_to_srgb_u8(v),
-                    reference(v),
-                    "mismatch at bin {bin} bits=0x{bits:08x} ({v})"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn bake_color_table_ab_maps_matches_full_bake_bit_for_bit() {
-        let mut rows = Vec::with_capacity(32);
-        for i in 0..32usize {
-            let t = i as f32 / 31.0;
-            rows.push(ColorTableRowColors {
-                diffuse: [(t * 0.93).min(1.0), (1.0 - t * 0.77).max(0.0), (t * t).min(1.0)],
-                specular: [0.15 + 0.75 * t, 0.25 + 0.5 * (1.0 - t), 0.1 + 0.8 * (t * 0.5)],
-                emissive: if i == 5 { [0.45, 0.12, 0.88] } else { [0.0; 3] },
-                metalness: t,
-                roughness: 1.0 - t * 0.8,
-                gloss_strength: (t * 0.6).min(1.0),
-                specular_strength: 0.2 + 0.8 * t,
-                anisotropy: 0.1 + 0.85 * (1.0 - t),
-                tile_index: (i as f32 * 2.0).min(63.0),
-                tile_alpha: t * 0.9,
-                sheen_rate: t * 0.7,
-                sheen_tint: 1.0 - t * 0.5,
-                sheen_aperture: 0.3 + 0.5 * t,
-                sphere_index: (i as f32 * 7.0).min(255.0),
-                sphere_mask: t,
-                scroll_slot: (i % 4) as f32 / 3.0,
-                tile_matrix: [0.5 + 0.5 * t, 0.25 * t, 0.75 * (1.0 - t), 1.0 - 0.5 * t],
-                ..Default::default()
-            });
-        }
-
-        // Cover all 256 blend values (including 0, 1..254, 255) across varied pair bytes.
-        let mut id_rgba = Vec::with_capacity(256 * 16 * 4);
-        for pair_step in 0..16u8 {
-            let r = pair_step.saturating_mul(17);
-            for g in 0..=255u8 {
-                id_rgba.extend_from_slice(&[r, g, 0, 255]);
-            }
-        }
-
-        let full = bake_color_table_maps(&rows, &id_rgba).expect("full bake");
-        let ab = bake_color_table_ab_maps(&rows, &id_rgba, true).expect("ab bake");
-
-        assert_eq!(ab.diffuse_ab_rgba, full.diffuse_ab_rgba);
-        assert_eq!(ab.diffuse_ab_rgba_f32, full.diffuse_ab_rgba_f32);
-        assert_eq!(ab.specular_ab_rgba, full.specular_ab_rgba);
-        assert_eq!(ab.specular_ab_rgba_f32, full.specular_ab_rgba_f32);
-        assert_eq!(ab.material_ab_rgba, full.material_ab_rgba);
-        assert_eq!(ab.material_ab_rgba_f32, full.material_ab_rgba_f32);
-        assert_eq!(ab.tile_properties_ab_rgba, full.tile_properties_ab_rgba);
-        assert_eq!(ab.sheen_properties_ab_rgba, full.sheen_properties_ab_rgba);
-        assert_eq!(ab.sheen_properties_ab_rgba_f32, full.sheen_properties_ab_rgba_f32);
-        assert_eq!(ab.sphere_properties_ab_rgba, full.sphere_properties_ab_rgba);
-        assert_eq!(ab.sphere_properties_ab_rgba_f32, full.sphere_properties_ab_rgba_f32);
-        assert_eq!(ab.tile_matrix_ab_rgba, full.tile_matrix_ab_rgba);
-        assert_eq!(ab.tile_matrix_ab_rgba_f32, full.tile_matrix_ab_rgba_f32);
-        assert_eq!(ab.emissive_ab_rgba, full.emissive_ab_rgba);
-        assert_eq!(ab.emissive_ab_rgba_f32, full.emissive_ab_rgba_f32);
-
-        let ab_no_emissive = bake_color_table_ab_maps(&rows, &id_rgba, false).expect("ab no emissive");
-        assert!(ab_no_emissive.emissive_ab_rgba.is_none());
-        assert!(ab_no_emissive.emissive_ab_rgba_f32.is_none());
-    }
-
-    #[test]
-    fn packed_weapon_model_uses_body_then_variant_order() {
-        let model = PackedModelId::from_raw(4_301_653_969);
-        assert_eq!(model.model_id, 2001);
-        assert_eq!(model.body_id, 102);
-        assert_eq!(model.variant_id, 1);
-        assert_eq!(
-            weapon_model_candidate_paths(model)
-                .first()
-                .map(String::as_str),
-            Some("chara/weapon/w2001/obj/body/b0102/model/w2001b0102.mdl")
-        );
-    }
-
-    #[test]
-    fn equipment_style_fist_adds_default_human_glove_candidate() {
-        let model = PackedModelId::from_raw(0x0000_0000_0001_2276);
-
-        assert!(is_equipment_style_glove_model(model));
-        assert_eq!(model.model_id, 8_822);
-        assert_eq!(model.body_id, 1);
-        assert_eq!(model.variant_id, 0);
-        assert_eq!(
-            weapon_model_candidate_paths(model)
-                .last()
-                .map(String::as_str),
-            Some("chara/equipment/e8822/model/c0101e8822_glv.mdl")
-        );
-    }
-
-    #[test]
-    fn weapon_material_candidates_include_material_name_weapon_root() {
-        // 有些双手武器的副手 MDL 放在 w0387，但材质名仍引用主手 w0337 的文件。
-        // 不能只在副手自身 material 目录里查，否则会 fallback 成米色。
-        let model = PackedModelId {
-            raw: 0,
-            model_id: 387,
-            variant_id: 1,
-            body_id: 1,
-        };
-        let candidates = weapon_material_candidate_paths(
-            model,
-            "chara/weapon/w0387/obj/body/b0001/model/w0387b0001.mdl",
-            "/mt_w0337b0001_a.mtrl",
-            None,
-        );
-
-        assert!(candidates.contains(
-            &"chara/weapon/w0387/obj/body/b0001/material/v0001/mt_w0337b0001_a.mtrl".to_string()
-        ));
-        assert!(candidates.contains(
-            &"chara/weapon/w0337/obj/body/b0001/material/v0001/mt_w0337b0001_a.mtrl".to_string()
-        ));
-    }
-
-    #[test]
-    fn equipment_glove_material_candidates_include_human_body_root() {
-        let model = PackedModelId::from_raw(0x0000_0000_0001_2276);
-        let candidates = weapon_material_candidate_paths(
-            model,
-            "chara/equipment/e8822/model/c0101e8822_glv.mdl",
-            "/mt_c0101b0001_a.mtrl",
-            None,
-        );
-
-        assert!(candidates.iter().any(|path| {
-            path == "chara/human/c0101/obj/body/b0001/material/v0001/mt_c0101b0001_a.mtrl"
-        }));
-    }
-
-    #[test]
-    fn packed_equipment_model_uses_set_then_variant_order() {
-        // 商城拳套的 raw：quad[0]=套装 8822，quad[1]=IMC 子集（材质版本）1，
-        // quad[2]==0 是装备与武器位段语义的分界。
-        let model = PackedEquipmentModelId::from_raw(0x0000_0000_0001_2276);
-        assert_eq!(model.set_id, 8_822);
-        assert_eq!(model.variant_id, 1);
-    }
-
-    #[test]
-    fn equipment_model_candidates_prefer_requested_race_with_fallback() {
-        let model = PackedEquipmentModelId::from_raw(0x0000_0000_0001_2276);
-        let slot = equipment_slot_info(5).expect("glv slot");
-
-        // 高地女（c0401）沿骨变形树回退：c0401 → c0201（中原女）→ c0101。
-        let candidates = equipment_model_candidate_paths(model, slot, 401);
-        assert_eq!(
-            candidates,
-            vec![
-                "chara/equipment/e8822/model/c0401e8822_glv.mdl".to_string(),
-                "chara/equipment/e8822/model/c0201e8822_glv.mdl".to_string(),
-                "chara/equipment/e8822/model/c0101e8822_glv.mdl".to_string(),
-            ]
-        );
-
-        let candidates =
-            equipment_model_candidate_paths(model, slot, EQUIPMENT_MODEL_FALLBACK_RACE_ID);
-        assert_eq!(
-            candidates,
-            vec!["chara/equipment/e8822/model/c0101e8822_glv.mdl".to_string()]
-        );
-
-        assert!(
-            equipment_model_candidate_paths(PackedEquipmentModelId::default(), slot, 101)
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn equipment_model_race_candidates_follow_deform_tree() {
-        // 树根与直挂男系：自身 → c0101。
-        assert_eq!(equipment_model_race_candidates(101), vec![101]);
-        assert_eq!(equipment_model_race_candidates(1301), vec![1301, 101]);
-        assert_eq!(equipment_model_race_candidates(1701), vec![1701, 101]);
-        // 中原女 → 中原男。
-        assert_eq!(equipment_model_race_candidates(201), vec![201, 101]);
-        // 女系各族经中原女（c0201）再到树根：敖龙女/高地女/维埃拉女。
-        assert_eq!(equipment_model_race_candidates(1401), vec![1401, 201, 101]);
-        assert_eq!(equipment_model_race_candidates(401), vec![401, 201, 101]);
-        assert_eq!(equipment_model_race_candidates(1801), vec![1801, 201, 101]);
-        // 拉拉女经拉拉男；硌狮男经鲁加男。
-        assert_eq!(equipment_model_race_candidates(1201), vec![1201, 1101, 101]);
-        assert_eq!(equipment_model_race_candidates(1501), vec![1501, 901, 101]);
-        // 未知/NPC race code：自身 + 树根兜底。
-        assert_eq!(equipment_model_race_candidates(9104), vec![9104, 101]);
-        assert_eq!(equipment_model_race_candidates(0), vec![101]);
-    }
-
-    #[test]
-    fn equipment_slot_info_covers_model_slots_only() {
-        assert_eq!(
-            equipment_slot_info(3),
-            Some(EquipmentSlotInfo {
-                abbreviation: "met",
-                is_accessory: false,
-            })
-        );
-        assert_eq!(
-            equipment_slot_info(12),
-            Some(EquipmentSlotInfo {
-                abbreviation: "rir",
-                is_accessory: true,
-            })
-        );
-        // 腰带没有模型，武器槽与组合槽位不走装备路径。
-        assert_eq!(equipment_slot_info(6), None);
-        assert_eq!(equipment_slot_info(1), None);
-        assert_eq!(equipment_slot_info(16), None);
-    }
-
-    #[test]
-    fn accessory_model_candidates_use_accessory_root() {
-        let model = PackedEquipmentModelId::from_raw(123);
-        let slot = equipment_slot_info(9).expect("ear slot");
-        assert_eq!(
-            equipment_model_candidate_paths(model, slot, 101),
-            vec!["chara/accessory/a0123/model/c0101a0123_ear.mdl".to_string()]
-        );
-    }
-
-    #[test]
-    fn equipment_material_candidates_use_variant_then_default_versions() {
-        let model = PackedEquipmentModelId {
-            raw: 0,
-            set_id: 123,
-            variant_id: 2,
-        };
-        let candidates = equipment_material_candidate_paths(
-            model,
-            "chara/equipment/e0123/model/c0101e0123_top.mdl",
-            "/mt_c0101e0123_top_a.mtrl",
-        );
-
-        assert_eq!(
-            candidates,
-            vec![
-                "chara/equipment/e0123/material/v0002/mt_c0101e0123_top_a.mtrl".to_string(),
-                "chara/equipment/e0123/material/v0001/mt_c0101e0123_top_a.mtrl".to_string(),
-                "chara/equipment/e0123/material/mt_c0101e0123_top_a.mtrl".to_string(),
-            ]
-        );
-    }
-
-    #[test]
-    fn equipment_material_candidates_follow_material_file_set_id() {
-        // 材质名引用其他套装时（共享材质），按文件名里的套装 id 反推根目录。
-        let model = PackedEquipmentModelId {
-            raw: 0,
-            set_id: 123,
-            variant_id: 1,
-        };
-        let candidates = equipment_material_candidate_paths(
-            model,
-            "chara/equipment/e0123/model/c0101e0123_top.mdl",
-            "/mt_c0101e0456_top_a.mtrl",
-        );
-
-        assert!(candidates.contains(
-            &"chara/equipment/e0456/material/v0001/mt_c0101e0456_top_a.mtrl".to_string()
-        ));
-    }
-
-    #[test]
-    fn equipment_material_candidates_include_skin_root() {
-        let model = PackedEquipmentModelId {
-            raw: 0,
-            set_id: 123,
-            variant_id: 1,
-        };
-        let candidates = equipment_material_candidate_paths(
-            model,
-            "chara/equipment/e0123/model/c0101e0123_glv.mdl",
-            "/mt_c0101b0001_a.mtrl",
-        );
-
-        assert!(candidates.iter().any(|path| {
-            path == "chara/human/c0101/obj/body/b0001/material/v0001/mt_c0101b0001_a.mtrl"
-        }));
-    }
-
-    #[test]
-    fn accessory_material_candidates_use_accessory_root() {
-        let model = PackedEquipmentModelId {
-            raw: 0,
-            set_id: 321,
-            variant_id: 1,
-        };
-        let candidates = equipment_material_candidate_paths(
-            model,
-            "chara/accessory/a0321/model/c0101a0321_rir.mdl",
-            "mt_c0101a0321_rir_a.mtrl",
-        );
-
-        assert!(candidates.contains(
-            &"chara/accessory/a0321/material/v0001/mt_c0101a0321_rir_a.mtrl".to_string()
-        ));
-    }
-}
+#[path = "model_tests.rs"]
+mod model_tests;

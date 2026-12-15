@@ -88,7 +88,7 @@ fn changed(a: &[u8], b: &[u8]) -> usize {
         .count()
 }
 
-fn layers() -> ModelData {
+pub(in crate::render::model) fn layers() -> ModelData {
     let mut model = ModelData {
         bounds: Default::default(),
         meshes: vec![],
@@ -671,18 +671,25 @@ fn lazy_pipelines_compile_only_used_variants_and_reuse_cache() -> Result<()> {
         &[],
     );
     let opaque_key = ModelPipelineKey::Surface {
+        layout: MaterialLayoutKind::CharacterPbr(PbrMap::Multi),
+        debug: false,
         blend: ModelPipelineBlend::Opaque,
         lightshaft: false,
         cull_backfaces: true,
         sample_count: 1,
     };
     let multiply_key = ModelPipelineKey::Surface {
+        layout: MaterialLayoutKind::CharacterPbr(PbrMap::Multi),
+        debug: false,
         blend: ModelPipelineBlend::Multiply,
         lightshaft: false,
         cull_backfaces: false,
         sample_count: 1,
     };
-    let outline_key = ModelPipelineKey::Outline { sample_count: 1 };
+    let outline_key = ModelPipelineKey::Outline {
+        layout: MaterialLayoutKind::CharacterPbr(PbrMap::Multi),
+        sample_count: 1,
+    };
     assert_eq!(ctx.optical_passes(), (false, false));
     assert_eq!(ctx.cached_model_pipeline_count(), 1);
     assert!(ctx.has_model_pipeline(opaque_key));
@@ -794,6 +801,8 @@ fn lazy_pipelines_compile_only_used_variants_and_reuse_cache() -> Result<()> {
         renderer
             .context()
             .has_model_pipeline(ModelPipelineKey::Surface {
+                layout: MaterialLayoutKind::CharacterPbr(PbrMap::Multi),
+                debug: false,
                 blend: ModelPipelineBlend::Opaque,
                 lightshaft: false,
                 cull_backfaces: true,
@@ -837,7 +846,7 @@ fn gpu_weighted_oit_crossing_gauze_and_lazy_allocation() -> Result<()> {
         opaque.materials = vec![fallback_material()];
         let mut solid = renderer(&opaque);
         capture.render(&mut solid, 0., enabled, "solid")?;
-        assert!(solid.context().oit.is_none());
+        assert!(solid.context().targets.oit.is_none());
         for (package, entry) in [
             ("characterocclusion.shpk", "fs_main"),
             ("characterglass.shpk", "fs_refract"),
@@ -873,9 +882,9 @@ fn gpu_weighted_oit_crossing_gauze_and_lazy_allocation() -> Result<()> {
         scene.materials[1].vertical_fog = Some(Default::default());
         let mut combined = renderer(&scene);
         capture.render(&mut combined, 0., enabled, "water-fog-oit")?;
-        assert!(combined.context.mirror.is_some());
-        assert!(combined.context.vertical_fog.is_some());
-        assert!(combined.context.oit.is_some());
+        assert!(combined.context.targets.mirror.is_some());
+        assert!(combined.context.targets.vertical_fog.is_some());
+        assert!(combined.context.targets.oit.is_some());
         assert_eq!(combined.context.refraction_capture_count(), 1);
 
         let mut crossing = layers();
@@ -896,10 +905,10 @@ fn gpu_weighted_oit_crossing_gauze_and_lazy_allocation() -> Result<()> {
                 let sorted =
                     capture.render(&mut model, yaw, traditional, &format!("{name}-sorted"))?;
                 if view == "front" {
-                    assert!(model.context().oit.is_none());
+                    assert!(model.context().targets.oit.is_none());
                 }
                 let weighted = capture.render(&mut model, yaw, enabled, &format!("{name}-oit"))?;
-                assert!(model.context().oit.is_some());
+                assert!(model.context().targets.oit.is_some());
                 let count = changed(&sorted, &weighted);
                 println!("{name} changed={count}");
                 assert!(count > 4);

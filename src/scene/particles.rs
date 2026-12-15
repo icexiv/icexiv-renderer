@@ -12,7 +12,7 @@ pub(crate) struct ParticleEnvironment {
 
 impl Default for ParticleEnvironment {
     fn default() -> Self {
-        // Same reproducible preview seed as scene's WeaponVfxPlayback. Live
+        // Same reproducible preview seed as scene's ModelVfxPlayback. Live
         // client TLS state is not stored in the AVFX.
         Self { streams: Default::default(), owns_streams: true }
     }

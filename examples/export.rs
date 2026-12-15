@@ -341,7 +341,7 @@ fn sample_chara(
         skeleton.as_ref(),
     ) {
         Ok(mounts) => mounts,
-        Err(error) if animation.is_some() => Some(icexiv_renderer::assets::vfx::WeaponVfxAttachments {
+        Err(error) if animation.is_some() => Some(icexiv_renderer::assets::vfx::ModelVfxAttachments {
             diagnostics: vec![format!("{error:#}")],
             ..Default::default()
         }),

@@ -8,7 +8,7 @@ use anyhow::Result;
 use icexiv_renderer::{
     assets::{
         SqPackResource,
-        loaders::{WeaponModelLoadRequest, load_weapon_model_from_resource_request},
+        loaders::{ModelLoadRequest, load_weapon_model_from_resource_request},
     },
     render::{RenderFrame, Renderer, RendererOptions},
     scene::{EntitySpec, Scene},
@@ -60,7 +60,7 @@ fn main() -> Result<()> {
         let variant_id = fields[3].parse::<u16>()?;
         let model = load_weapon_model_from_resource_request(
             &mut source,
-            &WeaponModelLoadRequest {
+            &ModelLoadRequest {
                 item_id,
                 item_name: String::new(),
                 model_main: (u64::from(variant_id) << 32)

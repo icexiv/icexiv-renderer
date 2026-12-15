@@ -4,11 +4,11 @@ use super::mesh::{
     CharaModelPathContext, CharacterModelPathContext, ModelPathContext, chara_diagnostic_model,
     load_model_meshes_from_async_resource,
 };
-use super::staining::WeaponStainingTemplates;
+use super::staining::StainingTemplates;
 use super::texture::attach_shared_material_arrays_from_async_resource;
-use super::weapon::WeaponModelMeshLoadFailure;
+use super::model_load::ModelMeshLoadFailure;
 #[cfg(not(target_arch = "wasm32"))]
-use super::weapon::normalize_game_dir;
+use super::model_load::normalize_game_dir;
 use crate::assets::chara_assemble::{
     CharacterCustomize, CharacterPartKind, character_part_paths, close_bare_limb_junctions,
     face_paint_decal_texture_candidates, race_code_from_character_model_path,
@@ -55,7 +55,7 @@ impl From<&CharaCatalogItem> for CharaModelLoadRequest {
 
 /// demihuman 槽位探测时的“文件不存在”失败：全部候选都是读不到（Missing/
 /// ReadError），与 MDL 存在但解析失败（ParseError，记诊断）区分。
-pub(super) fn chara_probe_failure_is_absent(failure: &WeaponModelMeshLoadFailure) -> bool {
+pub(super) fn chara_probe_failure_is_absent(failure: &ModelMeshLoadFailure) -> bool {
     failure.candidates.iter().all(|candidate| {
         candidate.path.ends_with(".mdl")
             && matches!(candidate.status, ModelLoadCandidateStatus::Missing | ModelLoadCandidateStatus::ReadError)
@@ -111,7 +111,7 @@ pub async fn load_chara_model_with_skeleton_from_async_resource<R: AsyncResource
     let mut textures = Vec::new();
     let mut meshes = Vec::new();
     let mut color_table_sources = HashMap::new();
-    let staining = WeaponStainingTemplates::disabled([0, 0]);
+    let staining = StainingTemplates::disabled([0, 0]);
 
     let model_paths = chara_model_candidate_paths(request.model);
     let single_model = model_paths.len() == 1;
@@ -308,7 +308,7 @@ pub async fn load_character_assembly_with_skeleton_from_async_resource<
     let mut textures = Vec::new();
     let mut meshes = Vec::new();
     let mut color_table_sources = HashMap::new();
-    let staining = WeaponStainingTemplates::disabled([0, 0]);
+    let staining = StainingTemplates::disabled([0, 0]);
 
     let parts = character_part_paths(&request.customize);
     let geometry =

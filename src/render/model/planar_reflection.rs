@@ -65,15 +65,22 @@ pub(super) fn dominant(
 pub(super) struct Mirror {
     camera: wgpu::Buffer,
     group: wgpu::BindGroup,
+    vfx_group: wgpu::BindGroup,
     depth: wgpu::TextureView,
     viewport: [u32; 2],
-    pipelines: [Option<SurfacePipeline>; 2],
-    alpha: [Option<SurfacePipeline>; 2],
+    pipelines: HashMap<(MaterialLayoutKind, bool), SurfacePipeline>,
+    alpha: HashMap<(MaterialLayoutKind, bool), SurfacePipeline>,
     indices: Option<wgpu::Buffer>,
     transparent: Vec<SceneTransparentDraw>,
     depth_row: [f32; 4],
 }
 impl Mirror {
+    pub(super) fn rebind(&mut self, gpu: &SharedGpu, maps: &visibility::Maps) {
+        self.group = visibility::camera_group(
+            &gpu.device, &gpu.camera_layout, &self.camera, maps, &gpu.bg_noise_table,
+        );
+    }
+
     pub(super) fn prepare(
         ctx: &ModelRenderContext,
         old: Option<Self>,
@@ -82,7 +89,7 @@ impl Mirror {
         instances: &[&ModelInstance],
         lods: &[FrameLod],
     ) -> Self {
-        let device = &ctx.device;
+        let device = &ctx.gpu.device;
         let depth = || {
             device
                 .create_texture(&wgpu::TextureDescriptor {
@@ -110,17 +117,19 @@ impl Mirror {
             });
             let group = visibility::camera_group(
                 device,
-                &ctx.camera_layout,
+                &ctx.gpu.camera_layout,
                 &camera,
-                &ctx.visibility_buffer,
+                &ctx.targets.maps,
+                &ctx.gpu.bg_noise_table,
             );
             Self {
+                vfx_group: vfx_camera_group(device, &ctx.gpu.vfx_camera_layout, &camera),
                 camera,
                 group,
                 depth: depth(),
                 viewport,
-                pipelines: [None, None],
-                alpha: [None, None],
+                pipelines: HashMap::new(),
+                alpha: HashMap::new(),
                 indices: None,
                 transparent: Vec::new(),
                 depth_row: [0.; 4],
@@ -146,7 +155,7 @@ impl Mirror {
             *v = (mirror * glam::Vec4::from(*v)).to_array();
         }
         // Screen-space AO belongs to the main camera only.
-        u.visibility_layout[3] = 0;
+        u.occlusion_params = [0.; 4];
         u.material_optics[3] = 1.;
         pass.depth_row = preview_camera_depth_row(&u);
         // Keep the main camera's transparent index streams intact. Pack only
@@ -164,11 +173,11 @@ impl Mirror {
                 continue;
             }
             let cull = !b.render_backfaces();
-            pass.alpha[cull as usize].get_or_insert_with(|| {
+            pass.alpha.entry((b.layout, cull)).or_insert_with(|| {
                 create_model_pipeline_with_fragment_entry(
                     device,
-                    ctx.model_shader.as_ref().unwrap(),
-                    &ctx.model_pipeline_layout,
+                    ctx.model_shader(b.layout, false),
+                    &ctx.gpu.model_pipeline_layout[&b.layout],
                     "mirror alpha",
                     ModelPipelineBlend::Alpha,
                     "fs_mirror_alpha",
@@ -197,10 +206,10 @@ impl Mirror {
                     mapped_at_creation: false,
                 }));
             }
-            ctx.queue
+            ctx.gpu.queue
                 .write_buffer(pass.indices.as_ref().unwrap(), 0, bytes);
         }
-        ctx.queue
+        ctx.gpu.queue
             .write_buffer(&pass.camera, 0, bytemuck::bytes_of(&u));
         for (m, lod) in instances
             .iter()
@@ -209,11 +218,11 @@ impl Mirror {
         {
             for b in m.batches_for_lod(lod).filter(|b| receiver(b)) {
                 let cull = !b.render_backfaces();
-                pass.pipelines[cull as usize].get_or_insert_with(|| {
+                pass.pipelines.entry((b.layout, cull)).or_insert_with(|| {
                     create_model_pipeline_with_fragment_entry(
                         device,
-                        ctx.model_shader.as_ref().unwrap(),
-                        &ctx.model_pipeline_layout,
+                        ctx.model_shader(b.layout, false),
+                        &ctx.gpu.model_pipeline_layout[&b.layout],
                         "planar mirror",
                         ModelPipelineBlend::Opaque,
                         "fs_mirror",
@@ -227,14 +236,14 @@ impl Mirror {
     }
     pub(super) fn draw(
         &self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut FrameEncoder,
         target: &wgpu::TextureView,
         ctx: &ModelRenderContext,
         batches: &[&VfxParticles],
-        scene: &wgpu::BindGroup,
+        scene: Option<&wgpu::BindGroup>,
         instances: &[&ModelInstance],
         lods: &[FrameLod],
-        auras: &[&WeaponVfxAuraResource],
+        auras: &[&ModelVfxAuraResource],
         dissolves: &[&VfxDissolveResource],
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -264,13 +273,18 @@ impl Mirror {
             .enumerate()
             .filter(|(_, m)| m.surfaces_visible)
         {
-            for b in m.batches_for_lod(&lods[i]).filter(|b| receiver(b)) {
+            for b in view::solid_batches(m, &lods[i]).filter(|b| receiver(b)) {
                 pass.set_vertex_buffer(0, m.asset.vertex_buffer.slice(..));
                 pass.set_index_buffer(m.asset.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                self.pipelines[usize::from(!b.render_backfaces())]
-                    .as_ref()
-                    .unwrap()
-                    .draw(&mut pass, (i, m), b, None, auras, dissolves, &mut None);
+                self.pipelines[&(b.layout, !b.render_backfaces())].draw(
+                    &mut pass,
+                    (i, m),
+                    b,
+                    None,
+                    auras,
+                    dissolves,
+                    &mut None,
+                );
             }
         }
         for d in &self.transparent {
@@ -281,18 +295,15 @@ impl Mirror {
                 self.indices.as_ref().unwrap().slice(..),
                 wgpu::IndexFormat::Uint32,
             );
-            self.alpha[usize::from(!b.render_backfaces())]
-                .as_ref()
-                .unwrap()
-                .draw(
-                    &mut pass,
-                    (d.instance_index, m),
-                    b,
-                    Some(d.index_start..d.index_start + d.index_count),
-                    auras,
-                    dissolves,
-                    &mut None,
-                );
+            self.alpha[&(b.layout, !b.render_backfaces())].draw(
+                &mut pass,
+                (d.instance_index, m),
+                b,
+                Some(d.index_start..d.index_start + d.index_count),
+                auras,
+                dissolves,
+                &mut None,
+            );
         }
         // The main scene depth and screen copies are unavailable in this view.
         // Soft particles use the ordinary depth-tested variant.
@@ -305,8 +316,8 @@ impl Mirror {
             } {
                 continue;
             }
-            pass.set_bind_group(2, scene, &[]);
-            ctx.draw_vfx_item(&mut pass, i, batches[i], item, Some(&self.group));
+            pass.set_bind_group(2, scene.unwrap(), &[]);
+            ctx.draw_vfx_item(&mut pass, i, batches[i], item, Some(&self.vfx_group));
         }
     }
 }

@@ -1,97 +1,46 @@
-// Model shader module, part of the `package` WESL package
-// (compiled to OUT_DIR/model.wgsl by the build script).
-import package::bindings::{colorset_diffuse_words, base_color_sampler, base_color_texture, colorset_diffuse_texture, emissive_sampler, emissive_texture, material, material_properties_texture, sheen_properties_texture, specular_sampler, specular_texture, sphere_properties_texture, tile_matrix_texture, tile_properties_texture};
+import package::bindings::{reflection_catchlight, base_color_sampler, base_color_texture, color_table, color_table_index_texture, emissive_texture, linear_repeat, material, nearest_repeat, specular_texture};
 
-fn packed_ramp_texel(uv: vec2<f32>, dimensions: vec2<u32>, side: u32) -> vec2<i32> {
-    let source_width = max(dimensions.x / 2u, 1u);
-    let wrapped = fract(uv);
-    let source_x = min(u32(floor(wrapped.x * f32(source_width))), source_width - 1u);
-    let source_y = min(u32(floor(wrapped.y * f32(dimensions.y))), dimensions.y - 1u);
-    return vec2<i32>(i32(source_x * 2u + side), i32(source_y));
+struct ColorTableBlend {
+    a: u32,
+    b: u32,
+    weight: f32,
 }
 
-fn load_packed_base(uv: vec2<f32>, side: u32) -> vec4<f32> {
-    let dimensions = textureDimensions(base_color_texture);
-    return textureLoad(base_color_texture, packed_ramp_texel(uv, dimensions, side), 0);
+@if(table) fn lookup_color_table(uv: vec2<f32>) -> ColorTableBlend {
+    let index = textureSampleLevel(color_table_index_texture, nearest_repeat, uv, 0.0);
+    let pairs = material.tile_lod_params.y;
+    // Retail 32-row layout uses 17 byte steps. Older tables span the same R range.
+    let pair = select(floor(index.r * (pairs - 1.) + 0.5),
+                      floor((index.r * 255. + 8.) / 17.), pairs == 16.);
+    let a = 2u * u32(pair);
+    return ColorTableBlend(a, a + 1u, 1.0 - clamp(index.g, 0.0, 1.0));
 }
 
-fn load_packed_specular(uv: vec2<f32>, side: u32) -> vec4<f32> {
-    let dimensions = textureDimensions(specular_texture);
-    return textureLoad(specular_texture, packed_ramp_texel(uv, dimensions, side), 0);
-}
-
-fn load_packed_material_properties(uv: vec2<f32>, side: u32) -> vec4<f32> {
-    let dimensions = textureDimensions(material_properties_texture);
-    return textureLoad(material_properties_texture, packed_ramp_texel(uv, dimensions, side), 0);
-}
-
-fn load_packed_sheen(uv: vec2<f32>, side: u32) -> vec4<f32> {
-    let dimensions = textureDimensions(sheen_properties_texture);
-    return textureLoad(sheen_properties_texture, packed_ramp_texel(uv, dimensions, side), 0);
-}
-
-fn load_packed_sphere(uv: vec2<f32>, side: u32) -> vec4<f32> {
-    let dimensions = textureDimensions(sphere_properties_texture);
-    return textureLoad(sphere_properties_texture, packed_ramp_texel(uv, dimensions, side), 0);
-}
-
-fn load_packed_emissive(uv: vec2<f32>, side: u32) -> vec4<f32> {
-    let dimensions = textureDimensions(emissive_texture);
-    return textureLoad(emissive_texture, packed_ramp_texel(uv, dimensions, side), 0);
-}
-
-fn load_colorset_diffuse(uv: vec2<f32>, side: u32) -> vec4<f32> {
-    if material.dissolve_slots.w != 0u {
-        let dimensions = vec2<u32>(colorset_diffuse_words[0], colorset_diffuse_words[1]);
-        let texel = vec2<u32>(packed_ramp_texel(uv, dimensions, side));
-        let index = 2u + 2u * (texel.y * dimensions.x + texel.x);
-        return vec4<f32>(unpack2x16float(colorset_diffuse_words[index]),
-                         unpack2x16float(colorset_diffuse_words[index + 1u]));
+fn sample_color_table_base(uv: vec2<f32>, mip_bias: f32, pair: ColorTableBlend) -> vec4<f32> {
+    var diffuse = vec4<f32>(1.);
+    if material.tile_lod_params.y == 0. || material.tile_lod_params.w > 0.5 {
+        @if(reflection) diffuse = textureSampleBias(reflection_catchlight, base_color_sampler, uv, mip_bias);
+        @if(!reflection) diffuse = textureSampleBias(base_color_texture, base_color_sampler, uv, mip_bias);
     }
-    let dimensions = textureDimensions(colorset_diffuse_texture);
-    return textureLoad(colorset_diffuse_texture, packed_ramp_texel(uv, dimensions, side), 0);
-}
-
-fn sample_color_table_base(uv: vec2<f32>, mip_bias: f32, weight: f32) -> vec4<f32> {
-    if material.colorset_params.x > 0.5 {
-        // Compatibility `base × colorset`: the game multiplies per pixel, so the
-        // diffuse keeps its own filtered full-resolution sample and only the
-        // ColorTable row color comes from the unfiltered A/B ramp texels.
-        let diffuse = textureSampleBias(base_color_texture, base_color_sampler, uv, mip_bias);
-        let row_color = mix(load_colorset_diffuse(uv, 0u), load_colorset_diffuse(uv, 1u), weight);
-        // The baked ramp alpha is opaque, so the composed alpha is the diffuse alpha.
-        return diffuse * row_color;
+    @if(table) if material.tile_lod_params.y > 0.5 {
+        let color = mix(color_table[pair.a].diffuse.rgb, color_table[pair.b].diffuse.rgb, pair.weight);
+        return vec4<f32>(diffuse.rgb * color, diffuse.a);
     }
-    if material.tile_lod_params.y > 0.5 {
-        return mix(load_packed_base(uv, 0u), load_packed_base(uv, 1u), weight);
+    return diffuse;
+}
+
+fn sample_color_table_specular(uv: vec2<f32>, pair: ColorTableBlend) -> vec4<f32> {
+    @if(table) if material.sheen_sphere_params.z > 0.5 {
+        return mix(color_table[pair.a].specular, color_table[pair.b].specular, pair.weight);
     }
-    return textureSampleBias(base_color_texture, base_color_sampler, uv, mip_bias);
+    @if(!specular) return vec4<f32>(0.,0.,0.,1.);
+    @if(specular) return textureSample(specular_texture, linear_repeat, uv);
 }
 
-fn sample_color_table_specular(uv: vec2<f32>, weight: f32) -> vec4<f32> {
-    if material.tile_lod_params.y > 0.5 {
-        return mix(load_packed_specular(uv, 0u), load_packed_specular(uv, 1u), weight);
+fn sample_color_table_emissive(uv: vec2<f32>, pair: ColorTableBlend) -> vec3<f32> {
+    @if(table) if material.tile_lod_params.y > 0.5 && material.sheen_sphere_params.w < 0.5 {
+        return mix(color_table[pair.a].emissive.rgb, color_table[pair.b].emissive.rgb, pair.weight);
     }
-    return textureSample(specular_texture, specular_sampler, uv);
-}
-
-fn sample_color_table_emissive(uv: vec2<f32>, weight: f32) -> vec3<f32> {
-    if material.tile_lod_params.y > 0.5 && material.emissive_color.a > 0.5 {
-        return mix(
-            load_packed_emissive(uv, 0u),
-            load_packed_emissive(uv, 1u),
-            weight,
-        ).rgb;
-    }
-    return textureSample(emissive_texture, emissive_sampler, uv).rgb;
-}
-
-fn load_packed_tile_properties(uv: vec2<f32>, side: u32) -> vec4<f32> {
-    let dimensions = textureDimensions(tile_properties_texture);
-    return textureLoad(tile_properties_texture, packed_ramp_texel(uv, dimensions, side), 0);
-}
-
-fn load_packed_tile_matrix(uv: vec2<f32>, side: u32) -> vec4<f32> {
-    let dimensions = textureDimensions(tile_matrix_texture);
-    return textureLoad(tile_matrix_texture, packed_ramp_texel(uv, dimensions, side));
+    @if(!emission) return vec3<f32>(0.);
+    @if(emission) return textureSample(emissive_texture, linear_repeat, uv).rgb;
 }

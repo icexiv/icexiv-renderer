@@ -1,24 +1,23 @@
 //! CPU model, material, character and effect loaders shared by Native and Web.
 
 pub use crate::assets::model::{
-    BakedColorTableMaps, ColorTableRowColors, EQUIPMENT_MODEL_FALLBACK_RACE_ID, EquipmentSlotInfo,
-    LoadedModel, MaterialCharacterScrollVariant, MaterialDecalColorMode, MaterialDrawDepthMode,
-    MaterialFlowMode, MaterialLightShaftType, MaterialLightingMode, MaterialRenderMode,
-    MaterialSkinValueMode, MaterialSpecularType, MaterialSubColorMode, MaterialValueMode,
-    ModelBounds, ModelColorDyeTable, ModelData, ModelDawntrailColorDyeTableRow,
-    ModelLegacyColorDyeTableRow, ModelMaterial, ModelMaterialReferenceFallback,
+    ColorTableRowColors, EQUIPMENT_MODEL_FALLBACK_RACE_ID, EquipmentSlotInfo, LoadedModel,
+    MaterialAlphaMode, MaterialCharacterScrollVariant, MaterialDecalColorMode,
+    MaterialDrawDepthMode, MaterialFlowMode, MaterialLightShaftType, MaterialLightingMode,
+    MaterialRenderMode, MaterialSkinValueMode, MaterialSpecularType, MaterialSubColorMode,
+    MaterialValueMode, ModelBounds, ModelColorDyeTable, ModelData, ModelDawntrailColorDyeTableRow,
+    ModelLegacyColorDyeTableRow, ModelLoadCandidateDiagnostic, ModelLoadCandidateStatus,
+    ModelLoadDiagnostic, ModelLoadRole, ModelMaterial, ModelMaterialReferenceFallback,
     ModelMaterialReferenceFallbackKind, ModelMaterialTextureArrays, ModelMesh, ModelMeshDrawRole,
     ModelRenderData, ModelShapeTarget, ModelShapeVertexDelta, ModelStainingApplication,
     ModelSubmeshInfo, ModelTexture, ModelTextureKind, ModelTextureTexelLayout, ModelVertex,
     PackedEquipmentModelId, PackedModelId, PreparedMeshVisibility, PreparedModelOptions,
-    StainingApplicationReport, WeaponCatalogCounts, WeaponCatalogItem, WeaponCatalogPackage,
-    MaterialAlphaMode,
-    ModelLoadCandidateDiagnostic, ModelLoadCandidateStatus, ModelLoadDiagnostic,
-    ModelLoadRole, bake_color_table_maps, calculate_model_bounds,
-    equipment_material_candidate_paths, equipment_material_candidate_paths_with_version,
-    equipment_model_candidate_paths, equipment_slot_info, is_weapon_equip_slot_category,
-    material_color, mesh_draw_role_for_category, weapon_material_candidate_paths,
-    weapon_model_candidate_paths, weapon_slot_label,
+    StainingApplicationReport, ModelCatalogCounts, ModelCatalogItem, ModelCatalogPackage,
+    calculate_model_bounds, equipment_material_candidate_paths,
+    equipment_material_candidate_paths_with_version, equipment_model_candidate_paths,
+    equipment_slot_info, is_weapon_equip_slot_category, material_color,
+    mesh_draw_role_for_category, weapon_material_candidate_paths, weapon_model_candidate_paths,
+    weapon_slot_label,
 };
 
 pub const CHARACTER_TILE_NORMAL_ARRAY_PATH: &str = "chara/common/texture/tile_norm_array.tex";
@@ -34,19 +33,23 @@ mod material;
 mod equipment;
 mod race_deform;
 mod staining;
+mod model_load;
 mod weapon;
 pub use equipment::{
     EquipmentModelLoadRequest, load_equipment_model_from_async_resource,
     load_equipment_model_from_resource,
 };
 pub use staining::apply_dressed_piece_stains;
-pub use staining::{WeaponStainingTemplates, apply_weapon_model_stains};
+pub use staining::{StainingTemplates, apply_model_stains};
+pub use model_load::ModelLoadRequest;
 pub use weapon::{
-    WeaponModelLoadRequest, load_weapon_model_from_async_resource, load_weapon_model_from_resource,
+    load_weapon_model_from_async_resource, load_weapon_model_from_resource,
     load_weapon_model_from_resource_request,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub use weapon::{load_weapon_model_from_game_dir, normalize_game_dir};
+pub use model_load::normalize_game_dir;
+#[cfg(not(target_arch = "wasm32"))]
+pub use weapon::load_weapon_model_from_game_dir;
 
 mod material_diagnostics;
 pub use material_diagnostics::{

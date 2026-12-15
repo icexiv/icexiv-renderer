@@ -19,7 +19,7 @@ impl SurfacePipeline {
         (index, instance): (usize, &'a ModelInstance),
         batch: &DrawBatch,
         sorted: Option<Range<u32>>,
-        auras: &'a [&'a WeaponVfxAuraResource],
+        auras: &'a [&'a ModelVfxAuraResource],
         dissolves: &'a [&'a VfxDissolveResource],
         capture: &mut Option<Vec<SurfaceDraw>>,
     ) {
@@ -64,26 +64,26 @@ pub struct FrameAttachments<'a> {
 impl ModelRenderContext {
     /// Opt in to retaining the most recent frame's indexed surface draws.
     pub fn capture_surface_draws(&mut self, enabled: bool) {
-        self.surface_draws = enabled.then(Vec::new);
+        self.frame.surface_draws = enabled.then(Vec::new);
     }
     pub(crate) fn captures_surface_draws(&self) -> bool {
-        self.surface_draws.is_some()
+        self.frame.surface_draws.is_some()
     }
     pub fn surface_draws(&self) -> &[SurfaceDraw] {
-        self.surface_draws.as_deref().unwrap_or_default()
+        self.frame.surface_draws.as_deref().unwrap_or_default()
     }
     pub fn frame_attachments(&self) -> Option<FrameAttachments<'_>> {
-        let post = self.post_process.as_ref()?;
-        let bloom = self.blur_pipeline.as_ref()?;
+        let post = self.targets.post_process.as_ref()?;
+        let bloom = self.pipelines.blur_pipeline.as_ref()?;
         let compose = self
-            .compose_pipelines
-            .get(&self.format)
-            .or_else(|| self.grade.as_ref().map(|g| &g.pipeline))?;
+            .pipelines.compose_pipelines
+            .get(&self.gpu.format)
+            .or_else(|| self.targets.grade.as_ref().map(|g| &g.pipeline))?;
         Some(FrameAttachments {
             scene: &post.scene_view,
             bloom_horizontal: &post.blur_a_view,
             bloom_vertical: &post.blur_b_view,
-            view_projection: self.view_projection,
+            view_projection: self.frame.view_projection,
             bloom_pipeline: &bloom.state,
             compose_pipeline: &compose.state,
         })

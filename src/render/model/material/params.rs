@@ -1,5 +1,4 @@
 use super::*;
-use crate::assets::model::texture_array_layout_is_valid;
 
 pub(crate) fn material_array_params(prepared_material: PreparedMaterial) -> [f32; 4] {
     let tile = prepared_material.resource_availability.tile_array;
@@ -23,16 +22,20 @@ pub(crate) fn material_tile_lod_params<M: ModelRenderData + ?Sized>(
         prepared_material.resource_availability.tile_array.status,
         crate::render::PreparedTextureArrayStatus::Ready
     );
-    let has_packed_color_table = material_baked_color_table_ramps_are_ab(material, model);
-    let has_packed_tile = material_baked_color_table_tile_ramps_are_ab(material, model);
+    let rows = material.active_color_table().filter(|_| {
+        material
+            .index_texture
+            .and_then(|i| model.textures().get(i))
+            .is_some()
+    });
     [
         if tile_ready {
             finite_or(material.tile_mip_bias_offset, 0.0).clamp(-16.0, 15.99)
         } else {
             0.0
         },
-        if has_packed_color_table { 1.0 } else { 0.0 },
-        if has_packed_color_table
+        rows.map_or(0., |rows| (rows.len() / 2) as f32),
+        if rows.is_some()
             && material
                 .shader_package_name
                 .as_deref()
@@ -47,109 +50,113 @@ pub(crate) fn material_tile_lod_params<M: ModelRenderData + ?Sized>(
         } else {
             0.0
         },
-        if has_packed_tile { 1.0 } else { 0.0 },
+        f32::from(rows.is_some() && material.base_color_texture.is_some()),
     ]
-}
-
-pub(crate) fn material_baked_color_table_ramps_are_ab<M: ModelRenderData + ?Sized>(
-    material: &ModelMaterial,
-    model: &M,
-) -> bool {
-    let has_layout = |index: Option<usize>, expected_kind, expected_layout| {
-        index
-            .and_then(|index| model.textures().get(index))
-            .is_some_and(|texture| {
-                texture.kind == expected_kind && texture.texel_layout == expected_layout
-            })
-    };
-    let generic = crate::render::ModelTextureTexelLayout::ColorTableRampAb;
-    // The base ramp lives in `colorset_diffuse_texture` when the shader composes
-    // the full-resolution diffuse; otherwise the base texture itself is the ramp.
-    let base_ramp = material
-        .colorset_diffuse_texture
-        .or(material.base_color_texture);
-    has_layout(base_ramp, crate::render::ModelTextureKind::BaseColor, generic)
-        && has_layout(
-            material.specular_texture,
-            crate::render::ModelTextureKind::Specular,
-            generic,
-        )
-        && has_layout(
-            material.material_properties_texture,
-            crate::render::ModelTextureKind::MaterialProperties,
-            generic,
-        )
-        && has_layout(
-            material.sheen_properties_texture,
-            crate::render::ModelTextureKind::SheenProperties,
-            generic,
-        )
-        && has_layout(
-            material.sphere_properties_texture,
-            crate::render::ModelTextureKind::SphereProperties,
-            generic,
-        )
-}
-
-pub(crate) fn material_colorset_params<M: ModelRenderData + ?Sized>(
-    material: &ModelMaterial,
-    model: &M,
-) -> [f32; 4] {
-    let composes_in_shader = material.colorset_diffuse_texture.is_some_and(|index| {
-        model.textures().get(index).is_some_and(|texture| {
-            texture.kind == crate::render::ModelTextureKind::BaseColor
-                && texture.texel_layout == crate::render::ModelTextureTexelLayout::ColorTableRampAb
-        })
-    });
-    [if composes_in_shader { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0]
-}
-
-pub(crate) fn material_baked_color_table_tile_ramps_are_ab<M: ModelRenderData + ?Sized>(
-    material: &ModelMaterial,
-    model: &M,
-) -> bool {
-    let has_layout = |index: Option<usize>, expected_kind| {
-        index
-            .and_then(|index| model.textures().get(index))
-            .is_some_and(|texture| {
-                texture.kind == expected_kind
-                    && texture.texel_layout == crate::render::ModelTextureTexelLayout::ColorTableTileRampAb
-            })
-    };
-    has_layout(
-        material.tile_properties_texture,
-        crate::render::ModelTextureKind::TileProperties,
-    ) && has_layout(
-        material.tile_matrix_texture,
-        crate::render::ModelTextureKind::TileMatrixProperties,
-    )
-}
-
-pub(crate) fn model_texture_pair_for_kinds<M: ModelRenderData + ?Sized>(
-    model: &M,
-    first_kind: ModelTextureKind,
-    second_kind: ModelTextureKind,
-) -> Option<[usize; 2]> {
-    let textures = model.textures();
-    let first = textures.iter().position(|texture| texture.kind == first_kind)?;
-    let second = textures.iter().position(|texture| texture.kind == second_kind)?;
-    texture_array_pair_is_compatible(&textures[first], &textures[second]).then_some([first, second])
-}
-
-pub(crate) fn texture_array_pair_is_compatible(
-    first: &ModelTexture,
-    second: &ModelTexture,
-) -> bool {
-    texture_array_layout_is_valid(first)
-        && texture_array_layout_is_valid(second)
-        && first.width == second.width
-        && first.height == second.height
-        && first.array_size == second.array_size
-        && first.array_layer_height == second.array_layer_height
 }
 
 pub(crate) fn fallback_material() -> ModelMaterial {
     ModelMaterial {
+        package: crate::assets::model::MaterialPackageFields {
+            specular_type: MaterialSpecularType::Default,
+            specular_type_raw: None,
+            flow_mode: MaterialFlowMode::Standard,
+            value_mode: crate::render::MaterialValueMode::Single,
+            value_mode_raw: None,
+            sub_color_mode: crate::render::MaterialSubColorMode::None,
+            decal_color_mode: crate::render::MaterialDecalColorMode::Off,
+            decal_color_mode_raw: None,
+            skin_value_mode: crate::render::MaterialSkinValueMode::None,
+            character_scroll_variant: crate::render::MaterialCharacterScrollVariant::None,
+            character_scroll_variant_raw: None,
+            character_scroll_slot0: [1.0, 1.0, 0.0, 0.0],
+            character_scroll_slot1: [1.0, 1.0, 0.0, 0.0],
+            water_deep_color: [0.3529, 0.372_549, 0.3921, 1.0],
+            water_refraction_color: [0.4117, 0.4313, 0.4509, 1.0],
+            water_whitecap_color: [0.4509, 0.4705, 0.4901, 0.3],
+            river_whitecap: None,
+            water_optics: None,
+            lip_roughness_scale: 0.7,
+            glass_ior: 1.0,
+            glass_thickness_max: 0.01,
+            toon_bands: 0,
+            toon_ramp_texture: None,
+            crest_texture: None,
+            vertical_fog: None,
+            vertex_color_emissive: false,
+            bg_surface: None,
+            crystal_env_blend: 0.0,
+            multi_normal_scale: 1.0,
+            detail_normal_scale: 1.0,
+            multi_detail_normal_scale: 1.0,
+            tile_index: 0.0,
+            tile_alpha: 1.0,
+            tile_scale: [16.0, 16.0],
+            toon_index: 0.0,
+            toon_light_scale: 2.0,
+            toon_light_spec_aperture: 50.0,
+            toon_reflection_scale: 2.5,
+            toon_spec_index: 4.0e-45,
+            sheen_rate: 0.0,
+            sheen_tint_rate: 0.0,
+            sheen_aperture: 1.0,
+            sphere_map_index: 0.0,
+            detail_id: 0.0,
+            multi_detail_id: 0.0,
+            detail_color: [0.5, 0.5, 0.5, 1.0],
+            multi_detail_color: [0.5, 0.5, 0.5, 1.0],
+            detail_color_strength: [0.3; 4],
+            shader_multi_diffuse_color: [1.0, 1.0, 1.0, 1.0],
+            shader_multi_emissive_color: [0.0, 0.0, 0.0, 1.0],
+            outline_color: [0.0, 0.0, 0.0, 1.0],
+            outline_width: 0.0,
+            specular_color_mask: [1.0, 1.0, 1.0, 1.0],
+            tile_mip_bias_offset: 0.0,
+            vertex_movement_scale: 1.0,
+            vertex_movement_max_length: 1.0,
+            detail_color_uv_scale: [4.0, 4.0, 4.0, 4.0],
+            detail_normal_uv_scale: [4.0, 4.0, 4.0, 4.0],
+            color_uv_scale: [1.0; 4],
+            normal_uv_scale: [1.0; 4],
+            specular_uv_scale: [1.0; 4],
+            white_eye_color: [1.0, 1.0, 1.0, 0.0],
+            iris_ring_color: [1.0, 1.0, 1.0, 1.0],
+            iris_ring_emissive_intensity: 0.25,
+            iris_ring_uv_radius: [0.158, 0.174],
+            iris_ring_uv_fade_width: [0.04, 0.02],
+            lightshaft_color: [1.0, 1.0, 1.0, 1.0],
+            lightshaft_tex_anim: [0.0, 0.0, 0.0, 0.0],
+            lightshaft_tex_u: [1.0, 0.0, 0.0, 0.0],
+            lightshaft_tex_v: [0.0, 1.0, 0.0, 0.0],
+            lightshaft_ray: [0.0, 0.0, 0.0, 0.0],
+            lightshaft_type: crate::render::MaterialLightShaftType::None,
+            lightshaft_type_raw: None,
+            lightshaft_angle_clip: 0.0,
+            lightshaft_near_clip: 0.25,
+            has_color_dye_table: false,
+            color_dye_table: None,
+            color_table_rows: None,
+            staining_application: None,
+            character_colors: None,
+            texture_arrays: crate::render::ModelMaterialTextureArrays::default(),
+            color_table_coverage: None,
+            stained_color_table_rows: None,
+            secondary_base_color_texture: None,
+            secondary_normal_texture: None,
+            skin_diffuse_texture: None,
+            skin_normal_texture: None,
+            skin_mask_texture: None,
+            material_map_texture: None,
+            multi_map_texture: None,
+            secondary_specular_texture: None,
+            environment_texture: None,
+            catchlight_texture: None,
+            index_texture: None,
+            water_wave_texture: None,
+            water_wave1_texture: None,
+            water_whitecap_texture: None,
+            water_caustics_texture: None,
+            wrinkle_mask_texture: None,
+        },
         slot: 0,
         material_index: 0,
         name: "fallback".to_string(),
@@ -161,103 +168,22 @@ pub(crate) fn fallback_material() -> ModelMaterial {
         alpha_threshold: 0.0,
         draw_depth_mode: MaterialDrawDepthMode::None,
         lighting_mode: MaterialLightingMode::Default,
-        specular_type: MaterialSpecularType::Default,
-        specular_type_raw: None,
-        flow_mode: MaterialFlowMode::Standard,
-        value_mode: crate::render::MaterialValueMode::Single,
-        value_mode_raw: None,
-        sub_color_mode: crate::render::MaterialSubColorMode::None,
-        decal_color_mode: crate::render::MaterialDecalColorMode::Off,
-        decal_color_mode_raw: None,
-        skin_value_mode: crate::render::MaterialSkinValueMode::None,
-        character_scroll_variant: crate::render::MaterialCharacterScrollVariant::None,
-        character_scroll_variant_raw: None,
-        character_scroll_slot0: [1.0, 1.0, 0.0, 0.0],
-        character_scroll_slot1: [1.0, 1.0, 0.0, 0.0],
         transparency: 0.0,
-        water_deep_color: [0.3529, 0.372_549, 0.3921, 1.0],
-        water_refraction_color: [0.4117, 0.4313, 0.4509, 1.0],
-        water_whitecap_color: [0.4509, 0.4705, 0.4901, 0.3],
-        river_whitecap: None,
-        water_optics: None,
-        lip_roughness_scale: 0.7,
         alpha_aperture: 2.0,
         alpha_offset: 0.0,
         vertex_alpha_to_one: 0.0,
         shadow_alpha_threshold: 0.5,
-        glass_ior: 1.0,
-        glass_thickness_max: 0.01,
-        toon_bands: 0,
-        toon_ramp_texture: None,
-        crest_texture: None,
-        vertical_fog: None,
-        vertex_color_emissive: false,
-        bg_surface: None,
-        crystal_env_blend: 0.0,
         normal_scale: 1.0,
-        multi_normal_scale: 1.0,
-        detail_normal_scale: 1.0,
-        multi_detail_normal_scale: 1.0,
-        tile_index: 0.0,
-        tile_alpha: 1.0,
-        tile_scale: [16.0, 16.0],
-        toon_index: 0.0,
-        toon_light_scale: 2.0,
-        toon_light_spec_aperture: 50.0,
-        toon_reflection_scale: 2.5,
-        toon_spec_index: 4.0e-45,
-        sheen_rate: 0.0,
-        sheen_tint_rate: 0.0,
-        sheen_aperture: 1.0,
-        sphere_map_index: 0.0,
-        detail_id: 0.0,
-        multi_detail_id: 0.0,
-        detail_color: [0.5, 0.5, 0.5, 1.0],
-        multi_detail_color: [0.5, 0.5, 0.5, 1.0],
-        detail_color_strength: [0.3; 4],
         shader_diffuse_color: [1.0, 1.0, 1.0, 1.0],
-        shader_multi_diffuse_color: [1.0, 1.0, 1.0, 1.0],
         shader_emissive_color: [0.0, 0.0, 0.0, 1.0],
-        shader_multi_emissive_color: [0.0, 0.0, 0.0, 1.0],
-        outline_color: [0.0, 0.0, 0.0, 1.0],
-        outline_width: 0.0,
-        specular_color_mask: [1.0, 1.0, 1.0, 1.0],
         ssao_mask: 1.0,
         ambient_occlusion_mask: None,
         texture_mip_bias: 0.0,
-        tile_mip_bias_offset: 0.0,
         shadow_pos_offset: 0.0,
-        vertex_movement_scale: 1.0,
-        vertex_movement_max_length: 1.0,
-        detail_color_uv_scale: [4.0, 4.0, 4.0, 4.0],
-        detail_normal_uv_scale: [4.0, 4.0, 4.0, 4.0],
         uv_scroll: [0.0, 0.0, 0.0, 0.0],
-        color_uv_scale: [1.0; 4],
-        normal_uv_scale: [1.0; 4],
-        specular_uv_scale: [1.0; 4],
-        white_eye_color: [1.0, 1.0, 1.0, 0.0],
-        iris_ring_color: [1.0, 1.0, 1.0, 1.0],
-        iris_ring_emissive_intensity: 0.25,
-        iris_ring_uv_radius: [0.158, 0.174],
-        iris_ring_uv_fade_width: [0.04, 0.02],
-        lightshaft_color: [1.0, 1.0, 1.0, 1.0],
-        lightshaft_tex_anim: [0.0, 0.0, 0.0, 0.0],
-        lightshaft_tex_u: [1.0, 0.0, 0.0, 0.0],
-        lightshaft_tex_v: [0.0, 1.0, 0.0, 0.0],
-        lightshaft_ray: [0.0, 0.0, 0.0, 0.0],
-        lightshaft_type: crate::render::MaterialLightShaftType::None,
-        lightshaft_type_raw: None,
-        lightshaft_angle_clip: 0.0,
-        lightshaft_near_clip: 0.25,
         opacity: 1.0,
         render_backfaces: true,
         apply_vertex_color: false,
-        has_color_dye_table: false,
-        color_dye_table: None,
-        color_table_rows: None,
-        staining_application: None,
-        character_colors: None,
-        texture_arrays: crate::render::ModelMaterialTextureArrays::default(),
         fallback_color: [0.78, 0.72, 0.64],
         diffuse_color: [0.78, 0.72, 0.64],
         specular_color: [0.35, 0.35, 0.35],
@@ -266,32 +192,10 @@ pub(crate) fn fallback_material() -> ModelMaterial {
         metalness: 0.0,
         texture_indices: Vec::new(),
         base_color_texture: None,
-        colorset_diffuse_texture: None,
-        secondary_base_color_texture: None,
         normal_texture: None,
-        secondary_normal_texture: None,
         mask_texture: None,
-        skin_diffuse_texture: None,
-        skin_normal_texture: None,
-        skin_mask_texture: None,
-        material_map_texture: None,
-        multi_map_texture: None,
         specular_texture: None,
-        secondary_specular_texture: None,
         emissive_texture: None,
-        environment_texture: None,
-        catchlight_texture: None,
-        material_properties_texture: None,
-        tile_properties_texture: None,
-        sheen_properties_texture: None,
-        sphere_properties_texture: None,
-        tile_matrix_texture: None,
-        index_texture: None,
-        water_wave_texture: None,
-        water_wave1_texture: None,
-        water_whitecap_texture: None,
-        water_caustics_texture: None,
-        wrinkle_mask_texture: None,
     }
 }
 
@@ -308,22 +212,6 @@ pub(crate) fn effective_normal_texture(
     } else {
         material.normal_texture
     }
-}
-
-pub(crate) fn material_extra_texture_flags<M: ModelRenderData + ?Sized>(
-    material: &ModelMaterial,
-    model: &M,
-    prepared_material: PreparedMaterial,
-) -> [f32; 4] {
-    if prepared_material.feature_flags.uses_secondary_maps {
-        return [0.0; 4];
-    }
-    [
-        texture_presence_flag(model, material.tile_properties_texture),
-        texture_presence_flag(model, material.sheen_properties_texture),
-        texture_presence_flag(model, material.sphere_properties_texture),
-        texture_presence_flag(model, material.tile_matrix_texture),
-    ]
 }
 
 pub(crate) fn texture_presence_flag<M: ModelRenderData + ?Sized>(
@@ -459,20 +347,12 @@ pub(crate) fn material_toon_params(
 
 pub(crate) fn material_sheen_sphere_params(
     material: &ModelMaterial,
-    prepared_material: PreparedMaterial,
 ) -> [f32; 4] {
     [
         finite_or(material.sheen_aperture, 1.0),
         finite_or(material.sphere_map_index, 0.0),
-        if matches!(
-            prepared_material.texture_sampling.specular.color_space,
-            PreparedTextureColorSpace::Srgb
-        ) {
-            1.0
-        } else {
-            0.0
-        },
-        0.0,
+        f32::from(material.active_color_table().is_some() && material.specular_texture.is_none()),
+        f32::from(material.emissive_texture.is_some()),
     ]
 }
 
@@ -535,7 +415,7 @@ pub(crate) fn material_specular_and_vertex_params(
         .shader_package_name
         .as_deref()
         .is_some_and(|name| name.eq_ignore_ascii_case("bg.shpk"));
-    let mut primary = [1., 1., 1., if is_bg { 1. } else { -1. }];
+    let mut primary = [1., 1., 1., if is_bg { 1. } else { 0. }];
     let mut secondary = [1., 1., 1., vertex_mode];
     if is_bg && let Some(bg) = material.bg_surface {
         primary[..3].copy_from_slice(&bg.specular);
@@ -745,7 +625,7 @@ pub(crate) fn material_movement_and_shaft(
     let near_clip = if family == MaterialShaderFamily::LightShaft {
         finite_or(material.lightshaft_near_clip, 0.25).max(0.)
     } else {
-        -1.
+        0.
     };
     [
         movement,
@@ -790,23 +670,14 @@ pub(crate) fn material_uv_source_params(
             prepared_uv_source_value(uv_sources.multi_map),
             prepared_uv_source_value(uv_sources.specular),
             prepared_uv_source_value(uv_sources.emissive),
-            prepared_uv_source_value(uv_sources.material_properties),
+            0.,
         ],
-        if prepared_material.feature_flags.uses_secondary_maps {
-            [
-                prepared_uv_source_value(uv_sources.secondary_base_color),
-                prepared_uv_source_value(uv_sources.secondary_normal),
-                prepared_uv_source_value(uv_sources.secondary_specular),
-                prepared_uv_source_value(uv_sources.tile_matrix),
-            ]
-        } else {
-            [
-                prepared_uv_source_value(uv_sources.tile_properties),
-                prepared_uv_source_value(uv_sources.sheen_properties),
-                prepared_uv_source_value(uv_sources.sphere_properties),
-                prepared_uv_source_value(uv_sources.tile_matrix),
-            ]
-        },
+        [
+            prepared_uv_source_value(uv_sources.secondary_base_color),
+            prepared_uv_source_value(uv_sources.secondary_normal),
+            prepared_uv_source_value(uv_sources.secondary_specular),
+            0.,
+        ],
         [
             prepared_uv_source_value(uv_sources.index),
             prepared_uv_source_value(uv_sources.other),
@@ -832,23 +703,14 @@ pub(crate) fn material_uv_scroll_mask_params(
             value(scroll.multi_map),
             value(scroll.specular),
             value(scroll.emissive),
-            value(scroll.material_properties),
+            0.,
         ],
-        if prepared_material.feature_flags.uses_secondary_maps {
-            [
-                value(scroll.secondary_base_color),
-                value(scroll.secondary_normal),
-                value(scroll.secondary_specular),
-                value(scroll.tile_matrix),
-            ]
-        } else {
-            [
-                value(scroll.tile_properties),
-                value(scroll.sheen_properties),
-                value(scroll.sphere_properties),
-                value(scroll.tile_matrix),
-            ]
-        },
+        [
+            value(scroll.secondary_base_color),
+            value(scroll.secondary_normal),
+            value(scroll.secondary_specular),
+            0.,
+        ],
         [value(scroll.index), value(scroll.other), 0.0, 0.0],
     )
 }

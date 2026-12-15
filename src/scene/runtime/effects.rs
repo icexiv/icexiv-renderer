@@ -4,27 +4,27 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::assets::avfx::{VfxCameraViewSnapshot, VfxMeshInstance, VfxQuad};
-use crate::assets::vfx::WeaponVfxAttachments;
+use crate::assets::vfx::ModelVfxAttachments;
 use crate::assets::{AssetId, Assets};
 use crate::diagnostics::DiagnosticEvent;
-use crate::render::{ModelRenderContext, PreparedModelOptions, WeaponVfxPlayback};
+use crate::render::{ModelRenderContext, PreparedModelOptions, ModelVfxPlayback};
 
 use super::{Entity, InstanceId, Scene, SceneError};
 
 pub(super) struct Resident {
-    mounts: Arc<WeaponVfxAttachments>,
+    mounts: Arc<ModelVfxAttachments>,
     enabled: bool,
     frame: Option<ResidentFrame>,
 }
 
 pub(crate) struct ResidentFrame {
-    pub(crate) targets: crate::assets::WeaponVfxModelTargets,
+    pub(crate) targets: crate::assets::ModelVfxModelTargets,
     pub(crate) models: [Vec<InstanceId>; 4],
     pub(crate) surface_version: u64,
     surface_keys: HashMap<InstanceId, crate::render::model::ModelCacheKey>,
     checked_revision: u64,
-    pub(crate) mounts: Arc<WeaponVfxAttachments>,
-    pub(crate) playback: WeaponVfxPlayback,
+    pub(crate) mounts: Arc<ModelVfxAttachments>,
+    pub(crate) playback: ModelVfxPlayback,
     pub(crate) offsets: HashMap<String, [f32; 3]>,
     pub(crate) time: f32,
     model: AssetId,
@@ -44,7 +44,7 @@ impl Scene {
     pub fn set_resident_mounts(
         &mut self,
         id: InstanceId,
-        mut mounts: WeaponVfxAttachments,
+        mut mounts: ModelVfxAttachments,
     ) -> Result<(), SceneError> {
         let entity = self.entity(id).ok_or_else(|| unknown_entity(id))?;
         let name = entity.name.clone().unwrap_or_else(|| id.0.to_string());
@@ -85,7 +85,7 @@ impl Scene {
     }
 
     /// Loaded resident data and surface targets, including models with no emitted effects.
-    pub fn resident_mounts(&self, id: InstanceId) -> Option<&WeaponVfxAttachments> {
+    pub fn resident_mounts(&self, id: InstanceId) -> Option<&ModelVfxAttachments> {
         self.residents.get(&id).map(|r| r.mounts.as_ref())
     }
 
@@ -206,7 +206,7 @@ impl Scene {
                         geometry.insert(id, layout.draw_batches);
                     }
                     if rebuild {
-                        let playback = WeaponVfxPlayback::for_scene(
+                        let playback = ModelVfxPlayback::for_scene(
                             &resident.mounts,
                             &offsets,
                             self.camera_view,
@@ -298,7 +298,7 @@ mod tests {
     use super::*;
     use crate::assets::ModelAsset;
     use crate::assets::model::ModelMesh;
-    use crate::assets::vfx::{WeaponVfxAttachment, WeaponVfxData};
+    use crate::assets::vfx::{ModelVfxAttachment, ModelVfxData};
     use crate::scene::EntitySpec;
 
     fn model() -> ModelAsset {
@@ -323,11 +323,11 @@ mod tests {
         }
     }
 
-    fn mounts() -> WeaponVfxAttachments {
-        WeaponVfxAttachments {
-            attachments: vec![WeaponVfxAttachment {
+    fn mounts() -> ModelVfxAttachments {
+        ModelVfxAttachments {
+            attachments: vec![ModelVfxAttachment {
                 model_path: "weapon.mdl".into(),
-                data: WeaponVfxData {
+                data: ModelVfxData {
                     file: crate::scene::particles::tests::document(),
                     ..Default::default()
                 },

@@ -1,9 +1,8 @@
 use super::*;
 use crate::assets::model::{
-    ColorTableRowColors, MaterialAlphaMode, MaterialCharacterScrollVariant,
-    MaterialDecalColorMode, MaterialLightingMode, ModelBounds, ModelData,
-    ModelMaterialCharacterColors, ModelMesh, ModelTexture, ModelTextureKind,
-    ModelTextureTexelLayout, ModelVertex, bake_color_table_maps,
+    ColorTableRowColors, MaterialAlphaMode, MaterialCharacterScrollVariant, MaterialDecalColorMode,
+    MaterialLightingMode, ModelBounds, ModelData, ModelMaterialCharacterColors, ModelMesh,
+    ModelTexture, ModelTextureKind, ModelTextureTexelLayout, ModelVertex,
 };
 use crate::render::test_support::{ModelSnapshotOptions, render_model_snapshot_with_options};
 
@@ -255,20 +254,6 @@ fn gpu_character_scroll_dual_layer_uv1_animation_and_blend_modes() {
                 ..Default::default()
             },
         ];
-        let baked = bake_color_table_maps(&rows, &[0, 255, 0, 255]).expect("bake scroll rows");
-        let ab_tex = |kind, rgba: Vec<u8>, rgba_f32: Vec<[f32; 4]>| ModelTexture {
-            path: format!("synthetic://{kind:?}"),
-            kind,
-            cube_mips: Vec::new(),
-            texel_layout: ModelTextureTexelLayout::ColorTableRampAb,
-            width: 2,
-            height: 1,
-            array_size: 1,
-            array_layer_height: 1,
-            rgba,
-            rgba_f32: Some(rgba_f32),
-            bc: None,
-        };
         // Catchlight texture: left half dark (0), right half bright (255).
         let mut catch_rgba = vec![0u8; 4 * 4 * 4];
         for y in 0..4 {
@@ -299,30 +284,14 @@ fn gpu_character_scroll_dual_layer_uv1_animation_and_blend_modes() {
         mat.character_scroll_slot0 = [1.0, 1.0, 0.5, 0.0];
         mat.character_scroll_slot1 = [1.0, 1.0, 0.0, 0.0];
         mat.color_table_rows = Some(rows);
-        mat.base_color_texture = Some(0);
-        mat.specular_texture = Some(1);
-        mat.material_properties_texture = Some(2);
-        mat.sheen_properties_texture = Some(3);
-        mat.sphere_properties_texture = Some(4);
-        mat.emissive_texture = Some(5);
-        mat.index_texture = Some(6);
-        mat.catchlight_texture = Some(7);
+        mat.index_texture = Some(0);
+        mat.catchlight_texture = Some(1);
         mat.diffuse_color = [1.0; 3];
 
         ModelData {
             bounds: ModelBounds::default(),
             materials: vec![mat],
             textures: vec![
-                ab_tex(ModelTextureKind::BaseColor, baked.diffuse_ab_rgba, baked.diffuse_ab_rgba_f32),
-                ab_tex(ModelTextureKind::Specular, baked.specular_ab_rgba, baked.specular_ab_rgba_f32),
-                ab_tex(ModelTextureKind::MaterialProperties, baked.material_ab_rgba, baked.material_ab_rgba_f32),
-                ab_tex(ModelTextureKind::SheenProperties, baked.sheen_properties_ab_rgba, baked.sheen_properties_ab_rgba_f32),
-                ab_tex(ModelTextureKind::SphereProperties, baked.sphere_properties_ab_rgba, baked.sphere_properties_ab_rgba_f32),
-                ab_tex(
-                    ModelTextureKind::Emissive,
-                    baked.emissive_ab_rgba.unwrap(),
-                    baked.emissive_ab_rgba_f32.unwrap(),
-                ),
                 index_tex,
                 catchlight,
             ],

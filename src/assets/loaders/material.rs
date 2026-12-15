@@ -5,22 +5,20 @@ use super::material_diagnostics::{
 };
 use super::mesh::ModelPathContext;
 use super::mtrl_adapter::ParsedMaterial;
-use super::staining::{LoadedMaterialColorTable, WeaponStainingTemplates, apply_weapon_staining};
+use super::staining::{LoadedMaterialColorTable, StainingTemplates, apply_staining};
 use super::texture::{
-    BakedWeaponTextureIndices, ColorTableDiffuseComposition, WeaponTextureSet,
-    apply_color_table_index_fallback, assign_weapon_texture_slot, choose_fallback_base_texture,
-    color_table_diffuse_composition, fallback_weapon_material, preview_emissive_color,
-    push_or_replace_baked_texture, push_or_replace_baked_texture_with_float_channels,
-    refresh_texture_set_alpha, resolve_color_table_base_texture, summarize_material_colors,
-    weapon_color_table_rows,
+    ColorTableDiffuseComposition, ModelTextureSet, apply_color_table_index_fallback,
+    assign_model_texture_slot, choose_fallback_base_texture, color_table_diffuse_composition,
+    fallback_model_material, preview_emissive_color, refresh_texture_set_alpha,
+    summarize_material_colors, model_color_table_rows,
 };
 use crate::assets::model::{
     ColorTableRowColors, MaterialAlphaMode, MaterialCharacterScrollVariant, MaterialDecalColorMode,
     MaterialDrawDepthMode, MaterialFlowMode, MaterialLightShaftType, MaterialLightingMode,
     MaterialRenderMode, MaterialShaderFamily, MaterialSkinValueMode, MaterialSpecularType,
-    MaterialSubColorMode, MaterialValueMode, ModelColorDyeTable, ModelMaterial, ModelMaterialReferenceFallback,
-    ModelMaterialReferenceFallbackKind, ModelMaterialTextureArrays, ModelMesh, ModelTexture,
-    ModelTextureKind, ModelTextureTexelLayout, VerticalFogMaterial, bake_color_table_ab_maps,
+    MaterialSubColorMode, MaterialValueMode, ModelColorDyeTable, ModelMaterial,
+    ModelMaterialReferenceFallback, ModelMaterialReferenceFallbackKind, ModelMaterialTextureArrays,
+    ModelMesh, ModelTexture, ModelTextureKind, ModelTextureTexelLayout, VerticalFogMaterial,
     material_color, material_shader_family,
 };
 use crate::assets::resource::AsyncResource;
@@ -270,7 +268,7 @@ pub(super) async fn assign_model_materials_from_async_resource<R: AsyncResource 
     paths: ModelPathContext,
     material_version: Option<u16>,
     model_path: &str,
-    staining: &WeaponStainingTemplates,
+    staining: &StainingTemplates,
     meshes: &mut [ModelMesh],
     materials: &mut Vec<ModelMaterial>,
     textures: &mut Vec<ModelTexture>,
@@ -309,7 +307,7 @@ pub(super) async fn assign_model_materials_from_async_resource<R: AsyncResource 
                 file.texture_paths
                     .iter()
                     .filter_map(|raw| {
-                        weapon_texture_candidate_paths(&file.path, raw)
+                        model_texture_candidate_paths(&file.path, raw)
                             .into_iter()
                             .next()
                     })
@@ -402,7 +400,7 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
     resource: &R,
     input: Option<MaterialFile>,
     shaders: &mut HashMap<String, Option<Vec<u8>>>,
-    staining: &WeaponStainingTemplates,
+    staining: &StainingTemplates,
     material_index: u16,
     material_name: String,
     slot: usize,
@@ -420,7 +418,7 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
         shader_path,
     }) = input
     else {
-        return fallback_weapon_material(slot, material_index, material_name, fallback);
+        return fallback_model_material(slot, material_index, material_name, fallback);
     };
     push_loaded_path(loaded_paths, path.clone());
     let shader_package_name = material.shader_package_name.clone();
@@ -432,7 +430,7 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
     let mut color_table_rows = material
         .color_table
         .as_ref()
-        .and_then(weapon_color_table_rows);
+        .and_then(model_color_table_rows);
     let reference_fallback = resolve_loaded_color_table_reference(
         slot,
         material_index,
@@ -445,7 +443,7 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
     let fallback_index_texture =
         loaded_color_table_reference_index_texture(reference_fallback.as_ref(), loaded_materials);
     let base_color_table_rows = color_table_rows.clone();
-    let staining_application = apply_weapon_staining(
+    let staining_application = apply_staining(
         color_table_rows.as_deref_mut(),
         color_dye_table.as_ref(),
         staining,
@@ -473,7 +471,7 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
     }
     let family = material_shader_family(Some(&shader_package_name));
     let toon_ramp_texture = if shader_package_name == "characterinc.shpk" {
-        load_weapon_texture_from_async_resource(resource, &path, TOON_RAMP_PATH, ModelTextureKind::Other,
+        load_model_texture_from_async_resource(resource, &path, TOON_RAMP_PATH, ModelTextureKind::Other,
             None, textures, loaded_paths).await
     } else {
         None
@@ -568,7 +566,7 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
     let lightshaft_ray = composed_material_lightshaft_ray(&semantics);
     let lightshaft_angle_clip = composed_material_lightshaft_angle_clip(&semantics);
     let lightshaft_near_clip = composed_material_lightshaft_near_clip(&semantics);
-    let mut texture_set = load_weapon_material_textures_from_async_resource(
+    let mut texture_set = load_model_material_textures_from_async_resource(
         resource,
         &path,
         &texture_paths,
@@ -587,7 +585,7 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
     if let Some(index) = water_caustics_texture {
         add_unique_index(&mut texture_set.indices, index);
     }
-    let alpha_mode = weapon_material_alpha_mode(
+    let alpha_mode = model_material_alpha_mode(
         &shader_package_name,
         shader_flags,
         &texture_set,
@@ -596,128 +594,162 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
     );
     let alpha_threshold =
         material_alpha_threshold.unwrap_or_else(|| default_alpha_threshold(alpha_mode));
-    let render_mode = weapon_material_render_mode(alpha_mode);
-    let opacity = weapon_material_opacity(render_mode);
+    let render_mode = model_material_render_mode(alpha_mode);
+    let opacity = model_material_opacity(render_mode);
     let render_backfaces = material_render_backfaces(shader_flags);
-    let diffuse_color = if texture_set.base_color.is_some() {
+    let diffuse_color = if texture_set.base_color.is_some()
+        || (texture_set.index.is_some() && color_table_rows.is_some())
+    {
         [1.0, 1.0, 1.0]
     } else {
         summary.diffuse
     };
-    let emissive_color = preview_emissive_color(summary.emissive, &texture_set);
+    let color_table_coverage = color_table_rows.as_deref().and_then(|rows| {
+        let texture = textures.get(texture_set.index?)?;
+        Some(crate::assets::model::ColorTableCoverage::from_index(
+            rows.len(), &texture.decoded_rgba(),
+        ))
+    });
+    let emissive_color = preview_emissive_color(
+        summary.emissive,
+        texture_set.emissive.is_some() || color_table_coverage
+            .zip(color_table_rows.as_deref()).is_some_and(|(usage, rows)| usage.emits(rows)),
+        texture_set.mask.is_some(),
+    );
 
     ModelMaterial {
+        package: crate::assets::model::MaterialPackageFields {
+            toon_bands: 0,
+            toon_ramp_texture,
+            crest_texture: None,
+            vertical_fog: (material_shader_family(Some(&shader_package_name))
+                == MaterialShaderFamily::VerticalFog)
+                .then(|| composed_vertical_fog(&semantics)),
+            water_optics: water_optics(&shader_package_name, &semantics),
+            flow_mode,
+            specular_type,
+            specular_type_raw,
+            value_mode,
+            value_mode_raw,
+            sub_color_mode,
+            decal_color_mode,
+            decal_color_mode_raw,
+            skin_value_mode,
+            character_scroll_variant,
+            character_scroll_variant_raw,
+            character_scroll_slot0,
+            character_scroll_slot1,
+            lightshaft_type,
+            lightshaft_type_raw,
+            water_deep_color,
+            water_refraction_color,
+            water_whitecap_color,
+            river_whitecap,
+            lip_roughness_scale: lip_roughness_scale(&semantics),
+            glass_ior,
+            glass_thickness_max,
+            bg_surface,
+            vertex_color_emissive,
+            crystal_env_blend: semantics
+                .material_constant_first_f32(CRYSTAL_ENV_BLEND)
+                .unwrap_or(0.0),
+            multi_normal_scale,
+            detail_normal_scale,
+            multi_detail_normal_scale,
+            tile_index,
+            tile_alpha,
+            tile_scale,
+            toon_index,
+            toon_light_scale,
+            toon_light_spec_aperture,
+            toon_reflection_scale,
+            toon_spec_index,
+            sheen_rate,
+            sheen_tint_rate,
+            sheen_aperture,
+            sphere_map_index,
+            detail_id,
+            multi_detail_id,
+            detail_color,
+            multi_detail_color,
+            detail_color_strength,
+            shader_multi_diffuse_color,
+            shader_multi_emissive_color,
+            outline_color,
+            outline_width,
+            specular_color_mask,
+            tile_mip_bias_offset,
+            vertex_movement_scale,
+            vertex_movement_max_length,
+            detail_color_uv_scale,
+            detail_normal_uv_scale,
+            color_uv_scale,
+            normal_uv_scale,
+            specular_uv_scale,
+            white_eye_color,
+            iris_ring_color,
+            iris_ring_emissive_intensity,
+            iris_ring_uv_radius,
+            iris_ring_uv_fade_width,
+            lightshaft_color,
+            lightshaft_tex_anim,
+            lightshaft_tex_u,
+            lightshaft_tex_v,
+            lightshaft_ray,
+            lightshaft_angle_clip,
+            lightshaft_near_clip,
+            has_color_dye_table: color_dye_table.is_some(),
+            color_dye_table,
+            color_table_rows: base_color_table_rows,
+            staining_application,
+            character_colors: None,
+            texture_arrays: ModelMaterialTextureArrays::default(),
+            color_table_coverage,
+            stained_color_table_rows: color_table_rows.filter(|_| staining.stain_ids != [0; 2]),
+            secondary_base_color_texture: texture_set.secondary_base_color,
+            secondary_normal_texture: texture_set.secondary_normal,
+            skin_diffuse_texture: texture_set.skin_diffuse,
+            skin_normal_texture: texture_set.skin_normal,
+            skin_mask_texture: texture_set.skin_mask,
+            material_map_texture: texture_set.material_map,
+            multi_map_texture: texture_set.multi_map,
+            secondary_specular_texture: texture_set.secondary_specular,
+            environment_texture: texture_set.environment,
+            catchlight_texture: texture_set.catchlight,
+            index_texture: texture_set.index,
+            water_wave_texture: texture_set.water_wave,
+            water_wave1_texture: texture_set.water_wave1,
+            water_whitecap_texture: texture_set.water_whitecap,
+            wrinkle_mask_texture: texture_set.wrinkle_mask,
+            water_caustics_texture,
+        },
         slot,
         material_index,
         name: material_name,
         path: Some(path),
         reference_fallback,
-        toon_bands: 0,
-        toon_ramp_texture,
-        crest_texture: None,
-        vertical_fog: (material_shader_family(Some(&shader_package_name)) == MaterialShaderFamily::VerticalFog)
-            .then(|| composed_vertical_fog(&semantics)),
-        water_optics: water_optics(&shader_package_name, &semantics),
         shader_package_name: Some(shader_package_name),
         render_mode,
         alpha_mode,
         alpha_threshold,
         draw_depth_mode,
         lighting_mode,
-        flow_mode,
-        specular_type,
-        specular_type_raw,
-        value_mode,
-        value_mode_raw,
-        sub_color_mode,
-        decal_color_mode,
-        decal_color_mode_raw,
-        skin_value_mode,
-        character_scroll_variant,
-        character_scroll_variant_raw,
-        character_scroll_slot0,
-        character_scroll_slot1,
-        lightshaft_type,
-        lightshaft_type_raw,
         transparency,
-        water_deep_color,
-        water_refraction_color,
-        water_whitecap_color,
-        river_whitecap,
-        lip_roughness_scale: lip_roughness_scale(&semantics),
         alpha_aperture,
         alpha_offset,
         vertex_alpha_to_one,
         shadow_alpha_threshold,
-        glass_ior,
-        glass_thickness_max,
-        bg_surface,
-        vertex_color_emissive,
-        crystal_env_blend: semantics
-            .material_constant_first_f32(CRYSTAL_ENV_BLEND)
-            .unwrap_or(0.0),
         normal_scale,
-        multi_normal_scale,
-        detail_normal_scale,
-        multi_detail_normal_scale,
-        tile_index,
-        tile_alpha,
-        tile_scale,
-        toon_index,
-        toon_light_scale,
-        toon_light_spec_aperture,
-        toon_reflection_scale,
-        toon_spec_index,
-        sheen_rate,
-        sheen_tint_rate,
-        sheen_aperture,
-        sphere_map_index,
-        detail_id,
-        multi_detail_id,
-        detail_color,
-        multi_detail_color,
-        detail_color_strength,
         shader_diffuse_color,
-        shader_multi_diffuse_color,
         shader_emissive_color,
-        shader_multi_emissive_color,
-        outline_color,
-        outline_width,
-        specular_color_mask,
         ssao_mask,
         ambient_occlusion_mask,
         texture_mip_bias,
-        tile_mip_bias_offset,
-        vertex_movement_scale,
-        vertex_movement_max_length,
         shadow_pos_offset,
-        detail_color_uv_scale,
-        detail_normal_uv_scale,
         uv_scroll,
-        color_uv_scale,
-        normal_uv_scale,
-        specular_uv_scale,
-        white_eye_color,
-        iris_ring_color,
-        iris_ring_emissive_intensity,
-        iris_ring_uv_radius,
-        iris_ring_uv_fade_width,
-        lightshaft_color,
-        lightshaft_tex_anim,
-        lightshaft_tex_u,
-        lightshaft_tex_v,
-        lightshaft_ray,
-        lightshaft_angle_clip,
-        lightshaft_near_clip,
         opacity,
         render_backfaces,
         apply_vertex_color,
-        has_color_dye_table: color_dye_table.is_some(),
-        color_dye_table,
-        color_table_rows: base_color_table_rows,
-        staining_application,
-        character_colors: None,
-        texture_arrays: ModelMaterialTextureArrays::default(),
         fallback_color: fallback,
         diffuse_color,
         specular_color: summary.specular,
@@ -726,36 +758,14 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
         metalness: summary.metalness,
         texture_indices: texture_set.indices,
         base_color_texture: texture_set.base_color,
-        colorset_diffuse_texture: texture_set.colorset_diffuse,
-        secondary_base_color_texture: texture_set.secondary_base_color,
         normal_texture: texture_set.normal,
-        secondary_normal_texture: texture_set.secondary_normal,
         mask_texture: texture_set.mask,
-        skin_diffuse_texture: texture_set.skin_diffuse,
-        skin_normal_texture: texture_set.skin_normal,
-        skin_mask_texture: texture_set.skin_mask,
-        material_map_texture: texture_set.material_map,
-        multi_map_texture: texture_set.multi_map,
         specular_texture: texture_set.specular,
-        secondary_specular_texture: texture_set.secondary_specular,
         emissive_texture: texture_set.emissive,
-        environment_texture: texture_set.environment,
-        catchlight_texture: texture_set.catchlight,
-        material_properties_texture: texture_set.material_properties,
-        tile_properties_texture: texture_set.tile_properties,
-        sheen_properties_texture: texture_set.sheen_properties,
-        sphere_properties_texture: texture_set.sphere_properties,
-        tile_matrix_texture: texture_set.tile_matrix,
-        index_texture: texture_set.index,
-        water_wave_texture: texture_set.water_wave,
-        water_wave1_texture: texture_set.water_wave1,
-        water_whitecap_texture: texture_set.water_whitecap,
-        wrinkle_mask_texture: texture_set.wrinkle_mask,
-        water_caustics_texture,
     }
 }
 
-async fn load_weapon_material_textures_from_async_resource<R: AsyncResource + ?Sized>(
+async fn load_model_material_textures_from_async_resource<R: AsyncResource + ?Sized>(
     resource: &R,
     material_path: &str,
     texture_paths: &[String],
@@ -765,13 +775,13 @@ async fn load_weapon_material_textures_from_async_resource<R: AsyncResource + ?S
     fallback_index_texture: Option<usize>,
     textures: &mut Vec<ModelTexture>,
     loaded_paths: &mut Vec<String>,
-) -> WeaponTextureSet {
-    let mut set = WeaponTextureSet::default();
+) -> ModelTextureSet {
+    let mut set = ModelTextureSet::default();
     for (texture_order, raw_texture_path) in texture_paths.iter().enumerate() {
         let sampler_role = sampler_role_for_texture(sampler_roles, texture_order);
         let sampler_kind = sampler_role.map(|role| role.kind);
-        let kind = classify_weapon_texture(raw_texture_path, sampler_kind);
-        let Some(texture_index) = load_weapon_texture_from_async_resource(
+        let kind = classify_model_texture(raw_texture_path, sampler_kind);
+        let Some(texture_index) = load_model_texture_from_async_resource(
             resource,
             material_path,
             raw_texture_path,
@@ -787,7 +797,7 @@ async fn load_weapon_material_textures_from_async_resource<R: AsyncResource + ?S
         if !set.indices.contains(&texture_index) {
             set.indices.push(texture_index);
         }
-        assign_weapon_texture_slot(
+        assign_model_texture_slot(
             &mut set,
             texture_index,
             &textures[texture_index],
@@ -796,48 +806,11 @@ async fn load_weapon_material_textures_from_async_resource<R: AsyncResource + ?S
     }
     apply_color_table_index_fallback(&mut set, fallback_index_texture, textures);
 
-    if let Some(baked) = bake_weapon_color_table_textures(
-        material_path,
-        color_table_rows,
-        set.index,
-        set.emissive.is_none(),
-        textures,
-    ) {
-        let resolved_base = resolve_color_table_base_texture(
-            set.base_color,
-            baked.base_color,
-            color_table_diffuse_composition,
-        );
-        set.base_color = Some(resolved_base.base_color);
-        add_unique_index(&mut set.indices, resolved_base.base_color);
-        set.colorset_diffuse = resolved_base.colorset_diffuse;
-        if let Some(colorset_diffuse) = resolved_base.colorset_diffuse {
-            add_unique_index(&mut set.indices, colorset_diffuse);
+    if set.index.is_some() && color_table_rows.is_some_and(|rows| rows.len() >= 2) {
+        if color_table_diffuse_composition == ColorTableDiffuseComposition::Replace {
+            set.base_color = None;
         }
-
-        if set.emissive.is_none() {
-            if let Some(emissive) = baked.emissive {
-                set.emissive = Some(emissive);
-                add_unique_index(&mut set.indices, emissive);
-            }
-        }
-
-        set.specular.get_or_insert(baked.specular);
-        add_unique_index(&mut set.indices, baked.specular);
-        set.material_properties
-            .get_or_insert(baked.material_properties);
-        add_unique_index(&mut set.indices, baked.material_properties);
-        set.tile_properties.get_or_insert(baked.tile_properties);
-        add_unique_index(&mut set.indices, baked.tile_properties);
-        set.sheen_properties.get_or_insert(baked.sheen_properties);
-        add_unique_index(&mut set.indices, baked.sheen_properties);
-        set.sphere_properties.get_or_insert(baked.sphere_properties);
-        add_unique_index(&mut set.indices, baked.sphere_properties);
-        set.tile_matrix.get_or_insert(baked.tile_matrix);
-        add_unique_index(&mut set.indices, baked.tile_matrix);
-    }
-
-    if set.base_color.is_none() {
+    } else if set.base_color.is_none() {
         set.base_color = choose_fallback_base_texture(&set.indices, textures);
     }
     refresh_texture_set_alpha(&mut set, textures);
@@ -845,7 +818,7 @@ async fn load_weapon_material_textures_from_async_resource<R: AsyncResource + ?S
     set
 }
 
-async fn load_weapon_texture_from_async_resource<R: AsyncResource + ?Sized>(
+async fn load_model_texture_from_async_resource<R: AsyncResource + ?Sized>(
     resource: &R,
     material_path: &str,
     raw_texture_path: &str,
@@ -854,7 +827,7 @@ async fn load_weapon_texture_from_async_resource<R: AsyncResource + ?Sized>(
     textures: &mut Vec<ModelTexture>,
     loaded_paths: &mut Vec<String>,
 ) -> Option<usize> {
-    for (_index, path) in weapon_texture_candidate_paths(material_path, raw_texture_path)
+    for (_index, path) in model_texture_candidate_paths(material_path, raw_texture_path)
         .into_iter()
         .enumerate()
     {
@@ -1141,130 +1114,7 @@ pub(super) fn add_unique_index(indices: &mut Vec<usize>, index: usize) {
     }
 }
 
-pub(super) fn bake_weapon_color_table_textures(
-    material_path: &str,
-    rows: Option<&[ColorTableRowColors]>,
-    index_texture: Option<usize>,
-    bake_emissive: bool,
-    textures: &mut Vec<ModelTexture>,
-) -> Option<BakedWeaponTextureIndices> {
-    let rows = rows?;
-    let index_texture = textures.get(index_texture?)?;
-    let width = index_texture.width;
-    let height = index_texture.height;
-    let tile_ramp_width = width.checked_mul(2)?;
-    let id_rgba = index_texture.decoded_rgba();
-    let baked = bake_color_table_ab_maps(rows, id_rgba.as_ref(), bake_emissive)?;
-    let material_key = normalize_game_resource_path(material_path);
-
-    let base_path = format!("baked://{material_key}#colorset-diffuse");
-    let base_color = push_or_replace_baked_texture_with_float_channels(
-        textures,
-        base_path,
-        ModelTextureKind::BaseColor,
-        tile_ramp_width,
-        height,
-        baked.diffuse_ab_rgba,
-        Some(baked.diffuse_ab_rgba_f32),
-    );
-    textures[base_color].texel_layout = ModelTextureTexelLayout::ColorTableRampAb;
-
-    let specular = push_or_replace_baked_texture_with_float_channels(
-        textures,
-        format!("baked://{material_key}#colorset-specular"),
-        ModelTextureKind::Specular,
-        tile_ramp_width,
-        height,
-        baked.specular_ab_rgba,
-        Some(baked.specular_ab_rgba_f32),
-    );
-    textures[specular].texel_layout = ModelTextureTexelLayout::ColorTableRampAb;
-
-    let material_properties = push_or_replace_baked_texture_with_float_channels(
-        textures,
-        format!("baked://{material_key}#colorset-material-properties"),
-        ModelTextureKind::MaterialProperties,
-        tile_ramp_width,
-        height,
-        baked.material_ab_rgba,
-        Some(baked.material_ab_rgba_f32),
-    );
-    textures[material_properties].texel_layout = ModelTextureTexelLayout::ColorTableRampAb;
-
-    let tile_properties = push_or_replace_baked_texture(
-        textures,
-        format!("baked://{material_key}#colorset-tile-properties-ab"),
-        ModelTextureKind::TileProperties,
-        tile_ramp_width,
-        height,
-        baked.tile_properties_ab_rgba,
-    );
-    textures[tile_properties].texel_layout = ModelTextureTexelLayout::ColorTableTileRampAb;
-
-    let sheen_properties = push_or_replace_baked_texture_with_float_channels(
-        textures,
-        format!("baked://{material_key}#colorset-sheen-properties"),
-        ModelTextureKind::SheenProperties,
-        tile_ramp_width,
-        height,
-        baked.sheen_properties_ab_rgba,
-        Some(baked.sheen_properties_ab_rgba_f32),
-    );
-    textures[sheen_properties].texel_layout = ModelTextureTexelLayout::ColorTableRampAb;
-
-    let sphere_properties = push_or_replace_baked_texture_with_float_channels(
-        textures,
-        format!("baked://{material_key}#colorset-sphere-properties"),
-        ModelTextureKind::SphereProperties,
-        tile_ramp_width,
-        height,
-        baked.sphere_properties_ab_rgba,
-        Some(baked.sphere_properties_ab_rgba_f32),
-    );
-    textures[sphere_properties].texel_layout = ModelTextureTexelLayout::ColorTableRampAb;
-
-    let tile_matrix = push_or_replace_baked_texture_with_float_channels(
-        textures,
-        format!("baked://{material_key}#colorset-tile-matrix-ab"),
-        ModelTextureKind::TileMatrixProperties,
-        tile_ramp_width,
-        height,
-        baked.tile_matrix_ab_rgba,
-        Some(baked.tile_matrix_ab_rgba_f32),
-    );
-    textures[tile_matrix].texel_layout = ModelTextureTexelLayout::ColorTableTileRampAb;
-
-    let emissive = if bake_emissive {
-        baked.emissive_ab_rgba.map(|rgba| {
-            let index = push_or_replace_baked_texture_with_float_channels(
-                textures,
-                format!("baked://{material_key}#colorset-emissive"),
-                ModelTextureKind::Emissive,
-                tile_ramp_width,
-                height,
-                rgba,
-                baked.emissive_ab_rgba_f32,
-            );
-            textures[index].texel_layout = ModelTextureTexelLayout::ColorTableRampAb;
-            index
-        })
-    } else {
-        None
-    };
-
-    Some(BakedWeaponTextureIndices {
-        base_color,
-        specular,
-        material_properties,
-        tile_properties,
-        sheen_properties,
-        sphere_properties,
-        tile_matrix,
-        emissive,
-    })
-}
-
-fn weapon_material_render_mode(alpha_mode: MaterialAlphaMode) -> MaterialRenderMode {
+fn model_material_render_mode(alpha_mode: MaterialAlphaMode) -> MaterialRenderMode {
     match alpha_mode {
         MaterialAlphaMode::Opaque | MaterialAlphaMode::Mask => MaterialRenderMode::Opaque,
         MaterialAlphaMode::Blend => MaterialRenderMode::Transparent,
@@ -1272,10 +1122,10 @@ fn weapon_material_render_mode(alpha_mode: MaterialAlphaMode) -> MaterialRenderM
     }
 }
 
-pub(super) fn weapon_material_alpha_mode(
+pub(super) fn model_material_alpha_mode(
     shader_package_name: &str,
     shader_flags: u32,
-    texture_set: &WeaponTextureSet,
+    texture_set: &ModelTextureSet,
     alpha_test: bool,
     material_alpha_threshold: Option<f32>,
 ) -> MaterialAlphaMode {
@@ -1357,7 +1207,7 @@ fn apply_alpha_test_material_key_applies(shader_package_name: &str) -> bool {
     )
 }
 
-pub(super) fn weapon_material_opacity(mode: MaterialRenderMode) -> f32 {
+pub(super) fn model_material_opacity(mode: MaterialRenderMode) -> f32 {
     match mode {
         MaterialRenderMode::Opaque => 1.0,
         MaterialRenderMode::Transparent => 1.0,
@@ -2743,7 +2593,7 @@ fn known_sampler_names() -> &'static [(&'static str, MaterialSamplerLogicalRole)
     ]
 }
 
-pub(super) fn classify_weapon_texture(
+pub(super) fn classify_model_texture(
     path: &str,
     sampler_kind: Option<ModelTextureKind>,
 ) -> ModelTextureKind {
@@ -2847,7 +2697,7 @@ fn read_f32_values(bytes: &[u8], offset: usize, count: usize) -> Option<Vec<f32>
     Some(values)
 }
 
-fn weapon_texture_candidate_paths(material_path: &str, texture_path: &str) -> Vec<String> {
+fn model_texture_candidate_paths(material_path: &str, texture_path: &str) -> Vec<String> {
     let mut candidates = Vec::new();
     let texture_path = normalize_game_resource_path(texture_path);
     if texture_path.is_empty() {

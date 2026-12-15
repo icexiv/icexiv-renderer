@@ -939,7 +939,7 @@ fn retail_deferred_decal_selects_only_the_submitted_main_view_pass() -> anyhow::
 #[ignore = "requires XIV_GAME_DIR, XIV_ALLOW_GPU_TESTS=1 and native wgpu"]
 fn directional_blur_uses_the_selected_documents_screen_mask() -> anyhow::Result<()> {
     use icexiv_renderer::assets::avfx::{AvfxFile, decode_atex_rgba};
-    use icexiv_renderer::assets::vfx::{WeaponVfxAttachment, WeaponVfxAttachments, WeaponVfxData};
+    use icexiv_renderer::assets::vfx::{ModelVfxAttachment, ModelVfxAttachments, ModelVfxData};
     use icexiv_renderer::assets::{Resource, SqPackResource};
 
     const EFFECT: &str = "vfx/cut/mkdqst/mkdqst00220/eff/mkdqst00220_14a.avfx";
@@ -951,7 +951,7 @@ fn directional_blur_uses_the_selected_documents_screen_mask() -> anyhow::Result<
             Ok(Some(decode_atex_rgba(&raw).ok_or_else(|| anyhow::anyhow!("invalid ATEX {path}"))?))
         })
         .collect::<anyhow::Result<_>>()?;
-    let real = WeaponVfxData {
+    let real = ModelVfxData {
         avfx_path: EFFECT.into(), file, textures, ..Default::default()
     };
 
@@ -996,7 +996,7 @@ fn directional_blur_uses_the_selected_documents_screen_mask() -> anyhow::Result<
         a.iter().zip(b).filter(|(x, y)| (x[0] - y[0]).abs() > 1. / 1024.).count()
     };
     for samples in [1, 4] {
-        let render = |effects: &[WeaponVfxData]| -> anyhow::Result<Vec<[f32; 4]>> {
+        let render = |effects: &[ModelVfxData]| -> anyhow::Result<Vec<[f32; 4]>> {
             let mut opts = ModelSnapshotOptions::new("directional blur screen mask")
                 .with_camera(0., 0., 2.6, [0.; 2])
                 .with_viewport(192, 128)
@@ -1005,8 +1005,8 @@ fn directional_blur_uses_the_selected_documents_screen_mask() -> anyhow::Result<
                 })
                 .with_hdr_scene_capture();
             if !effects.is_empty() {
-                opts = opts.with_weapon_vfx(WeaponVfxAttachments {
-                    attachments: effects.iter().map(|data| WeaponVfxAttachment {
+                opts = opts.with_model_vfx(ModelVfxAttachments {
+                    attachments: effects.iter().map(|data| ModelVfxAttachment {
                         model_path: "tone-test".into(), data: data.clone(),
                     }).collect(),
                     ..Default::default()

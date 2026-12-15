@@ -2,7 +2,7 @@
 use anyhow::{Context, Result, ensure};
 use crate::assets::{
     BoneTransform, DressedCharacterLoadRequest, ModelSkeleton, SkeletonPose, LoadedModel,
-    WeaponVfxAttachments,
+    ModelVfxAttachments,
 };
 use glam::Quat;
 use crate::render::PreparedModelOptions;
@@ -76,7 +76,7 @@ pub struct ActorAssets {
     pub(super) partials: Vec<PartialRig>,
     pub(super) damage_bounds: super::damage_circle::DamageCircleRig,
     pub(super) bind_points: Vec<crate::assets::avfx::VfxBindPoint>,
-    pub(super) vfx_mounts: WeaponVfxAttachments,
+    pub(super) vfx_mounts: ModelVfxAttachments,
 }
 
 #[inline(never)]
@@ -211,7 +211,7 @@ impl ActorAssets {
         // Resident gear VFX belong to the dressed actor's skeleton/EID, not to
         // the individual equipment MDL. Load each requested piece's IMC variant
         // and merge its mounts into the actor.
-        let mut vfx_mounts = WeaponVfxAttachments::default();
+        let mut vfx_mounts = ModelVfxAttachments::default();
         vfx_mounts.model_skin_targets.body.extend(data.model.loaded_paths.iter().filter(|p| p.ends_with(".mdl")).cloned());
         for piece in &request.equipment {
             let Some(slot) = crate::assets::equipment_slot_info(piece.equip_slot_category) else {
@@ -266,7 +266,7 @@ impl ActorAssets {
     }
 
     /// Resident VFX owned by the equipped pieces (read by native acceptance).
-    pub fn vfx_mounts(&self) -> &WeaponVfxAttachments {
+    pub fn vfx_mounts(&self) -> &ModelVfxAttachments {
         &self.vfx_mounts
     }
 }

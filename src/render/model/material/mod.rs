@@ -2,6 +2,8 @@
 //! value builders, texture creation helpers, and uniform layouts.
 
 mod bind_groups;
+mod layout;
+pub(crate) use layout::*;
 mod params;
 mod textures;
 mod texture_cache;

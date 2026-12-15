@@ -89,14 +89,9 @@ fn append_checker_backdrop(
     material.mask_texture = None;
     material.specular_texture = None;
     material.emissive_texture = None;
-    material.material_properties_texture = None;
-    material.tile_properties_texture = None;
-    material.sheen_properties_texture = None;
-    material.sphere_properties_texture = None;
-    material.tile_matrix_texture = None;
     material.index_texture = None;
     material.multi_map_texture = None;
-    material.colorset_diffuse_texture = None;
+    material.stained_color_table_rows = None;
     material.toon_ramp_texture = None;
     material.crest_texture = None;
     material.environment_texture = None;

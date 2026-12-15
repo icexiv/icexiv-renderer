@@ -13,7 +13,7 @@ pub(super) mod ground;
 use anyhow::{Context, Result, ensure};
 use crate::assets::{
     AvfxFile, VfxDamageCircleModel, VfxDamageCircleSource, VfxBinderMatrix, VfxBinderObjectSnapshot, VfxBinderTargetObjectSnapshot,
-    VfxBinderTargetSnapshot, VfxDrawModel, VfxMeshInstance, VfxPlayback, VfxQuad, VfxWeaponTrailPoints,
+    VfxBinderTargetSnapshot, VfxDrawModel, VfxMeshInstance, VfxFrameInputs, VfxPlayback, VfxQuad, VfxWeaponTrailPoints,
 };
 pub use controller::{ControllerInput, ControllerPhase, ControllerStatus};
 pub use directional_goal::{DirectionalGoalFrame, DirectionalQuery};
@@ -1280,24 +1280,26 @@ impl ActionPlayer {
                 l.playback.set_damage_circle_sources(caster, cue.targets(&target));
             }
             let new_target = cue.target_count != 0 && !Arc::ptr_eq(&l.target, target) && l.target != *target;
+            let mut update = |time, inputs| -> Result<()> {
+                if !l.playback.update_to_with(time, inputs) {
+                    anyhow::bail!("{}", l.playback.last_update_error().unwrap_or("invalid frame"));
+                }
+                Ok(())
+            };
+            let sources = VfxFrameInputs::default().sources(changed, object);
             if new_target && age > l.age {
                 if let Some(view) = self.view {
-                    l.playback.update_scene_camera_view_to(l.age, changed, object, view)
-                        .map_err(anyhow::Error::msg)?;
+                    update(l.age, sources.view(view).scene())?;
                 } else if changed.is_some() || object.is_some() {
-                    l.playback.update_preview_binder_sources_to(l.age, changed, object, None)
-                        .map_err(anyhow::Error::msg)?;
+                    update(l.age, sources.scene())?;
                 }
-                l.playback.update_to_with_binder_target_objects(age, cue.targets(&**target))
-                    .map_err(anyhow::Error::msg)?;
+                update(age, VfxFrameInputs::default().target_objects(cue.targets(&**target)))?;
                 l.target = Arc::clone(target);
             } else if let Some(view) = self.view {
-                l.playback.update_scene_camera_view_to(age, changed, object, view)
-                    .map_err(anyhow::Error::msg)?;
+                update(age, sources.view(view).scene())?;
             } else if changed.is_some() || object.is_some() {
                 if age == l.age { continue; }
-                l.playback.update_to_with_binder_sources(age, changed, object)
-                    .map_err(anyhow::Error::msg)?;
+                update(age, sources)?;
             } else {
                 l.playback.update_to(age);
             }

@@ -15,9 +15,9 @@ fn test_draw_batch(
         lod_group: 0,
         model_path: "test.mdl".to_string(),
         material_slot: 0,
+        layout: MaterialLayoutKind::CharacterPbr(PbrMap::Multi),
         material_bind_group_index: 0,
         aura_surface_compatible: false,
-        face_decal_overlay: false,
         dissolve_surface_compatible: false,
         aura_parts: 0,
         draw_role,
@@ -115,72 +115,75 @@ fn refraction_gate_matches_only_glass_and_water_in_final_pass() {
 
 #[test]
 fn refraction_shaders_stay_within_webgpu_resource_and_interstage_limits() {
-    let model_wgsl = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
-    let module = wgpu::naga::front::wgsl::parse_str(model_wgsl).expect("parse model.wgsl");
+    for kind in [
+        MaterialLayoutKind::OpticalWater,
+        MaterialLayoutKind::OpticalGlass,
+    ] {
+        let model_wgsl = kind.source(false);
+        let module = wgpu::naga::front::wgsl::parse_str(model_wgsl).expect("parse model.wgsl");
 
-    let mut sampled_textures = 0u32;
-    let mut samplers = 0u32;
-    let mut storage_textures = 0u32;
-    let mut max_group = 0u32;
-    for (_, var) in module.global_variables.iter() {
-        let Some(binding) = &var.binding else {
-            continue;
-        };
-        max_group = max_group.max(binding.group);
-        match module.types[var.ty].inner {
-            wgpu::naga::TypeInner::Image {
-                class: wgpu::naga::ImageClass::Storage { .. },
-                ..
-            } => storage_textures += 1,
-            wgpu::naga::TypeInner::Image { .. } => sampled_textures += 1,
-            wgpu::naga::TypeInner::Sampler { .. } => samplers += 1,
-            _ => {}
+        let mut sampled_textures = 0u32;
+        let mut samplers = 0u32;
+        let mut storage_textures = 0u32;
+        let mut max_group = 0u32;
+        for (_, var) in module.global_variables.iter() {
+            let Some(binding) = &var.binding else {
+                continue;
+            };
+            max_group = max_group.max(binding.group);
+            match module.types[var.ty].inner {
+                wgpu::naga::TypeInner::Image {
+                    class: wgpu::naga::ImageClass::Storage { .. },
+                    ..
+                } => storage_textures += 1,
+                wgpu::naga::TypeInner::Image { .. } => sampled_textures += 1,
+                wgpu::naga::TypeInner::Sampler { .. } => samplers += 1,
+                _ => {}
+            }
+        }
+        assert!(
+            max_group < 4,
+            "WebGPU maxBindGroups is 4; highest group index was {max_group}"
+        );
+        assert!(
+            sampled_textures <= 16,
+            "model.wgsl sampled texture count {sampled_textures} exceeds WebGPU limit 16"
+        );
+        assert!(
+            samplers <= 16,
+            "model.wgsl sampler count {samplers} exceeds WebGPU limit 16"
+        );
+        // Refract uses one packed storage texture and decal lighting uses a separate one.
+        assert!(
+            storage_textures <= 4,
+            "model.wgsl storage texture count {storage_textures} exceeds WebGPU limit 4"
+        );
+
+        let fs_refract = module
+            .entry_points
+            .iter()
+            .find(|ep| ep.name == "fs_refract")
+            .expect("fs_refract entry point must exist in model.wgsl");
+        assert_eq!(fs_refract.stage, wgpu::naga::ShaderStage::Fragment);
+
+        let vs_main = module
+            .entry_points
+            .iter()
+            .find(|ep| ep.name == "vs_main")
+            .expect("vs_main entry point must exist");
+        if let Some(res) = &vs_main.function.result
+            && let wgpu::naga::TypeInner::Struct { members, .. } = &module.types[res.ty].inner
+        {
+            let location_count = members
+                .iter()
+                .filter(|m| matches!(m.binding, Some(wgpu::naga::Binding::Location { .. })))
+                .count();
+            assert!(
+                location_count <= 15,
+                "inter-stage location count {location_count} exceeds WebGPU limit 15"
+            );
         }
     }
-    assert!(
-        max_group < 4,
-        "WebGPU maxBindGroups is 4; highest group index was {max_group}"
-    );
-    assert!(
-        sampled_textures <= 16,
-        "model.wgsl sampled texture count {sampled_textures} exceeds WebGPU limit 16"
-    );
-    assert!(
-        samplers <= 16,
-        "model.wgsl sampler count {samplers} exceeds WebGPU limit 16"
-    );
-    // Module contains projected_material (fs_decal_material_lighting only) + tile_matrix_texture
-    // + refraction_color + refraction_depth = 4 total; fs_refract statically uses only 3 (<= 4).
-    assert!(
-        storage_textures <= 4,
-        "model.wgsl storage texture count {storage_textures} exceeds WebGPU limit 4"
-    );
-
-    let fs_refract = module
-        .entry_points
-        .iter()
-        .find(|ep| ep.name == "fs_refract")
-        .expect("fs_refract entry point must exist in model.wgsl");
-    assert_eq!(fs_refract.stage, wgpu::naga::ShaderStage::Fragment);
-
-    let vs_main = module
-        .entry_points
-        .iter()
-        .find(|ep| ep.name == "vs_main")
-        .expect("vs_main entry point must exist");
-    if let Some(res) = &vs_main.function.result
-        && let wgpu::naga::TypeInner::Struct { members, .. } = &module.types[res.ty].inner
-    {
-        let location_count = members
-            .iter()
-            .filter(|m| matches!(m.binding, Some(wgpu::naga::Binding::Location { .. })))
-            .count();
-        assert!(
-            location_count <= 15,
-            "inter-stage location count {location_count} exceeds WebGPU limit 15"
-        );
-    }
-
     let depth_wgsl = include_str!(concat!(env!("OUT_DIR"), "/refraction_depth.wgsl"));
     let depth_module =
         wgpu::naga::front::wgsl::parse_str(depth_wgsl).expect("parse refraction_depth.wgsl");
@@ -783,7 +786,6 @@ mod gpu_tests {
     }
 
     #[test]
-    #[ignore = "requires native GPU and XIV_ALLOW_GPU_TESTS=1"]
     fn screen_refraction_zero_overhead_for_non_refractive_scenes() -> anyhow::Result<()> {
         for msaa in [1, 4] {
             let mut ctx = strict_webgpu_context(msaa)?;
@@ -860,7 +862,6 @@ mod gpu_tests {
     }
 
     #[test]
-    #[ignore = "requires native GPU and XIV_ALLOW_GPU_TESTS=1"]
     fn screen_refraction_glass_distorts_background_and_rejects_foreground_in_1x_and_4x_msaa()
     -> anyhow::Result<()> {
         for msaa in [1, 4] {
@@ -878,6 +879,10 @@ mod gpu_tests {
             let img_refract =
                 render_rgba(&mut ctx, &[&refractive], [128, 128], 0.0, 0.0, 2.2, opts)?;
 
+            if let Some(dir) = std::env::var_os("XIV_FRAME_IMAGES") {
+                let rgba = render_rgba(&mut ctx, &[&refractive], [384; 2], 0., 0., 2.2, opts)?;
+                std::fs::write(std::path::Path::new(&dir).join(format!("glass-edge-{msaa}.rgba")), rgba)?;
+            }
             // Refracted IOR=1.5 shifts the red/blue backdrop seam across the center glass strip.
             let mut shifted_seam_pixels = 0usize;
             for y in 44..84 {
@@ -926,7 +931,6 @@ mod gpu_tests {
     }
 
     #[test]
-    #[ignore = "requires native GPU and XIV_ALLOW_GPU_TESTS=1"]
     fn screen_refraction_water_ripples_underwater_backdrop_and_handles_resize_in_1x_and_4x_msaa()
     -> anyhow::Result<()> {
         for msaa in [1, 4] {
@@ -959,6 +963,10 @@ mod gpu_tests {
                     })
                     .count()
             };
+            if let Some(dir) = std::env::var_os("XIV_FRAME_IMAGES") {
+                let rgba = render_rgba(&mut ctx, &[&wavy], [384; 2], 0.3, 0.85, 2.2, opts_t1)?;
+                std::fs::write(std::path::Path::new(&dir).join(format!("water-checker-{msaa}.rgba")), rgba)?;
+            }
             let calm_vs_wavy = diff(&img_calm, &img_wavy_t0);
             let time_delta = diff(&img_wavy_t0, &img_wavy_t1);
             assert!(
@@ -970,7 +978,7 @@ mod gpu_tests {
                 "MSAA {msaa}: animated water clock must shift refracted underwater pattern (changed={time_delta})"
             );
 
-            // Resize & visibility buffer reallocation (enabling shadows + SSAO mid-session).
+            // Resize and rebind the visibility textures (enabling shadows + SSAO mid-session).
             let opts_vis = ModelRenderOptions {
                 shadows_enabled: true,
                 ssao_enabled: true,

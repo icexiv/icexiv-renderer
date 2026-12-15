@@ -4,14 +4,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{ActionPlayer, Asset, BindTarget, Cue, SummonWindow};
-use crate::assets::{AvfxParticleData, WeaponVfxModelTargets};
+use crate::assets::{AvfxParticleData, ModelVfxModelTargets};
 use crate::render::model::{ModelSkinHost, PreparedDissolve, prepare_file_aura_inputs};
-use crate::render::{ModelInstance, ModelRenderContext, WeaponVfxAuraInput, WeaponVfxAuraResource};
+use crate::render::{ModelInstance, ModelRenderContext, ModelVfxAuraInput, ModelVfxAuraResource};
 use crate::scene::InstanceId;
 
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct SurfaceHost {
-    pub targets: WeaponVfxModelTargets,
+    pub targets: ModelVfxModelTargets,
     /// Each slot can contain multiple pieces of a composite model.
     pub models: [Vec<InstanceId>; 4],
     pub summons: Vec<([f64; 2], String, InstanceId)>,
@@ -24,9 +24,9 @@ pub(in crate::scene) struct SurfaceModels {
 }
 
 struct Pass {
-    targets: WeaponVfxModelTargets,
+    targets: ModelVfxModelTargets,
     models: [Vec<InstanceId>; 4],
-    inputs: Vec<WeaponVfxAuraInput>,
+    inputs: Vec<ModelVfxAuraInput>,
     endpoint: usize,
     summon: Option<usize>,
 }
@@ -250,7 +250,7 @@ impl ActionPlayer {
         ctx: &ModelRenderContext,
         diagnostics: &mut Vec<String>,
         instance: impl Fn(InstanceId) -> Option<&'a ModelInstance>,
-    ) -> (Vec<Vec<WeaponVfxAuraResource>>, Vec<Vec<PreparedDissolve>>) {
+    ) -> (Vec<Vec<ModelVfxAuraResource>>, Vec<Vec<PreparedDissolve>>) {
         let mut uploaded = Default::default();
         self.cues
             .iter()

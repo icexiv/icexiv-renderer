@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use icexiv_renderer::assets::{BoneTransform, SkeletonPose};
 use glam::{Mat4, Quat, Vec3};
 use icexiv_renderer::scene::prop::PropAssets;
-use icexiv_renderer::render::low_level::WeaponVfxPlayback;
+use icexiv_renderer::render::low_level::ModelVfxPlayback;
 use std::{collections::HashMap, fs, path::PathBuf};
 
 fn main() -> Result<()> {
@@ -36,7 +36,7 @@ fn main() -> Result<()> {
     let bone = skel.bone_index("n_hara").context("missing weapon bone")?;
     let mut pose = SkeletonPose::rest_pose(skel);
     let make =
-        || WeaponVfxPlayback::from_prepared_aura_inputs(mounts, &[], None, None, |_| Some([0.; 3]));
+        || ModelVfxPlayback::from_prepared_aura_inputs(mounts, &[], None, None, |_| Some([0.; 3]));
     let (mut rest, mut moving) = (make(), make());
     let mut max_error = 0f32;
     let mut axis_error = 0f32;

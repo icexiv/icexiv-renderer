@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     animation::PapPose,
-    assets::{AsyncResource, LoadedModel, ModelSkeleton, WeaponVfxAttachments},
+    assets::{AsyncResource, LoadedModel, ModelSkeleton, ModelVfxAttachments},
     render::{PreparedModelOptions, model::flatten_model_with_options_and_skeleton},
 };
 use anyhow::{Context, Result, ensure};
@@ -115,7 +115,7 @@ fn model(data: &LoadedModel, opts: PreparedModelOptions, sk: Option<&ModelSkelet
     })
 }
 
-fn effects(mounts: &WeaponVfxAttachments) -> Value {
+fn effects(mounts: &ModelVfxAttachments) -> Value {
     json!({
         "mounts": mounts.attachments.iter().map(|mount| &mount.data.avfx_path).collect::<Vec<_>>(),
         "diagnostics": mounts.diagnostics,

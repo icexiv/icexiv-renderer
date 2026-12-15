@@ -1,7 +1,7 @@
 // Projected depths for the two scene point-light slots. Apricot's document
 // lighting constants do not carry an omni shadow map.
 import package::camera::Camera;
-import package::visibility::visibility_words;
+import package::visibility::{point_shadows, shadow_sampler};
 
 // The 128-square faces of -omni_shadow_index_table.tex each contain two flat
 // triangles. Four words reproduce its quantization on the diagonal. The index
@@ -34,11 +34,6 @@ fn point_shadow_face(direction: vec3<f32>) -> u32 {
     return select(first, second, (bit != 0u) != (face == 2u));
 }
 
-fn point_shadow_compare(slot: u32, pixel: vec2<u32>, depth: f32, width: u32) -> f32 {
-    let index = (slot * width + pixel.y) * width + pixel.x;
-    return select(0., 1., depth <= visibility_words[index]);
-}
-
 fn model_point_visibility(camera: Camera, world: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
     var visibility = vec2<f32>(1.);
     for (var i = 0u; i < 2u; i++) {
@@ -51,17 +46,13 @@ fn model_point_visibility(camera: Camera, world: vec3<f32>, normal: vec3<f32>) -
         let ndc = clip.xyz / clip.w;
         let tile = vec2<u32>(face & 1u, face >> 1u) * face_size;
         let uv = ndc.xy * vec2<f32>(0.5, -0.5) + 0.5;
-        let position = vec2<f32>(tile) + clamp(uv * f32(face_size), vec2<f32>(1.), vec2<f32>(f32(face_size) - 1.)) - 0.5;
-        let pixel = vec2<u32>(floor(position));
-        let f = fract(position);
+        let position = vec2<f32>(tile) + clamp(uv * f32(face_size), vec2<f32>(1.), vec2<f32>(f32(face_size) - 1.));
         let z = clamp(ndc.z, 0., 1.);
         let width = 2u * face_size;
         for (var caster_kind = 0u; caster_kind < 2u; caster_kind++) {
             if (camera.point_shadow_size[i + 2u] & (1u << caster_kind)) == 0u { continue; }
             let atlas = i * 2u + caster_kind;
-            let fraction = mix(
-                mix(point_shadow_compare(atlas, pixel, z, width), point_shadow_compare(atlas, pixel + vec2<u32>(1,0), z, width), f.x),
-                mix(point_shadow_compare(atlas, pixel + vec2<u32>(0,1), z, width), point_shadow_compare(atlas, pixel + vec2<u32>(1,1), z, width), f.x), f.y);
+            let fraction = textureSampleCompareLevel(point_shadows, shadow_sampler, position / f32(width), atlas, z);
             visibility[i] = min(visibility[i], fraction);
         }
     }

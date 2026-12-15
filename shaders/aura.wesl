@@ -1,4 +1,4 @@
-import package::bindings::{VertexOutput, aura_separate_slot, colorset_diffuse_texture, camera, surface_overlay, surface_overlay_sampler, surface_overlay_texture};
+import package::bindings::{VertexOutput, aura_separate_slot, camera, aura_auxiliary, surface_overlay, surface_overlay_sampler, surface_overlay_texture};
 
 struct AuraSurfaceColor {
     main: vec3<f32>,
@@ -11,8 +11,8 @@ fn aura_projection(position: vec2<f32>, rows: array<vec4<f32>, 2>, offset: vec2<
 }
 
 fn aura_sample(uv: vec2<f32>, layer: i32) -> vec4<f32> {
-    if aura_separate_slot.x == u32(layer) + 1u {
-        return textureSample(colorset_diffuse_texture, surface_overlay_sampler, uv);
+    @if(auxiliary) if aura_separate_slot.x == u32(layer) + 1u {
+        return textureSample(aura_auxiliary, surface_overlay_sampler, uv);
     }
     return textureSample(surface_overlay_texture, surface_overlay_sampler, uv, layer);
 }

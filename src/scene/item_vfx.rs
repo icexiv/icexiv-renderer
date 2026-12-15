@@ -14,7 +14,7 @@
 use crate::assets::avfx::{AvfxFile, VfxBindPoint, VfxTextureRgba};
 use crate::assets::resource::{AsyncResource, Resource};
 use crate::assets::{ImcFile, ModelSkeleton, imc_slot_offset, load_skeleton_from_sklb_bytes};
-use crate::assets::{WeaponVfxAttachment, WeaponVfxAttachments, WeaponVfxData};
+use crate::assets::{ModelVfxAttachment, ModelVfxAttachments, ModelVfxData};
 use anyhow::{Context, Result};
 
 use crate::scene::eid;
@@ -48,7 +48,7 @@ pub fn load_equipment_attachments_from_resource<R: Resource>(
     model_paths: &[String],
     variant: u16,
     preloaded_skeleton: Option<&ModelSkeleton>,
-) -> Result<Option<WeaponVfxAttachments>> {
+) -> Result<Option<ModelVfxAttachments>> {
     crate::assets::resource::block_on_ready(load_equipment_attachments_from_async_resource(
         &crate::assets::SyncResource::new(source),
         model_paths,
@@ -62,7 +62,7 @@ pub async fn load_equipment_attachments_from_async_resource<R: AsyncResource>(
     model_paths: &[String],
     variant: u16,
     preloaded_skeleton: Option<&ModelSkeleton>,
-) -> Result<Option<WeaponVfxAttachments>> {
+) -> Result<Option<ModelVfxAttachments>> {
     load_equipment_attachments_with_eid(source, model_paths, variant, preloaded_skeleton, None)
         .await
 }
@@ -76,7 +76,7 @@ pub async fn load_equipment_attachments_with_eid<R: AsyncResource>(
     variant: u16,
     preloaded_skeleton: Option<&ModelSkeleton>,
     eid_override: Option<&str>,
-) -> Result<Option<WeaponVfxAttachments>> {
+) -> Result<Option<ModelVfxAttachments>> {
     let owners = model_paths
         .iter()
         .filter_map(|path| equipment_owner(path, variant))
@@ -90,7 +90,7 @@ pub fn load_chara_attachments_from_resource<R: Resource>(
     model_paths: &[String],
     variant: u16,
     preloaded_skeleton: Option<&ModelSkeleton>,
-) -> Result<Option<WeaponVfxAttachments>> {
+) -> Result<Option<ModelVfxAttachments>> {
     crate::assets::resource::block_on_ready(load_chara_attachments_from_async_resource(
         &crate::assets::SyncResource::new(source),
         model_paths,
@@ -104,7 +104,7 @@ pub async fn load_chara_attachments_from_async_resource<R: AsyncResource>(
     model_paths: &[String],
     variant: u16,
     preloaded_skeleton: Option<&ModelSkeleton>,
-) -> Result<Option<WeaponVfxAttachments>> {
+) -> Result<Option<ModelVfxAttachments>> {
     let owners = model_paths
         .iter()
         .filter_map(|path| chara_owner(path, variant))
@@ -116,7 +116,7 @@ pub async fn load_chara_attachments_from_async_resource<R: AsyncResource>(
 /// has no resident effect. EID records take precedence over MDL ElementIds.
 pub(super) async fn chara_action_bind_points<R: AsyncResource>(
     source: &R,
-    mounts: &mut WeaponVfxAttachments,
+    mounts: &mut ModelVfxAttachments,
     variant: u16,
 ) -> Vec<VfxBindPoint> {
     let mut points = Vec::new();
@@ -214,11 +214,11 @@ async fn load_owners<R: AsyncResource>(
     owners: Vec<OwnerModel>,
     preloaded_skeleton: Option<&ModelSkeleton>,
     eid_override: Option<&str>,
-) -> Result<Option<WeaponVfxAttachments>> {
+) -> Result<Option<ModelVfxAttachments>> {
     if owners.is_empty() {
         return Ok(None);
     }
-    let mut loaded = WeaponVfxAttachments::default();
+    let mut loaded = ModelVfxAttachments::default();
     for owner in owners {
         if !loaded.model_skin_targets.body.contains(&owner.model_path) {
             loaded
@@ -228,7 +228,7 @@ async fn load_owners<R: AsyncResource>(
         }
         let result = load_owner(source, &owner, preloaded_skeleton, eid_override).await;
         match result {
-            Ok(Some(data)) => loaded.attachments.push(WeaponVfxAttachment {
+            Ok(Some(data)) => loaded.attachments.push(ModelVfxAttachment {
                 model_path: owner.model_path,
                 data,
             }),
@@ -254,7 +254,7 @@ async fn load_owner<R: AsyncResource>(
     owner: &OwnerModel,
     preloaded_skeleton: Option<&ModelSkeleton>,
     eid_override: Option<&str>,
-) -> Result<Option<WeaponVfxData>> {
+) -> Result<Option<ModelVfxData>> {
     let imc_bytes = match source.read(&owner.imc_path).await {
         Ok(bytes) => bytes,
         Err(crate::assets::resource::ResourceError::FileNotFound { .. }) => return Ok(None),
@@ -309,7 +309,7 @@ async fn load_owner<R: AsyncResource>(
     };
     let bind_points = load_bind_points(source, owner, eid_override, &mut diagnostics).await;
 
-    Ok(Some(WeaponVfxData {
+    Ok(Some(ModelVfxData {
         avfx_path,
         vfx_id,
         bind_points,
@@ -321,7 +321,7 @@ async fn load_owner<R: AsyncResource>(
 }
 
 /// Apply the renderer capability filter to an already loaded mount group.
-pub fn refine_attachments(mounts: &mut WeaponVfxAttachments) {
+pub fn refine_attachments(mounts: &mut ModelVfxAttachments) {
     for attachment in &mut mounts.attachments {
         super::diagnostics::retain_scene_gaps(&mut attachment.data.file);
     }

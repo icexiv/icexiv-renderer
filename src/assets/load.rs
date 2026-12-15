@@ -11,7 +11,7 @@ use crate::assets::formats::havok::{
 };
 use crate::assets::loaders::{
     CharaModelLoadRequest, EquipmentModelLoadRequest, FurnitureModelLoadRequest,
-    WeaponModelLoadRequest, load_chara_model_with_skeleton_from_async_resource,
+    ModelLoadRequest, load_chara_model_with_skeleton_from_async_resource,
     load_equipment_model_from_async_resource, load_exact_model_from_async_resource,
     load_furniture_model_from_async_resource, load_weapon_model_from_async_resource,
 };
@@ -21,7 +21,7 @@ use crate::assets::store::AssetError;
 
 pub async fn load_weapon_model<R: AsyncResource + ?Sized>(
     resource: &R,
-    request: &WeaponModelLoadRequest,
+    request: &ModelLoadRequest,
 ) -> Result<LoadedModel, AssetError> {
     load_weapon_model_from_async_resource(resource, request)
         .await

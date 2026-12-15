@@ -142,8 +142,9 @@ fn retail_water_caustics_project_on_captured_beds_at_two_phases() -> Result<()> 
             let mut powers = Vec::new();
             let mut volume_index = None;
             for m in &mut control.materials {
-                if let Some(optics) = &mut m.water_optics {
+                if let Some(optics) = &mut m.package.water_optics {
                     let index = m
+                        .package
                         .water_caustics_texture
                         .expect("retail water loads its common volume");
                     assert_eq!(model.textures[index].array_size, 32);
@@ -552,38 +553,43 @@ fn retail_30690_standalone_skips_diffusion_and_planar_passes() -> Result<()> {
 #[test]
 fn retail_bgprop_dynamic_field_phases() -> Result<()> {
     let mut game = game()?;
-    let mut capture = Capture::new(1)?;
-    let prop = mesh(
-        &mut game,
-        "bgcommon/hou/outdoor/general/0117/bgparts/gar_b0_m0117.mdl",
-    )?;
-    assert!(prop.meshes.iter().any(|m| {
-        prop.materials[m.material_slot]
-            .shader_package_name
-            .as_deref()
-            == Some("bgprop.shpk")
-            && m.vertices
-                .iter()
-                .any(|v| v.color1.is_some_and(|c| c[0] > 0.))
-    }));
-    let model = capture.ctx.create_model(&prop, Default::default());
-    let camera = [0.45, 0.15, 2.3, 0.];
-    let still = capture.draw(&model, camera, Default::default())?;
-    let mut frames = Vec::new();
-    for phase in [0., std::f32::consts::PI] {
-        let field: Vec<_> = (0..64)
-            .map(|i| [0.25 * (phase + (i % 8) as f32 * 0.2).cos(), 0.])
-            .collect();
+    for samples in [1, 4] {
+        let mut capture = Capture::new(samples)?;
+        let prop = mesh(
+            &mut game,
+            "bgcommon/hou/outdoor/general/0117/bgparts/gar_b0_m0117.mdl",
+        )?;
+        assert!(prop.meshes.iter().any(|m| {
+            prop.materials[m.material_slot]
+                .shader_package_name
+                .as_deref()
+                == Some("bgprop.shpk")
+                && m.vertices
+                    .iter()
+                    .any(|v| v.color1.is_some_and(|c| c[0] > 0.))
+        }));
+        let model = capture.ctx.create_model(&prop, Default::default());
+        let camera = [0.45, 0.15, 2.3, 0.];
+        let still = capture.draw(&model, camera, Default::default())?;
+        let mut frames = Vec::new();
+        for phase in [0., std::f32::consts::PI] {
+            let field: Vec<_> = (0..64)
+                .map(|i| [0.25 * (phase + (i % 8) as f32 * 0.2).cos(), 0.])
+                .collect();
+            capture
+                .ctx
+                .set_dynamic_wave(8, [0.; 2], 5., 1., 1., 3., &field)?;
+            frames.push(capture.draw(&model, camera, Default::default())?);
+        }
+        for (idx, rgba) in frames.iter().enumerate() {
+            frame_tests::save_family_frame(&format!("wave-0117-{idx}"), samples, rgba)?;
+        }
+        compare("prop-phases", &frames[0], &frames[1])?;
         capture
             .ctx
-            .set_dynamic_wave(8, [0.; 2], 5., 1., 1., 3., &field)?;
-        frames.push(capture.draw(&model, camera, Default::default())?);
+            .set_dynamic_wave(0, [0.; 2], 0., 0., 0., 0., &[])?;
+        assert!(still == capture.draw(&model, camera, Default::default())?);
     }
-    compare("prop-phases", &frames[0], &frames[1])?;
-    capture
-        .ctx
-        .set_dynamic_wave(0, [0.; 2], 0., 0., 0., 0., &[])?;
-    assert!(still == capture.draw(&model, camera, Default::default())?);
     Ok(())
 }
 
@@ -726,6 +732,62 @@ fn retail_stockings_body_maps_uv2() -> Result<()> {
         let camera = [0.45, 0.05, 2., 0.];
         let mut dressed = capture.ctx.create_model(&model, actor.options.clone());
         let after = capture.draw(&dressed, camera, options)?;
+        frame_tests::save_family_frame("stockings", samples, &after)?;
+        if std::env::var_os("XIV_FRAME_IMAGES").is_some() {
+            let mut floor = crate::render::model::tests::test_mesh("normal", 0.);
+            let b = &model.bounds;
+            let mut vertex = floor.vertices[0].clone();
+            vertex.normal = [0., 1., 0.];
+            floor.vertices = [[-1., -1.], [-1., 1.], [1., 1.], [1., -1.]]
+                .map(|[x, z]| {
+                    let mut v = vertex.clone();
+                    v.position = [
+                        b.center[0] + x * b.radius,
+                        b.min[1],
+                        b.center[2] + z * b.radius,
+                    ];
+                    v
+                })
+                .to_vec();
+            floor.indices = vec![0, 1, 2, 0, 2, 3];
+            let data = crate::render::ModelData {
+                bounds: *b,
+                materials: vec![fallback_material()],
+                meshes: vec![floor],
+                textures: vec![],
+            };
+            let ground = capture.ctx.create_model(&data, Default::default());
+            for (name, enabled) in [("character-lit", false), ("character-contact", true)] {
+                let frame = capture.draw_models(
+                    &[&ground, &dressed],
+                    [0.55, 0.35, 2.6, -0.1],
+                    ModelRenderOptions {
+                        light_yaw: 0.9,
+                        shadows_enabled: enabled,
+                        ssao_enabled: enabled,
+                        ..options
+                    },
+                )?;
+                frame_tests::save_family_frame(name, samples, &frame)?;
+            }
+        }
+        for (name, debug_mode) in [
+            ("flow26", ModelDebugMode::Flow0),
+            ("flow27", ModelDebugMode::Flow1),
+        ] {
+            frame_tests::save_family_frame(
+                name,
+                samples,
+                &capture.draw(
+                    &dressed,
+                    camera,
+                    ModelRenderOptions {
+                        debug_mode,
+                        ..options
+                    },
+                )?,
+            )?;
+        }
         // Only disqualify the body as a donor. Its own draws and skin color stay intact.
         let paths: Vec<_> = model
             .materials
@@ -1017,3 +1079,206 @@ fn retail_skin_alpha_cutout_1x_4x() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn retail_color_table_regression() -> Result<()> {
+    use crate::assets::{chara_assemble::CharacterCustomize, crest::CompanyCrest, loaders::*};
+    use std::time::Instant;
+    let mut game = game()?;
+    let templates = StainingTemplates::from_load_results(
+        game.read("chara/base_material/stainingtemplate.stm")
+            .map_err(|e| e.to_string()),
+        game.read("chara/base_material/stainingtemplate_gud.stm")
+            .map_err(|e| e.to_string()),
+    );
+    for name in [
+        "top", "dressed", "legacy", "legacy16", "modern", "weapon", "compat", "crest", "water",
+        "bg",
+    ] {
+        let now = Instant::now();
+        let mut source = match name {
+            "dressed" => {
+                let cust = CharacterCustomize {
+                    race: 6,
+                    gender: 0,
+                    tribe: 11,
+                    age: 1,
+                    head: 1,
+                    hair: 1,
+                    height: 50,
+                    ..Default::default()
+                };
+                let req = DressedCharacterLoadRequest::new(cust, "aura").with_equipment(vec![
+                    DressedEquipmentPiece {
+                        item_id: 30690,
+                        item_name: "top".into(),
+                        model_main: 131744,
+                        model_sub: 0,
+                        equip_slot_category: 4,
+                        stain_ids: [0; 2],
+                    },
+                ]);
+                load_dressed_character_with_skeleton_from_resource(&mut game, &req)?
+                    .0
+                    .model
+            }
+            "legacy16" => {
+                StandaloneSpec::Mesh {
+                    model: "chara/demihuman/d1015/obj/equipment/e0001/model/d1015e0001_top.mdl"
+                        .into(),
+                    materials: Default::default(),
+                    variant: 2,
+                    sklb: None,
+                }
+                .load(&mut game, None)?
+                .model
+            }
+            "legacy" => mesh(
+                &mut game,
+                "chara/monster/m8100/obj/body/b0001/model/m8100b0001.mdl",
+            )?,
+            "modern" => mesh(&mut game, "chara/equipment/e6220/model/c0101e6220_top.mdl")?,
+            "water" => mesh(
+                &mut game,
+                "bgcommon/hou/outdoor/general/0289/bgparts/gar_b0_m0289.mdl",
+            )?,
+            "bg" => mesh(
+                &mut game,
+                "bgcommon/hou/outdoor/general/0117/bgparts/gar_b0_m0117.mdl",
+            )?,
+            "weapon" | "compat" => {
+                StandaloneSpec::Weapon {
+                    model_main: if name == "compat" {
+                        "4295032946".into()
+                    } else {
+                        (5004u64 | (8 << 16) | (4 << 32)).to_string()
+                    },
+                    model_sub: None,
+                    stain_ids: [0; 2],
+                    item_id: if name == "compat" { 45068 } else { 0 },
+                    resident: false,
+                }
+                .load(&mut game, None)?
+                .model
+            }
+            _ => {
+                StandaloneSpec::Equipment {
+                    model_main: "131744".into(),
+                    model_sub: None,
+                    equip_slot_category: 4,
+                    race_id: 101,
+                    stain_ids: [0; 2],
+                    item_id: 30690,
+                }
+                .load(&mut game, None)?
+                .model
+            }
+        };
+        if name == "crest" {
+            let crest = CompanyCrest {
+                frame_icon: 90433,
+                charge_icon: 92037,
+                ordinary: 1,
+                field_color: [255, 0, 0],
+                ordinary_color: [0, 255, 0],
+                border_color: [0, 0, 255],
+            }
+            .compose(&mut game)?;
+            for m in &mut source.materials {
+                m.crest_texture = Some(source.textures.len());
+            }
+            source.textures.push(crest);
+        }
+        let load = now.elapsed();
+        eprintln!(
+            "CASE {name} {load:?} {:?}",
+            source
+                .materials
+                .iter()
+                .map(|m| (
+                    &m.shader_package_name,
+                    m.color_table_rows.as_ref().map(Vec::len),
+                    m.index_texture,
+                    m.value_mode,
+                    m.specular_texture,
+                    m.emissive_texture
+                ))
+                .collect::<Vec<_>>()
+        );
+        let now = Instant::now();
+        let stained = apply_model_stains(&source, [1, 2], &templates);
+        eprintln!("STAIN {name} {:?}", now.elapsed());
+        assert_eq!(
+            source.textures, stained.textures,
+            "{name} dye must not rebuild textures"
+        );
+        if !matches!(name, "water" | "bg") {
+            let expected = if name == "legacy16" { 16 } else { 32 };
+            assert!(
+                source
+                    .materials
+                    .iter()
+                    .any(|m| m.active_color_table().is_some_and(|t| t.len() == expected)),
+                "{name}"
+            );
+        }
+        for samples in [1, 4] {
+            let mut capture = Capture::new(samples)?;
+            let mut model = capture.ctx.create_model(&source, Default::default());
+            let camera = [0.35, 0.08, 1.95, 0.02];
+            let before = capture.draw(&model, camera, Default::default())?;
+            let uploaded = {
+                let cache = capture.ctx.gpu.material_textures.lock().unwrap();
+                let (count, bytes) = cache.live_usage();
+                eprintln!(
+                    "MEM {name} {samples} {} {:?}",
+                    cache.uploaded_bytes,
+                    (count, bytes)
+                );
+                assert_eq!(cache.uploaded_bytes, bytes);
+                if name == "top" {
+                    assert!(bytes <= 9 * 1024 * 1024 && count <= 13);
+                }
+                if name == "dressed" {
+                    assert!(bytes <= 48 * 1024 * 1024 && count <= 32);
+                }
+                cache.uploaded_bytes
+            };
+            let now = Instant::now();
+            model.update_materials(&capture.ctx, &stained);
+            eprintln!("UPDATE {name} {samples} {:?}", now.elapsed());
+            let after = capture.draw(&model, camera, Default::default())?;
+            assert_eq!(
+                capture.ctx.gpu.material_textures.lock().unwrap().uploaded_bytes,
+                uploaded,
+                "{name} reuploaded a texture"
+            );
+            if matches!(name, "top" | "weapon") {
+                assert!(before != after, "{name} dye has no effect");
+            }
+            let fresh = capture.ctx.create_model(&stained, Default::default());
+            let fresh_frame = capture.draw(&fresh, camera, Default::default())?;
+            assert!(
+                after == fresh_frame,
+                "{name} {samples}x restain differs from a fresh instance"
+            );
+            if let Ok(dir) = std::env::var("XIV_TABLE_REFERENCE") {
+                let reference = std::fs::read(format!("{dir}/{name}-{samples}-base.rgba"))?;
+                assert_eq!(before.len(), reference.len());
+                assert!(
+                    before == reference,
+                    "{name} {samples}x original frame differs"
+                );
+            }
+            if let Ok(dir) = std::env::var("XIV_TABLE_CAPTURE") {
+                for (phase, pixels) in [("base", before), ("dye", after)] {
+                    std::fs::write(format!("{dir}/{name}-{samples}-{phase}.rgba"), pixels)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[path = "frame_tests.rs"]
+mod frame_tests;

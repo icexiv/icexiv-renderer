@@ -4,7 +4,7 @@ use crate::assets::{
     CharaModelKind, CharaModelLoadRequest, CharaModelType, EquipmentModelLoadRequest,
     FurnitureModelKind, FurnitureModelLoadRequest, ModelAnimationSet, ModelSkeleton,
     PackedCharaModelId, PackedEquipmentModelId,
-    WeaponModelLoadRequest, WeaponVfxAttachments, load_animation_set_from_pap_bytes,
+    ModelLoadRequest, ModelVfxAttachments, load_animation_set_from_pap_bytes,
 };
 use crate::assets::{AsyncResource, Resource};
 use crate::render::PreparedModelOptions;
@@ -32,7 +32,7 @@ pub struct StandalonePlayback<'a> {
 
 pub(super) struct PreparedObject<T> {
     pub(super) instances: Vec<T>,
-    pub(super) mounts: WeaponVfxAttachments,
+    pub(super) mounts: ModelVfxAttachments,
     pub(super) motion: Option<StandaloneMotion>,
     pub(super) bind_points: Vec<crate::assets::avfx::VfxBindPoint>,
     pub(super) damage_circle: Option<super::damage_circle::StandaloneBindGeometry>,
@@ -138,8 +138,8 @@ fn apply_equipment_standalone_visibility(data: &mut crate::assets::LoadedModel) 
 
 /// Merge one owner load result into the standalone scene's resident mounts.
 fn merge_mounts(
-    mounts: &mut WeaponVfxAttachments,
-    result: anyhow::Result<Option<WeaponVfxAttachments>>,
+    mounts: &mut ModelVfxAttachments,
+    result: anyhow::Result<Option<ModelVfxAttachments>>,
 ) {
     match result {
         Ok(Some(next)) => {
@@ -359,7 +359,7 @@ pub(super) async fn prepare_object<R: AsyncResource, T>(
     );
     let opts = PreparedModelOptions::default().with_component_preview_layout(false);
     let mut instances = Vec::new();
-    let mut mounts = WeaponVfxAttachments::default();
+    let mut mounts = ModelVfxAttachments::default();
     let mut motion = None;
     let mut collision = None;
     let mut bind_points = Vec::new();
@@ -432,7 +432,7 @@ pub(super) async fn prepare_object<R: AsyncResource, T>(
             item_id,
             resident,
         } => {
-            let req = WeaponModelLoadRequest {
+            let req = ModelLoadRequest {
                 item_id: *item_id,
                 item_name: String::new(),
                 model_main: model_main.parse().context("invalid weapon modelMain")?,
