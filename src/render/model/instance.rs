@@ -118,6 +118,11 @@ pub(crate) fn flatten_model_with_options_and_skeleton<M: ModelRenderData + ?Size
             group.max = group.max.max(position);
         }
         draw_batches.push(DrawBatch {
+            layout: if prepared_material.render_pass == PreparedRenderPass::AdditiveLightShaft {
+                MaterialLayoutKind::SpecialLightShaft
+            } else {
+                MaterialLayoutKind::for_material(model.materials().get(prepared_mesh.material_slot))
+            },
             lod: mesh.lod.level,
             lod_group,
             model_path: path.to_owned(),
@@ -577,6 +582,7 @@ pub(crate) struct ModelLodGroup {
 
 #[derive(Clone, Debug)]
 pub(crate) struct DrawBatch {
+    pub(crate) layout: MaterialLayoutKind,
     pub(crate) lod: u8,
     pub(crate) lod_group: usize,
     pub(crate) model_path: String,

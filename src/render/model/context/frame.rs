@@ -384,7 +384,7 @@ impl ModelRenderContext {
         if let Some(p) = plane {
             uniform.water_plane = p.to_array();
         }
-        let mut skin_culls = [false; 2];
+        let mut skin_culls = Vec::new();
         if options.debug_mode == ModelDebugMode::Final
             && options.skin_screen_diffusion
             && options.skin_diffusion_strength > 0.
@@ -395,11 +395,11 @@ impl ModelRenderContext {
                 .filter(|(m, _)| m.surfaces_visible && m.asset.has_skin)
             {
                 for b in m.batches_for_lod(lod).filter(|b| sss::skin(b)) {
-                    skin_culls[usize::from(!b.render_backfaces())] = true;
+                    skin_culls.push((b.layout, !b.render_backfaces()));
                 }
             }
         }
-        let diffuse = skin_culls.contains(&true);
+        let diffuse = !skin_culls.is_empty();
         let has_water_decals = batches.iter().any(|b| {
             b.decal_draw_ranges
                 .iter()
@@ -547,8 +547,39 @@ impl ModelRenderContext {
         parallel_writer: Option<(usize, VfxDrawRange)>,
         filters: &[PostUniform],
         uniform: &CameraUniform,
-        skin_culls: [bool; 2],
+        skin_culls: Vec<(MaterialLayoutKind, bool)>,
     ) -> Option<wgpu::TextureView> {
+        let casters = || {
+            instances
+                .iter()
+                .zip(lods)
+                .filter(|(m, _)| m.surfaces_visible)
+                .flat_map(|(m, lod)| m.batches_for_lod(lod))
+        };
+        if let Some(mut pass) = self.targets.visibility.take() {
+            for b in casters().filter(|b| {
+                b.draw_role.renders_in_main_pass()
+                    && matches!(
+                        b.pass(),
+                        PreparedRenderPass::Opaque | PreparedRenderPass::Cutout
+                    )
+            }) {
+                pass.prepare_layout(self, b.layout);
+            }
+            self.targets.visibility = Some(pass);
+        }
+        if let Some(mut pass) = self.targets.point_shadow_pass.take() {
+            for b in casters().filter(|b| {
+                b.draw_role == ModelMeshDrawRole::ShadowOnly
+                    || matches!(
+                        b.pass(),
+                        PreparedRenderPass::Opaque | PreparedRenderPass::Cutout
+                    )
+            }) {
+                pass.prepare_layout(self, b.layout);
+            }
+            self.targets.point_shadow_pass = Some(pass);
+        }
         let camera_depth_row = preview_camera_depth_row(uniform);
         self.targets
             .post_process
@@ -615,6 +646,11 @@ impl ModelRenderContext {
             {
                 self.targets.material_decals = Some(MaterialDecalPass::new(self, viewport));
             }
+            let mut pass = self.targets.material_decals.take().unwrap();
+            for b in casters().filter(|b| receives_material_decals(b)) {
+                pass.prepare_layout(self, b.layout);
+            }
+            self.targets.material_decals = Some(pass);
             let pass = self.targets.material_decals.as_mut().unwrap();
             for (_, item) in material_draws.iter() {
                 if let VfxDrawItem::Decal(range, _) = item {

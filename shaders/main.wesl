@@ -1,8 +1,7 @@
 import package::alpha::{game_dither_threshold, ordered_dither_threshold, resolve_material_alpha};
 import package::arrays::{neutral_detail_array, resolve_detail_array, resolve_tile_array};
-import package::world_environment::{weather_background, retail_background};
 import package::visibility::visibility_words;
-import package::bindings::{FragmentOutput, VertexInput, VertexOutput, base_color_sampler, base_color_texture, camera, emissive_texture, linear_repeat, mask_texture, material, normal_texture, secondary_base_texture};
+import package::bindings::{housing_crest, reflection_catchlight, FragmentOutput, VertexInput, VertexOutput, base_color_sampler, base_color_texture, camera, emissive_texture, linear_repeat, mask_texture, material, normal_texture, secondary_base_texture};
 import package::color_table::{sample_color_table_base};
 import package::dissolve::dissolve_at;
 import package::debug::{debug_fragment_output};
@@ -80,20 +79,20 @@ fn surface_vertex(input: VertexInput) -> VertexOutput {
     }
     var shaft_alignment = 1.;
     let sun_ray = select(camera.light_dir.xyz, -camera.light_dir.xyz, camera.light_dir.y >= 0.);
-    let ray = material.lightshaft_ray.xyz;
-    let type1 = material.bg_env_modes.z > 0.5 && dot(ray, ray) > 1e-10;
-    if type1 {
+    @if(shaft) let ray = material.lightshaft_ray.xyz;
+    @if(shaft) let type1 = material.bg_env_modes.z > 0.5 && dot(ray, ray) > 1e-10;
+    @if(shaft) if type1 {
         position = vec4<f32>(position.xyz - input.color.r * ray, position.w);
     }
     position = joint_data.world * position;
-    if type1 {
+    @if(shaft) if type1 {
         let scaled_ray = (joint_data.world * vec4<f32>(ray, 0.)).xyz;
         position += vec4<f32>(sun_ray * length(scaled_ray) * input.color.r, 0.);
         let rotation = mat3x3<f32>(normalize(joint_data.world[0].xyz),
             normalize(joint_data.world[1].xyz), normalize(joint_data.world[2].xyz));
         shaft_alignment = saturate(dot(normalize(rotation * ray), sun_ray));
     }
-    if input.color1.a >= 0. {
+    @if(bg) if input.color1.a >= 0. {
         position = vec4<f32>(position.xyz + prop_wave(position.xyz, input.color1.r), position.w);
     }
     position = vec4<f32>(position.xyz + vertex_wind(input), position.w);
@@ -104,17 +103,22 @@ fn surface_vertex(input: VertexInput) -> VertexOutput {
         * select(1.0, inverseSqrt(max(bitangent_len_sq, 1.0e-8)), bitangent_len_sq > 1.0e-8);
     var out: VertexOutput;
     out.clip_position = camera.view_proj * position;
-    out.normal = normalize(normal);
+    @if(full) out.normal = normalize(normal);
     out.uv0 = input.texcoord0.xy;
-    out.bitangent = vec4<f32>(safe_world_bitangent, input.bitangent.w);
+    @if(full) out.bitangent = vec4<f32>(safe_world_bitangent, input.bitangent.w);
     out.color = select(input.color, vec4<f32>(input.color.rgb * input.color.rgb, input.color.a),
         material.multi_specular_vertex_mode.w != 0.0 && camera.options.w != 12.0);
-    out.uv1_texcoord2 = vec4<f32>(input.texcoord0.zw, input.texcoord2);
-    out.uv23 = input.texcoord1;
-    out.flow0 = input.flow0;
-    out.flow1 = input.flow1;
-    let debug_flow = camera.options.w == 26. || camera.options.w == 27.;
-    if material.character_subshader.x == 2. && !debug_flow {
+    @if(!full) out.uv1 = input.texcoord0.zw;
+    @if(full) out.uv1_texcoord2 = vec4<f32>(input.texcoord0.zw, input.texcoord2);
+    @if(full) out.uv23 = input.texcoord1;
+    @if(debug_view) {
+        let mode = camera.options.w;
+        out.debug_attribute = select(input.color1.rgb, normalize(scene_normal(input.normal1)), mode == 25.);
+        if mode == 26. { out.debug_attribute = input.flow0.xyz; }
+        if mode == 27. { out.debug_attribute = input.flow1.xyz; }
+    }
+    @if(bg || water || pbr) out.authored_tangent = input.flow0.xyz;
+    @if(stockings) {
         // Stockings VS2 carries a second packed bitangent for the skin UVs.
         var frame = input.flow0.xyz * 2. - 1.;
         if joint_data.count > 0u {
@@ -122,42 +126,44 @@ fn surface_vertex(input: VertexInput) -> VertexOutput {
                 input.joints, input.weights0, input.weights1).bitangent;
         }
         let world_frame = (joint_data.world * vec4<f32>(frame, 0.)).xyz;
-        out.flow0 = vec4<f32>(world_frame / max(length(world_frame), 1e-6), input.flow0.w * 2. - 1.);
-        out.flow1 = vec4<f32>(input.color.rgb * input.color.rgb, input.color.a);
+        out.underlay_frame = vec4<f32>(world_frame / max(length(world_frame), 1e-6), input.flow0.w * 2. - 1.);
+        out.underlay_color = vec4<f32>(input.color.rgb * input.color.rgb, input.color.a);
     }
-    if material.crystal_params.y > 0.5 && !debug_flow {
-        out.flow0 = joint_data.crystal_emission;
-        out.flow1.x = joint_data.crystal_gain.x;
+    @if(crystal) {
+        out.crystal_emission = joint_data.crystal_emission;
+        out.crystal_gain = joint_data.crystal_gain.x;
     }
-    if material.skin_optics.x > 0.5 && !debug_flow {
+    @if(organic) {
         let paint = joint_data.face_paint_uv;
         let u = input.texcoord0.z * material.character_decal_uv.x + material.character_decal_uv.y;
-        out.flow1.z = u * paint.x + paint.z;
-        out.flow1.w = input.texcoord0.w * paint.y + paint.w;
+        out.face_paint_uv.x = u * paint.x + paint.z;
+        out.face_paint_uv.y = input.texcoord0.w * paint.y + paint.w;
         let side = saturate(vec2<f32>(-input.bitangent.w, input.bitangent.w));
         let rates = joint_data.wrinkle_weights;
-        out.flow0 = vec4<f32>(dot(rates[0].xy, side), dot(rates[0].zw, side), dot(rates[1].xy, side), dot(rates[1].zw, side));
-        out.flow1.x = dot(rates[2].xy, side);
-        out.flow1.y = dot(rates[2].zw, side);
+        out.wrinkle_weights = vec4<f32>(dot(rates[0].xy, side), dot(rates[0].zw, side), dot(rates[1].xy, side), dot(rates[1].zw, side));
+        out.wrinkle_weights_extra.x = dot(rates[2].xy, side);
+        out.wrinkle_weights_extra.y = dot(rates[2].zw, side);
     }
-    if material.feature_params.y > 0.5 {
+    @if(water) {
         // Unbounded standalone water uses one authored attenuation length.
         let column = input.flow1.w * length(joint_data.world[1].xyz);
-        out.flow1.w = select(column, 1.0 / max(material.water_optics.y, 0.001), input.flow1.w < 0.0);
+        out.water_column = select(column, 1.0 / max(material.water_optics.y, 0.001), input.flow1.w < 0.0);
     }
-    out.normal1 = normalize(scene_normal(input.normal1));
-    out.bitangent1 = vec4<f32>((joint_data.world * vec4<f32>(input.bitangent1.xyz,0.0)).xyz,input.bitangent1.w);
-    out.color1 = vec4<f32>(input.color1.rgb, abs(input.color1.a));
+    @if(bg) out.normal1 = normalize(scene_normal(input.normal1));
+    @if(bg) out.bitangent1 = vec4<f32>((joint_data.world * vec4<f32>(input.bitangent1.xyz,0.0)).xyz,input.bitangent1.w);
+
     out.modulation = joint_data.modulation;
-    if material.movement_shaft.w >= 0.0 {
+    @if(shaft) {
         let rotation = mat3x3<f32>(normalize(joint_data.world[0].xyz),
             normalize(joint_data.world[1].xyz), normalize(joint_data.world[2].xyz));
         let axis_u = rotation * material.lightshaft_tex_u.xyz;
         let axis_v = rotation * material.lightshaft_tex_v.xyz;
         let coordinate = vec2<f32>(dot(axis_u, position.xyz), dot(axis_v, position.xyz));
-        out.uv1_texcoord2 = vec4<f32>(coordinate + round(material.lightshaft_tex_anim.xy) * camera.options.z / 2048.0, out.uv1_texcoord2.zw);
+        let uv1 = coordinate + round(material.lightshaft_tex_anim.xy) * camera.options.z / 2048.0;
+        @if(full) out.uv1_texcoord2 = vec4<f32>(uv1, out.uv1_texcoord2.zw);
+        @if(!full) out.uv1 = uv1;
         var face_normal = normalize(normal);
-        if type1 {
+        @if(shaft) if type1 {
             // VS1 shortest-arc rotation of the local normal from ray to sun.
             let local_ray = normalize(ray);
             let axis = cross(local_ray, sun_ray);
@@ -180,8 +186,8 @@ fn surface_vertex(input: VertexInput) -> VertexOutput {
         out.modulation = vec4<f32>(out.modulation.rgb * rgb * gain, out.modulation.a);
         out.color.a *= angle * clamp(distance_to_instance * material.movement_shaft.w - 1.0, 0.0, 1.0);
     }
-    out.world_position = position.xyz;
-    out.model_position = input.position;
+    @if(full) out.world_position = position.xyz;
+    @if(full) out.model_position = input.position;
     return out;
 }
 
@@ -189,6 +195,7 @@ fn apply_actor_coverage(input: VertexOutput) {
     if input.modulation.a < 1.0 && input.modulation.a <= ordered_dither_threshold(input.clip_position.xy) { discard; }
 }
 
+@if(full)
 @fragment
 fn fs_point_shadow(input: VertexOutput) -> @location(0) f32 {
     // A bilinear comparison can read up to one shadow texel away on both axes.
@@ -207,6 +214,7 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     return surface_vertex(input);
 }
 
+@if(full)
 @vertex
 fn vs_outline(input: VertexInput) -> VertexOutput {
     var out = surface_vertex(input);
@@ -218,6 +226,7 @@ fn vs_outline(input: VertexInput) -> VertexOutput {
     return out;
 }
 
+@if(full)
 @fragment
 fn fs_outline(input: VertexOutput) -> FragmentOutput {
     apply_actor_coverage(input);
@@ -229,6 +238,7 @@ fn fs_outline(input: VertexOutput) -> FragmentOutput {
 }
 
 // Water/river.shpk use the authored transparency as their alpha source.
+@if(water)
 @fragment
 fn fs_water_receiver(input: VertexOutput) {
     apply_actor_coverage(input);
@@ -244,14 +254,17 @@ fn depth_alpha(input: VertexOutput) -> f32 {
     let secondary_base_uv = resolve_uv(input, material.uv_sources2.x, material.uv_scroll_masks2.x);
     let normal_uv = resolve_uv(input, material.uv_sources0.y, material.uv_scroll_masks0.y);
     let mip_bias = resolve_texture_mip_bias();
-    let sampled_normal = textureSampleBias(normal_texture, linear_repeat, normal_uv, mip_bias);
+    @if(shaft) let sampled_normal = vec4<f32>(0.5, 0.5, 1., 1.);
+    @if(!shaft) let sampled_normal = textureSampleBias(normal_texture, linear_repeat, normal_uv, mip_bias);
     let color_table_blend = resolve_color_table_blend(input, sampled_normal);
     let sampled_base = sample_color_table_base(base_uv, mip_bias, color_table_blend);
-    let sampled_secondary_base = textureSample(
+    @if(housing) let sampled_secondary_base = textureSample(housing_crest, linear_repeat, secondary_base_uv);
+    @if((bg && !housing) || shaft) let sampled_secondary_base = textureSample(
         secondary_base_texture,
         linear_repeat,
         secondary_base_uv,
     );
+    @if(!bg && !shaft) let sampled_secondary_base = vec4<f32>(1.);
     let primary_alpha = select(1.0, sampled_base.a, material.params.x > 0.5);
     let secondary_weight = clamp(input.color.a, 0.0, 1.0)
         * material.secondary_map_params.x
@@ -275,7 +288,8 @@ fn depth_alpha(input: VertexOutput) -> f32 {
 // skin PS34 uses the shadow threshold and vertex alpha, unlike PS44.
 fn clip_skin_shadow(input: VertexOutput) {
     let uv = resolve_uv(input, material.uv_sources0.x, material.uv_scroll_masks0.x);
-    let alpha = textureSampleBias(base_color_texture, base_color_sampler, uv, resolve_texture_mip_bias()).a;
+    @if(reflection) let alpha = textureSampleBias(reflection_catchlight, base_color_sampler, uv, resolve_texture_mip_bias()).a;
+    @if(!reflection) let alpha = textureSampleBias(base_color_texture, base_color_sampler, uv, resolve_texture_mip_bias()).a;
     if alpha * input.color.a < material.alpha_params.z { discard; }
 }
 
@@ -285,6 +299,7 @@ fn clip_mask(alpha: f32, pixel: vec2<f32>) {
         (material.family_params.w <= 0.5 || alpha <= ordered_dither_threshold(pixel)) { discard; }
 }
 
+@if(full)
 @fragment
 fn fs_visibility_depth(input: VertexOutput) -> @location(0) f32 {
     apply_actor_coverage(input);
@@ -300,6 +315,7 @@ fn fs_visibility_depth(input: VertexOutput) -> @location(0) f32 {
     return input.clip_position.z;
 }
 
+@if(full)
 @fragment
 fn fs_dither_depth(input: VertexOutput) -> FragmentOutput {
     apply_actor_coverage(input);
@@ -321,7 +337,7 @@ fn clip_final_alpha(alpha: f32, pass_flags: SurfacePassFlags) {
     // A clear pane can still reflect at grazing angles. Evaluate its optical alpha in Final.
     let subshader = u32(round(material.character_subshader.x));
     let alpha_floor = select(0.01, 0.001, subshader == 5u || subshader == 6u);
-    if pass_flags.uses_alpha && alpha < alpha_floor && material.movement_shaft.w < 0.0 && material.glass_optics.z < 0.5 && material.feature_params.y < 0.5 {
+    @if(!shaft && !glass && !water) if pass_flags.uses_alpha && alpha < alpha_floor {
         discard;
     }
 }
@@ -337,6 +353,7 @@ fn discard_surface_if_clipped(input: VertexOutput) {
     clip_final_alpha(alpha, flags);
 }
 
+@if(organic)
 @fragment
 fn fs_skin_guide(input: VertexOutput) -> @location(0) vec4<f32> {
     discard_surface_if_clipped(input);
@@ -345,6 +362,7 @@ fn fs_skin_guide(input: VertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(1., length(rows[0].xyz), length(rows[1].xyz), 1. / input.clip_position.w);
 }
 
+@if(full)
 @fragment
 fn fs_mirror(input: VertexOutput) -> @location(0) vec4<f32> {
     let shaded = shade_material(input, false, vec4<f32>(0., 0., 0., -1.));
@@ -352,6 +370,7 @@ fn fs_mirror(input: VertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(shaded.color.rgb, 1.);
 }
 
+@if(full)
 @fragment
 fn fs_mirror_alpha(input: VertexOutput) -> @location(0) vec4<f32> {
     let shaded = shade_material(input, false, vec4<f32>(0., 0., 0., -1.));
@@ -359,11 +378,13 @@ fn fs_mirror_alpha(input: VertexOutput) -> @location(0) vec4<f32> {
     return shaded.color;
 }
 
+@if(full)
 @fragment
 fn fs_main(input: VertexOutput) -> FragmentOutput {
     return shade_material(input, false, vec4<f32>(0., 0., 0., -1.));
 }
 
+@if(full)
 @fragment
 fn fs_decal_material_seed(input: VertexOutput) -> FragmentOutput {
     return shade_material(input, true, vec4<f32>(0., 0., 0., -1.));
@@ -371,19 +392,22 @@ fn fs_decal_material_seed(input: VertexOutput) -> FragmentOutput {
 
 @group(0) @binding(1) var projected_material: texture_storage_2d_array<rgba16float, read>;
 
+@if(full)
 @fragment
 fn fs_decal_material_lighting(input: VertexOutput, @builtin(sample_index) sample: u32) -> FragmentOutput {
     let projected = textureLoad(projected_material, vec2<i32>(input.clip_position.xy), i32(sample));
     return shade_material(input, false, projected);
 }
 
+@if(glass || water)
 @fragment
 fn fs_refract(input: VertexOutput) -> FragmentOutput {
     apply_actor_coverage(input);
     let dissolve_state = dissolve_at(input);
     let pass_flags = resolve_surface_pass_flags();
     let blend_normal_uv = resolve_uv(input, material.uv_sources0.y, material.uv_scroll_masks0.y);
-    let blend_normal = textureSampleBias(
+    @if(shaft) let blend_normal = vec4<f32>(0.5, 0.5, 1., 1.);
+    @if(!shaft) let blend_normal = textureSampleBias(
         normal_texture,
         linear_repeat,
         blend_normal_uv,
@@ -405,9 +429,6 @@ fn fs_refract(input: VertexOutput) -> FragmentOutput {
         discard;
     }
     if pass_flags.is_mask { clip_mask(surface.alpha, input.clip_position.xy); }
-    if pass_flags.uses_alpha && surface.alpha < 0.01 && material.movement_shaft.w < 0.0 && material.glass_optics.z < 0.5 && material.feature_params.y < 0.5 {
-        discard;
-    }
     var shaded = resolve_surface_output(surface, input, dissolve_state, extra);
     let mod_rgb = input.modulation.rgb;
     shaded.pre_glass_rgb *= mod_rgb;
@@ -426,7 +447,8 @@ fn shade_material(input: VertexOutput, seed_decal: bool, projected: vec4<f32>) -
     let dissolve_state = dissolve_at(input);
     let pass_flags = resolve_surface_pass_flags();
     let blend_normal_uv = resolve_uv(input, material.uv_sources0.y, material.uv_scroll_masks0.y);
-    let blend_normal = textureSampleBias(
+    @if(shaft) let blend_normal = vec4<f32>(0.5, 0.5, 1., 1.);
+    @if(!shaft) let blend_normal = textureSampleBias(
         normal_texture,
         linear_repeat,
         blend_normal_uv,
@@ -451,7 +473,7 @@ fn shade_material(input: VertexOutput, seed_decal: bool, projected: vec4<f32>) -
         if material.feature_params.w > 0.5 { surface.properties.x *= projected.a; }
     }
     if pass_flags.is_mask { clip_mask(surface.alpha, input.clip_position.xy); }
-    if !seed_decal && camera.options.w > 0.5 {
+    @if(debug_view) if !seed_decal && camera.options.w > 0.5 {
         return debug_fragment_output(
             input,
             camera.options.w,
@@ -483,43 +505,19 @@ fn shade_material(input: VertexOutput, seed_decal: bool, projected: vec4<f32>) -
     );
 }
 
+@if(shaft)
 @fragment
 fn fs_lightshaft(input: VertexOutput) -> FragmentOutput {
     apply_actor_coverage(input);
     let base_uv = resolve_uv(input, material.uv_sources0.x, material.uv_scroll_masks0.x);
-    let secondary_base_uv = select(resolve_uv(input, material.uv_sources2.x, material.uv_scroll_masks2.x), input.uv1_texcoord2.xy, material.movement_shaft.w >= 0.0);
+    @if(full) let secondary_base_uv = input.uv1_texcoord2.xy;
+    @if(!full) let secondary_base_uv = input.uv1;
     let primary = textureSample(base_color_texture, base_color_sampler, base_uv).rgb;
     let secondary = textureSample(secondary_base_texture, linear_repeat, secondary_base_uv).rgb;
     let lightshaft = resolve_lightshaft_color(primary, secondary, input.color);
-    let is_mask = material.render.z > 0.5 && material.render.z < 1.5;
-    if material.movement_shaft.w < 0.0 && (lightshaft.a < 0.01 || (is_mask && lightshaft.a < material.render.w)) {
-        discard;
-    }
-
     var out: FragmentOutput;
     out.color = lightshaft * vec4<f32>(input.modulation.rgb, 1.0);
     return out;
-}
-
-@vertex
-fn vs_weather_sky(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
-    let positions = array<vec2<f32>, 3>(vec2<f32>(-1., -1.), vec2<f32>(3., -1.), vec2<f32>(-1., 3.));
-    return vec4<f32>(positions[index], 1., 1.);
-}
-fn sky_ray(pos: vec4<f32>) -> vec3<f32> {
-    let ndc = pos.xy / camera.viewport.xy * vec2<f32>(2., -2.) + vec2<f32>(-1., 1.);
-    let far = camera.inverse_view_proj * vec4<f32>(ndc, 1., 1.);
-    return normalize(far.xyz - camera.camera_position.xyz * far.w);
-}
-
-@fragment
-fn fs_weather_sky(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    return vec4<f32>(weather_background(camera, sky_ray(pos)), 1.);
-}
-
-@fragment
-fn fs_retail_sky(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    return vec4<f32>(retail_background(camera, sky_ray(pos), base_color_texture, normal_texture, mask_texture, emissive_texture, linear_repeat), 1.);
 }
 
 struct WeightedOutput {
@@ -528,6 +526,7 @@ struct WeightedOutput {
     @location(2) glare: vec4<f32>,
 };
 
+@if(full)
 @fragment
 fn fs_oit(input: VertexOutput) -> WeightedOutput {
     let shaded = shade_material(input, false, vec4<f32>(0., 0., 0., -1.));

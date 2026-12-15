@@ -16,8 +16,7 @@ use crate::render::{
 fn shader_fn_body<'a>(shader: &'a str, name: &str) -> &'a str {
     shader
         .split_once(&format!("fn {name}"))
-        .and_then(|(_, rest)| rest.split_once("\nfn "))
-        .map(|(body, _)| body)
+        .map(|(_, rest)| rest.split_once("\nfn ").map_or(rest, |(body, _)| body))
         .unwrap_or_else(|| panic!("shader is missing fn {name}"))
 }
 
@@ -50,7 +49,7 @@ impl ModelRenderData for ComponentTestModel {
 
 #[test]
 fn model_shader_keeps_surface_pipeline_stages_separate() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let shade_material = shader_fn_body(shader, "shade_material");
     assert!(shader_fn_body(shader, "fs_main").contains("shade_material("));
 
@@ -71,13 +70,14 @@ fn model_shader_keeps_surface_pipeline_stages_separate() {
         shade_material.lines().count() < 70,
         "shade_material grew back into a monolith"
     );
+    let shader = MaterialLayoutKind::OpticalGlass.source(false, false);
     assert!(shader.contains("refract(-view, normal"));
     assert!(shader.contains("material.glass_optics.y / max(abs(dot(ray, normal))"));
 }
 
 #[test]
 fn model_shader_keeps_modern_colortable_shaping_explicit() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     assert!(
         shader.contains("1.0 - clamp(index.g, 0.0, 1.0)"),
         "ColorTable blend must retain the installed inverted index weight"
@@ -103,7 +103,7 @@ fn model_shader_keeps_modern_colortable_shaping_explicit() {
 
 #[test]
 fn model_shader_routes_character_vertex_color_independently_from_bg_apply_vertex_color() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr_debug.wgsl"));
     let surface_state = shader
         .split_once("fn resolve_surface_state")
         .and_then(|(_, rest)| rest.split_once("fn fresnel_schlick"))
@@ -127,7 +127,7 @@ fn model_shader_routes_character_vertex_color_independently_from_bg_apply_vertex
 
 #[test]
 fn model_shader_keeps_unverified_specular_color_mask_out_of_final() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     assert!(
         shader.contains("specular_color_mask: vec4<f32>"),
         "the parsed constant must remain available in the material uniform"
@@ -140,7 +140,7 @@ fn model_shader_keeps_unverified_specular_color_mask_out_of_final() {
 
 #[test]
 fn model_shader_limits_texture_mip_bias_to_verified_character_samplers() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let samples = shader
         .split_once("fn resolve_surface_samples")
         .and_then(|(_, rest)| rest.split_once("struct SurfaceState"))
@@ -151,7 +151,10 @@ fn model_shader_limits_texture_mip_bias_to_verified_character_samplers() {
         .and_then(|(_, rest)| rest.split_once("@fragment\nfn fs_main"))
         .map(|(section, _)| section)
         .expect("dither depth section");
-    let lightshaft = shader_fn_body(shader, "fs_lightshaft");
+    let lightshaft = shader_fn_body(
+        MaterialLayoutKind::SpecialLightShaft.source(false, false),
+        "fs_lightshaft",
+    );
     let properties = shader
         .split_once("fn resolve_material_properties")
         .and_then(|(_, rest)| rest.split_once("fn resolve_specular_mask_factor"))
@@ -188,7 +191,7 @@ fn model_shader_limits_texture_mip_bias_to_verified_character_samplers() {
 
 #[test]
 fn model_shader_composes_colorset_diffuse_at_source_resolution() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let compose = shader
         .split_once("fn sample_color_table_base")
         .and_then(|(_, rest)| rest.split_once("fn sample_color_table_specular"))
@@ -217,7 +220,7 @@ fn model_shader_composes_colorset_diffuse_at_source_resolution() {
 
 #[test]
 fn model_shader_stays_within_material_binding_budget() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let material_bindings = shader.matches("@group(1) @binding").count();
     let overlay_bindings = shader.matches("@group(3) @binding").count();
     let texture_bindings = shader
@@ -230,19 +233,19 @@ fn model_shader_stays_within_material_binding_budget() {
         .count();
     assert_eq!(
         material_bindings + overlay_bindings,
-        texture_bindings + sampler_bindings + 6,
-        "four uniforms and two material storage buffers"
+        texture_bindings + sampler_bindings + 5,
+        "three uniforms and two material storage buffers"
     );
-    assert_eq!(overlay_bindings, 4);
+    assert_eq!(overlay_bindings, 3);
     assert!(shader.contains("var<uniform> color_table: array<ColorTableRow, 32>"));
     assert!(shader.contains("var<storage, read> crest_words"));
-    assert!(texture_bindings <= 15);
+    assert!(texture_bindings <= 9);
     assert!(sampler_bindings <= 6);
 }
 
 #[test]
 fn model_shader_keeps_face_decal_independent_of_overlay() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_organic.wgsl"));
     assert!(shader.contains("textureSample(face_decal_texture, linear_clamp, decal_uv)"));
 }
 
@@ -1107,7 +1110,7 @@ fn aura_first_plane_uses_zy_model_position() {
 
 #[test]
 fn model_aura_uses_unskinned_position_in_projection() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     assert!(shader.contains("out.model_position = input.position;"));
     let aura = shader_fn_body(shader, "resolve_aura_surface_color");
     assert!(aura.contains("let position = input.model_position;"));
@@ -1117,7 +1120,7 @@ fn model_aura_uses_unskinned_position_in_projection() {
 
 #[test]
 fn model_aura_triplanar_weights_use_euclidean_length() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let aura = shader_fn_body(shader, "resolve_aura_surface_color");
     assert!(aura.contains("let weight_length = length(source_weights);"));
     assert!(aura.contains("source_weights / max(weight_length, 1e-6)"));
@@ -1125,7 +1128,7 @@ fn model_aura_triplanar_weights_use_euclidean_length() {
 
 #[test]
 fn model_aura_projection_uses_client_plane_axis_order() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let projection = shader_fn_body(shader, "aura_triplanar");
     for plane in ["position.zy", "position.xz", "position.xy"] {
         assert!(
@@ -1137,13 +1140,14 @@ fn model_aura_projection_uses_client_plane_axis_order() {
 
 #[test]
 fn model_shader_applies_verified_tile_mip_bias_only_to_tile_arrays() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let tile = shader
         .split_once("fn resolve_tile_array")
         .and_then(|(_, rest)| rest.split_once("fn tile_array_layer"))
         .map(|(section, _)| section)
         .expect("tile array section");
-    let detail = shader
+    let detail = MaterialLayoutKind::EnvironmentBg(BgMap::Secondary)
+        .source(false, false)
         .split_once("fn resolve_detail_array")
         .and_then(|(_, rest)| rest.split_once("struct PairAtlasCoordinates"))
         .map(|(section, _)| section)
@@ -1174,7 +1178,7 @@ fn model_shader_applies_verified_tile_mip_bias_only_to_tile_arrays() {
 
 #[test]
 fn model_shader_uses_camera_aware_energy_conserving_metal_lighting() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let surface_output = shader_fn_body(shader, "resolve_surface_output");
 
     for required in [
@@ -1197,7 +1201,7 @@ fn model_shader_uses_camera_aware_energy_conserving_metal_lighting() {
 
 #[test]
 fn model_shader_applies_normal_light_once_per_direct_term() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let surface_output = shader_fn_body(shader, "resolve_surface_output");
     let direct_diffuse = surface_output
         .split_once("let direct_diffuse")
@@ -1223,7 +1227,7 @@ fn model_shader_applies_normal_light_once_per_direct_term() {
 
 #[test]
 fn model_shader_consumes_only_color_table_specular_alpha_as_anisotropy() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     for required in [
         "specular: vec4<f32>",
         "clamp(samples.specular.a, 0.0, 1.0)",
@@ -1251,14 +1255,14 @@ fn model_material_visibility_and_wind_require_runtime_inputs() {
     .normalized();
     assert_eq!(bad.ambient_visibility, 1.);
     assert_eq!(bad.material_wind, [1., 0., 2.]);
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     assert!(shader.contains("input.color1.r * input.color1.r"));
     assert!(shader.contains("material.surface_params.x"));
 }
 
 #[test]
 fn character_cloth_uses_view_normal_and_selected_sphere_layer() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let cloth = shader_fn_body(shader, "character_cloth_lighting");
     assert!(cloth.contains("extra.sheen.rgb"));
     assert!(cloth.contains("dot(normal, camera.view_right.xyz)"));
@@ -1362,7 +1366,7 @@ fn toon_diffuse_curve_has_three_plateaus_across_interpolated_normals() -> anyhow
 
 #[test]
 fn model_shader_composes_colortable_lighting_fields_independently() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let surface_output = shader_fn_body(shader, "resolve_surface_output");
 
     // MeddleTools character topology keeps modern Roughness independent
@@ -1434,7 +1438,7 @@ fn model_shader_composes_colortable_lighting_fields_independently() {
 
 #[test]
 fn model_shader_uses_proven_legacy_camera_reflection_lobe() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let lobe = shader
         .split_once("fn legacy_camera_reflection_lobe")
         .and_then(|(_, rest)| rest.split_once("fn ggx_anisotropic_distribution"))
@@ -1458,7 +1462,7 @@ fn model_shader_uses_proven_legacy_camera_reflection_lobe() {
 
 #[test]
 fn model_shader_applies_bg_uv_scales_only_to_bg_textures() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_bg.wgsl"));
     // 六个可缩放采样点直乘 uv_scale(mask/emissive/material map 不缩放)。
     for required in [
         "resolve_uv(input, material.uv_sources0.x, material.uv_scroll_masks0.x) * material.uv_scale_a.xy",
@@ -1477,7 +1481,7 @@ fn model_shader_applies_bg_uv_scales_only_to_bg_textures() {
 
 #[test]
 fn model_shader_irise_ring_follows_meddletools_node_semantics() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_organic.wgsl"));
     let family = shader_fn_body(shader, "resolve_character_family_base");
     // 分侧：顶点色 G>0.5 选右眼色（单眼材质双眼共享）。
     for required in [
@@ -1517,7 +1521,7 @@ fn model_shader_irise_ring_follows_meddletools_node_semantics() {
 
 #[test]
 fn model_shader_uses_emissive_texture_or_fallback_without_empirical_gates() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let emissive = shader
         .split_once("fn resolve_emissive")
         .and_then(|(_, rest)| rest.split_once("fn resolve_shader_diffuse_tint"))
@@ -1560,7 +1564,7 @@ fn model_shader_uses_emissive_texture_or_fallback_without_empirical_gates() {
 
 #[test]
 fn model_shader_scales_only_character_colortable_emissive_by_lit_luminance() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let surface = shader_fn_body(shader, "resolve_surface_output");
     for required in [
         "out.emissive_texture_term = samples.emissive * material.emissive_color.a;",
@@ -1588,7 +1592,7 @@ fn model_shader_scales_only_character_colortable_emissive_by_lit_luminance() {
 
 #[test]
 fn model_aura_emissive_keeps_runtime_gate_and_combine_modes() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let aura = shader_fn_body(shader, "resolve_aura_surface_color");
     for required in [
         "camera.instance_env_parameter.x > 0.0",
@@ -1607,7 +1611,7 @@ fn model_aura_emissive_keeps_runtime_gate_and_combine_modes() {
 
 #[test]
 fn model_shader_does_not_invent_generic_multi_diffuse_mask_blending() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let generic_tint = shader
         .split_once("fn resolve_shader_diffuse_tint")
         .and_then(|(_, rest)| rest.split_once("fn resolve_lightshaft_color"))
@@ -1631,7 +1635,7 @@ fn model_shader_does_not_invent_generic_multi_diffuse_mask_blending() {
 
 #[test]
 fn model_shader_preserves_verified_water_deep_color_as_linear_hdr() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_water.wgsl"));
     let surface = shader
         .split_once("fn resolve_surface_state")
         .and_then(|(_, rest)| rest.split_once("fn fresnel_schlick"))
@@ -1646,7 +1650,7 @@ fn model_shader_preserves_verified_water_deep_color_as_linear_hdr() {
 
 #[test]
 fn model_shader_applies_verified_bg_detail_composition_in_final() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_bg_debug.wgsl"));
     let surface = shader
         .split_once("fn resolve_surface_state")
         .and_then(|(_, rest)| rest.split_once("fn resolve_surface_output"))
@@ -1685,7 +1689,7 @@ fn model_shader_applies_verified_bg_detail_composition_in_final() {
 
 #[test]
 fn model_shader_keeps_unverified_alpha_shaping_out_of_final() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let alpha = shader
         .split_once("fn resolve_surface_alpha")
         .and_then(|(_, rest)| rest.split_once("fn ordered_dither_threshold"))
@@ -1702,7 +1706,7 @@ fn model_shader_keeps_unverified_alpha_shaping_out_of_final() {
 
 #[test]
 fn model_shader_orients_two_sided_normals_toward_the_viewer() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_bg.wgsl"));
     let resolve_normal = shader
         .split_once("fn resolve_normal")
         .and_then(|(_, rest)| rest.split_once("\nfn resolve_uv"))
@@ -1796,7 +1800,7 @@ fn bloom_uses_scene_linear_threshold_in_the_post_pass() {
             "bloom pass must contain {required}"
         );
     }
-    let model_shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let model_shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     assert!(
         !model_shader.contains("bright"),
         "material shader must not own bright-pass extraction anymore"
@@ -2225,7 +2229,7 @@ fn model_pipeline_blend_modes_report_blend_and_depth_policy() {
 
 #[test]
 fn model_shader_uses_installed_dither_texture_thresholds() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     assert!(shader.contains("const DITHER_4X4 = array<f32, 16>("));
     assert!(shader.contains("const BAYER_4X4 = array<f32, 16>("));
     for value in [
@@ -2428,7 +2432,7 @@ fn preview_lighting_contract_is_explicit_and_stable() {
     ]);
     assert!(actual.abs_diff_eq(expected, 1.0e-6));
 
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     for constant in [
         "PREVIEW_KEY_COLOR",
         "PREVIEW_DIRECT_DIFFUSE_SCALE",
@@ -2638,7 +2642,7 @@ fn unsupported_inputs_diagnostic_color_prioritizes_visible_families() {
 
 #[test]
 fn model_shader_exposes_unsupported_inputs_debug_view() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr_debug.wgsl"));
     assert!(
         shader.contains("unsupported_color: vec4<f32>"),
         "material uniform must carry the unsupported-input diagnostic color"
@@ -3128,7 +3132,7 @@ fn vertex_mode_and_bg_glare_preserve_gpu_defaults_and_floor() {
         ([0.25, 1., 4., 2. / 255.], [0.2, 0.3, 0.4, 0.])
     );
     material.shader_package_name = Some("bgprop.shpk".into());
-    assert_eq!(params(&material, MaterialShaderFamily::Bg).0[3], -1.);
+    assert_eq!(params(&material, MaterialShaderFamily::Bg).0[3], 0.);
 }
 
 #[test]
@@ -3542,7 +3546,7 @@ fn material_optics_movement_and_shaft_are_family_gated() {
     );
     let wind = material_movement_and_shaft(&m, MaterialShaderFamily::Hair);
     assert!((wind[1] - 0.05).abs() < 1e-6);
-    assert_eq!((wind[0], wind[3]), (1., -1.));
+    assert_eq!((wind[0], wind[3]), (1., 0.));
     let shaft = material_movement_and_shaft(&m, MaterialShaderFamily::LightShaft);
     assert_eq!((shaft[0], shaft[2], shaft[3]), (0., 0.025, 0.5));
     m.shader_package_name = Some("lightshaft.shpk".into());
@@ -3871,6 +3875,7 @@ fn flatten_model_filters_non_surface_roles_but_keeps_additive_lightshafts() {
     assert_eq!(batches.len(), 4);
     assert_eq!(batches[0].pass(), PreparedRenderPass::Opaque);
     assert_eq!(batches[1].pass(), PreparedRenderPass::AdditiveLightShaft);
+    assert_eq!(batches[1].layout, MaterialLayoutKind::SpecialLightShaft);
     assert_eq!(batches[2].pass(), PreparedRenderPass::Opaque);
     assert_eq!(batches[3].pass(), PreparedRenderPass::Glass);
     assert_eq!(
@@ -4446,6 +4451,7 @@ fn test_batch(material_slot: usize, pass: PreparedRenderPass, center: [f32; 3]) 
         lod_group: 0,
         model_path: "test.mdl".to_string(),
         material_slot,
+        layout: MaterialLayoutKind::CharacterPbr(PbrMap::Multi),
         material_bind_group_index: material_slot,
         aura_surface_compatible: false,
         dissolve_surface_compatible: false,
@@ -5145,7 +5151,7 @@ fn crystal_cube_tex_faces_mips_and_reflected_views() -> anyhow::Result<()> {
         label: Some("production crystal sample with fixed surface normal"),
         source: wgpu::ShaderSource::Wgsl(
             concat!(
-                include_str!(concat!(env!("OUT_DIR"), "/model.wgsl")),
+                include_str!(concat!(env!("OUT_DIR"), "/model_crystal.wgsl")),
                 r#"
 @group(0) @binding(3) var<storage, read> views: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read_write> observed: array<u32>;
@@ -5278,7 +5284,7 @@ fn model_pipeline_blend_multiply_preserves_dst_alpha_and_disables_depth_write() 
 
 #[test]
 fn model_shader_skins_bitangent_and_uses_retail_tile_and_multi_formulas() {
-    let shader = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_bg.wgsl"));
     for required in [
         "skinned_bitangent += w * (linear * bitangent);",
         "out.bitangent = skinned_bitangent;",
@@ -5295,7 +5301,10 @@ fn model_shader_skins_bitangent_and_uses_retail_tile_and_multi_formulas() {
         "tangent_normal.y * camera.options.y",
     ] {
         assert!(
-            shader.contains(required),
+            shader.contains(required)
+                || MaterialLayoutKind::CharacterPbr(PbrMap::Multi)
+                    .source(false, false)
+                    .contains(required),
             "compiled model.wgsl must include retail DXBC-verified fragment: {required}"
         );
     }

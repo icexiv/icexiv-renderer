@@ -2,21 +2,22 @@ import package::visibility::{directional_visibility, screen_visibility};
 import package::camera::effector_irradiance;
 import package::point_shadow::model_point_visibility;
 // Model shader module, part of the `package` WESL package
-// (compiled to OUT_DIR/model.wgsl by the build script).
+// Compiled for each selected material profile by build.rs.
 import package::dissolve::dissolve_color;
 import package::aura::resolve_aura_surface_color;
-import package::bindings::{FragmentOutput, VertexOutput, camera, face_decal_texture, linear_clamp, linear_repeat, mask_texture, material, multi_map_texture, sphere_pixels};
+import package::bindings::{FragmentOutput, VertexOutput, camera, face_decal_texture, linear_clamp, linear_repeat, mask_texture, material, toon_ramp, sphere_pixels, iris_reflection};
 import package::world_environment::{weather_fog, weather_sh, weather_sky};
 import package::lighting::{PREVIEW_AMBIENT_SCALE, PREVIEW_DIRECT_DIFFUSE_SCALE, PREVIEW_DIRECT_SPECULAR_SCALE, PREVIEW_KEY_COLOR, PREVIEW_RIM_SCALE, fresnel_schlick, ggx_anisotropic_distribution, ggx_distribution, ggx_geometry_schlick, hemisphere_irradiance, legacy_camera_reflection_lobe, resolve_anisotropy_frame, studio_environment};
 import package::surface::{ExtraProperties, SurfaceSamples, SurfaceState, resolve_specular_mask_factor, resolve_texture_mip_bias, resolve_uv};
 
 // characterinc PS3 samples the centre of the authored ramp row at LOD 0.
-fn sample_toon_ramp(x: f32, row: f32) -> vec3<f32> {
-    let size = vec2<i32>(textureDimensions(multi_map_texture));
+@if(!toon) fn sample_toon_ramp(x: f32, row: f32) -> vec3<f32> { return vec3<f32>(0.); }
+@if(toon) fn sample_toon_ramp(x: f32, row: f32) -> vec3<f32> {
+    let size = vec2<i32>(textureDimensions(toon_ramp));
     let y = clamp(i32(row), 0, size.y - 1);
     let u = clamp(x * f32(size.x) - 0.5, 0., f32(size.x - 1));
-    let a = textureLoad(multi_map_texture, vec2<i32>(i32(u), y), 0).rgb;
-    let b = textureLoad(multi_map_texture, vec2<i32>(min(i32(u)+1, size.x-1), y), 0).rgb;
+    let a = textureLoad(toon_ramp, vec2<i32>(i32(u), y), 0).rgb;
+    let b = textureLoad(toon_ramp, vec2<i32>(min(i32(u)+1, size.x-1), y), 0).rgb;
     return mix(a, b, fract(u));
 }
 
@@ -32,83 +33,85 @@ fn resolve_character_family_base(
     // skin family（Face/Body/BodyJJM 同路径）：diffuse × SkinColor。
     // characterstockings.shpk 在 surface.wesl 中以双层透肤公式消费 character_skin，
     // 不能在这里直接相乘。
-    if material.character_skin.a > 0.5 && subshader != 2u {
-        let skin_mask = select(1., samples.normal.b, material.params.z > 0.5);
-        color *= mix(vec3<f32>(1.), material.character_skin.rgb, skin_mask);
-        // Face PS191 uses normal B for the skin tint and A for lipstick.
-        if material.character_lip.a > 0.0 && material.params.z > 0.5 {
-            let lip_weight = clamp(material.character_lip.a * samples.normal.a, 0.0, 1.0);
-            color = mix(color, material.character_lip.rgb, lip_weight);
+    @if(organic) {
+        if material.character_skin.a > 0.5 && subshader != 2u {
+            let skin_mask = select(1., samples.normal.b, material.params.z > 0.5);
+            color *= mix(vec3<f32>(1.), material.character_skin.rgb, skin_mask);
+            // Face PS191 uses normal B for the skin tint and A for lipstick.
+            if material.character_lip.a > 0.0 && material.params.z > 0.5 {
+                let lip_weight = clamp(material.character_lip.a * samples.normal.a, 0.0, 1.0);
+                color = mix(color, material.character_lip.rgb, lip_weight);
+            }
+            // Skin PS14 takes the transformed second UV pair.
+            @if(paint) if material.character_decal.a > 0.0 && material.character_decal_uv.w > 0.5 {
+                let decal_uv = input.face_paint_uv;
+                let decal_sample = textureSample(face_decal_texture, linear_clamp, decal_uv);
+                let rgba = material.skin_optics.w > 0.5;
+                let tint = select(material.character_decal.rgb, decal_sample.rgb * material.character_decal.rgb, rgba);
+                let mask = select(decal_sample.r, decal_sample.a, rgba);
+                color = mix(color, tint, saturate(mask * material.character_decal.a));
+            }
         }
-        // Skin PS14 takes the transformed second UV pair.
-        if material.character_decal.a > 0.0 && material.character_decal_uv.w > 0.5 {
-            let decal_uv = input.flow1.zw;
-            let decal_sample = textureSample(face_decal_texture, linear_clamp, decal_uv);
-            let rgba = material.skin_optics.w > 0.5;
-            let tint = select(material.character_decal.rgb, decal_sample.rgb * material.character_decal.rgb, rgba);
-            let mask = select(decal_sample.r, decal_sample.a, rgba);
-            color = mix(color, tint, saturate(mask * material.character_decal.a));
+        // hair family：MainColor 乘 diffuse；头发/尾/兔耳无 base 纹理，mask **R 通道**
+        // 是发丝明暗渐变（AO，真实纹理解码验证：R=渐变、G=挑染区域、B≈常量、
+        // A=R 副本）作明暗细节；脸部 hair 材质（眉毛/睫毛）的 mask R 同为明暗
+        // 细节图（眉发丝纹理 + 睫毛区压暗），平色发色会亮成白粉点（敖龙女实证）。
+        // MeshColor 挑染区域用 **G 通道**。
+        if material.character_main.a > 0.5 {
+            let use_mask_detail = material.character_params.x > 0.5 && material.params.w > 0.5;
+            let hair_detail = select(vec3<f32>(1.0), vec3<f32>(samples.mask.r), use_mask_detail);
+            var hair_color = hair_detail * material.character_main.rgb;
+            if material.character_mesh.a > 0.5 && material.params.w > 0.5 {
+                let mask_uv = resolve_uv(input, material.uv_sources0.z, material.uv_scroll_masks0.z);
+                let hair_mask = textureSampleBias(
+                    mask_texture,
+                    linear_repeat,
+                    mask_uv,
+                    resolve_texture_mip_bias(),
+                );
+                hair_color = mix(
+                    hair_color,
+                    hair_detail * material.character_mesh.rgb,
+                    clamp(hair_mask.g * material.character_mesh.a, 0.0, 1.0),
+                );
+            }
+            color = hair_color;
         }
-    }
-    // hair family：MainColor 乘 diffuse；头发/尾/兔耳无 base 纹理，mask **R 通道**
-    // 是发丝明暗渐变（AO，真实纹理解码验证：R=渐变、G=挑染区域、B≈常量、
-    // A=R 副本）作明暗细节；脸部 hair 材质（眉毛/睫毛）的 mask R 同为明暗
-    // 细节图（眉发丝纹理 + 睫毛区压暗），平色发色会亮成白粉点（敖龙女实证）。
-    // MeshColor 挑染区域用 **G 通道**。
-    if material.character_main.a > 0.5 {
-        let use_mask_detail = material.character_params.x > 0.5 && material.params.w > 0.5;
-        let hair_detail = select(vec3<f32>(1.0), vec3<f32>(samples.mask.r), use_mask_detail);
-        var hair_color = hair_detail * material.character_main.rgb;
-        if material.character_mesh.a > 0.5 && material.params.w > 0.5 {
-            let mask_uv = resolve_uv(input, material.uv_sources0.z, material.uv_scroll_masks0.z);
-            let hair_mask = textureSampleBias(
-                mask_texture,
-                linear_repeat,
-                mask_uv,
-                resolve_texture_mip_bias(),
+        // iris family（MeddleTools iris.shpk 节点组）：单眼材质双眼共享，顶点色
+        // G>0.5 选右眼色；diffuse × mix(眼白 g_WhiteEyeColor, 虹膜色, mask.B)。
+        // 角膜环：d = |uv0 - (0.5,0.5)|，环带在 radius.xy ± fade.xy 内软过渡
+        // （内缘 ramp 上、外缘 ramp 下），发射 = 环色 × factor × 每侧 limbal
+        // 强度（虹膜色 alpha）× g_IrisRingEmissiveIntensity。
+        var is_right = false;
+        if material.character_left_iris.a > 0.5 {
+            is_right = input.color.g > 0.5;
+            let iris_color = select(
+                material.character_left_iris.rgb,
+                material.character_right_iris.rgb,
+                is_right,
             );
-            hair_color = mix(
-                hair_color,
-                hair_detail * material.character_mesh.rgb,
-                clamp(hair_mask.g * material.character_mesh.a, 0.0, 1.0),
+            let eye_tint = mix(
+                material.iris_white_eye.rgb,
+                iris_color,
+                clamp(samples.mask.b, 0.0, 1.0),
             );
+            color = color * eye_tint;
         }
-        color = hair_color;
-    }
-    // iris family（MeddleTools iris.shpk 节点组）：单眼材质双眼共享，顶点色
-    // G>0.5 选右眼色；diffuse × mix(眼白 g_WhiteEyeColor, 虹膜色, mask.B)。
-    // 角膜环：d = |uv0 - (0.5,0.5)|，环带在 radius.xy ± fade.xy 内软过渡
-    // （内缘 ramp 上、外缘 ramp 下），发射 = 环色 × factor × 每侧 limbal
-    // 强度（虹膜色 alpha）× g_IrisRingEmissiveIntensity。
-    var is_right = false;
-    if material.character_left_iris.a > 0.5 {
-        is_right = input.color.g > 0.5;
-        let iris_color = select(
-            material.character_left_iris.rgb,
-            material.character_right_iris.rgb,
-            is_right,
-        );
-        let eye_tint = mix(
-            material.iris_white_eye.rgb,
-            iris_color,
-            clamp(samples.mask.b, 0.0, 1.0),
-        );
-        color = color * eye_tint;
-    }
-    if material.iris_ring_color.a > 0.5 {
-        let d = length(input.uv0 - vec2<f32>(0.5, 0.5));
-        let radius = material.iris_ring_a.yz;
-        let fade = material.iris_ring_b.xy;
-        let inner = max(radius.x - fade.x, 0.0);
-        let outer = radius.y + fade.y;
-        let ramp_in = clamp((d - inner) / max(radius.x - inner, 1e-5), 0.0, 1.0);
-        let ramp_out = clamp((outer - d) / max(outer - radius.y, 1e-5), 0.0, 1.0);
-        let gate_in = select(0.0, 1.0, d < radius.y);
-        let gate_out = select(0.0, 1.0, d > radius.x);
-        let factor = clamp(ramp_in * gate_in + ramp_out * gate_out, 0.0, 1.0);
-        let limbal = select(material.iris_ring_a.w, material.iris_ring_b.z, is_right);
-        *ring_emission += material.iris_ring_color.rgb
-            * (factor * limbal * max(material.iris_ring_a.x, 0.0));
+        if material.iris_ring_color.a > 0.5 {
+            let d = length(input.uv0 - vec2<f32>(0.5, 0.5));
+            let radius = material.iris_ring_a.yz;
+            let fade = material.iris_ring_b.xy;
+            let inner = max(radius.x - fade.x, 0.0);
+            let outer = radius.y + fade.y;
+            let ramp_in = clamp((d - inner) / max(radius.x - inner, 1e-5), 0.0, 1.0);
+            let ramp_out = clamp((outer - d) / max(outer - radius.y, 1e-5), 0.0, 1.0);
+            let gate_in = select(0.0, 1.0, d < radius.y);
+            let gate_out = select(0.0, 1.0, d > radius.x);
+            let factor = clamp(ramp_in * gate_in + ramp_out * gate_out, 0.0, 1.0);
+            let limbal = select(material.iris_ring_a.w, material.iris_ring_b.z, is_right);
+            *ring_emission += material.iris_ring_color.rgb
+                * (factor * limbal * max(material.iris_ring_a.x, 0.0));
+        }
     }
     // 非 charactertattoo 子着色器路径保留 OptionColor 回退（charactertattoo.shpk
     // 已在 surface.wesl 中按 DXBC VS0/PS0/PS1 做 normal.b + DecalColorMode 混合）。
@@ -122,16 +125,21 @@ fn resolve_character_family_base(
 fn sample_sphere(uv: vec2<f32>, layer: f32) -> vec3<f32> {
     let layers = u32(material.cloth_params.x);
     let width = u32(material.cloth_params.w);
-    let height = arrayLength(&sphere_pixels) / (width * layers);
+    @if(table) let height = arrayLength(&sphere_pixels) / (width * layers);
+    @if(iris) let height = arrayLength(&iris_reflection) / (width * layers);
     let last = vec2<u32>(width - 1u, height - 1u);
     let pixel = clamp(uv * vec2<f32>(f32(width), f32(height)) - 0.5, vec2<f32>(0.0), vec2<f32>(last));
     let lo = vec2<u32>(pixel);
     let hi = min(lo + vec2<u32>(1u), last);
     let start = u32(clamp(round(layer), 0.0, f32(layers - 1u))) * width * height;
-    let a = unpack4x8unorm(sphere_pixels[start + lo.y * width + lo.x]);
-    let b = unpack4x8unorm(sphere_pixels[start + lo.y * width + hi.x]);
-    let c = unpack4x8unorm(sphere_pixels[start + hi.y * width + lo.x]);
-    let d = unpack4x8unorm(sphere_pixels[start + hi.y * width + hi.x]);
+    @if(table) let a = unpack4x8unorm(sphere_pixels[start + lo.y * width + lo.x]);
+    @if(iris) let a = unpack4x8unorm(iris_reflection[start + lo.y * width + lo.x]);
+    @if(table) let b = unpack4x8unorm(sphere_pixels[start + lo.y * width + hi.x]);
+    @if(iris) let b = unpack4x8unorm(iris_reflection[start + lo.y * width + hi.x]);
+    @if(table) let c = unpack4x8unorm(sphere_pixels[start + hi.y * width + lo.x]);
+    @if(iris) let c = unpack4x8unorm(iris_reflection[start + hi.y * width + lo.x]);
+    @if(table) let d = unpack4x8unorm(sphere_pixels[start + hi.y * width + hi.x]);
+    @if(iris) let d = unpack4x8unorm(iris_reflection[start + hi.y * width + hi.x]);
     let f = fract(pixel);
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y).rgb;
 }
@@ -144,7 +152,7 @@ struct ClothLighting {
 fn character_cloth_lighting(base: vec3<f32>, normal: vec3<f32>, normal_view: f32, extra: ExtraProperties, input_vertex_blue: f32) -> ClothLighting {
     var cloth = vec3<f32>(0.0);
     var sphere_tint = vec3<f32>(1.0);
-    if material.cloth_params.y > 0.5 {
+    @if(table) if material.cloth_params.y > 0.5 {
         let sheen = select(vec3<f32>(material.toon_sheen_params.zw, material.sheen_sphere_params.x),
             extra.sheen.rgb, extra.flags.y > 0.5);
         let tint = base / (dot(base, vec3<f32>(0.29891, 0.58661, 0.11448)) + 0.001);
@@ -381,7 +389,7 @@ fn resolve_surface_output(
     if subshader == 2u {
         cloth.added *= surface.stocking_blend;
     }
-    if material.cloth_params.z > 0.5 && material.cloth_params.x > 0.0 && material.sheen_sphere_params.y >= 0.0 {
+    @if(iris) if material.cloth_params.x > 0.0 && material.sheen_sphere_params.y >= 0.0 {
         let projected = vec2<f32>(dot(normal, camera.view_right.xyz), -dot(normal, camera.view_up.xyz));
         let eye = sample_sphere(projected * 0.5 + 0.5, material.sheen_sphere_params.y);
         let light_scale = 0.7 + 1.1 * clamp(dot(direct_diffuse, vec3<f32>(0.29891, 0.58661, 0.11448)), 0.0, 1.0);
@@ -420,7 +428,7 @@ fn resolve_surface_output(
         opaque_lit = (surface.base + refl_sheen) * mix(1.0, ambient_visibility, 0.35) * camera.viewport.w
             + refl_direct_spec * spec_mult * camera.viewport.z * key_visibility
             + refl_env_spec * spec_mult * ambient_visibility * camera.viewport.w;
-    } else if material.toon_params.w < 0. {
+    } else if material.toon_params.w == 1. {
         let ramp = sample_toon_ramp(dot(normal, light) * 0.5 + 0.5, material.toon_sheen_params.x);
         let lobe = pow(saturate(dot(normal, half_dir)), clamp(material.toon_params.x, 1., 256.));
         let spec = sample_toon_ramp(lobe, material.toon_params.z);
@@ -479,6 +487,9 @@ fn resolve_surface_output(
         direct_specular * camera.viewport.z * key_visibility,
         lighting_enabled,
     );
+    var water_deep_lit: vec3<f32>;
+    var water_foam_lit: vec3<f32>;
+    @if(water) {
     let water_diffuse_irradiance = diffuse_weight * (
         (diffuse_term * PREVIEW_DIRECT_DIFFUSE_SCALE / 3.14159265) * key_color * camera.viewport.z * key_visibility
         + ambient * ambient_scale * cloth.tint * ambient_visibility * camera.viewport.w
@@ -486,18 +497,19 @@ fn resolve_surface_output(
     );
     let water_deep_rgb = max(material.water_deep_color.rgb, vec3<f32>(0.0));
     let water_foam_rgb = max(material.water_whitecap_color.rgb, vec3<f32>(0.0));
-    let water_deep_lit = select(water_deep_rgb, water_deep_rgb * water_diffuse_irradiance, lighting_enabled);
-    let water_foam_lit = select(water_foam_rgb, water_foam_rgb * water_diffuse_irradiance, lighting_enabled);
+    water_deep_lit = select(water_deep_rgb, water_deep_rgb * water_diffuse_irradiance, lighting_enabled);
+    water_foam_lit = select(water_foam_rgb, water_foam_rgb * water_diffuse_irradiance, lighting_enabled);
 
+    }
     out.color = vec4<f32>(color_layers.main + color_layers.emissive, surface.alpha);
-    if material.feature_params.y > 0.5 {
+    @if(water) if material.feature_params.y > 0.5 {
         let reflection_weight = clamp(material.water_optics.z, 0., 1.)
             * (0.0204 + 0.9796 * pow(1. - normal_view, 5.));
         let alpha = surface.alpha + (1. - surface.alpha) * reflection_weight;
         out.color = vec4<f32>(mix(out.color.rgb, reflected * camera.viewport.w,
             reflection_weight / max(alpha, 0.001)), alpha);
     }
-    if material.glass_optics.z > 0.5 {
+    @if(glass) if material.glass_optics.z > 0.5 {
         // The retail shader evaluates the fifth-power edge term with a 0.04 floor,
         // refracts by 1/IOR, and offsets the transmitted ray by authored thickness.
         let ray = refract(-view, normal, 1.0 / material.glass_optics.x);
@@ -513,12 +525,12 @@ fn resolve_surface_output(
     }
     if material.alpha_policy_params.w < 0.5 { out.color.a = 1.0; }
     out.glare_delta.a = out.color.a;
-    if material.bg_specular_glare.w >= 0.0 {
+    if material.specular_glare.w > 0.0 {
         // bg_composite stores peak(glare) / peak(scene) beside its color.
         // BrightPassFilter multiplies the original RGB by that scalar.
         let reflection_glare = direct_specular * camera.viewport.z * key_visibility
             + environment_specular * ambient_visibility * camera.viewport.w;
-        let glare = reflection_glare + surface.emissive * material.bg_specular_glare.w;
+        let glare = reflection_glare + surface.emissive * material.specular_glare.w;
         let peak_scene = max(0.001, max(out.color.r, max(out.color.g, out.color.b)));
         let ratio = max(glare.r, max(glare.g, glare.b)) / peak_scene;
         out.glare_delta = vec4<f32>(out.color.rgb * (ratio - 1.0), out.color.a);
@@ -583,13 +595,14 @@ fn resolve_lightshaft_color(
     secondary: vec3<f32>,
     vertex_color: vec4<f32>,
 ) -> vec4<f32> {
-    if material.movement_shaft.w >= 0.0 {
+    @if(shaft) {
         var illumination = vec3<f32>(camera.light_dir.w);
         if material.bg_env_modes.z > 0.5 {
             illumination *= select(vec3<f32>(1.), camera.weather_key.rgb, camera.weather_key.w > 0.);
         }
         return vec4<f32>(primary * secondary * material.lightshaft_color.rgb * vertex_color.a * illumination, 0.0);
     }
+    @if(!shaft) {
     let multiply_factor = clamp(vertex_color.b, 0.0, 1.0)
         * material.secondary_map_params.x;
     let multiplied = mix(
@@ -600,6 +613,7 @@ fn resolve_lightshaft_color(
     let emission_color = multiplied * max(material.lightshaft_color.rgb, vec3<f32>(0.0));
     let emission_strength = dot(emission_color, vec3<f32>(0.2126, 0.7152, 0.0722));
     return vec4<f32>(emission_color * emission_strength, emission_strength * vertex_color.a);
+    }
 }
 
 fn resolve_view_direction(world_position: vec3<f32>) -> vec3<f32> {

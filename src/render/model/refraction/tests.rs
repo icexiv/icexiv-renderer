@@ -15,6 +15,7 @@ fn test_draw_batch(
         lod_group: 0,
         model_path: "test.mdl".to_string(),
         material_slot: 0,
+        layout: MaterialLayoutKind::CharacterPbr(PbrMap::Multi),
         material_bind_group_index: 0,
         aura_surface_compatible: false,
         dissolve_surface_compatible: false,
@@ -114,71 +115,75 @@ fn refraction_gate_matches_only_glass_and_water_in_final_pass() {
 
 #[test]
 fn refraction_shaders_stay_within_webgpu_resource_and_interstage_limits() {
-    let model_wgsl = include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"));
-    let module = wgpu::naga::front::wgsl::parse_str(model_wgsl).expect("parse model.wgsl");
+    for kind in [
+        MaterialLayoutKind::OpticalWater,
+        MaterialLayoutKind::OpticalGlass,
+    ] {
+        let model_wgsl = kind.source(false, false);
+        let module = wgpu::naga::front::wgsl::parse_str(model_wgsl).expect("parse model.wgsl");
 
-    let mut sampled_textures = 0u32;
-    let mut samplers = 0u32;
-    let mut storage_textures = 0u32;
-    let mut max_group = 0u32;
-    for (_, var) in module.global_variables.iter() {
-        let Some(binding) = &var.binding else {
-            continue;
-        };
-        max_group = max_group.max(binding.group);
-        match module.types[var.ty].inner {
-            wgpu::naga::TypeInner::Image {
-                class: wgpu::naga::ImageClass::Storage { .. },
-                ..
-            } => storage_textures += 1,
-            wgpu::naga::TypeInner::Image { .. } => sampled_textures += 1,
-            wgpu::naga::TypeInner::Sampler { .. } => samplers += 1,
-            _ => {}
+        let mut sampled_textures = 0u32;
+        let mut samplers = 0u32;
+        let mut storage_textures = 0u32;
+        let mut max_group = 0u32;
+        for (_, var) in module.global_variables.iter() {
+            let Some(binding) = &var.binding else {
+                continue;
+            };
+            max_group = max_group.max(binding.group);
+            match module.types[var.ty].inner {
+                wgpu::naga::TypeInner::Image {
+                    class: wgpu::naga::ImageClass::Storage { .. },
+                    ..
+                } => storage_textures += 1,
+                wgpu::naga::TypeInner::Image { .. } => sampled_textures += 1,
+                wgpu::naga::TypeInner::Sampler { .. } => samplers += 1,
+                _ => {}
+            }
+        }
+        assert!(
+            max_group < 4,
+            "WebGPU maxBindGroups is 4; highest group index was {max_group}"
+        );
+        assert!(
+            sampled_textures <= 16,
+            "model.wgsl sampled texture count {sampled_textures} exceeds WebGPU limit 16"
+        );
+        assert!(
+            samplers <= 16,
+            "model.wgsl sampler count {samplers} exceeds WebGPU limit 16"
+        );
+        // Refract uses two storage textures and decal lighting uses a separate one.
+        assert!(
+            storage_textures <= 4,
+            "model.wgsl storage texture count {storage_textures} exceeds WebGPU limit 4"
+        );
+
+        let fs_refract = module
+            .entry_points
+            .iter()
+            .find(|ep| ep.name == "fs_refract")
+            .expect("fs_refract entry point must exist in model.wgsl");
+        assert_eq!(fs_refract.stage, wgpu::naga::ShaderStage::Fragment);
+
+        let vs_main = module
+            .entry_points
+            .iter()
+            .find(|ep| ep.name == "vs_main")
+            .expect("vs_main entry point must exist");
+        if let Some(res) = &vs_main.function.result
+            && let wgpu::naga::TypeInner::Struct { members, .. } = &module.types[res.ty].inner
+        {
+            let location_count = members
+                .iter()
+                .filter(|m| matches!(m.binding, Some(wgpu::naga::Binding::Location { .. })))
+                .count();
+            assert!(
+                location_count <= 15,
+                "inter-stage location count {location_count} exceeds WebGPU limit 15"
+            );
         }
     }
-    assert!(
-        max_group < 4,
-        "WebGPU maxBindGroups is 4; highest group index was {max_group}"
-    );
-    assert!(
-        sampled_textures <= 16,
-        "model.wgsl sampled texture count {sampled_textures} exceeds WebGPU limit 16"
-    );
-    assert!(
-        samplers <= 16,
-        "model.wgsl sampler count {samplers} exceeds WebGPU limit 16"
-    );
-    // Refract uses two storage textures and decal lighting uses a separate one.
-    assert!(
-        storage_textures <= 4,
-        "model.wgsl storage texture count {storage_textures} exceeds WebGPU limit 4"
-    );
-
-    let fs_refract = module
-        .entry_points
-        .iter()
-        .find(|ep| ep.name == "fs_refract")
-        .expect("fs_refract entry point must exist in model.wgsl");
-    assert_eq!(fs_refract.stage, wgpu::naga::ShaderStage::Fragment);
-
-    let vs_main = module
-        .entry_points
-        .iter()
-        .find(|ep| ep.name == "vs_main")
-        .expect("vs_main entry point must exist");
-    if let Some(res) = &vs_main.function.result
-        && let wgpu::naga::TypeInner::Struct { members, .. } = &module.types[res.ty].inner
-    {
-        let location_count = members
-            .iter()
-            .filter(|m| matches!(m.binding, Some(wgpu::naga::Binding::Location { .. })))
-            .count();
-        assert!(
-            location_count <= 15,
-            "inter-stage location count {location_count} exceeds WebGPU limit 15"
-        );
-    }
-
     let depth_wgsl = include_str!(concat!(env!("OUT_DIR"), "/refraction_depth.wgsl"));
     let depth_module =
         wgpu::naga::front::wgsl::parse_str(depth_wgsl).expect("parse refraction_depth.wgsl");

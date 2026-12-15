@@ -3,12 +3,12 @@ pub(crate) struct SharedGpu {
     pub(crate) material_textures: std::sync::Mutex<SharedTextureCache>,
     pub(super) device: wgpu::Device,
     pub(super) queue: wgpu::Queue,
-    pub(super) model_pipeline_layout: wgpu::PipelineLayout,
+    pub(super) model_pipeline_layout: HashMap<MaterialLayoutKind, wgpu::PipelineLayout>,
     pub(super) sky_textures: Option<environment::SkyTextures>,
     pub(super) post_pipeline_layout: wgpu::PipelineLayout,
     pub(super) bg_noise_table: wgpu::Buffer,
     pub(super) camera_layout: wgpu::BindGroupLayout,
-    pub(super) material_bind_group_layout: wgpu::BindGroupLayout,
+    pub(super) material_bind_group_layout: HashMap<MaterialLayoutKind, wgpu::BindGroupLayout>,
     pub(super) surface_overlay_bind_group_layout: wgpu::BindGroupLayout,
     pub(super) joint_bind_group_layout: wgpu::BindGroupLayout,
     pub(super) neutral_dissolve: DissolveBuffers,
@@ -33,7 +33,9 @@ pub(crate) struct SharedGpu {
     pub(super) msaa_samples: u32,
 }
 pub(super) struct PipelineCache {
-    pub(super) model_shader: Option<wgpu::ShaderModule>,
+    pub(super) model_shaders:
+        HashMap<MaterialLayoutKind, [std::sync::OnceLock<wgpu::ShaderModule>; 2]>,
+    pub(super) sky_shader: Option<wgpu::ShaderModule>,
     pub(super) model_pipelines: HashMap<ModelPipelineKey, SurfacePipeline>,
     pub(super) sky_pipelines: HashMap<(u32, bool), wgpu::RenderPipeline>,
     pub(super) post_shader: Option<wgpu::ShaderModule>,

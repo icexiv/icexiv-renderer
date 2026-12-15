@@ -23,11 +23,13 @@ enum MaterialBufferKey {
     Crest(usize),
     ColorTable(Option<usize>),
     Sphere(usize),
+    Iris(usize, usize),
 }
 
 pub(crate) struct MaterialBindings {
     pub(crate) group: wgpu::BindGroup,
-    sources: Option<Box<[MaterialBinding; 23]>>,
+    layout: wgpu::BindGroupLayout,
+    sources: Vec<(u32, MaterialBinding)>,
     dissolve_slots: [u32; 2],
     pub(crate) separate_aura: bool,
 }
@@ -38,12 +40,15 @@ impl MaterialBindings {
         layout: &wgpu::BindGroupLayout,
         dissolve_slots: [u32; 2],
         separate_aura: bool,
-        bindings: [MaterialBinding; 23],
+        bindings: Vec<(u32, MaterialBinding)>,
     ) -> Self {
-        let entries: [_; 23] = std::array::from_fn(|i| wgpu::BindGroupEntry {
-            binding: i as u32,
-            resource: bindings[i].resource(),
-        });
+        let entries: Vec<_> = bindings
+            .iter()
+            .map(|(binding, source)| wgpu::BindGroupEntry {
+                binding: *binding,
+                resource: source.resource(),
+            })
+            .collect();
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("weapon material bind group"),
             layout,
@@ -54,7 +59,8 @@ impl MaterialBindings {
                 && dissolve_slots != [0; 2]);
         Self {
             group,
-            sources: retain.then(|| Box::new(bindings)),
+            layout: layout.clone(),
+            sources: if retain { bindings } else { Vec::new() },
             dissolve_slots,
             separate_aura,
         }
@@ -65,42 +71,44 @@ impl MaterialBindings {
     }
 
     pub(crate) fn can_bind_dissolve(&self) -> bool {
-        self.dissolve_slots != [0; 2] && self.sources.is_some()
+        self.dissolve_slots != [0; 2] && !self.sources.is_empty()
     }
 
     pub(crate) fn bind_effects(
         &self,
         device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
         dissolve: Option<(&[wgpu::TextureView; 2], &wgpu::Sampler)>,
         aura: Option<&wgpu::TextureView>,
     ) -> wgpu::BindGroup {
-        let bindings = self
+        let entries: Vec<_> = self
             .sources
-            .as_ref()
-            .expect("vacant material array bindings");
-        let mut entries: [_; 23] = std::array::from_fn(|i| wgpu::BindGroupEntry {
-            binding: i as u32,
-            resource: bindings[i].resource(),
-        });
-        if let Some(view) = aura {
-            entries[9].resource = wgpu::BindingResource::TextureView(view);
-        }
-        if let Some((views, sampler)) = dissolve {
-            for (source, slot) in self.dissolve_slots.into_iter().enumerate() {
-                let image = match slot {
-                    1 => 11, // tile atlas
-                    2 => 12, // detail atlas
-                    3 => 10, // multi-map
-                    _ => continue,
-                };
-                entries[image].resource = wgpu::BindingResource::TextureView(&views[source]);
-                entries[21].resource = wgpu::BindingResource::Sampler(sampler);
-            }
-        }
+            .iter()
+            .map(|(binding, source)| {
+                let mut resource = source.resource();
+                if *binding == 31
+                    && let Some(view) = aura
+                {
+                    resource = wgpu::BindingResource::TextureView(view);
+                }
+                if let Some((views, sampler)) = dissolve {
+                    if *binding == 21 {
+                        resource = wgpu::BindingResource::Sampler(sampler);
+                    }
+                    for (index, slot) in self.dissolve_slots.iter().enumerate() {
+                        if matches!((*slot, *binding), (1, 11) | (2, 12) | (3, 10)) {
+                            resource = wgpu::BindingResource::TextureView(&views[index]);
+                        }
+                    }
+                }
+                wgpu::BindGroupEntry {
+                    binding: *binding,
+                    resource,
+                }
+            })
+            .collect();
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("material with ModelSkin texture bindings"),
-            layout,
+            layout: &self.layout,
             entries: &entries,
         })
     }
@@ -109,7 +117,7 @@ impl MaterialBindings {
 pub(crate) fn create_material_bind_groups<M: ModelRenderData + ?Sized>(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    layout: &wgpu::BindGroupLayout,
+    layouts: &HashMap<MaterialLayoutKind, wgpu::BindGroupLayout>,
     overlay_layout: &wgpu::BindGroupLayout,
     model: &M,
     draw_batches: &[DrawBatch],
@@ -165,18 +173,28 @@ pub(crate) fn create_material_bind_groups<M: ModelRenderData + ?Sized>(
         )
         .create_view(&Default::default())
     };
-    let tile_array_pair_view = atlas(
-        ModelTextureKind::TileNormalArray,
-        ModelTextureKind::TileOrbArray,
-        AtlasKind::Tile,
-        "weapon tile array pair",
-    );
-    let detail_array_pair_view = atlas(
-        ModelTextureKind::DetailDiffuseArray,
-        ModelTextureKind::DetailNormalArray,
-        AtlasKind::Detail,
-        "weapon detail array pair",
-    );
+    let tile_array_pair_view = draw_batches
+        .iter()
+        .any(|b| b.layout.bindings().contains(&11))
+        .then(|| {
+            atlas(
+                ModelTextureKind::TileNormalArray,
+                ModelTextureKind::TileOrbArray,
+                AtlasKind::Tile,
+                "weapon tile array pair",
+            )
+        });
+    let detail_array_pair_view = draw_batches
+        .iter()
+        .any(|b| b.layout.bindings().contains(&12))
+        .then(|| {
+            atlas(
+                ModelTextureKind::DetailDiffuseArray,
+                ModelTextureKind::DetailNormalArray,
+                AtlasKind::Detail,
+                "weapon detail array pair",
+            )
+        });
     let mut material_buffers = HashMap::new();
     let neutral_storage = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("empty material storage"),
@@ -230,15 +248,16 @@ pub(crate) fn create_material_bind_groups<M: ModelRenderData + ?Sized>(
             create_material_bind_group(
                 device,
                 queue,
-                layout,
+                batch.layout,
+                &layouts[&batch.layout],
                 overlay_layout,
                 &overlay_uniform,
                 material,
                 model,
                 batch.prepared_material,
                 batch.draw_role,
-                &tile_array_pair_view,
-                &detail_array_pair_view,
+                tile_array_pair_view.as_ref(),
+                detail_array_pair_view.as_ref(),
                 &mut texture_cache,
                 &mut material_buffers,
                 &neutral_storage,
@@ -253,6 +272,7 @@ pub(crate) fn create_material_bind_groups<M: ModelRenderData + ?Sized>(
 fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
+    profile: MaterialLayoutKind,
     layout: &wgpu::BindGroupLayout,
     overlay_layout: &wgpu::BindGroupLayout,
     overlay_uniform: &wgpu::Buffer,
@@ -260,69 +280,81 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     model: &M,
     prepared_material: PreparedMaterial,
     draw_role: ModelMeshDrawRole,
-    tile_array_pair_view: &wgpu::TextureView,
-    detail_array_pair_view: &wgpu::TextureView,
+    tile_array_pair_view: Option<&wgpu::TextureView>,
+    detail_array_pair_view: Option<&wgpu::TextureView>,
     texture_cache: &mut MaterialTextureCache,
     material_buffers: &mut HashMap<MaterialBufferKey, wgpu::Buffer>,
     neutral_storage: &wgpu::Buffer,
     samplers: &[wgpu::Sampler; 3],
     material_slot: usize,
 ) -> (MaterialBindings, wgpu::BindGroup) {
-    let wrinkle_maps = material
-        .secondary_normal_texture
-        .zip(material.wrinkle_mask_texture)
-        .filter(|&(normal, mask)| {
-            prepared_material.shader_family == MaterialShaderFamily::Skin
-                && model.textures().get(normal).is_some()
-                && model.textures().get(mask).is_some()
-        });
+    use crate::assets::model::{
+        CharacterShader as C, MaterialKind as K, OpticalParams as T, OrganicParams as O,
+        SpecialParams,
+    };
+    let kind = material.kind();
+    let pbr = match kind {
+        K::CharacterPbr(p) => Some(p),
+        _ => None,
+    };
+    let wrinkle_maps = match kind {
+        K::CharacterOrganic(O::Skin { wrinkle, .. }) => wrinkle,
+        _ => None,
+    }
+    .filter(|&(normal, mask)| {
+        model.textures().get(normal).is_some() && model.textures().get(mask).is_some()
+    });
     let effective_mask_texture = effective_mask_texture(material);
     let effective_normal_texture = effective_normal_texture(material, prepared_material);
-    let water = prepared_material.shader_family == MaterialShaderFamily::Water;
+    let (water, optics, second_wave, whitecap) = match kind {
+        K::Optical(T::Water {
+            optics,
+            second_wave,
+            whitecap,
+        }) => (true, optics.copied(), second_wave, whitecap),
+        _ => (false, None, None, None),
+    };
     let river = material
         .shader_package_name
         .as_deref()
         .is_some_and(|s| s.eq_ignore_ascii_case("river.shpk"));
-    let optics = material
-        .water_optics
-        .unwrap_or_else(|| crate::assets::model::WaterOptics::package_default(river));
-    // Both packages can use the vacant linear mask binding for foam.
-    let whitecap = material.water_whitecap_texture.filter(|&i| {
+    let optics =
+        optics.unwrap_or_else(|| crate::assets::model::WaterOptics::package_default(river));
+    let whitecap = whitecap.filter(|&i| {
         water
             && (material.river_whitecap.is_some() || optics.shore_foam.is_some())
             && model.textures().get(i).is_some()
             && effective_mask_texture.is_none()
     });
-    let second_wave = water
-        .then_some(material.water_wave1_texture)
-        .flatten()
-        .filter(|&i| model.textures().get(i).is_some());
+    let second_wave = second_wave.filter(|&i| model.textures().get(i).is_some());
     let uv_sources = material_uv_source_params(prepared_material);
     let uv_scroll_masks = material_uv_scroll_mask_params(prepared_material);
     let sheen_sphere_params = material_sheen_sphere_params(material);
     let character_channels = material_character_color_channels(material);
     let tile_lod_params = material_tile_lod_params(material, model, prepared_material);
     let has_table = tile_lod_params[1] > 0.;
-    let rows = material
-        .active_color_table()
-        .filter(|_| has_table)
-        .unwrap_or_default();
-    let table_buffer = material_buffers
-        .entry(MaterialBufferKey::ColorTable(
-            has_table.then_some(material_slot),
-        ))
-        .or_insert_with(|| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("ColorTable rows"),
-                contents: bytemuck::cast_slice(&gpu_color_table(rows)),
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+    let rows = match kind {
+        K::CharacterPbr(p) => p.rows,
+        K::Optical(T::Glass { rows, .. }) => rows,
+        _ => None,
+    }
+    .filter(|_| has_table)
+    .unwrap_or_default();
+    let table_buffer = profile.bindings().contains(&17).then(|| {
+        material_buffers
+            .entry(MaterialBufferKey::ColorTable(
+                has_table.then_some(material_slot),
+            ))
+            .or_insert_with(|| {
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("ColorTable rows"),
+                    contents: bytemuck::cast_slice(&gpu_color_table(rows)),
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                })
             })
-        })
-        .clone();
-    let underlay = if prepared_material.shader_family == MaterialShaderFamily::CharacterStockings
-        && material.multi_map_texture.is_none()
-        && !prepared_material.feature_flags.uses_secondary_maps
-    {
+            .clone()
+    });
+    let underlay = if matches!(pbr.map(|p| p.shader), Some(C::Stockings)) {
         model.materials().iter().find_map(|body| {
             if body.shader_package_name.as_deref() != Some("skin.shpk")
                 || !body.path.as_deref()?.contains("/obj/body/")
@@ -341,11 +373,14 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     } else {
         None
     };
-    let crest = material
-        .crest_texture
+    let housing_crest = match kind {
+        K::EnvironmentBg(bg) => bg.crest,
+        _ => None,
+    }
+    .filter(|&i| model.textures().get(i).is_some());
+    let crest = pbr
+        .and_then(|p| p.crest)
         .filter(|&i| model.textures().get(i).is_some());
-    let housing_crest =
-        crest.filter(|_| material.shader_package_name.as_deref() == Some("bgcrestchange.shpk"));
     let equipment_crest = crest.filter(|&index| {
         let t = &model.textures()[index];
         housing_crest.is_none()
@@ -377,45 +412,32 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     };
     let iris_params = material_iris_params(material, prepared_material);
     let arrays = material_array_params(prepared_material);
-    let toon_ramp = material
-        .toon_ramp_texture
-        .filter(|&i| material.toon_bands == 0 && model.textures().get(i).is_some());
-    let scroll_catchlight = (prepared_material.shader_family
-        == MaterialShaderFamily::CharacterScroll)
-        .then_some(material.catchlight_texture)
-        .flatten()
-        .filter(|&i| model.textures().get(i).is_some());
-    let reflection_catchlight = (prepared_material.shader_family
-        == MaterialShaderFamily::CharacterReflection)
-        .then_some(material.catchlight_texture.or(material.base_color_texture))
-        .flatten()
-        .filter(|&i| model.textures().get(i).is_some());
-    let wrinkle_mask = wrinkle_maps.map(|(_, mask)| mask);
-    let multi_map_index = wrinkle_mask
-        .or(toon_ramp)
-        .or(scroll_catchlight)
-        .or(material.multi_map_texture);
+    let (toon_ramp, scroll_catchlight, reflection_catchlight) = match pbr.map(|p| p.shader) {
+        Some(C::Toon(i)) => (Some(i), None, None),
+        Some(C::Scroll { catchlight, .. }) => (None, catchlight, None),
+        Some(C::Reflection { catchlight }) => (None, None, catchlight),
+        _ => (None, None, None),
+    };
+    let [toon_ramp, scroll_catchlight, reflection_catchlight] =
+        [toon_ramp, scroll_catchlight, reflection_catchlight]
+            .map(|i| i.filter(|&i| model.textures().get(i).is_some()));
     let has_multi_map = material
         .multi_map_texture
         .and_then(|i| model.textures().get(i))
         .is_some();
-    let free_multi_slot = underlay.is_none()
-        && wrinkle_mask.is_none()
-        && !has_multi_map
-        && toon_ramp.is_none()
-        && scroll_catchlight.is_none();
+    let free_multi_slot = profile.bindings().contains(&10) && !has_multi_map;
     let mut toon_params = material_toon_params(material, prepared_material);
     if toon_ramp.is_some() {
-        toon_params[3] = -1.;
+        toon_params[3] = 1.;
     }
-    let noise_slot = if arrays[2] < 0.5 {
+    let noise_slot = if profile.bindings().contains(&11) && arrays[2] < 0.5 {
         1
     } else if free_multi_slot {
         3
     } else {
         0
     };
-    let distortion_slot = if arrays[3] < 0.5 {
+    let distortion_slot = if profile.bindings().contains(&12) && arrays[3] < 0.5 {
         2
     } else if free_multi_slot && noise_slot != 3 {
         3
@@ -424,22 +446,38 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     };
     // One shared RGBA8 buffer per original sphere array. Manual bilinear sampling
     // leaves both the 16 sampled-texture budget and the dissolve slots intact.
-    let sphere = material
-        .texture_arrays
-        .sphere_map
-        .and_then(|i| model.textures().get(i).map(|t| (i, t)))
-        .filter(|(_, t)| {
-            t.kind == ModelTextureKind::SphereMapArray
-                && texture_array_layout_is_valid(t)
-                && t.rgba.len() as u64 <= device.limits().max_storage_buffer_binding_size
-        });
-    let sphere_buffer = if let Some((index, texture)) = sphere {
+    let sphere = match kind {
+        K::CharacterOrganic(O::Iris { reflection, .. }) => reflection,
+        K::CharacterPbr(_) | K::Optical(T::Glass { .. }) => material.texture_arrays.sphere_map,
+        _ => None,
+    }
+    .and_then(|i| model.textures().get(i).map(|t| (i, t)))
+    .filter(|(_, t)| {
+        t.kind == ModelTextureKind::SphereMapArray
+            && texture_array_layout_is_valid(t)
+            && t.rgba.len() as u64 <= device.limits().max_storage_buffer_binding_size
+    });
+    // Iris has one fixed reflection layer. ColorTable materials can vary
+    // the layer per pixel and keep the complete array until Step 2B.
+    let iris = matches!(kind, K::CharacterOrganic(O::Iris { .. }));
+    let reflection_buffer = if let Some((index, texture)) = sphere {
+        let (key, contents) = if iris {
+            let layer = (sheen_sphere_params[1].round_ties_even() as usize)
+                .min(usize::from(texture.array_size) - 1);
+            let stride = texture.rgba.len() / usize::from(texture.array_size);
+            (
+                MaterialBufferKey::Iris(index, layer),
+                &texture.rgba[layer * stride..(layer + 1) * stride],
+            )
+        } else {
+            (MaterialBufferKey::Sphere(index), &texture.rgba[..])
+        };
         material_buffers
-            .entry(MaterialBufferKey::Sphere(index))
+            .entry(key)
             .or_insert_with(|| {
                 device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("character sphere map RGBA8 layers"),
-                    contents: &texture.rgba,
+                    contents,
                     usage: wgpu::BufferUsages::STORAGE,
                 })
             })
@@ -447,7 +485,11 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     } else {
         neutral_storage.clone()
     };
-    let cube = material.environment_texture.filter(|&i| {
+    let (environment, blend) = match kind {
+        K::Optical(T::Crystal { environment, blend }) => (environment, blend),
+        _ => (None, 0.),
+    };
+    let cube = environment.filter(|&i| {
         prepared_material.shader_family == MaterialShaderFamily::Crystal
             && model
                 .textures()
@@ -467,28 +509,19 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     } else {
         material_uv_scales(material, prepared_material)
     };
-    let cube_view = cached_material_texture(
-        device,
-        queue,
-        model.textures(),
-        texture_cache,
-        MaterialTextureKey::EnvironmentCube { index: cube },
-        "model environment cube",
-    )
-    .create_view(&wgpu::TextureViewDescriptor {
-        dimension: Some(wgpu::TextureViewDimension::Cube),
-        ..Default::default()
-    });
     let default_fog = crate::assets::model::VerticalFogMaterial::default();
-    let fog = material.vertical_fog.as_ref().unwrap_or(&default_fog);
+    let fog = match kind {
+        K::Special(SpecialParams::VerticalFog(Some(f))) => f,
+        _ => &default_fog,
+    };
     let fog_range = fog.radial_fade.unwrap_or_default();
     let fog_flags = u32::from(fog.vertex_alpha) | (u32::from(fog.radial_fade.is_some()) << 1);
-    let (bg_specular_glare, multi_specular_vertex_mode) =
+    let (specular_glare, multi_specular_vertex_mode) =
         material_specular_and_vertex_params(material, prepared_material.shader_family);
-    let uniform = MaterialUniform {
+    let uniform = MaterialValues {
         dissolve_slots: [noise_slot, distortion_slot, u32::from(has_multi_map), 0],
         cloth_params: [
-            sphere.map_or(0., |(_, t)| f32::from(t.array_size)),
+            sphere.map_or(0., |(_, t)| if iris { 1. } else { f32::from(t.array_size) }),
             f32::from(prepared_material.shader_family.has_cloth_lighting()),
             f32::from(prepared_material.shader_family == MaterialShaderFamily::Iris),
             sphere.map_or(0., |(_, t)| f32::from(t.width)),
@@ -536,10 +569,10 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
             };
             [threshold, normal_blend, mode, strength]
         },
-        bg_specular_glare,
+        specular_glare,
         multi_specular_vertex_mode,
         crystal_params: if cube.is_some() {
-            [material.crystal_env_blend, 1.0, 0.0, 0.0]
+            [blend, 1.0, 0.0, 0.0]
         } else {
             [0.0; 4]
         },
@@ -650,12 +683,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
             optics.sea_wave_scale,
         ],
         skin_optics: [
-            // Negative distinguishes a skin underlay even when its tint is black.
-            if underlay.is_some() {
-                -1.
-            } else {
-                f32::from(prepared_material.shader_family == MaterialShaderFamily::Skin)
-            },
+            f32::from(prepared_material.shader_family == MaterialShaderFamily::Skin),
             material.lip_roughness_scale,
             f32::from(wrinkle_maps.is_some()),
             f32::from(material.decal_color_mode == crate::render::MaterialDecalColorMode::Rgba),
@@ -735,22 +763,19 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         iris_ring_color: iris_params.1,
         iris_ring_a: iris_params.2,
         iris_ring_b: iris_params.3,
-        character_subshader: if let Some((_, [r, g, b, _])) = underlay {
-            [2., r, g, b]
-        } else {
-            material_character_subshader_params(
-                material,
-                prepared_material,
-                scroll_catchlight.is_some(),
-                reflection_catchlight.is_some(),
-            )
-        },
+        underlay_tint: underlay.map_or([0.; 4], |(_, [r, g, b, _])| [r, g, b, 1.]),
+        character_subshader: material_character_subshader_params(
+            material,
+            prepared_material,
+            scroll_catchlight.is_some(),
+            reflection_catchlight.is_some(),
+        ),
         scroll_slot0: material_character_scroll_slot(material.character_scroll_slot0),
         scroll_slot1: material_character_scroll_slot(material.character_scroll_slot1),
     };
     let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("weapon material uniform"),
-        contents: bytemuck::bytes_of(&uniform),
+        contents: &uniform.pack(profile),
         usage: wgpu::BufferUsages::UNIFORM,
     });
 
@@ -788,17 +813,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
                 "weapon white texture".to_string(),
             )
         });
-    let texture_view = cached_material_texture(
-        device,
-        queue,
-        model.textures(),
-        texture_cache,
-        base_color_key,
-        &base_color_label,
-    )
-    .create_view(&wgpu::TextureViewDescriptor::default());
-    let (mask_key, mask_label) = whitecap
-        .or(effective_mask_texture)
+    let (mask_key, mask_label) = effective_mask_texture
         .and_then(|index| model.textures().get(index).map(|texture| (index, texture)))
         .map(|(index, texture)| {
             (
@@ -818,15 +833,6 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
                 "weapon neutral mask texture".to_string(),
             )
         });
-    let mask_texture_view = cached_material_texture(
-        device,
-        queue,
-        model.textures(),
-        texture_cache,
-        mask_key,
-        &mask_label,
-    )
-    .create_view(&wgpu::TextureViewDescriptor::default());
     let (emissive_key, emissive_label) = material
         .emissive_texture
         .and_then(|index| model.textures().get(index).map(|texture| (index, texture)))
@@ -853,15 +859,6 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
                 "weapon black emissive texture".to_string(),
             )
         });
-    let emissive_texture_view = cached_material_texture(
-        device,
-        queue,
-        model.textures(),
-        texture_cache,
-        emissive_key,
-        &emissive_label,
-    )
-    .create_view(&wgpu::TextureViewDescriptor::default());
     let (normal_key, normal_label) = effective_normal_texture
         .and_then(|index| model.textures().get(index).map(|texture| (index, texture)))
         .map(|(index, texture)| {
@@ -882,15 +879,6 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
                 "weapon flat normal texture".to_string(),
             )
         });
-    let normal_texture_view = cached_material_texture(
-        device,
-        queue,
-        model.textures(),
-        texture_cache,
-        normal_key,
-        &normal_label,
-    )
-    .create_view(&wgpu::TextureViewDescriptor::default());
     let (specular_key, specular_label) = material
         .specular_texture
         .and_then(|index| model.textures().get(index).map(|texture| (index, texture)))
@@ -926,17 +914,12 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
                 "weapon neutral specular texture".to_string(),
             )
         });
-    let specular_texture_view = cached_material_texture(
-        device,
-        queue,
-        model.textures(),
-        texture_cache,
-        specular_key,
-        &specular_label,
-    )
-    .create_view(&wgpu::TextureViewDescriptor::default());
     let uses_secondary_maps = prepared_material.feature_flags.uses_secondary_maps;
-    let secondary_color = material.secondary_base_color_texture;
+    let [secondary_color, secondary_normal, secondary_specular] = match kind {
+        K::EnvironmentBg(bg) => bg.secondary,
+        K::Optical(T::Water { .. }) => [None, second_wave, None],
+        _ => [material.secondary_base_color_texture, None, None],
+    };
     let secondary_format = texture_format_for_color_space(
         prepared_material
             .texture_sampling
@@ -973,103 +956,6 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
             index,
             semantic: RgbaMipSemantic::SrgbColor,
         });
-    let secondary_base_view = cached_material_texture(
-        device,
-        queue,
-        model.textures(),
-        texture_cache,
-        secondary_color_key,
-        &secondary_color_label,
-    )
-    .create_view(&wgpu::TextureViewDescriptor::default());
-    let secondary_normal_texture = if let Some((normal, _)) = wrinkle_maps {
-        Some(normal)
-    } else if water {
-        second_wave
-    } else if uses_secondary_maps {
-        material.secondary_normal_texture
-    } else {
-        None
-    };
-    let secondary_normal_index =
-        secondary_normal_texture.filter(|&index| model.textures().get(index).is_some());
-    let (secondary_normal_key, secondary_normal_label) = if let Some(([_, index, _], _)) = underlay
-    {
-        (
-            MaterialTextureKey::Mipped {
-                index,
-                semantic: RgbaMipSemantic::PackedNormalRg,
-            },
-            "stockings skin normal".to_owned(),
-        )
-    } else {
-        secondary_normal_index.map_or_else(
-            || {
-                (
-                    MaterialTextureKey::RgbaFallback {
-                        rgba: [128, 128, 255, 255],
-                        format: wgpu::TextureFormat::Rgba8Unorm,
-                    },
-                    "weapon neutral secondary normal texture".to_string(),
-                )
-            },
-            |index| {
-                (
-                    MaterialTextureKey::Rgba {
-                        index,
-                        format: wgpu::TextureFormat::Rgba8Unorm,
-                    },
-                    format!(
-                        "weapon secondary normal texture {}",
-                        model.textures()[index].path
-                    ),
-                )
-            },
-        )
-    };
-    let secondary_normal_view = cached_material_texture(
-        device,
-        queue,
-        model.textures(),
-        texture_cache,
-        secondary_normal_key,
-        &secondary_normal_label,
-    )
-    .create_view(&wgpu::TextureViewDescriptor::default());
-    let secondary_specular_texture = material.secondary_specular_texture;
-    let secondary_specular_index =
-        secondary_specular_texture.filter(|&index| model.textures().get(index).is_some());
-    let (secondary_specular_key, secondary_specular_label) =
-        if let Some(([index, _, _], _)) = underlay {
-            (
-                MaterialTextureKey::Mipped {
-                    index,
-                    semantic: RgbaMipSemantic::LinearData,
-                },
-                "stockings raw skin diffuse".to_owned(),
-            )
-        } else {
-            let key = secondary_specular_index.map_or_else(
-                || MaterialTextureKey::RgbaFallback {
-                    rgba: [0, 0, 0, 255],
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                },
-                |index| MaterialTextureKey::Rgba {
-                    index,
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                },
-            );
-            (key, "secondary specular".to_owned())
-        };
-    let secondary_specular_view = cached_material_texture(
-        device,
-        queue,
-        model.textures(),
-        texture_cache,
-        secondary_specular_key,
-        &secondary_specular_label,
-    )
-    .create_view(&wgpu::TextureViewDescriptor::default());
     let (index_key, index_label) = material
         .index_texture
         .and_then(|index| model.textures().get(index).map(|texture| (index, texture)))
@@ -1091,60 +977,6 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
                 "weapon neutral ColorTable index texture".to_string(),
             )
         });
-    let index_texture_view = cached_material_texture(
-        device,
-        queue,
-        model.textures(),
-        texture_cache,
-        index_key,
-        &index_label,
-    )
-    .create_view(&wgpu::TextureViewDescriptor::default());
-    let (multi_map_key, multi_map_label) = underlay
-        .map(|([_, _, mask], _)| mask)
-        .or(multi_map_index)
-        .and_then(|index| model.textures().get(index).map(|texture| (index, texture)))
-        .map(|(index, texture)| {
-            if scroll_catchlight == Some(index) {
-                (
-                    MaterialTextureKey::Mipped {
-                        index,
-                        semantic: RgbaMipSemantic::SrgbColor,
-                    },
-                    format!(
-                        "weapon character scroll catchlight texture {}",
-                        texture.path
-                    ),
-                )
-            } else {
-                (
-                    MaterialTextureKey::Rgba {
-                        index,
-                        format: wgpu::TextureFormat::Rgba8Unorm,
-                    },
-                    format!("weapon multi map texture {}", texture.path),
-                )
-            }
-        })
-        .unwrap_or_else(|| {
-            (
-                MaterialTextureKey::RgbaFallback {
-                    rgba: [0, 0, 0, 255],
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                },
-                "weapon neutral multi map texture".to_string(),
-            )
-        });
-    let multi_map_texture_view = cached_material_texture(
-        device,
-        queue,
-        model.textures(),
-        texture_cache,
-        multi_map_key,
-        &multi_map_label,
-    )
-    .create_view(&wgpu::TextureViewDescriptor::default());
-
     let (decal_key, decal_label) = material
         .character_colors
         .as_ref()
@@ -1194,36 +1026,166 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     };
 
     use MaterialBinding::{Buffer, Sampler, Texture};
+    let mut bindings = Vec::new();
+    for &binding in profile.bindings() {
+        let mut data = |index: Option<usize>, semantic: Option<RgbaMipSemantic>, neutral| {
+            let format = wgpu::TextureFormat::Rgba8Unorm;
+            let key = match (index.filter(|i| *i < model.textures().len()), semantic) {
+                (Some(index), Some(semantic)) => MaterialTextureKey::Mipped { index, semantic },
+                (Some(index), None) => MaterialTextureKey::Rgba { index, format },
+                (None, _) => MaterialTextureKey::RgbaFallback {
+                    rgba: neutral,
+                    format,
+                },
+            };
+            Texture(
+                cached_material_texture(
+                    device,
+                    queue,
+                    model.textures(),
+                    texture_cache,
+                    key,
+                    "family texture",
+                )
+                .create_view(&Default::default()),
+            )
+        };
+        let black = [0, 0, 0, 255];
+        let flat = [128, 128, 255, 255];
+        let resource = match binding {
+            0 => Buffer(uniform_buffer.clone()),
+            1 | 34 => Texture(
+                cached_material_texture(
+                    device,
+                    queue,
+                    model.textures(),
+                    texture_cache,
+                    base_color_key,
+                    &base_color_label,
+                )
+                .create_view(&wgpu::TextureViewDescriptor::default()),
+            ),
+            2 => Texture(
+                cached_material_texture(
+                    device,
+                    queue,
+                    model.textures(),
+                    texture_cache,
+                    normal_key,
+                    &normal_label,
+                )
+                .create_view(&wgpu::TextureViewDescriptor::default()),
+            ),
+            3 => Texture(
+                cached_material_texture(
+                    device,
+                    queue,
+                    model.textures(),
+                    texture_cache,
+                    mask_key,
+                    &mask_label,
+                )
+                .create_view(&wgpu::TextureViewDescriptor::default()),
+            ),
+            4 => Texture(
+                cached_material_texture(
+                    device,
+                    queue,
+                    model.textures(),
+                    texture_cache,
+                    emissive_key,
+                    &emissive_label,
+                )
+                .create_view(&wgpu::TextureViewDescriptor::default()),
+            ),
+            5 => Texture(
+                cached_material_texture(
+                    device,
+                    queue,
+                    model.textures(),
+                    texture_cache,
+                    specular_key,
+                    &specular_label,
+                )
+                .create_view(&wgpu::TextureViewDescriptor::default()),
+            ),
+            6 | 33 => Texture(
+                cached_material_texture(
+                    device,
+                    queue,
+                    model.textures(),
+                    texture_cache,
+                    secondary_color_key,
+                    &secondary_color_label,
+                )
+                .create_view(&wgpu::TextureViewDescriptor::default()),
+            ),
+            7 => data(secondary_normal, None, flat),
+            8 => data(secondary_specular, None, black),
+            9 => Texture(face_view.clone()),
+            10 => data(pbr.and_then(|p| p.multi_map), None, black),
+            11 => Texture(tile_array_pair_view.unwrap().clone()),
+            12 => Texture(detail_array_pair_view.unwrap().clone()),
+            13 => Texture(
+                cached_material_texture(
+                    device,
+                    queue,
+                    model.textures(),
+                    texture_cache,
+                    index_key,
+                    &index_label,
+                )
+                .create_view(&wgpu::TextureViewDescriptor::default()),
+            ),
+            14 => Texture(
+                cached_material_texture(
+                    device,
+                    queue,
+                    model.textures(),
+                    texture_cache,
+                    MaterialTextureKey::EnvironmentCube { index: cube },
+                    "model environment cube",
+                )
+                .create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::Cube),
+                    ..Default::default()
+                }),
+            ),
+            15 => Buffer(reflection_buffer.clone()),
+            16 => Buffer(crest_buffer.clone()),
+            17 => Buffer(table_buffer.as_ref().unwrap().clone()),
+            18 | 21 => Sampler(linear_repeat.clone()),
+            19 => Sampler(linear_clamp.clone()),
+            20 => Sampler(nearest_repeat.clone()),
+            22 => Sampler(base_sampler.clone()),
+            23 => data(
+                underlay.map(|v| v.0[0]),
+                Some(RgbaMipSemantic::LinearData),
+                black,
+            ),
+            24 => data(
+                underlay.map(|v| v.0[1]),
+                Some(RgbaMipSemantic::PackedNormalRg),
+                flat,
+            ),
+            25 => data(underlay.map(|v| v.0[2]), None, black),
+            26 => data(wrinkle_maps.map(|v| v.0), None, flat),
+            27 => data(wrinkle_maps.map(|v| v.1), None, black),
+            28 => data(whitecap, Some(RgbaMipSemantic::LinearData), black),
+            29 => data(toon_ramp, None, black),
+            30 => data(scroll_catchlight, Some(RgbaMipSemantic::SrgbColor), black),
+            31 => data(None, None, black),
+            32 => Buffer(reflection_buffer.clone()),
+            _ => unreachable!(),
+        };
+        bindings.push((binding, resource));
+    }
     let material_bind_group = MaterialBindings::new(
         device,
         layout,
         [noise_slot, distortion_slot],
-        character_channels.decal_uv[3] == 0.,
-        [
-            Buffer(uniform_buffer),
-            Texture(texture_view),
-            Texture(normal_texture_view),
-            Texture(mask_texture_view),
-            Texture(emissive_texture_view),
-            Texture(specular_texture_view),
-            Texture(secondary_base_view),
-            Texture(secondary_normal_view),
-            Texture(secondary_specular_view),
-            Texture(face_view),
-            Texture(multi_map_texture_view),
-            Texture(tile_array_pair_view.clone()),
-            Texture(detail_array_pair_view.clone()),
-            Texture(index_texture_view),
-            Texture(cube_view),
-            Buffer(sphere_buffer),
-            Buffer(crest_buffer),
-            Buffer(table_buffer),
-            Sampler(linear_repeat.clone()),
-            Sampler(linear_clamp.clone()),
-            Sampler(nearest_repeat.clone()),
-            Sampler(linear_repeat.clone()), // Independent Dissolve filter.
-            Sampler(base_sampler.clone()),
-        ],
+        profile.bindings().contains(&31),
+        bindings,
     );
     let overlay_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("weapon surface overlay bind group"),
@@ -1295,11 +1257,12 @@ pub(crate) fn sampler_filter_mode(filter: PreparedTextureFilter) -> wgpu::Filter
     }
 }
 
-#[repr(C)]
-#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct MaterialUniform {
+include!(concat!(env!("OUT_DIR"), "/uniforms.rs"));
+
+// CPU inputs for generated family packers. Never uploaded as a block.
+struct MaterialValues {
     pub(crate) bg_alpha_multi: [f32; 4],
-    pub(crate) bg_specular_glare: [f32; 4],
+    pub(crate) specular_glare: [f32; 4],
     pub(crate) multi_specular_vertex_mode: [f32; 4],
     pub(crate) crystal_params: [f32; 4],
     pub(crate) diffuse_color: [f32; 4],
@@ -1397,6 +1360,7 @@ pub(crate) struct MaterialUniform {
     // x: subshader id (1=transparency, 2=stockings, 3=scroll, 4=reflection, 5=tattoo, 6=occlusion),
     // y: variant/mode (scroll variant / tattoo DecalColorMode / reflection catchlight present),
     // z: scroll catchlight present, w: reserved.
+    pub(crate) underlay_tint: [f32; 4],
     pub(crate) character_subshader: [f32; 4],
     pub(crate) scroll_slot0: [f32; 4],
     pub(crate) scroll_slot1: [f32; 4],

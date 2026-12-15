@@ -57,13 +57,13 @@ fn sample_dissolve(index: u32, uv: vec2<f32>) -> vec2<f32> {
     if slot == 0u && dissolve.sampling.w != 3 {
         slot = material.dissolve_slots[1u - index];
     }
-    if slot == 1u {
+    @if(tile) if slot == 1u {
         return textureSampleBias(tile_array_pair_texture, effect_sampler, uv, bias).rg;
     }
-    if slot == 2u {
+    @if(bg) if slot == 2u {
         return textureSampleBias(detail_array_pair_texture, effect_sampler, uv, bias).rg;
     }
-    if slot == 3u {
+    @if(multi) if slot == 3u {
         return textureSampleBias(multi_map_texture, effect_sampler, uv, bias).rg;
     }
     if surface_overlay.aura_params[15].w < 0. {

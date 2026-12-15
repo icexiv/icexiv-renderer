@@ -1,4 +1,4 @@
-import package::bindings::{base_color_sampler, base_color_texture, color_table, color_table_index_texture, emissive_texture, linear_repeat, material, nearest_repeat, specular_texture};
+import package::bindings::{reflection_catchlight, base_color_sampler, base_color_texture, color_table, color_table_index_texture, emissive_texture, linear_repeat, material, nearest_repeat, specular_texture};
 
 struct ColorTableBlend {
     a: u32,
@@ -6,7 +6,7 @@ struct ColorTableBlend {
     weight: f32,
 }
 
-fn lookup_color_table(uv: vec2<f32>) -> ColorTableBlend {
+@if(table) fn lookup_color_table(uv: vec2<f32>) -> ColorTableBlend {
     let index = textureSampleLevel(color_table_index_texture, nearest_repeat, uv, 0.0);
     let pairs = material.tile_lod_params.y;
     // Retail 32-row layout uses 17 byte steps. Older tables span the same R range.
@@ -19,9 +19,10 @@ fn lookup_color_table(uv: vec2<f32>) -> ColorTableBlend {
 fn sample_color_table_base(uv: vec2<f32>, mip_bias: f32, pair: ColorTableBlend) -> vec4<f32> {
     var diffuse = vec4<f32>(1.);
     if material.tile_lod_params.y == 0. || material.tile_lod_params.w > 0.5 {
-        diffuse = textureSampleBias(base_color_texture, base_color_sampler, uv, mip_bias);
+        @if(reflection) diffuse = textureSampleBias(reflection_catchlight, base_color_sampler, uv, mip_bias);
+        @if(!reflection) diffuse = textureSampleBias(base_color_texture, base_color_sampler, uv, mip_bias);
     }
-    if material.tile_lod_params.y > 0.5 {
+    @if(table) if material.tile_lod_params.y > 0.5 {
         let color = mix(color_table[pair.a].diffuse.rgb, color_table[pair.b].diffuse.rgb, pair.weight);
         return vec4<f32>(diffuse.rgb * color, diffuse.a);
     }
@@ -29,15 +30,17 @@ fn sample_color_table_base(uv: vec2<f32>, mip_bias: f32, pair: ColorTableBlend) 
 }
 
 fn sample_color_table_specular(uv: vec2<f32>, pair: ColorTableBlend) -> vec4<f32> {
-    if material.sheen_sphere_params.z > 0.5 {
+    @if(table) if material.sheen_sphere_params.z > 0.5 {
         return mix(color_table[pair.a].specular, color_table[pair.b].specular, pair.weight);
     }
-    return textureSample(specular_texture, linear_repeat, uv);
+    @if(!specular) return vec4<f32>(0.,0.,0.,1.);
+    @if(specular) return textureSample(specular_texture, linear_repeat, uv);
 }
 
 fn sample_color_table_emissive(uv: vec2<f32>, pair: ColorTableBlend) -> vec3<f32> {
-    if material.tile_lod_params.y > 0.5 && material.sheen_sphere_params.w < 0.5 {
+    @if(table) if material.tile_lod_params.y > 0.5 && material.sheen_sphere_params.w < 0.5 {
         return mix(color_table[pair.a].emissive.rgb, color_table[pair.b].emissive.rgb, pair.weight);
     }
-    return textureSample(emissive_texture, linear_repeat, uv).rgb;
+    @if(!emission) return vec3<f32>(0.);
+    @if(emission) return textureSample(emissive_texture, linear_repeat, uv).rgb;
 }

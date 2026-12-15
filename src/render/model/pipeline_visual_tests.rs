@@ -671,18 +671,25 @@ fn lazy_pipelines_compile_only_used_variants_and_reuse_cache() -> Result<()> {
         &[],
     );
     let opaque_key = ModelPipelineKey::Surface {
+        layout: MaterialLayoutKind::CharacterPbr(PbrMap::Multi),
+        debug: false,
         blend: ModelPipelineBlend::Opaque,
         lightshaft: false,
         cull_backfaces: true,
         sample_count: 1,
     };
     let multiply_key = ModelPipelineKey::Surface {
+        layout: MaterialLayoutKind::CharacterPbr(PbrMap::Multi),
+        debug: false,
         blend: ModelPipelineBlend::Multiply,
         lightshaft: false,
         cull_backfaces: false,
         sample_count: 1,
     };
-    let outline_key = ModelPipelineKey::Outline { sample_count: 1 };
+    let outline_key = ModelPipelineKey::Outline {
+        layout: MaterialLayoutKind::CharacterPbr(PbrMap::Multi),
+        sample_count: 1,
+    };
     assert_eq!(ctx.optical_passes(), (false, false));
     assert_eq!(ctx.cached_model_pipeline_count(), 1);
     assert!(ctx.has_model_pipeline(opaque_key));
@@ -794,6 +801,8 @@ fn lazy_pipelines_compile_only_used_variants_and_reuse_cache() -> Result<()> {
         renderer
             .context()
             .has_model_pipeline(ModelPipelineKey::Surface {
+                layout: MaterialLayoutKind::CharacterPbr(PbrMap::Multi),
+                debug: false,
                 blend: ModelPipelineBlend::Opaque,
                 lightshaft: false,
                 cull_backfaces: true,

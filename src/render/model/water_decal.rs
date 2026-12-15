@@ -15,14 +15,13 @@ pub(super) struct WaterDecalReceiver {
 
 impl WaterDecalReceiver {
     pub(super) fn new(context: &mut ModelRenderContext, viewport: [u32; 2]) -> Self {
-        context.ensure_model_shader();
-        let shader = context.pipelines.model_shader.as_ref().expect("model shader initialized");
+        let shader = context.model_shader(MaterialLayoutKind::OpticalWater, false);
         let device = &context.gpu.device;
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("VFX water receiver layout"),
             bind_group_layouts: &[
                 Some(&context.gpu.camera_layout),
-                Some(&context.gpu.material_bind_group_layout),
+                Some(&context.gpu.material_bind_group_layout[&MaterialLayoutKind::OpticalWater]),
                 Some(&context.gpu.joint_bind_group_layout),
             ],
             immediate_size: 0,

@@ -67,8 +67,8 @@ pub(super) struct Mirror {
     group: wgpu::BindGroup,
     depth: wgpu::TextureView,
     viewport: [u32; 2],
-    pipelines: [Option<SurfacePipeline>; 2],
-    alpha: [Option<SurfacePipeline>; 2],
+    pipelines: HashMap<(MaterialLayoutKind, bool), SurfacePipeline>,
+    alpha: HashMap<(MaterialLayoutKind, bool), SurfacePipeline>,
     indices: Option<wgpu::Buffer>,
     transparent: Vec<SceneTransparentDraw>,
     depth_row: [f32; 4],
@@ -120,8 +120,8 @@ impl Mirror {
                 group,
                 depth: depth(),
                 viewport,
-                pipelines: [None, None],
-                alpha: [None, None],
+                pipelines: HashMap::new(),
+                alpha: HashMap::new(),
                 indices: None,
                 transparent: Vec::new(),
                 depth_row: [0.; 4],
@@ -165,11 +165,11 @@ impl Mirror {
                 continue;
             }
             let cull = !b.render_backfaces();
-            pass.alpha[cull as usize].get_or_insert_with(|| {
+            pass.alpha.entry((b.layout, cull)).or_insert_with(|| {
                 create_model_pipeline_with_fragment_entry(
                     device,
-                    ctx.pipelines.model_shader.as_ref().unwrap(),
-                    &ctx.gpu.model_pipeline_layout,
+                    ctx.model_shader(b.layout, false),
+                    &ctx.gpu.model_pipeline_layout[&b.layout],
                     "mirror alpha",
                     ModelPipelineBlend::Alpha,
                     "fs_mirror_alpha",
@@ -210,11 +210,11 @@ impl Mirror {
         {
             for b in m.batches_for_lod(lod).filter(|b| receiver(b)) {
                 let cull = !b.render_backfaces();
-                pass.pipelines[cull as usize].get_or_insert_with(|| {
+                pass.pipelines.entry((b.layout, cull)).or_insert_with(|| {
                     create_model_pipeline_with_fragment_entry(
                         device,
-                        ctx.pipelines.model_shader.as_ref().unwrap(),
-                        &ctx.gpu.model_pipeline_layout,
+                        ctx.model_shader(b.layout, false),
+                        &ctx.gpu.model_pipeline_layout[&b.layout],
                         "planar mirror",
                         ModelPipelineBlend::Opaque,
                         "fs_mirror",
@@ -268,10 +268,15 @@ impl Mirror {
             for b in view::solid_batches(m, &lods[i]).filter(|b| receiver(b)) {
                 pass.set_vertex_buffer(0, m.asset.vertex_buffer.slice(..));
                 pass.set_index_buffer(m.asset.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                self.pipelines[usize::from(!b.render_backfaces())]
-                    .as_ref()
-                    .unwrap()
-                    .draw(&mut pass, (i, m), b, None, auras, dissolves, &mut None);
+                self.pipelines[&(b.layout, !b.render_backfaces())].draw(
+                    &mut pass,
+                    (i, m),
+                    b,
+                    None,
+                    auras,
+                    dissolves,
+                    &mut None,
+                );
             }
         }
         for d in &self.transparent {
@@ -282,18 +287,15 @@ impl Mirror {
                 self.indices.as_ref().unwrap().slice(..),
                 wgpu::IndexFormat::Uint32,
             );
-            self.alpha[usize::from(!b.render_backfaces())]
-                .as_ref()
-                .unwrap()
-                .draw(
-                    &mut pass,
-                    (d.instance_index, m),
-                    b,
-                    Some(d.index_start..d.index_start + d.index_count),
-                    auras,
-                    dissolves,
-                    &mut None,
-                );
+            self.alpha[&(b.layout, !b.render_backfaces())].draw(
+                &mut pass,
+                (d.instance_index, m),
+                b,
+                Some(d.index_start..d.index_start + d.index_count),
+                auras,
+                dissolves,
+                &mut None,
+            );
         }
         // The main scene depth and screen copies are unavailable in this view.
         // Soft particles use the ordinary depth-tested variant.

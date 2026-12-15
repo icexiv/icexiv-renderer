@@ -619,7 +619,7 @@ mod tests {
         for (name, shader) in [
             (
                 "model",
-                include_str!(concat!(env!("OUT_DIR"), "/model.wgsl")),
+                include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl")),
             ),
             ("vfx", include_str!(concat!(env!("OUT_DIR"), "/vfx.wgsl"))),
             (

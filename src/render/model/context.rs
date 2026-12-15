@@ -576,7 +576,10 @@ mod depth_state_tests {
         use std::collections::HashSet;
         let mut keys = HashSet::new();
         for sample_count in [1u32, 4u32] {
-            keys.insert(ModelPipelineKey::Outline { sample_count });
+            keys.insert(ModelPipelineKey::Outline {
+                layout: MaterialLayoutKind::CharacterPbr(PbrMap::Multi),
+                sample_count,
+            });
             for cull_backfaces in [false, true] {
                 for blend in [
                     ModelPipelineBlend::Opaque,
@@ -587,6 +590,8 @@ mod depth_state_tests {
                     ModelPipelineBlend::Additive,
                 ] {
                     keys.insert(ModelPipelineKey::Surface {
+                        layout: MaterialLayoutKind::CharacterPbr(PbrMap::Multi),
+                        debug: false,
                         blend,
                         lightshaft: false,
                         cull_backfaces,
@@ -594,6 +599,8 @@ mod depth_state_tests {
                     });
                 }
                 keys.insert(ModelPipelineKey::Surface {
+                    layout: MaterialLayoutKind::CharacterPbr(PbrMap::Multi),
+                    debug: false,
                     blend: ModelPipelineBlend::Additive,
                     lightshaft: true,
                     cull_backfaces,
@@ -1349,9 +1356,6 @@ impl ModelRenderContext {
         self.gpu.format
     }
 
-    pub(crate) fn material_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
-        &self.gpu.material_bind_group_layout
-    }
 
     pub(crate) fn surface_overlay_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
         &self.gpu.surface_overlay_bind_group_layout
@@ -1392,6 +1396,19 @@ impl ModelRenderContext {
         self.targets.refraction.as_ref().map(|pass| pass.viewport)
     }
 
+    #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+    pub(crate) fn compiled_material_shaders(&self) -> Vec<(MaterialLayoutKind, bool)> {
+        self.pipelines
+            .model_shaders
+            .iter()
+            .flat_map(|(&layout, slots)| {
+                slots
+                    .iter()
+                    .enumerate()
+                    .filter_map(move |(i, s)| s.get().map(|_| (layout, i == 1)))
+            })
+            .collect()
+    }
     #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
     pub(crate) fn cached_model_pipeline_count(&self) -> usize {
         self.pipelines.model_pipelines.len()

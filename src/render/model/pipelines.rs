@@ -265,12 +265,15 @@ pub(crate) enum ModelPipelineBlend {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ModelPipelineKey {
     Surface {
+        layout: MaterialLayoutKind,
+        debug: bool,
         blend: ModelPipelineBlend,
         lightshaft: bool,
         cull_backfaces: bool,
         sample_count: u32,
     },
     Outline {
+        layout: MaterialLayoutKind,
         sample_count: u32,
     },
 }

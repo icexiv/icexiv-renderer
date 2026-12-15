@@ -1,5 +1,5 @@
 // Model shader module, part of the `package` WESL package
-// (compiled to OUT_DIR/model.wgsl by the build script).
+// Compiled for each selected material profile by build.rs.
 import package::arrays::{DetailArraySample, TileArraySample};
 import package::bindings::{FragmentOutput, VertexOutput, color_table_index_texture, linear_repeat, material, multi_map_texture, nearest_repeat};
 import package::shading::{resolve_view_direction};
@@ -48,13 +48,14 @@ fn debug_fragment_output(
         color = material.debug_color.rgb;
     } else if mode < 14.5 {
         let index_uv = resolve_uv(input, material.uv_sources3.x, material.uv_scroll_masks3.x);
-        let index_sample = textureSample(color_table_index_texture, nearest_repeat, index_uv);
+        @if(table) let index_sample = textureSample(color_table_index_texture, nearest_repeat, index_uv);
+        @if(!table) let index_sample = vec4<f32>(0.);
         color = vec3<f32>(index_sample.r, index_sample.g, 0.5);
     } else if mode < 15.5 {
         let multi_map_uv = resolve_uv(input, material.uv_sources1.x, material.uv_scroll_masks1.x);
         // An absent multi-map had a black 1×1 fallback. Its binding may now hold Dissolve.
         color = vec3<f32>(0.);
-        if material.dissolve_slots.z != 0u {
+        @if(multi) if material.dissolve_slots.z != 0u {
             color = textureSample(multi_map_texture, linear_repeat, multi_map_uv).rgb;
         }
     } else if mode < 16.5 {
@@ -74,13 +75,13 @@ fn debug_fragment_output(
     } else if mode < 23.5 {
         color = detail_array.normal * 0.5 + vec3<f32>(0.5);
     } else if mode < 24.5 {
-        color = input.color1.rgb;
+        color = input.debug_attribute;
     } else if mode < 25.5 {
-        color = normalize(input.normal1) * 0.5 + vec3<f32>(0.5);
+        color = normalize(input.debug_attribute) * 0.5 + vec3<f32>(0.5);
     } else if mode < 26.5 {
-        color = input.flow0.xyz * 0.5 + vec3<f32>(0.5);
+        color = input.debug_attribute * 0.5 + vec3<f32>(0.5);
     } else if mode < 27.5 {
-        color = input.flow1.xyz * 0.5 + vec3<f32>(0.5);
+        color = input.debug_attribute * 0.5 + vec3<f32>(0.5);
     } else if mode < 28.5 {
         color = material.unsupported_color.rgb;
     } else {

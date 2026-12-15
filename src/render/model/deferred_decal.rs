@@ -77,8 +77,9 @@ pub(super) struct MaterialDecalPass {
     parameter: wgpu::TextureView,
     albedo: wgpu::TextureView,
     layers: Vec<wgpu::TextureView>,
-    seed: [SurfacePipeline; 2],
-    pub(super) lighting: [SurfacePipeline; 2],
+    camera_layout: wgpu::BindGroupLayout,
+    seed: HashMap<MaterialLayoutKind, [SurfacePipeline; 2]>,
+    pub(super) lighting: HashMap<MaterialLayoutKind, [SurfacePipeline; 2]>,
     pub(super) camera: wgpu::BindGroup,
     project: HashMap<VfxBlendMode, wgpu::RenderPipeline>,
     resolve: wgpu::RenderPipeline,
@@ -86,10 +87,48 @@ pub(super) struct MaterialDecalPass {
 }
 
 impl MaterialDecalPass {
+    pub(super) fn prepare_layout(
+        &mut self,
+        context: &ModelRenderContext,
+        kind: MaterialLayoutKind,
+    ) {
+        if self.seed.contains_key(&kind) {
+            return;
+        }
+        let device = &context.gpu.device;
+        let samples = context.gpu.msaa_samples;
+        let model = context.model_shader(kind, false);
+        let surface = |camera, entry| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(entry),
+                immediate_size: 0,
+                bind_group_layouts: &[
+                    Some(camera),
+                    Some(&context.gpu.material_bind_group_layout[&kind]),
+                    Some(&context.gpu.joint_bind_group_layout),
+                    Some(&context.gpu.surface_overlay_bind_group_layout),
+                ],
+            });
+            [false, true].map(|cull| {
+                create_model_pipeline_with_fragment_entry(
+                    device,
+                    model,
+                    &layout,
+                    entry,
+                    ModelPipelineBlend::Opaque,
+                    entry,
+                    cull,
+                    samples,
+                )
+            })
+        };
+        let seed = surface(&context.gpu.camera_layout, "fs_decal_material_seed");
+        let lighting = surface(&self.camera_layout, "fs_decal_material_lighting");
+        self.seed.insert(kind, seed);
+        self.lighting.insert(kind, lighting);
+    }
     pub(super) fn new(context: &mut ModelRenderContext, viewport: [u32; 2]) -> Self {
         use wgpu::TextureUsages as Use;
-        context.ensure_model_shader();
-        let model = context.pipelines.model_shader.as_ref().expect("model shader initialized");
         let device = &context.gpu.device;
         let samples = context.gpu.msaa_samples;
         let uses = Use::RENDER_ATTACHMENT | Use::TEXTURE_BINDING;
@@ -166,32 +205,6 @@ impl MaterialDecalPass {
                 wgpu::BindGroupEntry { binding: 2, resource: context.targets.visibility_buffer.as_entire_binding() },
             ],
         });
-        let surface = |camera, entry| {
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(entry),
-                immediate_size: 0,
-                bind_group_layouts: &[
-                    Some(camera),
-                    Some(&context.gpu.material_bind_group_layout),
-                    Some(&context.gpu.joint_bind_group_layout),
-                    Some(&context.gpu.surface_overlay_bind_group_layout),
-                ],
-            });
-            [false, true].map(|cull| {
-                create_model_pipeline_with_fragment_entry(
-                    device,
-                    model,
-                    &layout,
-                    entry,
-                    ModelPipelineBlend::Opaque,
-                    entry,
-                    cull,
-                    samples,
-                )
-            })
-        };
-        let seed = surface(&context.gpu.camera_layout, "fs_decal_material_seed");
-        let lighting = surface(&camera_layout, "fs_decal_material_lighting");
         let resolver = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("decal material sample resolve"),
             source: wgpu::ShaderSource::Wgsl(
@@ -244,8 +257,9 @@ impl MaterialDecalPass {
             albedo,
             parameter,
             layers,
-            seed,
-            lighting,
+            camera_layout,
+            seed: HashMap::new(),
+            lighting: HashMap::new(),
             camera,
             project: HashMap::new(),
             resolve,
@@ -344,7 +358,7 @@ impl MaterialDecalPass {
                 for batch in model.batches_for_lod(&lods[i])
                     .filter(|b| b.pass() == phase && receives_material_decals(b))
                 {
-                    self.seed[usize::from(!batch.render_backfaces())].draw(
+                    self.seed[&batch.layout][usize::from(!batch.render_backfaces())].draw(
                         &mut seed,
                         (i, model),
                         batch,

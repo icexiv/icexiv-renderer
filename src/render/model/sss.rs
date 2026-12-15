@@ -106,14 +106,14 @@ impl Targets {
 pub(super) struct Diffusion {
     targets: Targets,
     filters: [wgpu::RenderPipeline; 2],
-    guides: [Option<SurfacePipeline>; 2],
+    guides: HashMap<(MaterialLayoutKind, bool), SurfacePipeline>,
 }
 impl Diffusion {
     pub(super) fn prepare(
         ctx: &ModelRenderContext,
         old: Option<Self>,
         viewport: [u32; 2],
-        culls: [bool; 2],
+        culls: Vec<(MaterialLayoutKind, bool)>,
     ) -> Self {
         let device = &ctx.gpu.device;
         let mut result = old.unwrap_or_else(|| {
@@ -152,27 +152,25 @@ impl Diffusion {
             Self {
                 targets: Targets::new(ctx, viewport, &filters),
                 filters,
-                guides: [None, None],
+                guides: HashMap::new(),
             }
         });
         if result.targets.scene != ctx.targets.post_process.as_ref().unwrap().scene_view {
             result.targets = Targets::new(ctx, viewport, &result.filters);
         }
-        for (i, needed) in culls.into_iter().enumerate() {
-            if needed {
-                result.guides[i].get_or_insert_with(|| {
-                    create_model_pipeline_with_fragment_entry(
-                        device,
-                        ctx.pipelines.model_shader.as_ref().unwrap(),
-                        &ctx.gpu.model_pipeline_layout,
-                        "skin coverage, projection and view depth",
-                        ModelPipelineBlend::Opaque,
-                        "fs_skin_guide",
-                        i == 1,
-                        ctx.gpu.msaa_samples,
-                    )
-                });
-            }
+        for (layout, cull) in culls {
+            result.guides.entry((layout, cull)).or_insert_with(|| {
+                create_model_pipeline_with_fragment_entry(
+                    device,
+                    ctx.model_shader(layout, false),
+                    &ctx.gpu.model_pipeline_layout[&layout],
+                    "skin coverage, projection and view depth",
+                    ModelPipelineBlend::Opaque,
+                    "fs_skin_guide",
+                    cull,
+                    ctx.gpu.msaa_samples,
+                )
+            });
         }
         result
     }
@@ -214,10 +212,15 @@ impl Diffusion {
             for b in m.batches_for_lod(&lods[i]).filter(|b| skin(b)) {
                 pass.set_vertex_buffer(0, m.asset.vertex_buffer.slice(..));
                 pass.set_index_buffer(m.asset.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                self.guides[usize::from(!b.render_backfaces())]
-                    .as_ref()
-                    .unwrap()
-                    .draw(&mut pass, (i, m), b, None, auras, dissolves, &mut None);
+                self.guides[&(b.layout, !b.render_backfaces())].draw(
+                    &mut pass,
+                    (i, m),
+                    b,
+                    None,
+                    auras,
+                    dissolves,
+                    &mut None,
+                );
             }
         }
     }

@@ -62,9 +62,10 @@ fn main() -> Result<()> {
     let disable_sphere = matches!(control, "no-sphere" | "glass-control");
     for material in &mut bundle.model.materials {
         for row in material
+            .package
             .color_table_rows
             .iter_mut()
-            .chain(&mut material.stained_color_table_rows)
+            .chain(&mut material.package.stained_color_table_rows)
             .flatten()
         {
             if disable_sheen {

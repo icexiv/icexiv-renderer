@@ -39,6 +39,18 @@ fn capture_frame(
                 rgba,
             )?;
         }
+        if name == "gear" && frame == 0 {
+            let modules = c.ctx.compiled_material_shaders();
+            eprintln!(
+                "GEAR {samples}x {modules:?} pipelines {}",
+                c.ctx.cached_model_pipeline_count()
+            );
+            assert_eq!(c.ctx.cached_model_pipeline_count(), 1);
+            assert!(matches!(
+                modules.as_slice(),
+                [(MaterialLayoutKind::CharacterPbr(_), false)]
+            ));
+        }
         let stats = c.ctx.frame_stats();
         if frame == 1 {
             assert_eq!(stats.new_bind_groups, 0);
@@ -65,9 +77,9 @@ fn capture_frame(
         );
     }
     let rgba = gpu::read_texture_rgba(&c.ctx, &c.target, SIDE, SIDE).map_err(anyhow::Error::msg)?;
+    save_family_frame(name, samples, &rgba)?;
     if let Some(dir) = std::env::var_os("XIV_FRAME_IMAGES") {
         let dir = std::path::Path::new(&dir);
-        std::fs::write(dir.join(format!("{name}-{samples}.rgba")), &rgba)?;
         if matches!(name, "face" | "dissolve") {
             for (attachment, texture) in c.ctx.skin_attachments() {
                 let hdr = gpu::read_texture_rgba16f(&c.ctx, texture, SIDE, SIDE)
@@ -282,6 +294,115 @@ fn frame_target_rebinds_depth_and_resets_previous_scene() -> Result<()> {
         let restart = draw(&mut c, true)?;
         assert_eq!(initial_passes, c.ctx.frame_stats().render_passes);
         assert!(first == restart);
+    }
+    Ok(())
+}
+
+#[test]
+fn retail_material_families_1x_4x() -> Result<()> {
+    let mut game = game()?;
+    let mut weather = WorldEnvironment::from_lvb(
+        &mut game,
+        "bg/ffxiv/est_e1/hou/e1h1/level/e1h1.lvb",
+        0,
+        0,
+        4,
+    )?
+    .sample(61200.)?;
+    weather.direction = -glam::Vec3::Z;
+    for (name, path) in [
+        ("glass", "chara/equipment/e6259/model/c0101e6259_met.mdl"),
+        (
+            "hair",
+            "chara/human/c0101/obj/hair/h0001/model/c0101h0001_hir.mdl",
+        ),
+        (
+            "iris",
+            "chara/human/c0101/obj/face/f0001/model/c0101f0001_fac.mdl",
+        ),
+        ("e6220", "chara/equipment/e6220/model/c0101e6220_top.mdl"),
+        (
+            "d1015",
+            "chara/demihuman/d1015/obj/equipment/e0001/model/d1015e0001_top.mdl",
+        ),
+        (
+            "crystal",
+            "bgcommon/hou/outdoor/general/0022/bgparts/gar_b0_m0022a.mdl",
+        ),
+        (
+            "bgprop",
+            "bgcommon/hou/outdoor/general/0117/bgparts/gar_b0_m0117.mdl",
+        ),
+        ("tree", "bg/ffxiv/fst_f1/fld/f1f1/bgparts/f1f1_b2_tree1.mdl"),
+        (
+            "shaft",
+            "bg/ffxiv/sea_s1/dun/s1d4/bgparts/s1d4_u2_shaf1.mdl",
+        ),
+        ("fog", "bg/ex1/01_roc_r2/dun/r2d1/bgplate/0098.mdl"),
+        (
+            "detail72",
+            "bgcommon/hou/indoor/general/0072/bgparts/fun_b0_m0072.mdl",
+        ),
+        (
+            "detail105",
+            "bgcommon/hou/indoor/general/0105/bgparts/fun_b0_m0105.mdl",
+        ),
+    ] {
+        let source = StandaloneSpec::Mesh {
+            model: path.into(),
+            materials: Default::default(),
+            variant: if name == "d1015" { 2 } else { 1 },
+            sklb: None,
+        }
+        .load(&mut game, None)?;
+        eprintln!(
+            "SAMPLE {name} {:?}",
+            source
+                .model
+                .materials
+                .iter()
+                .map(|m| &m.shader_package_name)
+                .collect::<Vec<_>>()
+        );
+        for samples in [1, 4] {
+            let mut c = Capture::new(samples)?;
+            let model = c.ctx.create_model(
+                &source.model,
+                PreparedModelOptions::default().with_enabled_attribute_mask(u32::MAX),
+            );
+            let options = ModelRenderOptions {
+                weather: matches!(name, "fog" | "shaft").then_some(weather),
+                vertical_fog_opacity: [0.35, 0.8],
+                vertical_fog_sky: true,
+                uv_scroll_time: 0.35,
+                ..Default::default()
+            };
+            let rgba = c.draw(&model, [0.4, 0.15, 2., 0.], options)?;
+            save_family_frame(name, samples, &rgba)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn save_family_frame(name: &str, samples: u32, rgba: &[u8]) -> Result<()> {
+    anyhow::ensure!(rgba.len() == (SIDE * SIDE * 4) as usize);
+    anyhow::ensure!(
+        rgba.chunks_exact(4).any(|px| px != &rgba[..4]),
+        "{name} is a flat frame"
+    );
+    let file = format!("{name}-{samples}.rgba");
+    if let Some(dir) = std::env::var_os("XIV_FRAME_IMAGES") {
+        std::fs::write(std::path::Path::new(&dir).join(&file), rgba)?;
+    }
+    if let Some(dir) = std::env::var_os("XIV_FRAME_BASELINE") {
+        let expected = std::fs::read(std::path::Path::new(&dir).join(&file))?;
+        anyhow::ensure!(
+            expected.len() == rgba.len(),
+            "{file} has a different frame size"
+        );
+        if let Some(i) = expected.iter().zip(rgba).position(|(a, b)| a != b) {
+            anyhow::bail!("{file} differs at byte {i}: {} vs {}", expected[i], rgba[i]);
+        }
     }
     Ok(())
 }

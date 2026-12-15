@@ -142,8 +142,9 @@ fn retail_water_caustics_project_on_captured_beds_at_two_phases() -> Result<()> 
             let mut powers = Vec::new();
             let mut volume_index = None;
             for m in &mut control.materials {
-                if let Some(optics) = &mut m.water_optics {
+                if let Some(optics) = &mut m.package.water_optics {
                     let index = m
+                        .package
                         .water_caustics_texture
                         .expect("retail water loads its common volume");
                     assert_eq!(model.textures[index].array_size, 32);
@@ -726,6 +727,24 @@ fn retail_stockings_body_maps_uv2() -> Result<()> {
         let camera = [0.45, 0.05, 2., 0.];
         let mut dressed = capture.ctx.create_model(&model, actor.options.clone());
         let after = capture.draw(&dressed, camera, options)?;
+        frame_tests::save_family_frame("stockings", samples, &after)?;
+        for (name, debug_mode) in [
+            ("flow26", ModelDebugMode::Flow0),
+            ("flow27", ModelDebugMode::Flow1),
+        ] {
+            frame_tests::save_family_frame(
+                name,
+                samples,
+                &capture.draw(
+                    &dressed,
+                    camera,
+                    ModelRenderOptions {
+                        debug_mode,
+                        ..options
+                    },
+                )?,
+            )?;
+        }
         // Only disqualify the body as a donor. Its own draws and skin color stay intact.
         let paths: Vec<_> = model
             .materials

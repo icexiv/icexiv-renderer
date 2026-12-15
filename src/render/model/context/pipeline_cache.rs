@@ -1,16 +1,21 @@
 use super::*;
 impl ModelRenderContext {
-    pub(super) fn ensure_model_shader(&mut self) {
-        if self.pipelines.model_shader.is_none() {
-            self.pipelines.model_shader = Some(self.gpu.device.create_shader_module(
-                wgpu::ShaderModuleDescriptor {
-                    label: Some("model shader"),
-                    source: wgpu::ShaderSource::Wgsl(
-                        dissolve::model_shader(&self.gpu.device).into(),
-                    ),
-                },
-            ));
-        }
+    pub(super) fn model_shader(
+        &self,
+        layout: MaterialLayoutKind,
+        debug: bool,
+    ) -> &wgpu::ShaderModule {
+        self.pipelines.model_shaders[&layout][usize::from(debug)].get_or_init(|| {
+            let device = &self.gpu.device;
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(&format!("{layout:?} debug={debug}")),
+                source: wgpu::ShaderSource::Wgsl(
+                    layout
+                        .source(debug, supports_hardware_sampling(&device.limits()))
+                        .into(),
+                ),
+            })
+        })
     }
 
     pub(super) fn ensure_post_shader(&mut self) {
@@ -30,16 +35,17 @@ impl ModelRenderContext {
         if self.pipelines.model_pipelines.contains_key(&key) {
             return;
         }
-        self.ensure_model_shader();
-        let shader = self
-            .pipelines
-            .model_shader
-            .as_ref()
-            .expect("model shader initialized");
+        let (layout, debug) = match key {
+            ModelPipelineKey::Surface { layout, debug, .. } => (layout, debug),
+            ModelPipelineKey::Outline { layout, .. } => (layout, false),
+        };
+        let shader = self.model_shader(layout, debug);
         let pipeline = match key {
             ModelPipelineKey::Surface {
                 blend,
                 lightshaft,
+                layout: _,
+                debug: _,
                 cull_backfaces,
                 sample_count,
             } => {
@@ -47,7 +53,7 @@ impl ModelRenderContext {
                     create_model_pipeline_with_fragment_entry(
                         &self.gpu.device,
                         shader,
-                        &self.gpu.model_pipeline_layout,
+                        &self.gpu.model_pipeline_layout[&layout],
                         key.label(),
                         blend,
                         "fs_lightshaft",
@@ -58,7 +64,7 @@ impl ModelRenderContext {
                     create_model_pipeline(
                         &self.gpu.device,
                         shader,
-                        &self.gpu.model_pipeline_layout,
+                        &self.gpu.model_pipeline_layout[&layout],
                         key.label(),
                         blend,
                         cull_backfaces,
@@ -66,10 +72,13 @@ impl ModelRenderContext {
                     )
                 }
             }
-            ModelPipelineKey::Outline { sample_count } => create_outline_pipeline(
+            ModelPipelineKey::Outline {
+                layout: _,
+                sample_count,
+            } => create_outline_pipeline(
                 &self.gpu.device,
                 shader,
-                &self.gpu.model_pipeline_layout,
+                &self.gpu.model_pipeline_layout[&layout],
                 key.label(),
                 sample_count,
             ),
@@ -87,15 +96,23 @@ impl ModelRenderContext {
         {
             return;
         }
-        self.ensure_model_shader();
         let shader = self
             .pipelines
-            .model_shader
-            .as_ref()
-            .expect("model shader initialized");
+            .sky_shader
+            .get_or_insert_with(|| {
+                self.gpu
+                    .device
+                    .create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("environment sky"),
+                        source: wgpu::ShaderSource::Wgsl(
+                            include_str!(concat!(env!("OUT_DIR"), "/sky.wgsl")).into(),
+                        ),
+                    })
+            })
+            .clone();
         let pipeline = create_sky_pipeline(
             &self.gpu.device,
-            shader,
+            &shader,
             &self.gpu.camera_layout,
             self.sky_layers(options).map(|s| &s.layout),
             samples,
@@ -193,6 +210,8 @@ impl ModelRenderContext {
             ModelPipelineBlend::Alpha
         };
         ModelPipelineKey::Surface {
+            layout: batch.layout,
+            debug: options.debug_mode != ModelDebugMode::Final,
             blend,
             lightshaft: false,
             cull_backfaces,
@@ -227,12 +246,17 @@ impl ModelRenderContext {
             for batch in instance.batches_for_lod(&lods[index]) {
                 let cull_backfaces = !batch.render_backfaces();
                 if options.debug_mode == ModelDebugMode::Final && batch.uses_outline_pass() {
-                    self.ensure_model_pipeline(ModelPipelineKey::Outline { sample_count });
+                    self.ensure_model_pipeline(ModelPipelineKey::Outline {
+                        layout: batch.layout,
+                        sample_count,
+                    });
                 }
                 match batch.pass() {
                     PreparedRenderPass::Opaque | PreparedRenderPass::Cutout => {
                         if !(has_material_decals && receives_material_decals(batch)) {
                             self.ensure_model_pipeline(ModelPipelineKey::Surface {
+                                layout: batch.layout,
+                                debug: options.debug_mode != ModelDebugMode::Final,
                                 blend: ModelPipelineBlend::Opaque,
                                 lightshaft: false,
                                 cull_backfaces,
@@ -242,6 +266,8 @@ impl ModelRenderContext {
                     }
                     pass if pass.uses_additive_pipeline() => {
                         self.ensure_model_pipeline(ModelPipelineKey::Surface {
+                            layout: batch.layout,
+                            debug: options.debug_mode != ModelDebugMode::Final,
                             blend: ModelPipelineBlend::Additive,
                             lightshaft: dedicated_lightshaft,
                             cull_backfaces,
@@ -252,6 +278,8 @@ impl ModelRenderContext {
                 }
                 if options.dither_depth_prepass && batch.uses_dither_depth_prepass() {
                     self.ensure_model_pipeline(ModelPipelineKey::Surface {
+                        layout: batch.layout,
+                        debug: options.debug_mode != ModelDebugMode::Final,
                         blend: ModelPipelineBlend::DitherDepth,
                         lightshaft: false,
                         cull_backfaces,
@@ -272,17 +300,12 @@ impl ModelRenderContext {
             };
             let dithered = options.dither_depth_prepass && batch.uses_dither_depth_prepass();
             if has_refraction && refraction::uses_screen_refraction(batch, options) {
-                self.ensure_model_shader();
-                let shader = self
-                    .pipelines
-                    .model_shader
-                    .as_ref()
-                    .expect("model shader initialized");
+                let shader = self.model_shader(batch.layout, false).clone();
                 self.targets
                     .refraction
                     .as_mut()
                     .expect("refraction pass initialized")
-                    .ensure_pipeline(&self.gpu.device, shader, batch, dithered, sample_count);
+                    .ensure_pipeline(&self.gpu.device, &shader, batch, dithered, sample_count);
             } else {
                 let key = Self::transparent_pipeline_key(batch, options, dithered, sample_count);
                 self.ensure_model_pipeline(key);

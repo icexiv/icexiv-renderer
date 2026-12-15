@@ -12,7 +12,7 @@ const DIRECTIONS: [[f32; 3]; 4] = [
 pub(super) const BUFFER_BYTES: u64 = 4 * BYTES_PER_ATLAS;
 
 pub(super) struct PointShadowPass {
-    pipeline: wgpu::RenderPipeline,
+    pipeline: HashMap<MaterialLayoutKind, wgpu::RenderPipeline>,
     target: wgpu::Texture,
     color: wgpu::TextureView,
     depth: wgpu::TextureView,
@@ -20,13 +20,23 @@ pub(super) struct PointShadowPass {
 }
 
 impl PointShadowPass {
-    pub(super) fn new(context: &mut ModelRenderContext) -> Self {
-        context.ensure_model_shader();
-        let shader = context.pipelines.model_shader.as_ref().expect("model shader initialized");
+    pub(super) fn prepare_layout(
+        &mut self,
+        context: &ModelRenderContext,
+        kind: MaterialLayoutKind,
+    ) {
+        if self.pipeline.contains_key(&kind) {
+            return;
+        }
         let device = &context.gpu.device;
+        let shader = context.model_shader(kind, false);
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("point-light shadow caster"),
-            bind_group_layouts: &[Some(&context.gpu.camera_layout), Some(&context.gpu.material_bind_group_layout), Some(&context.gpu.joint_bind_group_layout)],
+            bind_group_layouts: &[
+                Some(&context.gpu.camera_layout),
+                Some(&context.gpu.material_bind_group_layout[&kind]),
+                Some(&context.gpu.joint_bind_group_layout),
+            ],
             immediate_size: 0,
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -44,30 +54,65 @@ impl PointShadowPass {
             }),
             multisample: Default::default(), multiview_mask: None, cache: None,
         });
-        let make_target = |format, usage| device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("point-light tetrahedral shadow atlas"),
-            size: Self::extent(), mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage, view_formats: &[],
-        });
+        self.pipeline.insert(kind, pipeline);
+    }
+    pub(super) fn new(context: &mut ModelRenderContext) -> Self {
+        let device = &context.gpu.device;
+        let make_target = |format, usage| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("point-light tetrahedral shadow atlas"),
+                size: Self::extent(),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage,
+                view_formats: &[],
+            })
+        };
         let target = make_target(wgpu::TextureFormat::R32Float, wgpu::TextureUsages::COPY_SRC);
         let color = target.create_view(&Default::default());
-        let depth = make_target(wgpu::TextureFormat::Depth24Plus, wgpu::TextureUsages::empty()).create_view(&Default::default());
-        let faces = (0..8).map(|_| {
-            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("point-light shadow camera"),
-                size: std::mem::size_of::<CameraUniform>() as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("point-light shadow camera"), layout: &context.gpu.camera_layout,
-                entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
-                           wgpu::BindGroupEntry { binding: 5, resource: context.gpu.bg_noise_table.as_entire_binding() },
-                           wgpu::BindGroupEntry { binding: 2, resource: context.targets.visibility_buffer.as_entire_binding() }],
-            });
-            (buffer, group)
-        }).collect();
-        Self { pipeline, target, color, depth, faces }
+        let depth = make_target(
+            wgpu::TextureFormat::Depth24Plus,
+            wgpu::TextureUsages::empty(),
+        )
+        .create_view(&Default::default());
+        let faces = (0..8)
+            .map(|_| {
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("point-light shadow camera"),
+                    size: std::mem::size_of::<CameraUniform>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("point-light shadow camera"),
+                    layout: &context.gpu.camera_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: context.gpu.bg_noise_table.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: context.targets.visibility_buffer.as_entire_binding(),
+                        },
+                    ],
+                });
+                (buffer, group)
+            })
+            .collect();
+        Self {
+            pipeline: HashMap::new(),
+            target,
+            color,
+            depth,
+            faces,
+        }
     }
 
     fn extent() -> wgpu::Extent3d {
@@ -111,7 +156,7 @@ impl PointShadowPass {
                     }),
                     timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
                 });
-                pass.set_pipeline(&self.pipeline);
+
                 for face in 0..4 {
                     pass.set_viewport(((face & 1) as u32 * FACE_SIZE) as f32, ((face >> 1) as u32 * FACE_SIZE) as f32, FACE_SIZE as f32, FACE_SIZE as f32, 0., 1.);
                     pass.set_bind_group(0, &self.faces[slot * 4 + face].1, &[]);
@@ -131,8 +176,18 @@ impl PointShadowPass {
                             {
                                 continue;
                             }
-                            pass.set_bind_group(1, &model.asset.material_bind_groups[batch.material_bind_group_index].group, &[]);
-                            pass.draw_indexed(batch.index_start..batch.index_start + batch.index_count, 0, 0..1);
+                            pass.set_pipeline(&self.pipeline[&batch.layout]);
+                            pass.set_bind_group(
+                                1,
+                                &model.asset.material_bind_groups[batch.material_bind_group_index]
+                                    .group,
+                                &[],
+                            );
+                            pass.draw_indexed(
+                                batch.index_start..batch.index_start + batch.index_count,
+                                0,
+                                0..1,
+                            );
                         }
                     }
                 }

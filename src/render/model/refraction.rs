@@ -104,6 +104,7 @@ fn create_camera_bind_group(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct RefractionPipelineKey {
+    layout: MaterialLayoutKind,
     blend: ModelPipelineBlend,
     cull_backfaces: bool,
     sample_count: u32,
@@ -112,6 +113,7 @@ struct RefractionPipelineKey {
 impl RefractionPipelineKey {
     fn for_batch(batch: &DrawBatch, dithered: bool, sample_count: u32) -> Self {
         Self {
+            layout: batch.layout,
             blend: if dithered {
                 ModelPipelineBlend::DitherAlpha
             } else {
@@ -141,7 +143,7 @@ pub(super) struct RefractionPass {
     neutral_volume: wgpu::TextureView,
     volume_sampler: wgpu::Sampler,
     depth_resolve_pipeline: wgpu::RenderPipeline,
-    pipeline_layout: wgpu::PipelineLayout,
+    pipeline_layout: HashMap<MaterialLayoutKind, wgpu::PipelineLayout>,
     pipelines: HashMap<RefractionPipelineKey, SurfacePipeline>,
 }
 
@@ -302,16 +304,26 @@ impl RefractionPass {
                 cache: None,
             });
 
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("model screen refraction pipeline layout"),
-            bind_group_layouts: &[
-                Some(&camera_layout),
-                Some(&context.gpu.material_bind_group_layout),
-                Some(&context.gpu.joint_bind_group_layout),
-                Some(&context.gpu.surface_overlay_bind_group_layout),
-            ],
-            immediate_size: 0,
-        });
+        let pipeline_layout = [
+            MaterialLayoutKind::OpticalGlass,
+            MaterialLayoutKind::OpticalWater,
+        ]
+        .map(|kind| {
+            (
+                kind,
+                device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("model screen refraction pipeline layout"),
+                    bind_group_layouts: &[
+                        Some(&camera_layout),
+                        Some(&context.gpu.material_bind_group_layout[&kind]),
+                        Some(&context.gpu.joint_bind_group_layout),
+                        Some(&context.gpu.surface_overlay_bind_group_layout),
+                    ],
+                    immediate_size: 0,
+                }),
+            )
+        })
+        .into();
 
         Self {
             viewport,
@@ -342,7 +354,7 @@ impl RefractionPass {
             create_model_pipeline_with_fragment_entry(
                 device,
                 model_shader,
-                &self.pipeline_layout,
+                &self.pipeline_layout[&batch.layout],
                 key.label(),
                 key.blend,
                 "fs_refract",

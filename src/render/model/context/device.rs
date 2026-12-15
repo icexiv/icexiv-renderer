@@ -50,44 +50,56 @@ impl ModelRenderContext {
             &bg_noise_table,
         );
 
-        let material_bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("model material bind group layout"),
-                entries: &std::array::from_fn::<_, 23, _>(|i| {
-                    let binding = i as u32;
-                    if binding == 14 {
-                        return cube_texture_layout_entry(binding);
-                    }
-                    wgpu::BindGroupLayoutEntry {
-                        binding,
-                        visibility: if binding == 0 {
-                            wgpu::ShaderStages::VERTEX_FRAGMENT
-                        } else {
-                            wgpu::ShaderStages::FRAGMENT
-                        },
-                        ty: match binding {
-                            0 | 15..=17 => wgpu::BindingType::Buffer {
-                                ty: if matches!(binding, 0 | 17) {
-                                    wgpu::BufferBindingType::Uniform
-                                } else {
-                                    wgpu::BufferBindingType::Storage { read_only: true }
-                                },
-                                has_dynamic_offset: false,
-                                min_binding_size: None,
-                            },
-                            18..=22 => {
-                                wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)
-                            }
-                            _ => wgpu::BindingType::Texture {
-                                sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                                view_dimension: wgpu::TextureViewDimension::D2,
-                                multisampled: false,
-                            },
-                        },
-                        count: None,
-                    }
-                }),
-            });
+        let material_bind_group_layout: HashMap<_, _> = MaterialLayoutKind::ALL
+            .iter()
+            .map(|&kind| {
+                (
+                    kind,
+                    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                        label: Some("model material bind group layout"),
+                        entries: &kind
+                            .bindings()
+                            .iter()
+                            .map(|&binding| {
+                                if binding == 14 {
+                                    return cube_texture_layout_entry(binding);
+                                }
+                                wgpu::BindGroupLayoutEntry {
+                                    binding,
+                                    visibility: if binding == 0 {
+                                        wgpu::ShaderStages::VERTEX_FRAGMENT
+                                    } else {
+                                        wgpu::ShaderStages::FRAGMENT
+                                    },
+                                    ty: match binding {
+                                        0 | 15..=17 | 32 => wgpu::BindingType::Buffer {
+                                            ty: if matches!(binding, 0 | 17) {
+                                                wgpu::BufferBindingType::Uniform
+                                            } else {
+                                                wgpu::BufferBindingType::Storage { read_only: true }
+                                            },
+                                            has_dynamic_offset: false,
+                                            min_binding_size: None,
+                                        },
+                                        18..=22 => wgpu::BindingType::Sampler(
+                                            wgpu::SamplerBindingType::Filtering,
+                                        ),
+                                        _ => wgpu::BindingType::Texture {
+                                            sample_type: wgpu::TextureSampleType::Float {
+                                                filterable: true,
+                                            },
+                                            view_dimension: wgpu::TextureViewDimension::D2,
+                                            multisampled: false,
+                                        },
+                                    },
+                                    count: None,
+                                }
+                            })
+                            .collect::<Vec<_>>(),
+                    }),
+                )
+            })
+            .collect();
 
         let neutral_dissolve = DissolveBuffers::new(&device, &queue, [None; 2], [0; 2], 0, None)
             .expect("neutral 1x1 Dissolve maps");
@@ -140,16 +152,24 @@ impl ModelRenderContext {
                 ],
             });
 
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("weapon pipeline layout"),
-            bind_group_layouts: &[
-                Some(&camera_bind_group_layout),
-                Some(&material_bind_group_layout),
-                Some(&joint_bind_group_layout),
-                Some(&surface_overlay_bind_group_layout),
-            ],
-            immediate_size: 0,
-        });
+        let pipeline_layout = material_bind_group_layout
+            .iter()
+            .map(|(&kind, layout)| {
+                (
+                    kind,
+                    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some("weapon pipeline layout"),
+                        bind_group_layouts: &[
+                            Some(&camera_bind_group_layout),
+                            Some(layout),
+                            Some(&joint_bind_group_layout),
+                            Some(&surface_overlay_bind_group_layout),
+                        ],
+                        immediate_size: 0,
+                    }),
+                )
+            })
+            .collect();
 
         let post_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -644,7 +664,11 @@ impl ModelRenderContext {
                 msaa_samples,
             },
             pipelines: PipelineCache {
-                model_shader: None,
+                model_shaders: MaterialLayoutKind::ALL
+                    .iter()
+                    .map(|&kind| (kind, Default::default()))
+                    .collect(),
+                sky_shader: None,
                 model_pipelines: HashMap::new(),
                 sky_pipelines: HashMap::new(),
                 post_shader: None,

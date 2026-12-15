@@ -32,7 +32,7 @@ impl VerticalFogPass {
             label: Some("vertical fog layout"),
             bind_group_layouts: &[
                 Some(&context.gpu.camera_layout),
-                Some(&context.gpu.material_bind_group_layout),
+                Some(&context.gpu.material_bind_group_layout[&MaterialLayoutKind::VerticalFog]),
                 Some(&context.gpu.joint_bind_group_layout),
                 Some(&depth_layout),
             ],
@@ -49,7 +49,7 @@ impl VerticalFogPass {
                 label: Some("vertical fog depth-only layout"),
                 bind_group_layouts: &[
                     Some(&context.gpu.camera_layout),
-                    Some(&context.gpu.material_bind_group_layout),
+                    Some(&context.gpu.material_bind_group_layout[&MaterialLayoutKind::VerticalFog]),
                     Some(&context.gpu.joint_bind_group_layout),
                 ],
                 immediate_size: 0,

@@ -23,14 +23,6 @@ pub(in crate::render::model) fn supports_hardware_sampling(limits: &wgpu::Limits
         && limits.max_samplers_per_shader_stage >= SAMPLER_LIMIT
 }
 
-pub(super) fn model_shader(device: &wgpu::Device) -> &'static str {
-    if supports_hardware_sampling(&device.limits()) {
-        include_str!(concat!(env!("OUT_DIR"), "/model_hardware_dissolve.wgsl"))
-    } else {
-        include_str!(concat!(env!("OUT_DIR"), "/model.wgsl"))
-    }
-}
-
 pub(super) fn layout_entries(limits: &wgpu::Limits) -> Vec<wgpu::BindGroupLayoutEntry> {
     let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
         binding,
@@ -463,7 +455,6 @@ pub struct VfxDissolveResource {
 struct BaselineDissolve {
     textures: BaselineTextures,
     device: wgpu::Device,
-    layout: wgpu::BindGroupLayout,
     // Keep at most one variant per batch. Dye and material edits replace its
     // original group and cause a rebuild on the next draw.
     materials: RefCell<HashMap<usize, (wgpu::BindGroup, Option<wgpu::TextureView>, wgpu::BindGroup)>>,
@@ -498,7 +489,6 @@ impl VfxDissolveResource {
         }
         let group = material.bind_effects(
             &baseline.device,
-            &baseline.layout,
             Some((&baseline.textures.views, &baseline.textures.sampler)), aura,
         );
         materials.insert(batch, (material.group.clone(), aura.cloned(), group.clone()));
@@ -546,7 +536,6 @@ impl ModelRenderContext {
             baseline: buffers.baseline.map(|textures| BaselineDissolve {
                 textures,
                 device: self.gpu.device.clone(),
-                layout: self.gpu.material_bind_group_layout.clone(),
                 materials: RefCell::new(HashMap::new()),
             }),
             uniform: buffers.uniform,

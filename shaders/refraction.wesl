@@ -143,7 +143,7 @@ fn apply_screen_refraction(
     let has_scene_behind = scene_depth_here < 0.999999 && scene_depth_here >= input.clip_position.z - 1e-4;
     let cur_bg = textureLoad(refraction_color, cur_pixel, 0);
 
-    if material.glass_optics.z > 0.5 {
+    @if(glass) if material.glass_optics.z > 0.5 {
         // characterglass.shpk: Snell refraction by 1/IOR displaced across authored thickness,
         // depth-rejected against foreground geometry, with Beer-Lambert tinting and Fresnel reflection.
         let ior = max(material.glass_optics.x, 0.001);
@@ -195,10 +195,10 @@ fn apply_screen_refraction(
         return out;
     }
 
-    if material.feature_params.y > 0.5 {
+    @if(water) if material.feature_params.y > 0.5 {
         // water.shpk / river.shpk: Snell refraction (eta = 0.75, IOR = 4/3) scaled by real
         // water depth from the scene depth snapshot (falling back to baked bathymetry when unbounded).
-        let baked_column = max(input.flow1.w, 0.0);
+        let baked_column = max(input.water_column, 0.0);
         let baked_path = baked_column / max(abs(shaded.view.y), 0.12);
         var effective_path = baked_path;
         var effective_column = baked_column;

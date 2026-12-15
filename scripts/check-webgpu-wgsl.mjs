@@ -419,7 +419,8 @@ async function main() {
     throw new Error(`No *.wgsl artifacts found in ${outDir}`);
   }
 
-  const expected = expectedArtifactsFromBuildRs();
+  const materials = readFileSync(path.join(outDir, 'materials.txt'), 'utf8').trim().split(/\r?\n/);
+  const expected = [...expectedArtifactsFromBuildRs(), 'vertical_fog.wgsl', ...materials];
   const missing = expected.filter((f) => !wgslFiles.includes(f));
   if (missing.length > 0) {
     throw new Error(

@@ -201,7 +201,6 @@ pub struct WeaponVfxAuraResource {
 
 struct AuraMaterialOverride {
     device: wgpu::Device,
-    layout: wgpu::BindGroupLayout,
     groups: RefCell<HashMap<usize, (wgpu::BindGroup, wgpu::BindGroup)>>,
 }
 
@@ -452,7 +451,7 @@ impl WeaponVfxAuraResource {
         if let Some((original, active)) = groups.get(&batch) && original == &material.group {
             return Some(active.clone());
         }
-        let group = material.bind_effects(&bindings.device, &bindings.layout, None, Some(texture));
+        let group = material.bind_effects(&bindings.device, None, Some(texture));
         groups.insert(batch, (material.group.clone(), group.clone()));
         Some(group)
     }
@@ -739,7 +738,6 @@ impl ModelRenderContext {
                     priority: input.priority,
                     material_override: texture.separate.as_ref().map(|_| AuraMaterialOverride {
                         device: self.device().clone(),
-                        layout: self.material_bind_group_layout().clone(),
                         groups: RefCell::default(),
                     }),
                     texture,

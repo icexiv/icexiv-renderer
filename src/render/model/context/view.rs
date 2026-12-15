@@ -231,15 +231,19 @@ impl ModelRenderContext {
             for batch in instance.batches_for_lod(&lods[index]).filter(|batch| {
                 options.debug_mode == ModelDebugMode::Final && batch.uses_outline_pass()
             }) {
-                self.pipelines.model_pipelines[&ModelPipelineKey::Outline { sample_count }].draw(
-                    render_pass,
-                    (index, instance),
-                    batch,
-                    None,
-                    auras,
-                    dissolves,
-                    capture,
-                );
+                self.pipelines.model_pipelines[&ModelPipelineKey::Outline {
+                    layout: batch.layout,
+                    sample_count,
+                }]
+                    .draw(
+                        render_pass,
+                        (index, instance),
+                        batch,
+                        None,
+                        auras,
+                        dissolves,
+                        capture,
+                    );
             }
 
             for batch in solid_batches(instance, &lods[index]) {
@@ -250,9 +254,11 @@ impl ModelRenderContext {
                     &[],
                 );
                 let pipeline = if let Some(p) = pass {
-                    &p.lighting[usize::from(!batch.render_backfaces())]
+                    &p.lighting[&batch.layout][usize::from(!batch.render_backfaces())]
                 } else {
                     &self.pipelines.model_pipelines[&ModelPipelineKey::Surface {
+                        layout: batch.layout,
+                        debug: options.debug_mode != ModelDebugMode::Final,
                         blend: ModelPipelineBlend::Opaque,
                         lightshaft: false,
                         cull_backfaces: !batch.render_backfaces(),
@@ -297,6 +303,8 @@ impl ModelRenderContext {
             .filter(|batch| options.dither_depth_prepass && batch.uses_dither_depth_prepass())
         {
             let pipeline = &self.pipelines.model_pipelines[&ModelPipelineKey::Surface {
+                layout: batch.layout,
+                debug: options.debug_mode != ModelDebugMode::Final,
                 blend: ModelPipelineBlend::DitherDepth,
                 lightshaft: false,
                 cull_backfaces: !batch.render_backfaces(),
@@ -412,6 +420,8 @@ impl ModelRenderContext {
             {
                 let dedicated = lightshaft_uses_dedicated_pipeline(options.debug_mode);
                 let pipeline = &self.pipelines.model_pipelines[&ModelPipelineKey::Surface {
+                    layout: batch.layout,
+                    debug: options.debug_mode != ModelDebugMode::Final,
                     blend: ModelPipelineBlend::Additive,
                     lightshaft: dedicated,
                     cull_backfaces: !batch.render_backfaces(),

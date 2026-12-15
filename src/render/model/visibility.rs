@@ -178,7 +178,7 @@ impl DepthTarget {
     fn draw(
         &self,
         encoder: &mut FrameEncoder,
-        pipelines: &[wgpu::RenderPipeline; 2],
+        pipelines: &HashMap<MaterialLayoutKind, [wgpu::RenderPipeline; 2]>,
         camera: &wgpu::BindGroup,
         scene: &Casters,
         shadow: bool,
@@ -214,7 +214,9 @@ impl DepthTarget {
                         PreparedRenderPass::Opaque | PreparedRenderPass::Cutout
                     )
             }) {
-                pass.set_pipeline(&pipelines[usize::from(!shadow && !batch.render_backfaces())]);
+                pass.set_pipeline(
+                    &pipelines[&batch.layout][usize::from(!shadow && !batch.render_backfaces())],
+                );
                 draw_model_batch_range(
                     &mut pass,
                     &model.joint_bind_group,
@@ -320,7 +322,7 @@ pub(super) struct Casters<'a> {
 }
 
 pub(super) struct VisibilityPass {
-    pipelines: [wgpu::RenderPipeline; 2],
+    pipelines: HashMap<MaterialLayoutKind, [wgpu::RenderPipeline; 2]>,
     cameras: [(wgpu::Buffer, wgpu::BindGroup); CASCADES],
     sample: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
@@ -330,19 +332,22 @@ pub(super) struct VisibilityPass {
 }
 
 impl VisibilityPass {
-    fn new(context: &mut ModelRenderContext) -> Self {
-        context.ensure_model_shader();
-        let shader = context
-            .pipelines.model_shader
-            .as_ref()
-            .expect("model shader initialized");
+    pub(super) fn prepare_layout(
+        &mut self,
+        context: &ModelRenderContext,
+        kind: MaterialLayoutKind,
+    ) {
+        if self.pipelines.contains_key(&kind) {
+            return;
+        }
         let device = &context.gpu.device;
+        let shader = context.model_shader(kind, false);
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("visibility casters"),
             immediate_size: 0,
             bind_group_layouts: &[
                 Some(&context.gpu.camera_layout),
-                Some(&context.gpu.material_bind_group_layout),
+                Some(&context.gpu.material_bind_group_layout[&kind]),
                 Some(&context.gpu.joint_bind_group_layout),
                 Some(&context.gpu.surface_overlay_bind_group_layout),
             ],
@@ -379,6 +384,10 @@ impl VisibilityPass {
                 cache: None,
             })
         });
+        self.pipelines.insert(kind, pipelines);
+    }
+    fn new(context: &mut ModelRenderContext) -> Self {
+        let device = &context.gpu.device;
         let cameras = std::array::from_fn(|_| {
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("cascade camera"),
@@ -425,7 +434,7 @@ impl VisibilityPass {
             })
         };
         Self {
-            pipelines,
+            pipelines: HashMap::new(),
             cameras,
             sample: fullscreen("fs_occlusion"),
             blur: fullscreen("fs_bilateral"),

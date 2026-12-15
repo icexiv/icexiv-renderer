@@ -1,6 +1,6 @@
 // Model shader module, part of the `package` WESL package
-// (compiled to OUT_DIR/model.wgsl by the build script).
-import package::bindings::{VertexOutput, base_color_texture, camera, detail_array_pair_texture, material, nearest_repeat, secondary_base_texture, tile_array_pair_texture};
+// Compiled for each selected material profile by build.rs.
+import package::bindings::{housing_crest, VertexOutput, base_color_texture, camera, detail_array_pair_texture, material, nearest_repeat, secondary_base_texture, tile_array_pair_texture};
 import package::surface::{ExtraProperties, resolve_uv};
 
 struct TileArraySample {
@@ -41,84 +41,86 @@ fn resolve_tile_array(input: VertexOutput, extra: ExtraProperties) -> TileArrayS
         return out;
     }
 
-    let layer_count = max(round(material.array_params.x), 1.0);
-    let ramp_layer_a = tile_array_layer(clamp(extra.tile_a.x, 0.0, 1.0) * 64.0, layer_count);
-    let ramp_layer_b = tile_array_layer(clamp(extra.tile_b.x, 0.0, 1.0) * 64.0, layer_count);
-    let shader_layer = tile_array_layer(material.tile_params.x, layer_count);
-    let layer_a = select(shader_layer, ramp_layer_a, extra.flags.x > 0.5);
-    let layer_b = select(shader_layer, ramp_layer_b, extra.flags.x > 0.5);
-    let shader_alpha = clamp(material.tile_params.y, 0.0, 1.0);
-    let tile_alpha_a = select(shader_alpha, max(extra.tile_a.y, 0.0), extra.flags.x > 0.5);
-    let tile_alpha_b = select(shader_alpha, max(extra.tile_b.y, 0.0), extra.flags.x > 0.5);
-    let orb_alpha_a = clamp(tile_alpha_a, 0.0, 1.0);
-    let orb_alpha_b = clamp(tile_alpha_b, 0.0, 1.0);
-    let ramp_blend = select(0.0, clamp(extra.tile_blend, 0.0, 1.0), extra.flags.x > 0.5);
-    let source_uv = resolve_uv(input, material.uv_sources2.x, material.uv_scroll_masks2.x);
-    // Installed character/characterlegacy PS1 uses ColorTable's 2×2 tile_matrix directly
-    // (the repeat scale is baked into tile_matrix). Non-ColorTable families (e.g. skin.shpk)
-    // scale UV by g_TileScale (`material.tile_params.zw`).
-    let tile_uv_scale = select(
-        max(abs(material.tile_params.zw), vec2<f32>(0.001)),
-        vec2<f32>(1.0),
-        extra.flags.w > 0.5,
-    );
-    let tiled_uv_a = vec2<f32>(
-        dot(extra.tile_matrix_a.xy, source_uv),
-        dot(extra.tile_matrix_a.zw, source_uv),
-    ) * tile_uv_scale;
-    let tiled_uv_b = vec2<f32>(
-        dot(extra.tile_matrix_b.xy, source_uv),
-        dot(extra.tile_matrix_b.zw, source_uv),
-    ) * tile_uv_scale;
-    let normal_coordinates_a = pair_atlas_coordinates(tiled_uv_a, layer_a, layer_count, 0.0);
-    let normal_sample_a = textureSampleGrad(
-        tile_array_pair_texture,
-        nearest_repeat,
-        normal_coordinates_a.uv,
-        normal_coordinates_a.ddx * exp2(resolve_tile_lod_bias(extra.tile_matrix_a)),
-        normal_coordinates_a.ddy * exp2(resolve_tile_lod_bias(extra.tile_matrix_a)),
-    );
-    let orb_coordinates_a = pair_atlas_coordinates(tiled_uv_a, layer_a, layer_count, 1.0);
-    let orb_sample_a = textureSampleGrad(
-        tile_array_pair_texture,
-        nearest_repeat,
-        orb_coordinates_a.uv,
-        orb_coordinates_a.ddx * exp2(resolve_tile_lod_bias(extra.tile_matrix_a)),
-        orb_coordinates_a.ddy * exp2(resolve_tile_lod_bias(extra.tile_matrix_a)),
-    );
-    let normal_coordinates_b = pair_atlas_coordinates(tiled_uv_b, layer_b, layer_count, 0.0);
-    let normal_sample_b = textureSampleGrad(
-        tile_array_pair_texture,
-        nearest_repeat,
-        normal_coordinates_b.uv,
-        normal_coordinates_b.ddx * exp2(resolve_tile_lod_bias(extra.tile_matrix_b)),
-        normal_coordinates_b.ddy * exp2(resolve_tile_lod_bias(extra.tile_matrix_b)),
-    );
-    let orb_coordinates_b = pair_atlas_coordinates(tiled_uv_b, layer_b, layer_count, 1.0);
-    let orb_sample_b = textureSampleGrad(
-        tile_array_pair_texture,
-        nearest_repeat,
-        orb_coordinates_b.uv,
-        orb_coordinates_b.ddx * exp2(resolve_tile_lod_bias(extra.tile_matrix_b)),
-        orb_coordinates_b.ddy * exp2(resolve_tile_lod_bias(extra.tile_matrix_b)),
-    );
-    let decoded_a = decode_scaled_array_normal(normal_sample_a, tile_alpha_a);
-    let decoded_b = decode_scaled_array_normal(normal_sample_b, tile_alpha_b);
-    // Installed character.shpk PS1 rotates tile normals by the column-normalized
-    // tile matrix; characterlegacy.shpk PS1/PS135 keeps them unrotated.
-    let is_legacy = material.family_params.x > 0.5;
-    let normal_a = select(transform_tile_normal(decoded_a, extra.tile_matrix_a), decoded_a, is_legacy);
-    let normal_b = select(transform_tile_normal(decoded_b, extra.tile_matrix_b), decoded_b, is_legacy);
-    out.normal = normalize(mix(normal_a, normal_b, ramp_blend));
-    let neutral_orb = vec4<f32>(1.0, 0.5, 1.0, 1.0);
-    out.orb = mix(
-        neutral_orb + orb_alpha_a * (orb_sample_a - neutral_orb),
-        neutral_orb + orb_alpha_b * (orb_sample_b - neutral_orb),
-        ramp_blend,
-    );
-    out.orb_alpha = clamp(out.orb.a, 0.0, 1.0);
-    out.normal_weight = mix(tile_alpha_a, tile_alpha_b, ramp_blend);
-    out.color_multiplier = clamp(out.orb.b, 0.0, 1.0);
+    @if(tile) {
+        let layer_count = max(round(material.array_params.x), 1.0);
+        let ramp_layer_a = tile_array_layer(clamp(extra.tile_a.x, 0.0, 1.0) * 64.0, layer_count);
+        let ramp_layer_b = tile_array_layer(clamp(extra.tile_b.x, 0.0, 1.0) * 64.0, layer_count);
+        let shader_layer = tile_array_layer(material.tile_params.x, layer_count);
+        let layer_a = select(shader_layer, ramp_layer_a, extra.flags.x > 0.5);
+        let layer_b = select(shader_layer, ramp_layer_b, extra.flags.x > 0.5);
+        let shader_alpha = clamp(material.tile_params.y, 0.0, 1.0);
+        let tile_alpha_a = select(shader_alpha, max(extra.tile_a.y, 0.0), extra.flags.x > 0.5);
+        let tile_alpha_b = select(shader_alpha, max(extra.tile_b.y, 0.0), extra.flags.x > 0.5);
+        let orb_alpha_a = clamp(tile_alpha_a, 0.0, 1.0);
+        let orb_alpha_b = clamp(tile_alpha_b, 0.0, 1.0);
+        let ramp_blend = select(0.0, clamp(extra.tile_blend, 0.0, 1.0), extra.flags.x > 0.5);
+        let source_uv = resolve_uv(input, material.uv_sources2.x, material.uv_scroll_masks2.x);
+        // Installed character/characterlegacy PS1 uses ColorTable's 2×2 tile_matrix directly
+        // (the repeat scale is baked into tile_matrix). Non-ColorTable families (e.g. skin.shpk)
+        // scale UV by g_TileScale (`material.tile_params.zw`).
+        let tile_uv_scale = select(
+            max(abs(material.tile_params.zw), vec2<f32>(0.001)),
+            vec2<f32>(1.0),
+            extra.flags.w > 0.5,
+        );
+        let tiled_uv_a = vec2<f32>(
+            dot(extra.tile_matrix_a.xy, source_uv),
+            dot(extra.tile_matrix_a.zw, source_uv),
+        ) * tile_uv_scale;
+        let tiled_uv_b = vec2<f32>(
+            dot(extra.tile_matrix_b.xy, source_uv),
+            dot(extra.tile_matrix_b.zw, source_uv),
+        ) * tile_uv_scale;
+        let normal_coordinates_a = pair_atlas_coordinates(tiled_uv_a, layer_a, layer_count, 0.0);
+        let normal_sample_a = textureSampleGrad(
+            tile_array_pair_texture,
+            nearest_repeat,
+            normal_coordinates_a.uv,
+            normal_coordinates_a.ddx * exp2(resolve_tile_lod_bias(extra.tile_matrix_a)),
+            normal_coordinates_a.ddy * exp2(resolve_tile_lod_bias(extra.tile_matrix_a)),
+        );
+        let orb_coordinates_a = pair_atlas_coordinates(tiled_uv_a, layer_a, layer_count, 1.0);
+        let orb_sample_a = textureSampleGrad(
+            tile_array_pair_texture,
+            nearest_repeat,
+            orb_coordinates_a.uv,
+            orb_coordinates_a.ddx * exp2(resolve_tile_lod_bias(extra.tile_matrix_a)),
+            orb_coordinates_a.ddy * exp2(resolve_tile_lod_bias(extra.tile_matrix_a)),
+        );
+        let normal_coordinates_b = pair_atlas_coordinates(tiled_uv_b, layer_b, layer_count, 0.0);
+        let normal_sample_b = textureSampleGrad(
+            tile_array_pair_texture,
+            nearest_repeat,
+            normal_coordinates_b.uv,
+            normal_coordinates_b.ddx * exp2(resolve_tile_lod_bias(extra.tile_matrix_b)),
+            normal_coordinates_b.ddy * exp2(resolve_tile_lod_bias(extra.tile_matrix_b)),
+        );
+        let orb_coordinates_b = pair_atlas_coordinates(tiled_uv_b, layer_b, layer_count, 1.0);
+        let orb_sample_b = textureSampleGrad(
+            tile_array_pair_texture,
+            nearest_repeat,
+            orb_coordinates_b.uv,
+            orb_coordinates_b.ddx * exp2(resolve_tile_lod_bias(extra.tile_matrix_b)),
+            orb_coordinates_b.ddy * exp2(resolve_tile_lod_bias(extra.tile_matrix_b)),
+        );
+        let decoded_a = decode_scaled_array_normal(normal_sample_a, tile_alpha_a);
+        let decoded_b = decode_scaled_array_normal(normal_sample_b, tile_alpha_b);
+        // Installed character.shpk PS1 rotates tile normals by the column-normalized
+        // tile matrix; characterlegacy.shpk PS1/PS135 keeps them unrotated.
+        let is_legacy = material.family_params.x > 0.5;
+        let normal_a = select(transform_tile_normal(decoded_a, extra.tile_matrix_a), decoded_a, is_legacy);
+        let normal_b = select(transform_tile_normal(decoded_b, extra.tile_matrix_b), decoded_b, is_legacy);
+        out.normal = normalize(mix(normal_a, normal_b, ramp_blend));
+        let neutral_orb = vec4<f32>(1.0, 0.5, 1.0, 1.0);
+        out.orb = mix(
+            neutral_orb + orb_alpha_a * (orb_sample_a - neutral_orb),
+            neutral_orb + orb_alpha_b * (orb_sample_b - neutral_orb),
+            ramp_blend,
+        );
+        out.orb_alpha = clamp(out.orb.a, 0.0, 1.0);
+        out.normal_weight = mix(tile_alpha_a, tile_alpha_b, ramp_blend);
+        out.color_multiplier = clamp(out.orb.b, 0.0, 1.0);
+    }
     return out;
 }
 
@@ -158,7 +160,7 @@ fn neutral_detail_array() -> DetailArraySample {
     return out;
 }
 
-fn resolve_detail_array(input: VertexOutput) -> DetailArraySample {
+@if(bg) fn resolve_detail_array(input: VertexOutput) -> DetailArraySample {
     var out = neutral_detail_array();
     if material.array_params.w <= 0.5 {
         return out;
@@ -175,7 +177,8 @@ fn resolve_detail_array(input: VertexOutput) -> DetailArraySample {
     // bg.shpk scales detail UVs by base texture dimensions / 256 and normal UV scale,
     // and samples the 2D arrays with mip bias +1.0 (gradient scale 2.0).
     let base0_scale = vec2<f32>(textureDimensions(base_color_texture)) * 0.00390625;
-    let base1_scale = vec2<f32>(textureDimensions(secondary_base_texture)) * 0.00390625;
+    @if(housing) let base1_scale = vec2<f32>(textureDimensions(housing_crest)) * 0.00390625;
+    @if(!housing) let base1_scale = vec2<f32>(textureDimensions(secondary_base_texture)) * 0.00390625;
     let uv0_scaled = resolve_uv(input, material.uv_sources0.y, material.uv_scroll_masks0.y)
         * material.uv_scale_b.xy;
     let uv1_scaled = resolve_uv(input, material.uv_sources2.y, material.uv_scroll_masks2.y)
@@ -281,3 +284,5 @@ fn pair_atlas_coordinates(uv: vec2<f32>, layer: f32, layer_count: f32, side: f32
     out.ddy = dpdy(uv) * atlas_scale;
     return out;
 }
+
+@if(!bg) fn resolve_detail_array(input: VertexOutput) -> DetailArraySample { return neutral_detail_array(); }

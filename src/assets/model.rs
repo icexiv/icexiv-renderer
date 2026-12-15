@@ -744,17 +744,6 @@ impl Default for VerticalFogMaterial {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelMaterial {
-    /// Preview toon diffuse levels. Zero (default) keeps the retail material path.
-    #[serde(default, skip_serializing_if = "is_zero_u8")]
-    pub toon_bands: u8,
-    /// Retail characterinc diffuse/specular ramp, selected by the two ToonIndex constants.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub toon_ramp_texture: Option<usize>,
-    /// Composed company crest on this material's second UV set.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub crest_texture: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vertical_fog: Option<VerticalFogMaterial>,
     pub slot: usize,
     pub material_index: u16,
     pub name: String,
@@ -772,6 +761,79 @@ pub struct ModelMaterial {
     pub draw_depth_mode: MaterialDrawDepthMode,
     #[serde(default)]
     pub lighting_mode: MaterialLightingMode,
+    #[serde(default)]
+    pub transparency: f32,
+    #[serde(default = "default_material_alpha_aperture")]
+    pub alpha_aperture: f32,
+    #[serde(default)]
+    pub alpha_offset: f32,
+    /// Descriptive name for material constant 0xAD94E254. Installed character
+    /// pixel shaders use it as `mix(vertex_alpha, 1, value)` before combining
+    /// vertex alpha with the selected texture alpha channel.
+    #[serde(default)]
+    pub vertex_alpha_to_one: f32,
+    #[serde(default = "default_material_shadow_alpha_threshold")]
+    pub shadow_alpha_threshold: f32,
+    #[serde(default = "default_material_normal_scale")]
+    pub normal_scale: f32,
+    #[serde(default = "default_material_shader_diffuse_color")]
+    pub shader_diffuse_color: [f32; 4],
+    #[serde(default = "default_material_shader_emissive_color")]
+    pub shader_emissive_color: [f32; 4],
+    #[serde(default = "default_material_ssao_mask")]
+    pub ssao_mask: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ambient_occlusion_mask: Option<f32>,
+    #[serde(default)]
+    pub texture_mip_bias: f32,
+    #[serde(default)]
+    pub shadow_pos_offset: f32,
+    #[serde(default)]
+    pub uv_scroll: [f32; 4],
+    #[serde(default = "default_material_opacity")]
+    pub opacity: f32,
+    #[serde(default = "default_render_backfaces")]
+    pub render_backfaces: bool,
+    #[serde(default)]
+    pub apply_vertex_color: bool,
+    pub fallback_color: [f32; 3],
+    pub diffuse_color: [f32; 3],
+    pub specular_color: [f32; 3],
+    pub emissive_color: [f32; 3],
+    pub roughness: f32,
+    pub metalness: f32,
+    #[serde(default)]
+    pub texture_indices: Vec<usize>,
+    #[serde(default)]
+    pub base_color_texture: Option<usize>,
+    #[serde(default)]
+    pub normal_texture: Option<usize>,
+    #[serde(default)]
+    pub mask_texture: Option<usize>,
+    #[serde(default)]
+    pub specular_texture: Option<usize>,
+    #[serde(default)]
+    pub emissive_texture: Option<usize>,
+    #[serde(flatten)]
+    pub package: MaterialPackageFields,
+}
+
+/// Lossless storage for the original flat JSON schema. Some packages include
+/// unused constants which must survive an inspector round trip.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MaterialPackageFields {
+    /// Preview toon diffuse levels. Zero (default) keeps the retail material path.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub toon_bands: u8,
+    /// Retail characterinc diffuse/specular ramp, selected by the two ToonIndex constants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toon_ramp_texture: Option<usize>,
+    /// Composed company crest on this material's second UV set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crest_texture: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertical_fog: Option<VerticalFogMaterial>,
     #[serde(default)]
     pub specular_type: MaterialSpecularType,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -800,8 +862,6 @@ pub struct ModelMaterial {
     /// `characterscroll.shpk` UV1 scroll slot 1 (`[scale_u, scale_v, speed_u, speed_v]`).
     #[serde(default = "default_material_character_scroll_slot")]
     pub character_scroll_slot1: [f32; 4],
-    #[serde(default)]
-    pub transparency: f32,
     #[serde(default = "default_material_water_deep_color")]
     pub water_deep_color: [f32; 4],
     #[serde(default = "default_material_water_refraction_color")]
@@ -814,17 +874,6 @@ pub struct ModelMaterial {
     pub water_optics: Option<WaterOptics>,
     #[serde(default = "default_lip_roughness_scale")]
     pub lip_roughness_scale: f32,
-    #[serde(default = "default_material_alpha_aperture")]
-    pub alpha_aperture: f32,
-    #[serde(default)]
-    pub alpha_offset: f32,
-    /// Descriptive name for material constant 0xAD94E254. Installed character
-    /// pixel shaders use it as `mix(vertex_alpha, 1, value)` before combining
-    /// vertex alpha with the selected texture alpha channel.
-    #[serde(default)]
-    pub vertex_alpha_to_one: f32,
-    #[serde(default = "default_material_shadow_alpha_threshold")]
-    pub shadow_alpha_threshold: f32,
     #[serde(default = "default_material_glass_ior")]
     pub glass_ior: f32,
     #[serde(default = "default_material_glass_thickness_max")]
@@ -836,8 +885,6 @@ pub struct ModelMaterial {
     /// crystal.shpk material buffer byte 356 (0xEEF5665F).
     #[serde(default)]
     pub crystal_env_blend: f32,
-    #[serde(default = "default_material_normal_scale")]
-    pub normal_scale: f32,
     #[serde(default = "default_material_normal_scale")]
     pub multi_normal_scale: f32,
     #[serde(default = "default_material_normal_scale")]
@@ -879,11 +926,7 @@ pub struct ModelMaterial {
     #[serde(default = "default_material_detail_color_strength")]
     pub detail_color_strength: [f32; 4],
     #[serde(default = "default_material_shader_diffuse_color")]
-    pub shader_diffuse_color: [f32; 4],
-    #[serde(default = "default_material_shader_diffuse_color")]
     pub shader_multi_diffuse_color: [f32; 4],
-    #[serde(default = "default_material_shader_emissive_color")]
-    pub shader_emissive_color: [f32; 4],
     #[serde(default = "default_material_shader_emissive_color")]
     pub shader_multi_emissive_color: [f32; 4],
     #[serde(default = "default_material_outline_color")]
@@ -892,16 +935,8 @@ pub struct ModelMaterial {
     pub outline_width: f32,
     #[serde(default = "default_material_specular_color_mask")]
     pub specular_color_mask: [f32; 4],
-    #[serde(default = "default_material_ssao_mask")]
-    pub ssao_mask: f32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ambient_occlusion_mask: Option<f32>,
-    #[serde(default)]
-    pub texture_mip_bias: f32,
     #[serde(default)]
     pub tile_mip_bias_offset: f32,
-    #[serde(default)]
-    pub shadow_pos_offset: f32,
     #[serde(default = "default_material_vertex_movement")]
     pub vertex_movement_scale: f32,
     #[serde(default = "default_material_vertex_movement")]
@@ -910,8 +945,6 @@ pub struct ModelMaterial {
     pub detail_color_uv_scale: [f32; 4],
     #[serde(default = "default_material_detail_uv_scale")]
     pub detail_normal_uv_scale: [f32; 4],
-    #[serde(default)]
-    pub uv_scroll: [f32; 4],
     /// bg 域逐贴图 UV 缩放:每常量 4 浮点 = map0.xy + map1.xy(缺省 1)。
     #[serde(default = "default_material_uv_scale")]
     pub color_uv_scale: [f32; 4],
@@ -952,12 +985,6 @@ pub struct ModelMaterial {
     pub lightshaft_angle_clip: f32,
     #[serde(default = "default_material_lightshaft_near_clip")]
     pub lightshaft_near_clip: f32,
-    #[serde(default = "default_material_opacity")]
-    pub opacity: f32,
-    #[serde(default = "default_render_backfaces")]
-    pub render_backfaces: bool,
-    #[serde(default)]
-    pub apply_vertex_color: bool,
     #[serde(default)]
     pub has_color_dye_table: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -973,16 +1000,6 @@ pub struct ModelMaterial {
     pub character_colors: Option<ModelMaterialCharacterColors>,
     #[serde(default)]
     pub texture_arrays: ModelMaterialTextureArrays,
-    pub fallback_color: [f32; 3],
-    pub diffuse_color: [f32; 3],
-    pub specular_color: [f32; 3],
-    pub emissive_color: [f32; 3],
-    pub roughness: f32,
-    pub metalness: f32,
-    #[serde(default)]
-    pub texture_indices: Vec<usize>,
-    #[serde(default)]
-    pub base_color_texture: Option<usize>,
     /// Min/max G for each indexed pair, computed once so restaining need not scan texels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_table_coverage: Option<ColorTableCoverage>,
@@ -992,11 +1009,7 @@ pub struct ModelMaterial {
     #[serde(default)]
     pub secondary_base_color_texture: Option<usize>,
     #[serde(default)]
-    pub normal_texture: Option<usize>,
-    #[serde(default)]
     pub secondary_normal_texture: Option<usize>,
-    #[serde(default)]
-    pub mask_texture: Option<usize>,
     #[serde(default)]
     pub skin_diffuse_texture: Option<usize>,
     #[serde(default)]
@@ -1008,11 +1021,7 @@ pub struct ModelMaterial {
     #[serde(default)]
     pub multi_map_texture: Option<usize>,
     #[serde(default)]
-    pub specular_texture: Option<usize>,
-    #[serde(default)]
     pub secondary_specular_texture: Option<usize>,
-    #[serde(default)]
-    pub emissive_texture: Option<usize>,
     #[serde(default)]
     pub environment_texture: Option<usize>,
     /// Explicit `g_SamplerCatchlight` (`0xFEA0F3D2`) texture used by
@@ -1032,6 +1041,187 @@ pub struct ModelMaterial {
     pub water_caustics_texture: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrinkle_mask_texture: Option<usize>,
+}
+
+/// The render-facing material has one package. Derive it on demand so edits to
+/// the public asset fields (including the shader package) cannot leave stale
+/// family flags in an asset, an inspector preview or a prepared draw.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MaterialKind<'a> {
+    CharacterPbr(CharacterPbrParams<'a>),
+    CharacterOrganic(OrganicParams<'a>),
+    EnvironmentBg(BgParams<'a>),
+    Optical(OpticalParams<'a>),
+    Special(SpecialParams<'a>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CharacterPbrParams<'a> {
+    pub shader: CharacterShader,
+    pub rows: Option<&'a [ColorTableRowColors]>,
+    pub crest: Option<usize>,
+    pub multi_map: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CharacterShader {
+    Standard,
+    Toon(usize),
+    Transparency,
+    Stockings,
+    Scroll {
+        slots: [[f32; 4]; 2],
+        catchlight: Option<usize>,
+    },
+    Reflection {
+        catchlight: Option<usize>,
+    },
+    Tattoo(MaterialDecalColorMode),
+    Occlusion,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OrganicParams<'a> {
+    Skin {
+        wrinkle: Option<(usize, usize)>,
+        paint: Option<usize>,
+        lip_roughness: f32,
+    },
+    Hair {
+        colors: Option<&'a ModelMaterialCharacterColors>,
+    },
+    Iris {
+        ring_color: [f32; 4],
+        reflection: Option<usize>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BgParams<'a> {
+    pub crest: Option<usize>,
+    pub surface: Option<&'a BgSurfaceParameters>,
+    pub secondary: [Option<usize>; 3],
+    pub scroll: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OpticalParams<'a> {
+    Water {
+        optics: Option<&'a WaterOptics>,
+        second_wave: Option<usize>,
+        whitecap: Option<usize>,
+    },
+    Glass {
+        ior: f32,
+        thickness: f32,
+        rows: Option<&'a [ColorTableRowColors]>,
+    },
+    Crystal {
+        environment: Option<usize>,
+        blend: f32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SpecialParams<'a> {
+    LightShaft { ray: [f32; 4], color: [f32; 4] },
+    VerticalFog(Option<&'a VerticalFogMaterial>),
+}
+
+impl ModelMaterial {
+    pub fn kind(&self) -> MaterialKind<'_> {
+        use CharacterShader as C;
+        use MaterialShaderFamily as F;
+        let family = material_shader_family(self.shader_package_name.as_deref());
+        match family {
+            F::Skin => MaterialKind::CharacterOrganic(OrganicParams::Skin {
+                wrinkle: self.secondary_normal_texture.zip(self.wrinkle_mask_texture),
+                paint: self.character_colors.as_ref().and_then(|c| c.decal_texture),
+                lip_roughness: self.lip_roughness_scale,
+            }),
+            F::Hair => MaterialKind::CharacterOrganic(OrganicParams::Hair {
+                colors: self.character_colors.as_ref(),
+            }),
+            F::Iris => MaterialKind::CharacterOrganic(OrganicParams::Iris {
+                ring_color: self.iris_ring_color,
+                reflection: self.texture_arrays.sphere_map,
+            }),
+            F::Bg | F::BgUvScroll => MaterialKind::EnvironmentBg(BgParams {
+                crest: self
+                    .crest_texture
+                    .filter(|_| self.shader_package_name.as_deref() == Some("bgcrestchange.shpk")),
+                surface: self.bg_surface.as_ref(),
+                secondary: [
+                    self.secondary_base_color_texture,
+                    self.secondary_normal_texture,
+                    self.secondary_specular_texture,
+                ],
+                scroll: family == F::BgUvScroll,
+            }),
+            F::Water => MaterialKind::Optical(OpticalParams::Water {
+                optics: self.water_optics.as_ref(),
+                second_wave: self.water_wave1_texture,
+                whitecap: self.water_whitecap_texture,
+            }),
+            F::CharacterGlass => MaterialKind::Optical(OpticalParams::Glass {
+                ior: self.glass_ior,
+                thickness: self.glass_thickness_max,
+                rows: self.active_color_table(),
+            }),
+            F::Crystal => MaterialKind::Optical(OpticalParams::Crystal {
+                environment: self.environment_texture,
+                blend: self.crystal_env_blend,
+            }),
+            F::LightShaft => MaterialKind::Special(SpecialParams::LightShaft {
+                ray: self.lightshaft_ray,
+                color: self.lightshaft_color,
+            }),
+            F::VerticalFog => {
+                MaterialKind::Special(SpecialParams::VerticalFog(self.vertical_fog.as_ref()))
+            }
+            family => {
+                let shader = match family {
+                    F::CharacterStockings => C::Stockings,
+                    F::CharacterTransparency => C::Transparency,
+                    F::CharacterScroll => C::Scroll {
+                        slots: [self.character_scroll_slot0, self.character_scroll_slot1],
+                        catchlight: self.catchlight_texture,
+                    },
+                    F::CharacterReflection => C::Reflection {
+                        catchlight: self.catchlight_texture.or(self.base_color_texture),
+                    },
+                    F::CharacterTattoo => C::Tattoo(self.decal_color_mode),
+                    F::CharacterOcclusion => C::Occlusion,
+                    F::Unknown => C::Unknown,
+                    _ => self
+                        .toon_ramp_texture
+                        .filter(|_| self.toon_bands == 0)
+                        .map_or(C::Standard, C::Toon),
+                };
+                MaterialKind::CharacterPbr(CharacterPbrParams {
+                    shader,
+                    rows: self.active_color_table(),
+                    crest: self.crest_texture,
+                    multi_map: self.multi_map_texture,
+                })
+            }
+        }
+    }
+}
+
+// Field access compatibility for consumers editing the historic flat asset.
+// The tag is derived from shader_package_name, never stored a second time.
+impl std::ops::Deref for ModelMaterial {
+    type Target = MaterialPackageFields;
+    fn deref(&self) -> &Self::Target {
+        &self.package
+    }
+}
+impl std::ops::DerefMut for ModelMaterial {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.package
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
@@ -6856,8 +7046,133 @@ mod model_tests {
         prepare_material_for_draw_role(Some(&material), draw_role).render_pass
     }
 
+    #[test]
+    fn flat_material_json_roundtrips_with_one_active_kind() {
+        let mut material = test_material();
+        material.shader_package_name = Some("crystal.shpk".into());
+        material.crystal_env_blend = 0.75;
+        let json = serde_json::to_value(&material).unwrap();
+        assert_eq!(json["crystalEnvBlend"], 0.75);
+        assert!(json.get("package").is_none());
+        let mut loaded: ModelMaterial = serde_json::from_value(json).unwrap();
+        assert_eq!(loaded, material);
+        assert!(matches!(
+            loaded.kind(),
+            MaterialKind::Optical(OpticalParams::Crystal { blend: 0.75, .. })
+        ));
+        loaded.shader_package_name = Some("characterstockings.shpk".into());
+        assert!(matches!(
+            loaded.kind(),
+            MaterialKind::CharacterPbr(CharacterPbrParams {
+                shader: CharacterShader::Stockings,
+                ..
+            })
+        ));
+    }
+
     fn test_material() -> ModelMaterial {
         ModelMaterial {
+            package: crate::assets::model::MaterialPackageFields {
+                specular_type: MaterialSpecularType::Default,
+                specular_type_raw: None,
+                flow_mode: MaterialFlowMode::Standard,
+                value_mode: MaterialValueMode::Single,
+                value_mode_raw: None,
+                sub_color_mode: MaterialSubColorMode::None,
+                decal_color_mode: MaterialDecalColorMode::Off,
+                decal_color_mode_raw: None,
+                skin_value_mode: MaterialSkinValueMode::None,
+                character_scroll_variant: MaterialCharacterScrollVariant::None,
+                character_scroll_variant_raw: None,
+                character_scroll_slot0: [1.0, 1.0, 0.0, 0.0],
+                character_scroll_slot1: [1.0, 1.0, 0.0, 0.0],
+                lightshaft_type: MaterialLightShaftType::None,
+                lightshaft_type_raw: None,
+                water_deep_color: [0.3529, 0.372_549, 0.3921, 1.0],
+                water_refraction_color: [0.4117, 0.4313, 0.4509, 1.0],
+                water_whitecap_color: [0.4509, 0.4705, 0.4901, 0.3],
+                river_whitecap: None,
+                water_optics: None,
+                lip_roughness_scale: 0.7,
+                glass_ior: 1.0,
+                glass_thickness_max: 0.01,
+                toon_bands: 0,
+                toon_ramp_texture: None,
+                crest_texture: None,
+                vertical_fog: None,
+                vertex_color_emissive: false,
+                bg_surface: None,
+                crystal_env_blend: 0.0,
+                multi_normal_scale: 1.0,
+                detail_normal_scale: 1.0,
+                multi_detail_normal_scale: 1.0,
+                tile_index: 0.0,
+                tile_alpha: 1.0,
+                tile_scale: [16.0, 16.0],
+                toon_index: 0.0,
+                toon_light_scale: 2.0,
+                toon_light_spec_aperture: 50.0,
+                toon_reflection_scale: 2.5,
+                toon_spec_index: 4.0e-45,
+                sheen_rate: 0.0,
+                sheen_tint_rate: 0.0,
+                sheen_aperture: 1.0,
+                sphere_map_index: 0.0,
+                detail_id: 0.0,
+                multi_detail_id: 0.0,
+                detail_color: [0.5, 0.5, 0.5, 1.0],
+                multi_detail_color: [0.5, 0.5, 0.5, 1.0],
+                detail_color_strength: [0.3; 4],
+                shader_multi_diffuse_color: [1.0, 1.0, 1.0, 1.0],
+                shader_multi_emissive_color: [0.0, 0.0, 0.0, 1.0],
+                outline_color: [0.0, 0.0, 0.0, 1.0],
+                outline_width: 0.0,
+                specular_color_mask: [1.0, 1.0, 1.0, 1.0],
+                tile_mip_bias_offset: 0.0,
+                vertex_movement_scale: 1.0,
+                vertex_movement_max_length: 1.0,
+                detail_color_uv_scale: [4.0, 4.0, 4.0, 4.0],
+                detail_normal_uv_scale: [4.0, 4.0, 4.0, 4.0],
+                color_uv_scale: [1.0; 4],
+                normal_uv_scale: [1.0; 4],
+                specular_uv_scale: [1.0; 4],
+                white_eye_color: [1.0, 1.0, 1.0, 0.0],
+                iris_ring_color: [1.0, 1.0, 1.0, 1.0],
+                iris_ring_emissive_intensity: 0.25,
+                iris_ring_uv_radius: [0.158, 0.174],
+                iris_ring_uv_fade_width: [0.04, 0.02],
+                lightshaft_color: [1.0, 1.0, 1.0, 1.0],
+                lightshaft_tex_anim: [0.0, 0.0, 0.0, 0.0],
+                lightshaft_tex_u: [1.0, 0.0, 0.0, 0.0],
+                lightshaft_tex_v: [0.0, 1.0, 0.0, 0.0],
+                lightshaft_ray: [0.0, 0.0, 0.0, 0.0],
+                lightshaft_angle_clip: 0.0,
+                lightshaft_near_clip: 0.25,
+                has_color_dye_table: false,
+                color_dye_table: None,
+                color_table_rows: None,
+                staining_application: None,
+                character_colors: None,
+                texture_arrays: ModelMaterialTextureArrays::default(),
+                color_table_coverage: None,
+                stained_color_table_rows: None,
+                secondary_base_color_texture: None,
+                secondary_normal_texture: None,
+                skin_diffuse_texture: None,
+                skin_normal_texture: None,
+                skin_mask_texture: None,
+                material_map_texture: None,
+                multi_map_texture: None,
+                secondary_specular_texture: None,
+                environment_texture: None,
+                catchlight_texture: None,
+                index_texture: None,
+                water_wave_texture: None,
+                water_wave1_texture: None,
+                water_whitecap_texture: None,
+                water_caustics_texture: None,
+                wrinkle_mask_texture: None,
+            },
             slot: 0,
             material_index: 0,
             name: "test".to_string(),
@@ -6869,103 +7184,22 @@ mod model_tests {
             alpha_threshold: 0.0,
             draw_depth_mode: MaterialDrawDepthMode::None,
             lighting_mode: MaterialLightingMode::Default,
-            specular_type: MaterialSpecularType::Default,
-            specular_type_raw: None,
-            flow_mode: MaterialFlowMode::Standard,
-            value_mode: MaterialValueMode::Single,
-            value_mode_raw: None,
-            sub_color_mode: MaterialSubColorMode::None,
-            decal_color_mode: MaterialDecalColorMode::Off,
-            decal_color_mode_raw: None,
-            skin_value_mode: MaterialSkinValueMode::None,
-            character_scroll_variant: MaterialCharacterScrollVariant::None,
-            character_scroll_variant_raw: None,
-            character_scroll_slot0: [1.0, 1.0, 0.0, 0.0],
-            character_scroll_slot1: [1.0, 1.0, 0.0, 0.0],
-            lightshaft_type: MaterialLightShaftType::None,
-            lightshaft_type_raw: None,
             transparency: 0.0,
-            water_deep_color: [0.3529, 0.372_549, 0.3921, 1.0],
-            water_refraction_color: [0.4117, 0.4313, 0.4509, 1.0],
-            water_whitecap_color: [0.4509, 0.4705, 0.4901, 0.3],
-            river_whitecap: None,
-            water_optics: None,
-            lip_roughness_scale: 0.7,
             alpha_aperture: 2.0,
             alpha_offset: 0.0,
             vertex_alpha_to_one: 0.0,
             shadow_alpha_threshold: 0.5,
-            glass_ior: 1.0,
-            glass_thickness_max: 0.01,
-            toon_bands: 0,
-            toon_ramp_texture: None,
-            crest_texture: None,
-            vertical_fog: None,
-            vertex_color_emissive: false,
-            bg_surface: None,
-            crystal_env_blend: 0.0,
             normal_scale: 1.0,
-            multi_normal_scale: 1.0,
-            detail_normal_scale: 1.0,
-            multi_detail_normal_scale: 1.0,
-            tile_index: 0.0,
-            tile_alpha: 1.0,
-            tile_scale: [16.0, 16.0],
-            toon_index: 0.0,
-            toon_light_scale: 2.0,
-            toon_light_spec_aperture: 50.0,
-            toon_reflection_scale: 2.5,
-            toon_spec_index: 4.0e-45,
-            sheen_rate: 0.0,
-            sheen_tint_rate: 0.0,
-            sheen_aperture: 1.0,
-            sphere_map_index: 0.0,
-            detail_id: 0.0,
-            multi_detail_id: 0.0,
-            detail_color: [0.5, 0.5, 0.5, 1.0],
-            multi_detail_color: [0.5, 0.5, 0.5, 1.0],
-            detail_color_strength: [0.3; 4],
             shader_diffuse_color: [1.0, 1.0, 1.0, 1.0],
-            shader_multi_diffuse_color: [1.0, 1.0, 1.0, 1.0],
             shader_emissive_color: [0.0, 0.0, 0.0, 1.0],
-            shader_multi_emissive_color: [0.0, 0.0, 0.0, 1.0],
-            outline_color: [0.0, 0.0, 0.0, 1.0],
-            outline_width: 0.0,
-            specular_color_mask: [1.0, 1.0, 1.0, 1.0],
             ssao_mask: 1.0,
             ambient_occlusion_mask: None,
             texture_mip_bias: 0.0,
-            tile_mip_bias_offset: 0.0,
             shadow_pos_offset: 0.0,
-            vertex_movement_scale: 1.0,
-            vertex_movement_max_length: 1.0,
-            detail_color_uv_scale: [4.0, 4.0, 4.0, 4.0],
-            detail_normal_uv_scale: [4.0, 4.0, 4.0, 4.0],
             uv_scroll: [0.0, 0.0, 0.0, 0.0],
-            color_uv_scale: [1.0; 4],
-            normal_uv_scale: [1.0; 4],
-            specular_uv_scale: [1.0; 4],
-            white_eye_color: [1.0, 1.0, 1.0, 0.0],
-            iris_ring_color: [1.0, 1.0, 1.0, 1.0],
-            iris_ring_emissive_intensity: 0.25,
-            iris_ring_uv_radius: [0.158, 0.174],
-            iris_ring_uv_fade_width: [0.04, 0.02],
-            lightshaft_color: [1.0, 1.0, 1.0, 1.0],
-            lightshaft_tex_anim: [0.0, 0.0, 0.0, 0.0],
-            lightshaft_tex_u: [1.0, 0.0, 0.0, 0.0],
-            lightshaft_tex_v: [0.0, 1.0, 0.0, 0.0],
-            lightshaft_ray: [0.0, 0.0, 0.0, 0.0],
-            lightshaft_angle_clip: 0.0,
-            lightshaft_near_clip: 0.25,
             opacity: 1.0,
             render_backfaces: true,
             apply_vertex_color: false,
-            has_color_dye_table: false,
-            color_dye_table: None,
-            color_table_rows: None,
-            staining_application: None,
-            character_colors: None,
-            texture_arrays: ModelMaterialTextureArrays::default(),
             fallback_color: [1.0, 1.0, 1.0],
             diffuse_color: [1.0, 1.0, 1.0],
             specular_color: [1.0, 1.0, 1.0],
@@ -6974,28 +7208,10 @@ mod model_tests {
             metalness: 0.0,
             texture_indices: Vec::new(),
             base_color_texture: None,
-            color_table_coverage: None,
-            stained_color_table_rows: None,
-            secondary_base_color_texture: None,
             normal_texture: None,
-            secondary_normal_texture: None,
             mask_texture: None,
-            skin_diffuse_texture: None,
-            skin_normal_texture: None,
-            skin_mask_texture: None,
-            material_map_texture: None,
-            multi_map_texture: None,
             specular_texture: None,
-            secondary_specular_texture: None,
             emissive_texture: None,
-            environment_texture: None,
-            catchlight_texture: None,
-            index_texture: None,
-            water_wave_texture: None,
-            water_wave1_texture: None,
-            water_whitecap_texture: None,
-            water_caustics_texture: None,
-            wrinkle_mask_texture: None,
         }
     }
 

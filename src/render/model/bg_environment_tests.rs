@@ -60,7 +60,7 @@ fn retail_bg_noise_layers_and_ranges() -> Result<()> {
         let mut model = load_exact_model(&mut game, path.into(), Default::default(), 1)?;
         let mut hits = 0;
         for mat in &mut model.materials {
-            if let Some(bg) = &mut mat.bg_surface {
+            if let Some(bg) = &mut mat.package.bg_surface {
                 if bg.noise_layers == mode {
                     hits += 1;
                     println!("mode={mode} {:?} range={:?}", mat.path, bg.noise_range);
