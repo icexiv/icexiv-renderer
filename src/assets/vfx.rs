@@ -1,4 +1,4 @@
-//! Weapon/character VFX attachment data and skeleton bind-point resolution.
+//! Model VFX attachment data and skeleton bind-point resolution.
 use crate::assets::avfx::{AvfxFile, VfxBindPoint, VfxBinderTargetSnapshot, VfxRuntime, VfxTextureRgba};
 
 /// Resolve ElementId targets for a single skeleton pose. Results match `points`
@@ -46,15 +46,15 @@ pub fn bind_point_pose_targets(
     VfxRuntime::bind_point_matrix_targets(points, &matrices)
 }
 
-/// 武器挂载的常驻 VFX 数据：解析后的 avfx 子集 + 解码好的颜色贴图。
+/// 模型挂载的常驻 VFX 数据：解析后的 avfx 子集 + 解码好的颜色贴图。
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WeaponVfxData {
-    /// 命中的 avfx 资源路径（`chara/weapon/.../vfx/eff/vw####.avfx`）。
+pub struct ModelVfxData {
+    /// 命中的 avfx 资源路径（例如 `chara/weapon/.../vfx/eff/vw####.avfx`）。
     pub avfx_path: String,
     /// IMC 里的 VfxId。
     pub vfx_id: u8,
-    /// 目标武器 MDL 的绑点表（ElementId id → 模型空间偏移）。
+    /// 目标 MDL 的绑点表（ElementId id → 模型空间偏移）。
     /// avfx Binder 的 `BPID` 经它解析成位置；空表时全部按原点。
     pub bind_points: Vec<VfxBindPoint>,
     /// This MDL owner's base skeleton, loaded from game resources. Transient
@@ -68,7 +68,7 @@ pub struct WeaponVfxData {
     pub diagnostics: Vec<String>,
 }
 
-impl WeaponVfxData {
+impl ModelVfxData {
     /// Resolve raw ElementId matrices in the owning model's coordinates. The
     /// Binder applies bFTO/query scaling later; do not normalize here or use
     /// skinning matrices. Preview layout translation is applied when drawing.
@@ -87,7 +87,7 @@ impl WeaponVfxData {
         )
     }
 
-    /// 构建常驻采样运行时（携带武器绑点表）。
+    /// 构建常驻采样运行时（携带模型绑点表）。
     pub fn runtime(&self) -> crate::assets::avfx::VfxRuntime {
         crate::assets::avfx::VfxRuntime::with_bind_points(&self.file, &self.bind_points)
     }
@@ -96,19 +96,19 @@ impl WeaponVfxData {
 /// A mounted effect and the successfully loaded MDL that owns its bind points.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WeaponVfxAttachment {
+pub struct ModelVfxAttachment {
     pub model_path: String,
-    pub data: WeaponVfxData,
+    pub data: ModelVfxData,
 }
 
-/// Effects on distinct loaded primary/secondary weapon models. Each AVFX keeps
+/// Effects on distinct loaded primary/secondary models. Each AVFX keeps
 /// its own node, texture and model index spaces.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WeaponVfxAttachments {
-    pub attachments: Vec<WeaponVfxAttachment>,
+pub struct ModelVfxAttachments {
+    pub attachments: Vec<ModelVfxAttachment>,
     /// Loaded MDLs belonging to the caster's model slots, including pieces without a mount.
-    pub model_skin_targets: WeaponVfxModelTargets,
+    pub model_skin_targets: ModelVfxModelTargets,
     /// Mount failures retained when another attachment loaded successfully.
     pub diagnostics: Vec<String>,
 }
@@ -117,7 +117,7 @@ pub struct WeaponVfxAttachments {
 /// messages with their resource paths for diagnosis; only the summary merges
 /// particle indices. Distinct parameter values remain distinct limitations.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WeaponVfxDiagnosticGroup {
+pub struct ModelVfxDiagnosticGroup {
     pub message: String,
     pub details: Vec<String>,
 }
@@ -137,7 +137,7 @@ fn diagnostic_without_particle_index(message: &str) -> String {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WeaponVfxModelTargets {
+pub struct ModelVfxModelTargets {
     /// Drawn MDLs composing the character model in target slot zero.
     pub body: Vec<String>,
     pub weapon: Option<String>,
@@ -146,7 +146,7 @@ pub struct WeaponVfxModelTargets {
     pub summon: Option<String>,
 }
 
-impl WeaponVfxModelTargets {
+impl ModelVfxModelTargets {
     /// Loaded MDLs selected by the body, hand and summon bits, in slot order.
     pub fn model_skin_target_paths(&self, aura_target: i32) -> impl Iterator<Item = (u8, &str)> {
         let body = self.body.iter().map(|p| (1, p.as_str()));
@@ -166,7 +166,7 @@ impl WeaponVfxModelTargets {
 
 }
 
-impl WeaponVfxAttachments {
+impl ModelVfxAttachments {
     pub fn all_diagnostics(&self) -> impl Iterator<Item = String> + '_ {
         self.diagnostics
             .iter()
@@ -186,14 +186,14 @@ impl WeaponVfxAttachments {
             }))
     }
 
-    pub fn diagnostic_groups(&self) -> Vec<WeaponVfxDiagnosticGroup> {
-        let mut groups: Vec<WeaponVfxDiagnosticGroup> = Vec::new();
+    pub fn diagnostic_groups(&self) -> Vec<ModelVfxDiagnosticGroup> {
+        let mut groups: Vec<ModelVfxDiagnosticGroup> = Vec::new();
         let mut add = |message: &str, detail: String| {
             let key = diagnostic_without_particle_index(message);
             if let Some(group) = groups.iter_mut().find(|group| group.message == key) {
                 group.details.push(detail);
             } else {
-                groups.push(WeaponVfxDiagnosticGroup {
+                groups.push(ModelVfxDiagnosticGroup {
                     message: key,
                     details: vec![detail],
                 });
@@ -228,9 +228,9 @@ mod diagnostic_group_tests {
 
     #[test]
     fn repeated_particle_limitations_merge_across_mounts_without_losing_sources() {
-        let mut effects = WeaponVfxAttachments::default();
+        let mut effects = ModelVfxAttachments::default();
         for path in ["main.mdl", "offhand.mdl"] {
-            let mut attachment = WeaponVfxAttachment::default();
+            let mut attachment = ModelVfxAttachment::default();
             attachment.model_path = path.to_owned();
             attachment.data.avfx_path = format!("{path}.avfx");
             attachment.data.file.warnings = vec![
@@ -258,7 +258,7 @@ mod diagnostic_group_tests {
 
     #[test]
     fn mount_failures_and_malformed_particle_indices_are_preserved() {
-        let effects = WeaponVfxAttachments {
+        let effects = ModelVfxAttachments {
             diagnostics: vec![
                 "main.mdl: missing resource".into(),
                 "offhand.mdl: missing resource".into(),
@@ -278,8 +278,8 @@ mod bind_point_skeleton_tests {
 
     #[test]
     fn model_skin_combined_target_flags_select_each_loaded_weapon_slot() {
-        let mut mounts = WeaponVfxAttachments {
-            model_skin_targets: WeaponVfxModelTargets {
+        let mut mounts = ModelVfxAttachments {
+            model_skin_targets: ModelVfxModelTargets {
                 weapon: Some("main.mdl".into()),
                 off_hand: Some("sub.mdl".into()),
                 ..Default::default()
@@ -404,7 +404,7 @@ mod bind_point_skeleton_tests {
             rotate: [0.0; 3],
         };
         let pose = SkeletonPose::rest_pose(&skeleton);
-        let data = WeaponVfxData {
+        let data = ModelVfxData {
             skeleton: Some(skeleton.clone()),
             bind_points: vec![point.clone()],
             ..Default::default()

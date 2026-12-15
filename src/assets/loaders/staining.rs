@@ -19,24 +19,24 @@ pub(super) fn normalize_stain_ids(stain_ids: [u8; 2]) -> [u8; 2] {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(super) struct WeaponStainingTemplateLoad {
+pub(super) struct StainingTemplateLoad {
     template: Option<StainingTemplate>,
     error: Option<String>,
 }
 
 #[derive(Clone, Debug)]
-pub struct WeaponStainingTemplates {
+pub struct StainingTemplates {
     pub(super) stain_ids: [u8; 2],
-    pub(super) legacy: WeaponStainingTemplateLoad,
-    pub(super) dawntrail: WeaponStainingTemplateLoad,
+    pub(super) legacy: StainingTemplateLoad,
+    pub(super) dawntrail: StainingTemplateLoad,
 }
 
-impl WeaponStainingTemplates {
+impl StainingTemplates {
     pub(super) fn disabled(stain_ids: [u8; 2]) -> Self {
         Self {
             stain_ids,
-            legacy: WeaponStainingTemplateLoad::default(),
-            dawntrail: WeaponStainingTemplateLoad::default(),
+            legacy: StainingTemplateLoad::default(),
+            dawntrail: StainingTemplateLoad::default(),
         }
     }
 
@@ -58,19 +58,19 @@ impl WeaponStainingTemplates {
 fn staining_template_load_from_result(
     path: &str,
     result: Result<Vec<u8>, String>,
-) -> WeaponStainingTemplateLoad {
+) -> StainingTemplateLoad {
     match result {
         Ok(bytes) => match StainingTemplate::from_bytes(&bytes) {
-            Ok(template) => WeaponStainingTemplateLoad {
+            Ok(template) => StainingTemplateLoad {
                 template: Some(template),
                 error: None,
             },
-            Err(error) => WeaponStainingTemplateLoad {
+            Err(error) => StainingTemplateLoad {
                 template: None,
                 error: Some(format!("failed to parse {path}: {error:#}")),
             },
         },
-        Err(error) => WeaponStainingTemplateLoad {
+        Err(error) => StainingTemplateLoad {
             template: None,
             error: Some(format!("failed to read {path}: {error}")),
         },
@@ -88,27 +88,27 @@ pub(super) struct LoadedMaterialColorTable {
 }
 
 #[cfg(test)]
-pub(super) fn load_weapon_staining_templates_from_resource<R: crate::assets::resource::Resource>(
+pub(super) fn load_staining_templates_from_resource<R: crate::assets::resource::Resource>(
     resource: &mut R,
     stain_ids: [u8; 2],
     loaded_paths: &mut Vec<String>,
-) -> WeaponStainingTemplates {
-    block_on_ready(load_weapon_staining_templates_from_async_resource(
+) -> StainingTemplates {
+    block_on_ready(load_staining_templates_from_async_resource(
         &SyncResource::new(resource),
         stain_ids,
         loaded_paths,
     ))
 }
 
-pub(super) async fn load_weapon_staining_templates_from_async_resource<
+pub(super) async fn load_staining_templates_from_async_resource<
     R: AsyncResource + ?Sized,
 >(
     resource: &R,
     stain_ids: [u8; 2],
     loaded_paths: &mut Vec<String>,
-) -> WeaponStainingTemplates {
+) -> StainingTemplates {
     if !stain_ids.iter().any(|stain_id| *stain_id != 0) {
-        return WeaponStainingTemplates::disabled(stain_ids);
+        return StainingTemplates::disabled(stain_ids);
     }
 
     let templates = ReadLayer::fetch(
@@ -120,7 +120,7 @@ pub(super) async fn load_weapon_staining_templates_from_async_resource<
     )
     .await;
     let resource = &templates;
-    WeaponStainingTemplates {
+    StainingTemplates {
         stain_ids,
         legacy: load_staining_template_from_async_resource(
             resource,
@@ -141,11 +141,11 @@ async fn load_staining_template_from_async_resource<R: AsyncResource + ?Sized>(
     resource: &R,
     path: &str,
     loaded_paths: &mut Vec<String>,
-) -> WeaponStainingTemplateLoad {
+) -> StainingTemplateLoad {
     let bytes = match resource.read(path).await {
         Ok(bytes) => bytes,
         Err(error) => {
-            return WeaponStainingTemplateLoad {
+            return StainingTemplateLoad {
                 template: None,
                 error: Some(format!("failed to read {path}: {error}")),
             };
@@ -154,31 +154,31 @@ async fn load_staining_template_from_async_resource<R: AsyncResource + ?Sized>(
     match StainingTemplate::from_bytes(&bytes) {
         Ok(template) => {
             push_loaded_path(loaded_paths, path.to_string());
-            WeaponStainingTemplateLoad {
+            StainingTemplateLoad {
                 template: Some(template),
                 error: None,
             }
         }
-        Err(error) => WeaponStainingTemplateLoad {
+        Err(error) => StainingTemplateLoad {
             template: None,
             error: Some(format!("failed to parse {path}: {error:#}")),
         },
     }
 }
 
-pub(super) fn apply_weapon_staining(
+pub(super) fn apply_staining(
     rows: Option<&mut [ColorTableRowColors]>,
     dye_table: Option<&ModelColorDyeTable>,
-    staining: &WeaponStainingTemplates,
+    staining: &StainingTemplates,
 ) -> Option<ModelStainingApplication> {
-    apply_weapon_staining_with_ids(rows, dye_table, staining.stain_ids, staining)
+    apply_staining_with_ids(rows, dye_table, staining.stain_ids, staining)
 }
 
-fn apply_weapon_staining_with_ids(
+fn apply_staining_with_ids(
     rows: Option<&mut [ColorTableRowColors]>,
     dye_table: Option<&ModelColorDyeTable>,
     stain_ids: [u8; 2],
-    staining: &WeaponStainingTemplates,
+    staining: &StainingTemplates,
 ) -> Option<ModelStainingApplication> {
     if !stain_ids.iter().any(|stain_id| *stain_id != 0) {
         return None;
@@ -268,10 +268,10 @@ fn apply_weapon_staining_with_ids(
     })
 }
 
-pub fn apply_weapon_model_stains(
+pub fn apply_model_stains(
     base: &LoadedModel,
     stain_ids: [u8; 2],
-    staining: &WeaponStainingTemplates,
+    staining: &StainingTemplates,
 ) -> LoadedModel {
     let stain_ids =
         stain_ids.map(|stain_id| (stain_id <= MAX_STAIN_ID).then_some(stain_id).unwrap_or(0));
@@ -291,11 +291,11 @@ pub fn apply_weapon_model_stains(
 fn restain_materials_with_templates(
     materials: &mut [ModelMaterial],
     stain_ids: [u8; 2],
-    staining: &WeaponStainingTemplates,
+    staining: &StainingTemplates,
 ) {
     for material in materials {
         let mut rows = material.color_table_rows.clone();
-        material.staining_application = apply_weapon_staining_with_ids(
+        material.staining_application = apply_staining_with_ids(
             rows.as_deref_mut(),
             material.color_dye_table.as_ref(),
             stain_ids,
@@ -326,7 +326,7 @@ pub fn apply_dressed_piece_stains(
     base: &DressedCharacterData,
     item_id: u32,
     stain_ids: [u8; 2],
-    staining: &WeaponStainingTemplates,
+    staining: &StainingTemplates,
 ) -> LoadedModel {
     let mut model = base.model.clone();
     let Some(range) = base

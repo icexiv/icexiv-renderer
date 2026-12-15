@@ -1306,7 +1306,7 @@ fn infinite_avfx_timeline_is_detected_for_action_lifetime() {
 #[test]
 fn scene_surface_plan_keeps_distinct_summons_and_updates_replaced_hosts() -> Result<()> {
     use super::surfaces::{SurfaceHost, SurfaceModels};
-    use crate::assets::{AssetId, AvfxParticleData, WeaponVfxModelTargets};
+    use crate::assets::{AssetId, AvfxParticleData, ModelVfxModelTargets};
     use crate::render::model::ModelCacheKey;
     use crate::scene::InstanceId;
     let mut player = player()?;
@@ -1319,7 +1319,7 @@ fn scene_surface_plan_keeps_distinct_summons_and_updates_replaced_hosts() -> Res
     let [hand, first, second] = [1, 2, 3].map(InstanceId);
     let host = SurfaceHost {
         models: [vec![], vec![hand], vec![], vec![]],
-        targets: WeaponVfxModelTargets { weapon: Some("hand".into()), ..Default::default() },
+        targets: ModelVfxModelTargets { weapon: Some("hand".into()), ..Default::default() },
         summons: vec![([0., 0.2], "first".into(), first), ([0.3, 0.4], "second".into(), second)],
     };
     let models = [(hand, "hand"), (first,"first"), (second,"second")].into_iter().map(|(id,path)| {

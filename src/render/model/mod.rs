@@ -55,8 +55,8 @@ pub use vfx::{
 pub(crate) use vfx_attachments::{prepare_file_aura_inputs, ModelSkinHost, PreparedDissolve, ResidentGpuBatch};
 pub use vfx_attachments::{
     ParticleMaterials,
-    WeaponVfxAuraBindings, WeaponVfxAuraInput, WeaponVfxAuraInstance, WeaponVfxAuraResource,
-    WeaponVfxParticles, WeaponVfxPlayback, prepare_weapon_vfx_aura_inputs,
+    ModelVfxAuraBindings, ModelVfxAuraInput, ModelVfxAuraInstance, ModelVfxAuraResource,
+    ModelVfxParticles, ModelVfxPlayback, prepare_model_vfx_aura_inputs,
 };
 
 use context::*;

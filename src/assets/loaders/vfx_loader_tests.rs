@@ -162,7 +162,7 @@ fn load(
     resource: &mut TestResource,
     model: &LoadedModel,
     asynchronous: bool,
-) -> anyhow::Result<Option<crate::assets::WeaponVfxData>> {
+) -> anyhow::Result<Option<crate::assets::ModelVfxData>> {
     if asynchronous {
         futures_executor::block_on(load_weapon_vfx_from_async_resource(resource, model))
     } else {
@@ -174,7 +174,7 @@ fn load_attachments(
     resource: &mut TestResource,
     model: &LoadedModel,
     asynchronous: bool,
-) -> anyhow::Result<Option<crate::assets::WeaponVfxAttachments>> {
+) -> anyhow::Result<Option<crate::assets::ModelVfxAttachments>> {
     if asynchronous {
         futures_executor::block_on(load_weapon_vfx_attachments_from_async_resource(
             resource, model,

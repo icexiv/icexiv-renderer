@@ -532,7 +532,7 @@ pub(crate) fn draw_model_batch_range<'a>(
     palette: &wgpu::BindGroup,
     material_bind_groups: &'a [MaterialBindings],
     surface_overlay_bind_groups: &'a [wgpu::BindGroup],
-    auras: &'a [&'a WeaponVfxAuraResource],
+    auras: &'a [&'a ModelVfxAuraResource],
     dissolves: &'a [&'a VfxDissolveResource],
     batch: &DrawBatch,
     indices: std::ops::Range<u32>,

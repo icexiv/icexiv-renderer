@@ -243,7 +243,7 @@ impl Mirror {
         scene: Option<&wgpu::BindGroup>,
         instances: &[&ModelInstance],
         lods: &[FrameLod],
-        auras: &[&WeaponVfxAuraResource],
+        auras: &[&ModelVfxAuraResource],
         dissolves: &[&VfxDissolveResource],
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

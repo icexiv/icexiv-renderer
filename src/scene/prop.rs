@@ -1,6 +1,6 @@
 //! Bone-attached 3D props (e.g. C198 emote items: teacups, brooms, books, food).
 use super::pose;
-use crate::assets::{LoadedModel, ModelSkeleton, WeaponVfxAttachments};
+use crate::assets::{LoadedModel, ModelSkeleton, ModelVfxAttachments};
 use crate::render::PreparedModelOptions;
 use anyhow::{Context, Result};
 
@@ -10,7 +10,7 @@ async fn load_weapon_geometry(
 ) -> Result<(crate::assets::LoadedModel, PreparedModelOptions)> {
     let model = crate::assets::load_weapon_model_from_async_resource(
         source,
-        &crate::assets::WeaponModelLoadRequest {
+        &crate::assets::ModelLoadRequest {
             item_id: 0,
             item_name: String::new(),
             model_main: main,
@@ -27,7 +27,7 @@ pub struct PropAssets {
     pub model: LoadedModel,
     pub options: PreparedModelOptions,
     pub skeleton: Option<ModelSkeleton>,
-    pub mounts: WeaponVfxAttachments,
+    pub mounts: ModelVfxAttachments,
     pub(super) points: Vec<crate::assets::avfx::VfxBindPoint>,
     pub(super) bounds: Option<super::damage_circle::DamageCircleRig>,
 }
@@ -62,7 +62,7 @@ impl PropAssets {
                 .await?
                 .unwrap_or_default()
         } else {
-            WeaponVfxAttachments::default()
+            ModelVfxAttachments::default()
         };
         mounts.model_skin_targets = crate::assets::loaded_weapon_aura_targets(&model)?;
         super::item_vfx::refine_attachments(&mut mounts);

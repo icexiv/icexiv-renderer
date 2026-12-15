@@ -5,12 +5,12 @@ use super::material_diagnostics::{
 };
 use super::mesh::ModelPathContext;
 use super::mtrl_adapter::ParsedMaterial;
-use super::staining::{LoadedMaterialColorTable, WeaponStainingTemplates, apply_weapon_staining};
+use super::staining::{LoadedMaterialColorTable, StainingTemplates, apply_staining};
 use super::texture::{
-    ColorTableDiffuseComposition, WeaponTextureSet, apply_color_table_index_fallback,
-    assign_weapon_texture_slot, choose_fallback_base_texture, color_table_diffuse_composition,
-    fallback_weapon_material, preview_emissive_color, refresh_texture_set_alpha,
-    summarize_material_colors, weapon_color_table_rows,
+    ColorTableDiffuseComposition, ModelTextureSet, apply_color_table_index_fallback,
+    assign_model_texture_slot, choose_fallback_base_texture, color_table_diffuse_composition,
+    fallback_model_material, preview_emissive_color, refresh_texture_set_alpha,
+    summarize_material_colors, model_color_table_rows,
 };
 use crate::assets::model::{
     ColorTableRowColors, MaterialAlphaMode, MaterialCharacterScrollVariant, MaterialDecalColorMode,
@@ -268,7 +268,7 @@ pub(super) async fn assign_model_materials_from_async_resource<R: AsyncResource 
     paths: ModelPathContext,
     material_version: Option<u16>,
     model_path: &str,
-    staining: &WeaponStainingTemplates,
+    staining: &StainingTemplates,
     meshes: &mut [ModelMesh],
     materials: &mut Vec<ModelMaterial>,
     textures: &mut Vec<ModelTexture>,
@@ -307,7 +307,7 @@ pub(super) async fn assign_model_materials_from_async_resource<R: AsyncResource 
                 file.texture_paths
                     .iter()
                     .filter_map(|raw| {
-                        weapon_texture_candidate_paths(&file.path, raw)
+                        model_texture_candidate_paths(&file.path, raw)
                             .into_iter()
                             .next()
                     })
@@ -400,7 +400,7 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
     resource: &R,
     input: Option<MaterialFile>,
     shaders: &mut HashMap<String, Option<Vec<u8>>>,
-    staining: &WeaponStainingTemplates,
+    staining: &StainingTemplates,
     material_index: u16,
     material_name: String,
     slot: usize,
@@ -418,7 +418,7 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
         shader_path,
     }) = input
     else {
-        return fallback_weapon_material(slot, material_index, material_name, fallback);
+        return fallback_model_material(slot, material_index, material_name, fallback);
     };
     push_loaded_path(loaded_paths, path.clone());
     let shader_package_name = material.shader_package_name.clone();
@@ -430,7 +430,7 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
     let mut color_table_rows = material
         .color_table
         .as_ref()
-        .and_then(weapon_color_table_rows);
+        .and_then(model_color_table_rows);
     let reference_fallback = resolve_loaded_color_table_reference(
         slot,
         material_index,
@@ -443,7 +443,7 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
     let fallback_index_texture =
         loaded_color_table_reference_index_texture(reference_fallback.as_ref(), loaded_materials);
     let base_color_table_rows = color_table_rows.clone();
-    let staining_application = apply_weapon_staining(
+    let staining_application = apply_staining(
         color_table_rows.as_deref_mut(),
         color_dye_table.as_ref(),
         staining,
@@ -471,7 +471,7 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
     }
     let family = material_shader_family(Some(&shader_package_name));
     let toon_ramp_texture = if shader_package_name == "characterinc.shpk" {
-        load_weapon_texture_from_async_resource(resource, &path, TOON_RAMP_PATH, ModelTextureKind::Other,
+        load_model_texture_from_async_resource(resource, &path, TOON_RAMP_PATH, ModelTextureKind::Other,
             None, textures, loaded_paths).await
     } else {
         None
@@ -566,7 +566,7 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
     let lightshaft_ray = composed_material_lightshaft_ray(&semantics);
     let lightshaft_angle_clip = composed_material_lightshaft_angle_clip(&semantics);
     let lightshaft_near_clip = composed_material_lightshaft_near_clip(&semantics);
-    let mut texture_set = load_weapon_material_textures_from_async_resource(
+    let mut texture_set = load_model_material_textures_from_async_resource(
         resource,
         &path,
         &texture_paths,
@@ -585,7 +585,7 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
     if let Some(index) = water_caustics_texture {
         add_unique_index(&mut texture_set.indices, index);
     }
-    let alpha_mode = weapon_material_alpha_mode(
+    let alpha_mode = model_material_alpha_mode(
         &shader_package_name,
         shader_flags,
         &texture_set,
@@ -594,8 +594,8 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
     );
     let alpha_threshold =
         material_alpha_threshold.unwrap_or_else(|| default_alpha_threshold(alpha_mode));
-    let render_mode = weapon_material_render_mode(alpha_mode);
-    let opacity = weapon_material_opacity(render_mode);
+    let render_mode = model_material_render_mode(alpha_mode);
+    let opacity = model_material_opacity(render_mode);
     let render_backfaces = material_render_backfaces(shader_flags);
     let diffuse_color = if texture_set.base_color.is_some()
         || (texture_set.index.is_some() && color_table_rows.is_some())
@@ -765,7 +765,7 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
     }
 }
 
-async fn load_weapon_material_textures_from_async_resource<R: AsyncResource + ?Sized>(
+async fn load_model_material_textures_from_async_resource<R: AsyncResource + ?Sized>(
     resource: &R,
     material_path: &str,
     texture_paths: &[String],
@@ -775,13 +775,13 @@ async fn load_weapon_material_textures_from_async_resource<R: AsyncResource + ?S
     fallback_index_texture: Option<usize>,
     textures: &mut Vec<ModelTexture>,
     loaded_paths: &mut Vec<String>,
-) -> WeaponTextureSet {
-    let mut set = WeaponTextureSet::default();
+) -> ModelTextureSet {
+    let mut set = ModelTextureSet::default();
     for (texture_order, raw_texture_path) in texture_paths.iter().enumerate() {
         let sampler_role = sampler_role_for_texture(sampler_roles, texture_order);
         let sampler_kind = sampler_role.map(|role| role.kind);
-        let kind = classify_weapon_texture(raw_texture_path, sampler_kind);
-        let Some(texture_index) = load_weapon_texture_from_async_resource(
+        let kind = classify_model_texture(raw_texture_path, sampler_kind);
+        let Some(texture_index) = load_model_texture_from_async_resource(
             resource,
             material_path,
             raw_texture_path,
@@ -797,7 +797,7 @@ async fn load_weapon_material_textures_from_async_resource<R: AsyncResource + ?S
         if !set.indices.contains(&texture_index) {
             set.indices.push(texture_index);
         }
-        assign_weapon_texture_slot(
+        assign_model_texture_slot(
             &mut set,
             texture_index,
             &textures[texture_index],
@@ -818,7 +818,7 @@ async fn load_weapon_material_textures_from_async_resource<R: AsyncResource + ?S
     set
 }
 
-async fn load_weapon_texture_from_async_resource<R: AsyncResource + ?Sized>(
+async fn load_model_texture_from_async_resource<R: AsyncResource + ?Sized>(
     resource: &R,
     material_path: &str,
     raw_texture_path: &str,
@@ -827,7 +827,7 @@ async fn load_weapon_texture_from_async_resource<R: AsyncResource + ?Sized>(
     textures: &mut Vec<ModelTexture>,
     loaded_paths: &mut Vec<String>,
 ) -> Option<usize> {
-    for (_index, path) in weapon_texture_candidate_paths(material_path, raw_texture_path)
+    for (_index, path) in model_texture_candidate_paths(material_path, raw_texture_path)
         .into_iter()
         .enumerate()
     {
@@ -1114,7 +1114,7 @@ pub(super) fn add_unique_index(indices: &mut Vec<usize>, index: usize) {
     }
 }
 
-fn weapon_material_render_mode(alpha_mode: MaterialAlphaMode) -> MaterialRenderMode {
+fn model_material_render_mode(alpha_mode: MaterialAlphaMode) -> MaterialRenderMode {
     match alpha_mode {
         MaterialAlphaMode::Opaque | MaterialAlphaMode::Mask => MaterialRenderMode::Opaque,
         MaterialAlphaMode::Blend => MaterialRenderMode::Transparent,
@@ -1122,10 +1122,10 @@ fn weapon_material_render_mode(alpha_mode: MaterialAlphaMode) -> MaterialRenderM
     }
 }
 
-pub(super) fn weapon_material_alpha_mode(
+pub(super) fn model_material_alpha_mode(
     shader_package_name: &str,
     shader_flags: u32,
-    texture_set: &WeaponTextureSet,
+    texture_set: &ModelTextureSet,
     alpha_test: bool,
     material_alpha_threshold: Option<f32>,
 ) -> MaterialAlphaMode {
@@ -1207,7 +1207,7 @@ fn apply_alpha_test_material_key_applies(shader_package_name: &str) -> bool {
     )
 }
 
-pub(super) fn weapon_material_opacity(mode: MaterialRenderMode) -> f32 {
+pub(super) fn model_material_opacity(mode: MaterialRenderMode) -> f32 {
     match mode {
         MaterialRenderMode::Opaque => 1.0,
         MaterialRenderMode::Transparent => 1.0,
@@ -2593,7 +2593,7 @@ fn known_sampler_names() -> &'static [(&'static str, MaterialSamplerLogicalRole)
     ]
 }
 
-pub(super) fn classify_weapon_texture(
+pub(super) fn classify_model_texture(
     path: &str,
     sampler_kind: Option<ModelTextureKind>,
 ) -> ModelTextureKind {
@@ -2697,7 +2697,7 @@ fn read_f32_values(bytes: &[u8], offset: usize, count: usize) -> Option<Vec<f32>
     Some(values)
 }
 
-fn weapon_texture_candidate_paths(material_path: &str, texture_path: &str) -> Vec<String> {
+fn model_texture_candidate_paths(material_path: &str, texture_path: &str) -> Vec<String> {
     let mut candidates = Vec::new();
     let texture_path = normalize_game_resource_path(texture_path);
     if texture_path.is_empty() {

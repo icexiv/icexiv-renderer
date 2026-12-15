@@ -181,7 +181,7 @@ impl Diffusion {
         depth: &wgpu::TextureView,
         instances: &[&ModelInstance],
         lods: &[FrameLod],
-        auras: &[&WeaponVfxAuraResource],
+        auras: &[&ModelVfxAuraResource],
         dissolves: &[&VfxDissolveResource],
     ) {
         let t = &self.targets;

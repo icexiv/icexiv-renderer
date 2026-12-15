@@ -874,17 +874,17 @@ impl ModelRenderer {
 
     /// Advance and sample all VFX mounts against the preview offsets of this
     /// renderer's current model instance.
-    pub fn update_weapon_vfx_particles(&self, particles: &mut WeaponVfxParticles, time: f32) {
+    pub fn update_model_vfx_particles(&self, particles: &mut ModelVfxParticles, time: f32) {
         particles.advance_to(time);
         particles.update(&self.context, &self.instance, time);
     }
 
-    pub fn create_weapon_vfx_particles(
+    pub fn create_model_vfx_particles(
         &self,
-        data: &crate::assets::WeaponVfxAttachments,
-    ) -> WeaponVfxParticles {
+        data: &crate::assets::ModelVfxAttachments,
+    ) -> ModelVfxParticles {
         self.context
-            .create_weapon_vfx_particles(&self.instance, data)
+            .create_model_vfx_particles(&self.instance, data)
     }
 
     pub fn binder_camera_snapshot(
@@ -927,35 +927,35 @@ impl ModelRenderer {
         )
     }
 
-    pub fn create_weapon_vfx_particles_with_camera(
+    pub fn create_model_vfx_particles_with_camera(
         &self,
-        data: &crate::assets::WeaponVfxAttachments,
+        data: &crate::assets::ModelVfxAttachments,
         camera: crate::assets::VfxBinderCameraSnapshot,
-    ) -> Result<WeaponVfxParticles, String> {
+    ) -> Result<ModelVfxParticles, String> {
         self.context
-            .create_weapon_vfx_particles_with_camera(&self.instance, data, camera)
+            .create_model_vfx_particles_with_camera(&self.instance, data, camera)
     }
 
-    pub fn set_weapon_vfx_camera(
+    pub fn set_model_vfx_camera(
         &self,
-        particles: &mut WeaponVfxParticles,
+        particles: &mut ModelVfxParticles,
         camera: crate::assets::VfxBinderCameraSnapshot,
     ) -> Result<(), String> {
         particles.set_camera(&self.instance, camera)
     }
 
-    pub fn create_weapon_vfx_particles_with_camera_view(
+    pub fn create_model_vfx_particles_with_camera_view(
         &self,
-        data: &crate::assets::WeaponVfxAttachments,
+        data: &crate::assets::ModelVfxAttachments,
         camera: crate::assets::VfxCameraViewSnapshot,
-    ) -> Result<WeaponVfxParticles, String> {
+    ) -> Result<ModelVfxParticles, String> {
         self.context
-            .create_weapon_vfx_particles_with_camera_view(&self.instance, data, camera)
+            .create_model_vfx_particles_with_camera_view(&self.instance, data, camera)
     }
 
-    pub fn set_weapon_vfx_camera_view(
+    pub fn set_model_vfx_camera_view(
         &self,
-        particles: &mut WeaponVfxParticles,
+        particles: &mut ModelVfxParticles,
         camera: crate::assets::VfxCameraViewSnapshot,
     ) -> Result<(), String> {
         particles.set_camera_view(&self.instance, camera)
@@ -987,7 +987,7 @@ impl ModelRenderer {
         pan: [f32; 2],
         options: ModelRenderOptions,
         vfx: Option<&VfxParticles>,
-        auras: &[&WeaponVfxAuraResource],
+        auras: &[&ModelVfxAuraResource],
         dissolves: &[&VfxDissolveResource],
     ) {
         self.context.render_scene(
@@ -1162,14 +1162,14 @@ impl ModelRenderContext {
         let vertex_buffer = self
             .gpu.device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("weapon vertex buffer"),
+                label: Some("model vertex buffer"),
                 contents: bytemuck::cast_slice(&vertices),
                 usage: wgpu::BufferUsages::VERTEX,
             });
         let index_buffer = self
             .gpu.device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("weapon index buffer"),
+                label: Some("model index buffer"),
                 contents: bytemuck::cast_slice(&indices),
                 usage: wgpu::BufferUsages::INDEX,
             });
@@ -1278,7 +1278,7 @@ impl ModelRenderContext {
         pan: [f32; 2],
         options: ModelRenderOptions,
         vfx: Option<&VfxParticles>,
-        auras: &[&WeaponVfxAuraResource],
+        auras: &[&ModelVfxAuraResource],
         dissolves: &[&VfxDissolveResource],
     ) {
         self.render_scene_with_vfx_batches(
@@ -1489,7 +1489,7 @@ impl ModelInstance {
             .map(|batch| batch.transparent_triangles.len() * 3)
             .sum::<usize>();
         let transparent_index_buffer = context.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("weapon transparent index buffer"),
+            label: Some("model transparent index buffer"),
             size: (transparent_index_count.max(1) * std::mem::size_of::<u32>())
                 as wgpu::BufferAddress,
             usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
@@ -1788,7 +1788,7 @@ impl ModelRenderContext {
         meshes: &[crate::assets::VfxDrawModel],
     ) -> VfxParticles {
         let instance_buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("weapon vfx particle instances"),
+            label: Some("model vfx particle instances"),
             size: (Self::VFX_PARTICLE_CAPACITY * std::mem::size_of::<GpuVfxQuad>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
@@ -1843,14 +1843,14 @@ impl ModelRenderContext {
                 let vertex_buffer =
                     self.gpu.device
                         .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("weapon vfx mesh vertices"),
+                            label: Some("model vfx mesh vertices"),
                             contents: bytemuck::cast_slice(&vertices),
                             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_SRC,
                         });
                 let index_buffer =
                     self.gpu.device
                         .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("weapon vfx mesh indices"),
+                            label: Some("model vfx mesh indices"),
                             contents: bytemuck::cast_slice(&mesh.indices),
                             usage: wgpu::BufferUsages::INDEX,
                         });
@@ -1864,20 +1864,20 @@ impl ModelRenderContext {
             })
             .collect();
         let mesh_instance_buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("weapon vfx mesh instances"),
+            label: Some("model vfx mesh instances"),
             size: (Self::VFX_PARTICLE_CAPACITY * std::mem::size_of::<GpuVfxMeshInstance>()) as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let polyline_buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("weapon vfx polyline vertices"),
+            label: Some("model vfx polyline vertices"),
             size: (Self::VFX_POLYLINE_VERTEX_CAPACITY * std::mem::size_of::<GpuVfxPolylineVertex>())
                 as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let decal_instance_buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("weapon vfx decal instances"),
+            label: Some("model vfx decal instances"),
             size: (Self::VFX_PARTICLE_CAPACITY * std::mem::size_of::<GpuVfxDecalInstance>()) as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,

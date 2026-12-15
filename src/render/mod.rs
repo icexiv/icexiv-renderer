@@ -28,9 +28,9 @@ pub mod low_level {
         ModelRenderContext, ModelRenderer, ParticleMaterials, PipelineInspection, SurfaceDraw,
         VfxAuraGpuTexture, VfxAuraTextureUploadError, VfxDissolveResource, VfxParticleStyle,
         VfxParticles, VfxTextureCubeMipInput, VfxTextureInput, VfxTextureMipInput,
-        VfxTextureMipRgba16fInput, WeaponVfxAuraBindings, WeaponVfxAuraInput,
-        WeaponVfxAuraInstance, WeaponVfxAuraResource, WeaponVfxParticles, WeaponVfxPlayback,
-        prepare_weapon_vfx_aura_inputs,
+        VfxTextureMipRgba16fInput, ModelVfxAuraBindings, ModelVfxAuraInput,
+        ModelVfxAuraInstance, ModelVfxAuraResource, ModelVfxParticles, ModelVfxPlayback,
+        prepare_model_vfx_aura_inputs,
     };
 }
 
@@ -41,8 +41,8 @@ pub(crate) use model::{
     GpuVfxQuad, ModelInstance, ModelRenderContext, ModelRenderer, ParticleMaterials,
     VfxAuraGpuTexture, VfxAuraTextureUploadError, VfxDissolveResource, VfxParticles,
     VfxTextureCubeMipInput, VfxTextureInput, VfxTextureMipInput, VfxTextureMipRgba16fInput,
-    WeaponVfxAuraBindings, WeaponVfxAuraInput, WeaponVfxAuraInstance, WeaponVfxAuraResource,
-    WeaponVfxParticles, WeaponVfxPlayback, prepare_weapon_vfx_aura_inputs,
+    ModelVfxAuraBindings, ModelVfxAuraInput, ModelVfxAuraInstance, ModelVfxAuraResource,
+    ModelVfxParticles, ModelVfxPlayback, prepare_model_vfx_aura_inputs,
 };
 #[allow(unused_imports)]
 pub(crate) use prepared::*;

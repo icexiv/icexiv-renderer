@@ -285,76 +285,76 @@ impl ModelPipelineKey {
                 blend: ModelPipelineBlend::Opaque,
                 cull_backfaces: false,
                 ..
-            } => "weapon model pipeline",
+            } => "model pipeline",
             Self::Surface {
                 blend: ModelPipelineBlend::Opaque,
                 cull_backfaces: true,
                 ..
-            } => "weapon culled model pipeline",
+            } => "culled model pipeline",
             Self::Surface {
                 blend: ModelPipelineBlend::DitherDepth,
                 cull_backfaces: false,
                 ..
-            } => "weapon dither depth pipeline",
+            } => "model dither depth pipeline",
             Self::Surface {
                 blend: ModelPipelineBlend::DitherDepth,
                 cull_backfaces: true,
                 ..
-            } => "weapon dither depth culled pipeline",
+            } => "model dither depth culled pipeline",
             Self::Surface {
                 blend: ModelPipelineBlend::Alpha,
                 cull_backfaces: false,
                 ..
-            } => "weapon transparent model pipeline",
+            } => "transparent model pipeline",
             Self::Surface {
                 blend: ModelPipelineBlend::Alpha,
                 cull_backfaces: true,
                 ..
-            } => "weapon transparent culled model pipeline",
+            } => "transparent culled model pipeline",
             Self::Surface {
                 blend: ModelPipelineBlend::DitherAlpha,
                 cull_backfaces: false,
                 ..
-            } => "weapon dithered transparent model pipeline",
+            } => "dithered transparent model pipeline",
             Self::Surface {
                 blend: ModelPipelineBlend::DitherAlpha,
                 cull_backfaces: true,
                 ..
-            } => "weapon dithered transparent culled model pipeline",
+            } => "dithered transparent culled model pipeline",
             Self::Surface {
                 blend: ModelPipelineBlend::Multiply,
                 cull_backfaces: false,
                 ..
-            } => "weapon multiply occlusion model pipeline",
+            } => "multiply occlusion model pipeline",
             Self::Surface {
                 blend: ModelPipelineBlend::Multiply,
                 cull_backfaces: true,
                 ..
-            } => "weapon multiply occlusion culled model pipeline",
+            } => "multiply occlusion culled model pipeline",
             Self::Surface {
                 blend: ModelPipelineBlend::Additive,
                 lightshaft: true,
                 cull_backfaces: false,
                 ..
-            } => "weapon lightshaft pipeline",
+            } => "model lightshaft pipeline",
             Self::Surface {
                 blend: ModelPipelineBlend::Additive,
                 lightshaft: true,
                 cull_backfaces: true,
                 ..
-            } => "weapon lightshaft culled pipeline",
+            } => "model lightshaft culled pipeline",
             Self::Surface {
                 blend: ModelPipelineBlend::Additive,
                 lightshaft: false,
                 cull_backfaces: false,
                 ..
-            } => "weapon additive model pipeline",
+            } => "additive model pipeline",
             Self::Surface {
                 blend: ModelPipelineBlend::Additive,
                 lightshaft: false,
                 cull_backfaces: true,
                 ..
-            } => "weapon additive culled model pipeline",
+            } => "additive culled model pipeline",
             Self::Surface {
                 blend: ModelPipelineBlend::VerticalFog,
                 ..
@@ -364,7 +364,7 @@ impl ModelPipelineKey {
                 ..
             } => "vertical fog depth",
             Self::Surface { blend: ModelPipelineBlend::Weighted, .. } => "weighted transparency",
-            Self::Outline { .. } => "weapon outline pipeline",
+            Self::Outline { .. } => "model outline pipeline",
         }
     }
 }

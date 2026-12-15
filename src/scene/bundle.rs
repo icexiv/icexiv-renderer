@@ -8,7 +8,7 @@
 use anyhow::{Context, Result};
 
 use crate::assets::{
-    AsyncResource, LoadedModel, ModelSkeleton, Resource, WeaponVfxAttachments,
+    AsyncResource, LoadedModel, ModelSkeleton, Resource, ModelVfxAttachments,
     avfx::VfxBindPoint, furniture::collision::CollisionMesh,
 };
 use crate::render::PreparedModelOptions;
@@ -50,7 +50,7 @@ pub struct EntityBundle {
     pub(super) default_motion: Option<StandaloneMotion>,
     pub(super) physics: super::physics::Physics,
     pub(super) partials: Vec<PartialRig>,
-    pub mounts: WeaponVfxAttachments,
+    pub mounts: ModelVfxAttachments,
     pub(super) bind_points: Vec<VfxBindPoint>,
     pub(super) damage_bounds: Option<DamageCircleRig>,
     pub(super) collision: Option<CollisionMesh>,

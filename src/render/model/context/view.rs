@@ -15,7 +15,7 @@ pub(super) fn solid_batches<'a>(
 pub(super) struct SceneView<'a> {
     pub instances: &'a [&'a ModelInstance],
     pub lods: &'a [FrameLod],
-    pub auras: &'a [&'a WeaponVfxAuraResource],
+    pub auras: &'a [&'a ModelVfxAuraResource],
     pub dissolves: &'a [&'a VfxDissolveResource],
     pub options: ModelRenderOptions,
     pub sorted: &'a SortedSceneTransparentDraws,

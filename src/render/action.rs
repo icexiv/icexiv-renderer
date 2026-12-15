@@ -7,7 +7,7 @@ use crate::scene::timeline::ActionPlayer;
 pub(crate) struct ActionGpuBatch {
     pub(crate) diagnostics: Vec<crate::diagnostics::DiagnosticEvent>,
     pub(crate) batch: Option<crate::render::VfxParticles>,
-    pub(crate) aura_resources: Vec<Vec<crate::render::WeaponVfxAuraResource>>,
+    pub(crate) aura_resources: Vec<Vec<crate::render::ModelVfxAuraResource>>,
     active_auras: Vec<(usize, usize)>,
     pub(crate) dissolve_resources: Vec<Vec<crate::render::model::PreparedDissolve>>,
     active_dissolves: Vec<(usize, usize)>,
@@ -31,7 +31,7 @@ impl ActionGpuBatch {
     }
     pub(crate) fn active_auras(
         &self,
-    ) -> impl Iterator<Item = &crate::render::WeaponVfxAuraResource> {
+    ) -> impl Iterator<Item = &crate::render::ModelVfxAuraResource> {
         self.active_auras
             .iter()
             .map(|&(c, r)| &self.aura_resources[c][r])

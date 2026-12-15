@@ -1085,7 +1085,7 @@ fn retail_color_table_regression() -> Result<()> {
     use crate::assets::{chara_assemble::CharacterCustomize, crest::CompanyCrest, loaders::*};
     use std::time::Instant;
     let mut game = game()?;
-    let templates = WeaponStainingTemplates::from_load_results(
+    let templates = StainingTemplates::from_load_results(
         game.read("chara/base_material/stainingtemplate.stm")
             .map_err(|e| e.to_string()),
         game.read("chara/base_material/stainingtemplate_gud.stm")
@@ -1206,7 +1206,7 @@ fn retail_color_table_regression() -> Result<()> {
                 .collect::<Vec<_>>()
         );
         let now = Instant::now();
-        let stained = apply_weapon_model_stains(&source, [1, 2], &templates);
+        let stained = apply_model_stains(&source, [1, 2], &templates);
         eprintln!("STAIN {name} {:?}", now.elapsed());
         assert_eq!(
             source.textures, stained.textures,

@@ -29,7 +29,7 @@ use super::material::{
     GET_VALUES_SINGLE, GET_VALUES_TEXTURE_TYPE, GET_VALUES_TEXTURE_TYPE_COMPATIBILITY,
     LIGHTSHAFT_TYPE, LIGHTSHAFT_TYPE_0, LIGHTSHAFT_TYPE_1, ResolvedMaterialValue,
     SPECULAR_TYPE_DEFAULT, SPECULAR_TYPE_MASK, classify_sampler_logical_role_name,
-    classify_sampler_name, classify_sampler_usage, classify_weapon_texture,
+    classify_sampler_name, classify_sampler_usage, classify_model_texture,
     composed_material_alpha_aperture, composed_material_alpha_offset,
     composed_material_alpha_threshold, composed_material_ambient_occlusion_mask,
     composed_material_character_scroll_slot0, composed_material_character_scroll_slot1,
@@ -70,8 +70,8 @@ use super::material::{
     material_shader_table_layout, merge_texture_kind, parse_material_sampler_records,
     parse_material_sampler_roles, resolve_loaded_color_table_reference,
     reuse_loaded_material_for_missing_reference, shader_package_material_defaults,
-    shader_package_material_parameters_for_platform, weapon_material_alpha_mode,
-    weapon_material_opacity,
+    shader_package_material_parameters_for_platform, model_material_alpha_mode,
+    model_material_opacity,
 };
 use super::material_diagnostics::{
     MaterialSamplerDebug, MaterialSamplerLogicalRole, MaterialShaderKeyDebug,
@@ -91,20 +91,18 @@ use super::mtrl_adapter::{
     LegacyColorTableRow, ParsedColorDyeTable, ParsedColorTable, ParsedMaterial,
 };
 use super::staining::{
-    WeaponStainingTemplates, apply_weapon_model_stains,
-    load_weapon_staining_templates_from_resource,
+    StainingTemplates, apply_model_stains,
+    load_staining_templates_from_resource,
 };
 use super::texture::load_shared_texture_array_from_resource;
 use super::texture::{
-    ColorTableDiffuseComposition, WeaponTextureSet, apply_color_table_index_fallback,
-    assign_weapon_texture_slot, choose_fallback_base_texture, color_table_diffuse_composition,
-    dawntrail_tile_index, fallback_weapon_material, refresh_texture_set_alpha,
-    texture_alpha_affects_material_transparency, weapon_color_table_rows,
+    ColorTableDiffuseComposition, ModelTextureSet, apply_color_table_index_fallback,
+    assign_model_texture_slot, choose_fallback_base_texture, color_table_diffuse_composition,
+    dawntrail_tile_index, fallback_model_material, refresh_texture_set_alpha,
+    texture_alpha_affects_material_transparency, model_color_table_rows,
 };
-use super::weapon::{
-    WeaponModelLoadRequest, WeaponModelMeshLoadFailure, load_weapon_model_from_resource_request,
-    model_load_candidate,
-};
+use super::model_load::{ModelLoadRequest, ModelMeshLoadFailure, model_load_candidate};
+use super::weapon::load_weapon_model_from_resource_request;
 use super::{
     BG_DETAIL_DIFFUSE_ARRAY_PATH, BG_DETAIL_NORMAL_ARRAY_PATH, CHARACTER_TILE_NORMAL_ARRAY_PATH,
     CHARACTER_TILE_ORB_ARRAY_PATH,
@@ -117,7 +115,7 @@ use crate::assets::model::{
     ModelDawntrailColorDyeTableRow, ModelLegacyColorDyeTableRow, ModelLoadCandidateStatus,
     ModelLoadRole, ModelMaterialReferenceFallback, ModelMaterialReferenceFallbackKind,
     ModelMeshDrawRole, ModelSubmeshInfo, ModelTexture, ModelTextureKind, ModelTextureTexelLayout,
-    ModelVertex, PackedModelId, WeaponCatalogItem,
+    ModelVertex, PackedModelId, ModelCatalogItem,
 };
 use crate::assets::resource::AsyncResource;
 use crate::assets::staining::{DAWNTRAIL_STAINING_TEMPLATE_PATH, MAX_STAIN_ID};
@@ -185,7 +183,7 @@ fn composed_iris_ring_constants_use_meddle_defaults_and_overrides() {
 
 #[test]
 fn weapon_model_load_request_normalizes_stain_ids() {
-    let request = WeaponModelLoadRequest {
+    let request = ModelLoadRequest {
         item_id: 1,
         item_name: "test".to_string(),
         model_main: 2,
@@ -199,7 +197,7 @@ fn weapon_model_load_request_normalizes_stain_ids() {
 
 #[test]
 fn equipment_model_load_request_decodes_and_builds() {
-    let item = WeaponCatalogItem {
+    let item = ModelCatalogItem {
         id: 7,
         name: "test gloves".to_string(),
         description: String::new(),
@@ -240,7 +238,7 @@ fn runtime_staining_reuses_base_rows_and_non_color_table_assets() {
         gloss: false,
         specular_strength: false,
     };
-    let mut material = fallback_weapon_material(0, 0, "test.mtrl".to_string(), [0.5; 3]);
+    let mut material = fallback_model_material(0, 0, "test.mtrl".to_string(), [0.5; 3]);
     material.path = Some("chara/weapon/test.mtrl".to_string());
     material.has_color_dye_table = true;
     material.color_dye_table = Some(ModelColorDyeTable::Legacy(vec![dye_row.clone(), dye_row]));
@@ -273,14 +271,14 @@ fn runtime_staining_reuses_base_rows_and_non_color_table_assets() {
         }],
         meshes: Vec::new(),
     };
-    let templates = WeaponStainingTemplates::from_load_results(
+    let templates = StainingTemplates::from_load_results(
         Ok(legacy_staining_fixture(42, [0.8, 0.4, 0.2])),
         Err("not needed".to_string()),
     );
 
-    let neutral = apply_weapon_model_stains(&base, [0, 0], &templates);
-    let stained = apply_weapon_model_stains(&neutral, [1, 0], &templates);
-    let reset = apply_weapon_model_stains(&stained, [0, 0], &templates);
+    let neutral = apply_model_stains(&base, [0, 0], &templates);
+    let stained = apply_model_stains(&neutral, [1, 0], &templates);
+    let reset = apply_model_stains(&stained, [0, 0], &templates);
     assert_ne!(
         neutral.materials[0].active_color_table(),
         stained.materials[0].active_color_table()
@@ -409,7 +407,7 @@ fn installed_shared_texture_arrays_decode_as_vertical_atlases() {
 fn installed_character_weapon_attaches_tile_texture_arrays() {
     let game_dir =
         std::env::var("XIV_GAME_DIR").unwrap_or_else(|_| r"E:\_ff14\game".to_string());
-    let request = WeaponModelLoadRequest {
+    let request = ModelLoadRequest {
         item_id: 45052,
         item_name: "奶油之幻梦".to_string(),
         model_main: 4_295_295_803,
@@ -454,7 +452,7 @@ fn installed_character_weapon_attaches_tile_texture_arrays() {
 fn installed_character_glass_uses_normal_blue_alpha_policy() {
     let game_dir =
         std::env::var("XIV_GAME_DIR").unwrap_or_else(|_| r"E:\_ff14\game".to_string());
-    let request = WeaponModelLoadRequest {
+    let request = ModelLoadRequest {
         item_id: 45059,
         item_name: "冬雪之幻梦".to_string(),
         model_main: 4_295_034_963,
@@ -502,7 +500,7 @@ fn installed_character_glass_uses_normal_blue_alpha_policy() {
 fn installed_45068_compatibility_multiplies_colorset_diffuse() {
     let game_dir =
         std::env::var("XIV_GAME_DIR").unwrap_or_else(|_| r"E:\_ff14\game".to_string());
-    let request = WeaponModelLoadRequest {
+    let request = ModelLoadRequest {
         item_id: 45068,
         item_name: "菜蔬之幻梦".to_string(),
         model_main: 4_295_032_946,
@@ -547,7 +545,7 @@ fn installed_audited_tile_mip_bias_offsets_are_preserved() {
         (47320, "改良型护锁刃魔导典", 4_295_034_596, 1.0, 1.010_056),
         (46462, "女王骑士之典", 8_590_591_710, -1.0, 1.0),
     ] {
-        let request = WeaponModelLoadRequest {
+        let request = ModelLoadRequest {
             item_id,
             item_name: item_name.to_string(),
             model_main,
@@ -577,7 +575,7 @@ fn installed_audited_tile_mip_bias_offsets_are_preserved() {
 fn installed_legacy_specular_mask_is_structured_and_supported() {
     let game_dir =
         std::env::var("XIV_GAME_DIR").unwrap_or_else(|_| r"E:\_ff14\game".to_string());
-    let request = WeaponModelLoadRequest {
+    let request = ModelLoadRequest {
         item_id: 30520,
         item_name: "改良型伊修加德新型天星盘".to_string(),
         model_main: 8_593_934_389,
@@ -604,7 +602,7 @@ fn installed_legacy_specular_mask_is_structured_and_supported() {
 fn installed_weapon_stain_changes_color_table_rows() {
     let game_dir =
         std::env::var("XIV_GAME_DIR").unwrap_or_else(|_| r"E:\_ff14\game".to_string());
-    let request = WeaponModelLoadRequest {
+    let request = ModelLoadRequest {
         item_id: 45052,
         item_name: "奶油之幻梦".to_string(),
         model_main: 4_295_295_803,
@@ -616,12 +614,12 @@ fn installed_weapon_stain_changes_color_table_rows() {
     let unstained =
         load_weapon_model_from_resource_request(&mut resource, &request).expect("unstained");
     let mut template_paths = Vec::new();
-    let templates = load_weapon_staining_templates_from_resource(
+    let templates = load_staining_templates_from_resource(
         &mut resource,
         [1, 0],
         &mut template_paths,
     );
-    let stained = apply_weapon_model_stains(&unstained, [1, 0], &templates);
+    let stained = apply_model_stains(&unstained, [1, 0], &templates);
 
     assert_eq!(unstained.stain_ids, [0, 0]);
     assert_eq!(stained.stain_ids, [1, 0]);
@@ -667,7 +665,7 @@ fn installed_weapon_stain_changes_color_table_rows() {
 #[test]
 fn sub_model_load_failure_diagnostic_preserves_candidate_errors() {
     let model = PackedModelId::from_raw(0x0001_0002_0064);
-    let failure = WeaponModelMeshLoadFailure::new(
+    let failure = ModelMeshLoadFailure::new(
         model,
         vec![
             model_load_candidate(
@@ -687,7 +685,7 @@ fn sub_model_load_failure_diagnostic_preserves_candidate_errors() {
 
     assert_eq!(diagnostic.role, ModelLoadRole::Secondary);
     assert_eq!(diagnostic.model, model);
-    assert!(diagnostic.error.contains("unable to read weapon model"));
+    assert!(diagnostic.error.contains("unable to read model"));
     assert_eq!(diagnostic.candidates.len(), 2);
     assert_eq!(
         diagnostic.candidates[0].status,
@@ -1082,7 +1080,7 @@ fn dawntrail_color_table_rows_use_meddle_strength_names() {
             rows: vec![row],
         });
 
-    let rows = weapon_color_table_rows(&color_table).expect("dawntrail rows");
+    let rows = model_color_table_rows(&color_table).expect("dawntrail rows");
 
     assert_eq!(rows[0].gloss_strength, row.unknown1);
     assert_eq!(rows[0].specular_strength, row.unknown2);
@@ -1147,7 +1145,7 @@ fn legacy_color_table_rows_use_meddle_strength_names() {
             rows: vec![row],
         });
 
-    let rows = weapon_color_table_rows(&color_table).expect("legacy rows");
+    let rows = model_color_table_rows(&color_table).expect("legacy rows");
 
     assert_eq!(rows[0].diffuse, row.diffuse_color);
     assert_eq!(rows[0].specular, row.specular_color);
@@ -1208,7 +1206,7 @@ fn legacy_color_table_debug_uses_meddle_tile_matrix_order() {
 fn installed_45059_preserves_hdr_sheen_ramp() {
     let game_dir =
         std::env::var("XIV_GAME_DIR").unwrap_or_else(|_| r"E:\_ff14\game".to_string());
-    let request = WeaponModelLoadRequest {
+    let request = ModelLoadRequest {
         item_id: 45059,
         item_name: "冬雪之幻梦".to_string(),
         model_main: 4_295_034_963,
@@ -1235,7 +1233,7 @@ fn installed_45063_reuses_primary_index_for_missing_duplicate_offset_texture() {
     let game_dir =
         std::env::var("XIV_GAME_DIR").unwrap_or_else(|_| r"E:\_ff14\game".to_string());
     let mut resource = crate::assets::resource::SqPackResource::from_existing(&game_dir);
-    let request = WeaponModelLoadRequest {
+    let request = ModelLoadRequest {
         item_id: 45_063,
         item_name: "夏火之幻梦".to_string(),
         model_main: 4_298_836_521,
@@ -1287,7 +1285,7 @@ fn installed_45063_reuses_primary_index_for_missing_duplicate_offset_texture() {
 fn installed_equipment_style_fist_loads_default_human_glove() {
     let game_dir =
         std::env::var("XIV_GAME_DIR").unwrap_or_else(|_| r"E:\_ff14\game".to_string());
-    let request = WeaponModelLoadRequest {
+    let request = ModelLoadRequest {
         item_id: 49_100,
         item_name: "幻境指虎·半影（复制品）".to_string(),
         model_main: 0x0000_0000_0001_2276,
@@ -1341,7 +1339,7 @@ fn installed_equipment_style_fist_loads_default_human_glove() {
 fn installed_equipment_fist_preserves_shape_vertex_targets() {
     let game_dir =
         std::env::var("XIV_GAME_DIR").unwrap_or_else(|_| r"E:\_ff14\game".to_string());
-    let request = WeaponModelLoadRequest {
+    let request = ModelLoadRequest {
         item_id: 42_697,
         item_name: "新生王国指虎".to_string(),
         model_main: 74_357,
@@ -1379,13 +1377,13 @@ fn installed_equipment_fist_preserves_shape_vertex_targets() {
 #[test]
 fn missing_material_reference_reuses_loaded_same_index() {
     let mut source =
-        fallback_weapon_material(0, 0, "/mt_w3004b0001_a.mtrl".to_string(), [0.1, 0.2, 0.3]);
+        fallback_model_material(0, 0, "/mt_w3004b0001_a.mtrl".to_string(), [0.1, 0.2, 0.3]);
     source.path = Some(
         "chara/weapon/w3004/obj/body/b0001/material/v0001/mt_w3004b0001_a.mtrl".to_string(),
     );
     source.shader_package_name = Some("character.shpk".to_string());
     let missing =
-        fallback_weapon_material(1, 0, "/mt_w3103b0001_a.mtrl".to_string(), [0.4, 0.5, 0.6]);
+        fallback_model_material(1, 0, "/mt_w3103b0001_a.mtrl".to_string(), [0.4, 0.5, 0.6]);
 
     let reused = reuse_loaded_material_for_missing_reference(missing, &[source]);
 
@@ -1465,7 +1463,7 @@ fn neutral_secondary_color_table_inherits_loaded_same_index_rows() {
 
 #[test]
 fn inherited_color_table_fills_only_the_missing_index_texture() {
-    let mut source = fallback_weapon_material(0, 0, "/mt_primary.mtrl".to_string(), [1.0; 3]);
+    let mut source = fallback_model_material(0, 0, "/mt_primary.mtrl".to_string(), [1.0; 3]);
     source.path = Some("primary.mtrl".to_string());
     source.normal_texture = Some(0);
     source.index_texture = Some(1);
@@ -1509,7 +1507,7 @@ fn inherited_color_table_fills_only_the_missing_index_texture() {
         Some(&reference),
         std::slice::from_ref(&source),
     );
-    let mut set = WeaponTextureSet::default();
+    let mut set = ModelTextureSet::default();
 
     apply_color_table_index_fallback(&mut set, fallback_index, &textures);
 
@@ -1522,7 +1520,7 @@ fn inherited_color_table_fills_only_the_missing_index_texture() {
 #[test]
 fn missing_material_reference_does_not_chain_reused_materials() {
     let mut reused_source =
-        fallback_weapon_material(1, 0, "/mt_reused.mtrl".to_string(), [0.1, 0.2, 0.3]);
+        fallback_model_material(1, 0, "/mt_reused.mtrl".to_string(), [0.1, 0.2, 0.3]);
     reused_source.path = Some("source.mtrl".to_string());
     reused_source.reference_fallback = Some(ModelMaterialReferenceFallback {
         kind: ModelMaterialReferenceFallbackKind::SameIndexLoadedMaterial,
@@ -1533,7 +1531,7 @@ fn missing_material_reference_does_not_chain_reused_materials() {
         source_path: "source.mtrl".to_string(),
     });
     let missing =
-        fallback_weapon_material(2, 0, "/mt_missing.mtrl".to_string(), [0.4, 0.5, 0.6]);
+        fallback_model_material(2, 0, "/mt_missing.mtrl".to_string(), [0.4, 0.5, 0.6]);
 
     let unresolved = reuse_loaded_material_for_missing_reference(missing, &[reused_source]);
 
@@ -1546,7 +1544,7 @@ fn missing_material_reference_does_not_chain_reused_materials() {
 fn installed_43624_reuses_primary_material_for_stale_secondary_reference() {
     let game_dir =
         std::env::var("XIV_GAME_DIR").unwrap_or_else(|_| r"E:\_ff14\game".to_string());
-    let request = WeaponModelLoadRequest {
+    let request = ModelLoadRequest {
         item_id: 43_624,
         item_name: "帝国魔导双牙".to_string(),
         model_main: 0x0000_0002_0001_0BBC,
@@ -2892,9 +2890,9 @@ fn composed_material_lightshaft_params_use_resolved_material_constants() {
 }
 
 #[test]
-fn classify_weapon_texture_recognizes_ffxiv_albedo_suffix() {
+fn classify_model_texture_recognizes_ffxiv_albedo_suffix() {
     assert_eq!(
-        classify_weapon_texture(
+        classify_model_texture(
             "chara/weapon/w1758/obj/body/b0001/texture/w1758b0001_a.tex",
             None
         ),
@@ -2903,9 +2901,9 @@ fn classify_weapon_texture_recognizes_ffxiv_albedo_suffix() {
 }
 
 #[test]
-fn classify_weapon_texture_recognizes_colorset_index_map() {
+fn classify_model_texture_recognizes_colorset_index_map() {
     assert_eq!(
-        classify_weapon_texture(
+        classify_model_texture(
             "chara/weapon/w0525/obj/body/b0001/texture/v01_w0525b0001_id.tex",
             None
         ),
@@ -2916,14 +2914,14 @@ fn classify_weapon_texture_recognizes_colorset_index_map() {
 #[test]
 fn explicit_sampler_kind_overrides_index_like_filename() {
     assert_eq!(
-        classify_weapon_texture(
+        classify_model_texture(
             "chara/weapon/w0001/obj/body/b0001/texture/w0001_index.tex",
             Some(ModelTextureKind::Normal),
         ),
         ModelTextureKind::Normal
     );
     assert_eq!(
-        classify_weapon_texture(
+        classify_model_texture(
             "chara/weapon/w0001/obj/body/b0001/texture/w0001_id.tex",
             Some(ModelTextureKind::MaterialMap),
         ),
@@ -2970,14 +2968,14 @@ fn sampler_classification_preserves_material_and_multi_roles() {
         Some(ModelTextureKind::MultiMap)
     );
     assert_eq!(
-        classify_weapon_texture(
+        classify_model_texture(
             "chara/weapon/w0001/obj/body/b0001/texture/unknown.tex",
             Some(ModelTextureKind::MaterialMap),
         ),
         ModelTextureKind::MaterialMap
     );
     assert_eq!(
-        classify_weapon_texture(
+        classify_model_texture(
             "chara/weapon/w0001/obj/body/b0001/texture/unknown.tex",
             Some(ModelTextureKind::MultiMap),
         ),
@@ -3055,7 +3053,7 @@ fn skin_sampler_slots_do_not_collapse_into_primary_texture_slots() {
         test_texture("skin-mask.tex", ModelTextureKind::Mask),
         test_texture("primary-mask.tex", ModelTextureKind::Mask),
     ];
-    let mut set = WeaponTextureSet::default();
+    let mut set = ModelTextureSet::default();
 
     for (index, role) in [
         MaterialSamplerLogicalRole::SkinDiffuse,
@@ -3068,7 +3066,7 @@ fn skin_sampler_slots_do_not_collapse_into_primary_texture_slots() {
     .into_iter()
     .enumerate()
     {
-        assign_weapon_texture_slot(&mut set, index, &textures[index], Some(role));
+        assign_model_texture_slot(&mut set, index, &textures[index], Some(role));
     }
 
     assert_eq!(set.skin_diffuse, Some(0));
@@ -3156,7 +3154,7 @@ fn refresh_texture_set_alpha_uses_final_base_texture() {
         test_texture_with_alpha("opaque-base.tex", ModelTextureKind::BaseColor, 255),
         test_texture_with_alpha("baked-base.tex", ModelTextureKind::BaseColor, 128),
     ];
-    let mut set = WeaponTextureSet {
+    let mut set = ModelTextureSet {
         base_color: Some(0),
         has_alpha: true,
         ..Default::default()
@@ -3184,55 +3182,55 @@ fn refresh_texture_set_alpha_uses_final_base_texture() {
 
 #[test]
 fn final_base_alpha_uses_blend_without_alpha_test() {
-    let texture_set = WeaponTextureSet {
+    let texture_set = ModelTextureSet {
         has_alpha: true,
         ..Default::default()
     };
 
     assert_eq!(
-        weapon_material_alpha_mode("character.shpk", 0, &texture_set, false, None),
+        model_material_alpha_mode("character.shpk", 0, &texture_set, false, None),
         MaterialAlphaMode::Blend
     );
 }
 
 #[test]
 fn character_transparency_and_glass_packages_force_transparent_passes() {
-    let texture_set = WeaponTextureSet::default();
+    let texture_set = ModelTextureSet::default();
     assert_eq!(
-        weapon_material_alpha_mode("charactertransparency.shpk", 0, &texture_set, false, None),
+        model_material_alpha_mode("charactertransparency.shpk", 0, &texture_set, false, None),
         MaterialAlphaMode::Blend
     );
     assert_eq!(
-        weapon_material_alpha_mode("characterglass.shpk", 0, &texture_set, false, None),
+        model_material_alpha_mode("characterglass.shpk", 0, &texture_set, false, None),
         MaterialAlphaMode::Glass
     );
     assert_eq!(
-        weapon_material_opacity(MaterialRenderMode::Glass),
+        model_material_opacity(MaterialRenderMode::Glass),
         1.0
     );
 }
 
 #[test]
 fn alpha_test_only_masks_supported_shader_packages() {
-    let texture_set = WeaponTextureSet {
+    let texture_set = ModelTextureSet {
         has_alpha: true,
         ..Default::default()
     };
 
     assert_eq!(
-        weapon_material_alpha_mode("bg.shpk", 0, &texture_set, true, None),
+        model_material_alpha_mode("bg.shpk", 0, &texture_set, true, None),
         MaterialAlphaMode::Mask
     );
     assert_eq!(
-        weapon_material_alpha_mode("lightshaft.shpk", 0, &texture_set, true, None),
+        model_material_alpha_mode("lightshaft.shpk", 0, &texture_set, true, None),
         MaterialAlphaMode::Mask
     );
     assert_eq!(
-        weapon_material_alpha_mode("character.shpk", 0, &texture_set, true, None),
+        model_material_alpha_mode("character.shpk", 0, &texture_set, true, None),
         MaterialAlphaMode::Blend
     );
     assert_eq!(
-        weapon_material_alpha_mode(
+        model_material_alpha_mode(
             "chara/weapon/material/character.shpk",
             0,
             &texture_set,
@@ -3247,8 +3245,8 @@ fn alpha_test_only_masks_supported_shader_packages() {
 fn skin_clip_is_derived_from_threshold_independently_of_mtrl_flags() {
     for flags in [1, 0x0d] {
         for has_alpha in [false, true] {
-            let textures = WeaponTextureSet { has_alpha, ..Default::default() };
-            let mode = |t| weapon_material_alpha_mode("skin.shpk", flags, &textures, false, t);
+            let textures = ModelTextureSet { has_alpha, ..Default::default() };
+            let mode = |t| model_material_alpha_mode("skin.shpk", flags, &textures, false, t);
             assert_eq!(mode(None), MaterialAlphaMode::Opaque);
             assert_eq!(mode(Some(0.)), MaterialAlphaMode::Opaque);
             assert_eq!(mode(Some(0.5)), MaterialAlphaMode::Mask);
@@ -3258,49 +3256,49 @@ fn skin_clip_is_derived_from_threshold_independently_of_mtrl_flags() {
 
 #[test]
 fn character_nonzero_alpha_threshold_enables_cutout_without_translucency_flag() {
-    let texture_set = WeaponTextureSet::default();
+    let texture_set = ModelTextureSet::default();
     for package in ["character.shpk", "characterlegacy.shpk", "characterinc.shpk"] {
         assert_eq!(
-            weapon_material_alpha_mode(package, 0x0d, &texture_set, false, Some(0.0)),
+            model_material_alpha_mode(package, 0x0d, &texture_set, false, Some(0.0)),
             MaterialAlphaMode::Opaque
         );
         assert_eq!(
-            weapon_material_alpha_mode(package, 0x0d, &texture_set, false, Some(0.5)),
+            model_material_alpha_mode(package, 0x0d, &texture_set, false, Some(0.5)),
             MaterialAlphaMode::Mask
         );
         // ENABLE_TRANSLUCENCY (0x10) still takes precedence over cutout.
         assert_eq!(
-            weapon_material_alpha_mode(package, 0x1d, &texture_set, false, Some(0.5)),
+            model_material_alpha_mode(package, 0x1d, &texture_set, false, Some(0.5)),
             MaterialAlphaMode::Blend
         );
     }
     assert_eq!(
-        weapon_material_alpha_mode("hair.shpk", 0x0d, &texture_set, false, Some(0.5)),
+        model_material_alpha_mode("hair.shpk", 0x0d, &texture_set, false, Some(0.5)),
         MaterialAlphaMode::Mask
     );
     assert_eq!(
-        weapon_material_alpha_mode("characterstockings.shpk", 0, &texture_set, false, Some(0.5)),
+        model_material_alpha_mode("characterstockings.shpk", 0, &texture_set, false, Some(0.5)),
         MaterialAlphaMode::Opaque
     );
 }
 
 #[test]
 fn bg_color_change_texture_alpha_is_dye_mask_not_transparency() {
-    let texture_set = WeaponTextureSet {
+    let texture_set = ModelTextureSet {
         has_alpha: true,
         ..Default::default()
     };
 
     assert_eq!(
-        weapon_material_alpha_mode("bgcolorchange.shpk", 0, &texture_set, false, None),
+        model_material_alpha_mode("bgcolorchange.shpk", 0, &texture_set, false, None),
         MaterialAlphaMode::Opaque
     );
     assert_eq!(
-        weapon_material_alpha_mode("bgcrestchange.shpk", 0, &texture_set, false, None),
+        model_material_alpha_mode("bgcrestchange.shpk", 0, &texture_set, false, None),
         MaterialAlphaMode::Opaque
     );
     assert_eq!(
-        weapon_material_alpha_mode(
+        model_material_alpha_mode(
             "bgcommon/hou/material/bgcolorchange.shpk",
             0,
             &texture_set,
@@ -3311,11 +3309,11 @@ fn bg_color_change_texture_alpha_is_dye_mask_not_transparency() {
     );
     // 显式 alpha test 仍按 MTRL 数据走 cutout；其它 bg 包的 alpha 行为不变。
     assert_eq!(
-        weapon_material_alpha_mode("bgcolorchange.shpk", 0, &texture_set, true, None),
+        model_material_alpha_mode("bgcolorchange.shpk", 0, &texture_set, true, None),
         MaterialAlphaMode::Mask
     );
     assert_eq!(
-        weapon_material_alpha_mode("bg.shpk", 0, &texture_set, false, None),
+        model_material_alpha_mode("bg.shpk", 0, &texture_set, false, None),
         MaterialAlphaMode::Blend
     );
 }
@@ -4062,7 +4060,7 @@ fn weapon_components_use_their_own_subset_of_the_shared_imc() {
     );
     let loaded = load_weapon_model_from_resource_request(
         &mut crate::assets::MemoryResource::new(files),
-        &WeaponModelLoadRequest {
+        &ModelLoadRequest {
             item_id: 1,
             item_name: String::new(),
             model_main: 337 | (1 << 16) | (1 << 32),
@@ -4237,13 +4235,13 @@ fn character_scroll_variant_and_slot_constants_parse_all_dxbc_values() {
 
 #[test]
 fn character_reflection_does_not_apply_spurious_alpha_threshold_cutout() {
-    let textures = WeaponTextureSet::default();
+    let textures = ModelTextureSet::default();
     assert_eq!(
-        weapon_material_alpha_mode("characterreflection.shpk", 0, &textures, false, Some(0.5)),
+        model_material_alpha_mode("characterreflection.shpk", 0, &textures, false, Some(0.5)),
         MaterialAlphaMode::Opaque
     );
     assert_eq!(
-        weapon_material_alpha_mode("character.shpk", 0, &textures, false, Some(0.5)),
+        model_material_alpha_mode("character.shpk", 0, &textures, false, Some(0.5)),
         MaterialAlphaMode::Mask
     );
 }
@@ -4279,7 +4277,7 @@ fn dawntrail_color_table_rows_preserve_scroll_slot_and_signed_mask() {
     let mut row_b = row_a.clone();
     row_b.sphere_mask = -0.6;
     row_b.unknown8 = 2.0;
-    let rows = weapon_color_table_rows(&ParsedColorTable::DawntrailColorTable(
+    let rows = model_color_table_rows(&ParsedColorTable::DawntrailColorTable(
         DawntrailColorTableData {
             rows: vec![row_a.clone(), row_b],
         },

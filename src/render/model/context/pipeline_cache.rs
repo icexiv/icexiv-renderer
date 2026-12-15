@@ -132,7 +132,7 @@ impl ModelRenderContext {
             &self.gpu.device,
             post_shader,
             &self.gpu.post_pipeline_layout,
-            "weapon-bloom-pass pipeline",
+            "model-bloom-pass pipeline",
             "blur_fs",
             POST_FORMAT,
         ));
@@ -153,7 +153,7 @@ impl ModelRenderContext {
             &self.gpu.device,
             post_shader,
             &self.gpu.post_pipeline_layout,
-            "weapon compose pipeline",
+            "model compose pipeline",
             "compose_fs",
             format,
         );
@@ -320,7 +320,7 @@ impl ModelRenderContext {
         if self.pipelines.vfx_shader.is_none() {
             self.pipelines.vfx_shader = Some(self.gpu.device.create_shader_module(
                 wgpu::ShaderModuleDescriptor {
-                    label: Some("weapon vfx particle shader"),
+                    label: Some("model vfx particle shader"),
                     source: wgpu::ShaderSource::Wgsl(
                         include_str!(concat!(env!("OUT_DIR"), "/vfx.wgsl")).into(),
                     ),
@@ -337,7 +337,7 @@ impl ModelRenderContext {
         let vfx_shader = self.pipelines.vfx_shader.as_ref().unwrap();
         self.pipelines.vfx_depth_copy_pipeline = Some(self.gpu.device.create_render_pipeline(
             &wgpu::RenderPipelineDescriptor {
-                label: Some("weapon VFX soft depth snapshot pipeline"),
+                label: Some("model VFX soft depth snapshot pipeline"),
                 layout: Some(&self.gpu.vfx_soft_pipeline_layout),
                 vertex: wgpu::VertexState {
                     module: vfx_shader,
@@ -480,7 +480,7 @@ impl ModelRenderContext {
                 };
                 self.pipelines.vfx_decal_shader = Some(self.gpu.device.create_shader_module(
                     wgpu::ShaderModuleDescriptor {
-                        label: Some("weapon vfx decal shader"),
+                        label: Some("model vfx decal shader"),
                         source: wgpu::ShaderSource::Wgsl(src.into()),
                     },
                 ));
@@ -492,7 +492,7 @@ impl ModelRenderContext {
                         self.gpu
                             .device
                             .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                                label: Some(&format!("weapon vfx decal pipeline ({blend_mode:?})")),
+                                label: Some(&format!("model vfx decal pipeline ({blend_mode:?})")),
                                 layout: Some(&self.gpu.vfx_decal_pipeline_layout),
                                 vertex: wgpu::VertexState {
                                     module: shader,
@@ -647,7 +647,7 @@ impl ModelRenderContext {
             .device
             .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(&format!(
-                    "weapon VFX {}pipeline {key:?}",
+                    "model VFX {}pipeline {key:?}",
                     if soft { "soft " } else { "" }
                 )),
                 layout: Some(if soft {

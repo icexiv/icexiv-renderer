@@ -339,7 +339,7 @@ impl MaterialDecalPass {
         ctx: &ModelRenderContext,
         instances: &[&ModelInstance],
         lods: &[FrameLod],
-        auras: &[&WeaponVfxAuraResource],
+        auras: &[&ModelVfxAuraResource],
         dissolves: &[&VfxDissolveResource],
         batches: &[&VfxParticles],
         draws: &[(usize, VfxDrawItem)],

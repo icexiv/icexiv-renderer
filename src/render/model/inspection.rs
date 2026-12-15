@@ -19,7 +19,7 @@ impl SurfacePipeline {
         (index, instance): (usize, &'a ModelInstance),
         batch: &DrawBatch,
         sorted: Option<Range<u32>>,
-        auras: &'a [&'a WeaponVfxAuraResource],
+        auras: &'a [&'a ModelVfxAuraResource],
         dissolves: &'a [&'a VfxDissolveResource],
         capture: &mut Option<Vec<SurfaceDraw>>,
     ) {

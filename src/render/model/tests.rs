@@ -361,8 +361,8 @@ fn aura_bind_group_can_draw_matching_model_surface() {
         AvfxColorCurve, AvfxCurve, AvfxCurveKey, AvfxEmitter, AvfxEmitterItem, AvfxFile,
         AvfxParticle, AvfxParticleData, AvfxParticleDataModelSkin, AvfxParticleTexture,
         AvfxTimeline, AvfxTimelineItem, AvfxUvSet, EmitterType, ParticleType, VfxPlayback,
-        VfxTextureRgba, WeaponVfxAttachment, WeaponVfxAttachments, WeaponVfxData,
-        WeaponVfxModelTargets,
+        VfxTextureRgba, ModelVfxAttachment, ModelVfxAttachments, ModelVfxData,
+        ModelVfxModelTargets,
     };
 
     let constant = |value| AvfxCurve {
@@ -394,10 +394,10 @@ fn aura_bind_group_can_draw_matching_model_surface() {
         textures: Vec::new(),
         meshes: vec![mesh],
     };
-    let mounts = WeaponVfxAttachments {
-        attachments: vec![WeaponVfxAttachment {
+    let mounts = ModelVfxAttachments {
+        attachments: vec![ModelVfxAttachment {
             model_path: "target.mdl".into(),
-            data: WeaponVfxData {
+            data: ModelVfxData {
                 avfx_path: "aura.avfx".into(),
                 file: AvfxFile {
                     timelines: vec![AvfxTimeline {
@@ -468,7 +468,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
                 ..Default::default()
             },
         }],
-        model_skin_targets: WeaponVfxModelTargets {
+        model_skin_targets: ModelVfxModelTargets {
             weapon: Some("target.mdl".into()),
             ..Default::default()
         },
@@ -484,7 +484,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
             .with_output_dir(model_skin_snapshot_dir())
             .with_viewport(96, 96)
             .with_hdr_scene_capture()
-            .with_weapon_vfx(mounts.clone(), 0.1);
+            .with_model_vfx(mounts.clone(), 0.1);
         let baseline = render_model_snapshot_with_options(options.clone(), &model)
             .expect("draw model with default overlay bind group")
             .hdr_scene_rgba
@@ -588,7 +588,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
         .with_viewport(128, 96)
         .with_camera(0.0, 0.0, 3.2, [0.0; 2])
         .with_hdr_scene_capture()
-        .with_weapon_vfx(dual_mounts, 0.1);
+        .with_model_vfx(dual_mounts, 0.1);
     let dual_baseline = render_model_snapshot_with_options(dual_options.clone(), &dual_model)
         .expect("draw both model targets without Aura")
         .hdr_scene_rgba
@@ -634,7 +634,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
     }
     let body_pixels = |flags: &[i32], enabled: bool| {
         let mut body_mounts = mounts.clone();
-        body_mounts.model_skin_targets = WeaponVfxModelTargets {
+        body_mounts.model_skin_targets = ModelVfxModelTargets {
             body: vec!["body.mdl".into()],
             ..Default::default()
         };
@@ -654,7 +654,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
             .with_viewport(128, 96)
             .with_camera(0.0, 0.0, 3.2, [0.0; 2])
             .with_hdr_scene_capture()
-            .with_weapon_vfx(body_mounts, 0.1);
+            .with_model_vfx(body_mounts, 0.1);
         render_model_snapshot_with_options(if enabled { options.with_all_unambiguous_auras() } else { options }, &body_model)
             .expect("render body Aura").hdr_scene_rgba.unwrap()
     };
@@ -694,7 +694,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
                 .with_output_dir(model_skin_snapshot_dir())
                 .with_viewport(96, 96)
                 .with_hdr_scene_capture()
-                .with_weapon_vfx(attachment, 0.1)
+                .with_model_vfx(attachment, 0.1)
                 .with_aura_definition(0, 0),
             &model,
         )
@@ -749,7 +749,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
                 ..Default::default()
             })
             .with_hdr_scene_capture()
-            .with_weapon_vfx(attachment, 0.1)
+            .with_model_vfx(attachment, 0.1)
             .with_aura_definition(0, 0),
             &roll_model,
         )
@@ -804,7 +804,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
                     ..Default::default()
                 })
                 .with_hdr_scene_capture()
-                .with_weapon_vfx(attachment, 0.1)
+                .with_model_vfx(attachment, 0.1)
                 .with_aura_definition(0, 0),
             &model,
         )
@@ -843,7 +843,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
                 .with_viewport(96, 96)
                 .with_camera(0.0, 0.0, 3.2, [0.0; 2])
                 .with_hdr_scene_capture()
-                .with_weapon_vfx(attachment, 0.1)
+                .with_model_vfx(attachment, 0.1)
                 .with_aura_definition(0, 0),
             &normal_model,
         )
@@ -890,7 +890,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
             .with_output_dir(model_skin_snapshot_dir())
             .with_viewport(96, 96)
             .with_hdr_scene_capture()
-            .with_weapon_vfx(attachment, 0.1)
+            .with_model_vfx(attachment, 0.1)
             .with_aura_definition(0, 0)
             .with_render_options(ModelRenderOptions {
                 instance_env_parameter_w: f32::from(enabled),
@@ -941,7 +941,7 @@ fn aura_first_plane_uses_zy_model_position() {
         AvfxColorCurve, AvfxCurve, AvfxCurveKey, AvfxEmitter, AvfxEmitterItem, AvfxFile,
         AvfxParticle, AvfxParticleData, AvfxParticleDataModelSkin, AvfxParticleTexture,
         AvfxTimeline, AvfxTimelineItem, AvfxUvSet, EmitterType, ParticleType, VfxTextureRgba,
-        WeaponVfxAttachment, WeaponVfxAttachments, WeaponVfxData, WeaponVfxModelTargets,
+        ModelVfxAttachment, ModelVfxAttachments, ModelVfxData, ModelVfxModelTargets,
     };
 
     let constant = |value| AvfxCurve {
@@ -972,10 +972,10 @@ fn aura_first_plane_uses_zy_model_position() {
         textures: Vec::new(),
         meshes: vec![mesh],
     };
-    let mut mounts = WeaponVfxAttachments {
-        attachments: vec![WeaponVfxAttachment {
+    let mut mounts = ModelVfxAttachments {
+        attachments: vec![ModelVfxAttachment {
             model_path: "target.mdl".into(),
-            data: WeaponVfxData {
+            data: ModelVfxData {
                 avfx_path: "aura-zy.avfx".into(),
                 file: AvfxFile {
                     timelines: vec![AvfxTimeline {
@@ -1038,7 +1038,7 @@ fn aura_first_plane_uses_zy_model_position() {
                 ..Default::default()
             },
         }],
-        model_skin_targets: WeaponVfxModelTargets {
+        model_skin_targets: ModelVfxModelTargets {
             weapon: Some("target.mdl".into()),
             ..Default::default()
         },
@@ -1072,7 +1072,7 @@ fn aura_first_plane_uses_zy_model_position() {
                 .with_output_dir(model_skin_snapshot_dir())
                 .with_viewport(96, 96)
                 .with_hdr_scene_capture()
-                .with_weapon_vfx(attachment, 0.1)
+                .with_model_vfx(attachment, 0.1)
                 .with_aura_definition(0, 0),
             &model,
         )
@@ -4703,10 +4703,10 @@ fn mounted_scene_effect_changes_hdr_pixels_only_during_its_owner_lifetime() {
     };
     let baseline = render(options.clone());
     for (ty, data) in filters {
-        let mut mounts = WeaponVfxAttachments {
-            attachments: vec![WeaponVfxAttachment {
+        let mut mounts = ModelVfxAttachments {
+            attachments: vec![ModelVfxAttachment {
                 model_path: "effector.mdl".into(),
-                data: WeaponVfxData {
+                data: ModelVfxData {
                     file: AvfxFile {
                         timelines: vec![AvfxTimeline {
                             binder_index: -1,
@@ -4740,12 +4740,12 @@ fn mounted_scene_effect_changes_hdr_pixels_only_during_its_owner_lifetime() {
             }],
             ..Default::default()
         };
-        let before = render(options.clone().with_weapon_vfx(mounts.clone(), 0.));
+        let before = render(options.clone().with_model_vfx(mounts.clone(), 0.));
         assert!(before == baseline);
-        let during = render(options.clone().with_weapon_vfx(mounts.clone(), 0.2));
-        let mut after_options = options.clone().with_weapon_vfx(mounts.clone(), 1.);
-        after_options.weapon_vfx_camera_inputs = (0..=30)
-            .map(|frame| crate::render::test_support::WeaponVfxCameraInput {
+        let during = render(options.clone().with_model_vfx(mounts.clone(), 0.2));
+        let mut after_options = options.clone().with_model_vfx(mounts.clone(), 1.);
+        after_options.model_vfx_camera_inputs = (0..=30)
+            .map(|frame| crate::render::test_support::ModelVfxCameraInput {
                 time: frame as f32 / 30.,
                 yaw: 0.,
                 pitch: 0.,
@@ -4771,15 +4771,15 @@ fn mounted_scene_effect_changes_hdr_pixels_only_during_its_owner_lifetime() {
             // An unmasked parallel effect without AStr has zero merge coverage.
             blur.angle_strength = None;
             pair.attachments.push(suppressed);
-            assert!(render(options.clone().with_weapon_vfx(pair.clone(), 0.2)) == baseline);
+            assert!(render(options.clone().with_model_vfx(pair.clone(), 0.2)) == baseline);
             pair.attachments.reverse();
-            assert!(render(options.clone().with_weapon_vfx(pair, 0.2)) == during);
+            assert!(render(options.clone().with_model_vfx(pair, 0.2)) == during);
         }
         assert!(after == baseline, "EfVT {ty} outlived its emitter");
         if ty < 2 {
             mounts.attachments[0].data.file.effectors[0].affect_game = false;
             assert!(
-                render(options.clone().with_weapon_vfx(mounts.clone(), 0.2)) == baseline,
+                render(options.clone().with_model_vfx(mounts.clone(), 0.2)) == baseline,
                 "private light reached model"
             );
             if ty == 1 {
@@ -4804,15 +4804,15 @@ fn mounted_scene_effect_changes_hdr_pixels_only_during_its_owner_lifetime() {
                 });
                 let mut receiver_only = mounts.clone();
                 receiver_only.attachments = vec![receiver.clone()];
-                let unlit = render(options.clone().with_weapon_vfx(receiver_only, 0.2));
+                let unlit = render(options.clone().with_model_vfx(receiver_only, 0.2));
                 assert!(unlit != baseline, "receiver quad missing");
                 mounts.attachments.push(receiver);
                 assert!(
-                    render(options.clone().with_weapon_vfx(mounts.clone(), 0.2)) == unlit,
+                    render(options.clone().with_model_vfx(mounts.clone(), 0.2)) == unlit,
                     "private light reached another Document"
                 );
                 mounts.attachments[0].data.file.effectors[0].affect_other_vfx = true;
-                let shared = render(options.clone().with_weapon_vfx(mounts.clone(), 0.2));
+                let shared = render(options.clone().with_model_vfx(mounts.clone(), 0.2));
                 assert!(shared != unlit, "shared light missed another Document");
                 let mut own = mounts.attachments.remove(0).data.file.effectors.remove(0);
                 own.affect_other_vfx = false;
@@ -4820,7 +4820,7 @@ fn mounted_scene_effect_changes_hdr_pixels_only_during_its_owner_lifetime() {
                 file.effectors.push(own);
                 file.emitters[0].effector_index = 0;
                 assert!(
-                    render(options.clone().with_weapon_vfx(mounts, 0.2)) == shared,
+                    render(options.clone().with_model_vfx(mounts, 0.2)) == shared,
                     "owner missed its private light"
                 );
             }

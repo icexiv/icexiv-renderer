@@ -2,12 +2,12 @@ use super::mesh::{
     EquipmentModelPathContext, ModelPathContext, load_model_meshes_from_async_resource,
 };
 use super::outfit::load_imc_entry_from_async_resource;
-use super::staining::{load_weapon_staining_templates_from_async_resource, normalize_stain_ids};
+use super::staining::{load_staining_templates_from_async_resource, normalize_stain_ids};
 use super::texture::attach_shared_material_arrays_from_async_resource;
-use super::weapon::WeaponModelMeshLoadFailure;
+use super::model_load::ModelMeshLoadFailure;
 use crate::assets::model::{
     EQUIPMENT_MODEL_FALLBACK_RACE_ID, LoadedModel, PackedEquipmentModelId, PackedModelId,
-    WeaponCatalogItem, ModelLoadRole, calculate_model_bounds, equipment_slot_info,
+    ModelCatalogItem, ModelLoadRole, calculate_model_bounds, equipment_slot_info,
 };
 use crate::assets::resource::{AsyncResource, SyncResource, block_on_ready};
 use std::collections::HashMap;
@@ -49,8 +49,8 @@ impl EquipmentModelLoadRequest {
     }
 }
 
-impl From<&WeaponCatalogItem> for EquipmentModelLoadRequest {
-    fn from(item: &WeaponCatalogItem) -> Self {
+impl From<&ModelCatalogItem> for EquipmentModelLoadRequest {
+    fn from(item: &ModelCatalogItem) -> Self {
         Self {
             item_id: item.id,
             item_name: item.name.clone(),
@@ -93,7 +93,7 @@ pub async fn load_equipment_model_from_async_resource<R: AsyncResource + ?Sized>
     let mut color_table_sources = HashMap::new();
     let stain_ids = request.normalized_stain_ids();
     let staining =
-        load_weapon_staining_templates_from_async_resource(resource, stain_ids, &mut loaded_paths)
+        load_staining_templates_from_async_resource(resource, stain_ids, &mut loaded_paths)
             .await;
 
     let mut imc_cache = HashMap::new();
@@ -125,7 +125,7 @@ pub async fn load_equipment_model_from_async_resource<R: AsyncResource + ?Sized>
         &mut color_table_sources,
     )
     .await
-    .map_err(WeaponModelMeshLoadFailure::into_error)?;
+    .map_err(ModelMeshLoadFailure::into_error)?;
 
     if let Some(model_sub) = model_sub {
         if model_sub.raw != model_main.raw {

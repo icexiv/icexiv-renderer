@@ -46,7 +46,7 @@ impl MaterialBindings {
             })
             .collect();
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("weapon material bind group"),
+            label: Some("model material bind group"),
             layout,
             entries: &entries,
         });
@@ -140,7 +140,7 @@ pub(crate) fn create_material_bind_groups<M: ModelRenderData + ?Sized>(
         usage: wgpu::BufferUsages::STORAGE,
     });
     let overlay_uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("weapon default surface overlay uniform"),
+        label: Some("model default surface overlay uniform"),
         contents: bytemuck::bytes_of(&SurfaceOverlayUniform {
             aura_params: [[0.0; 4]; 16],
         }),
@@ -660,7 +660,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         scroll_slot1: material_character_scroll_slot(material.character_scroll_slot1),
     };
     let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("weapon material uniform"),
+        label: Some("model material uniform"),
         contents: &uniform.pack(profile),
         usage: wgpu::BufferUsages::UNIFORM,
     });
@@ -669,7 +669,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         .or(material.base_color_texture)
         .and_then(|index| model.textures().get(index).map(|texture| (index, texture)))
         .map(|(index, texture)| {
-            let label = format!("weapon texture {}", texture.path);
+            let label = format!("model texture {}", texture.path);
             if reflection_catchlight.is_some() {
                 (
                     MaterialTextureKey::Mipped {
@@ -696,7 +696,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
                     rgba: [255, 255, 255, 255],
                     semantic: RgbaMipSemantic::SrgbColor,
                 },
-                "weapon white texture".to_string(),
+                "model white texture".to_string(),
             )
         });
     let (mask_key, mask_label) = effective_mask_texture
@@ -707,7 +707,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
                     index,
                     semantic: RgbaMipSemantic::LinearData,
                 },
-                format!("weapon mask texture {}", texture.path),
+                format!("model mask texture {}", texture.path),
             )
         })
         .unwrap_or_else(|| {
@@ -716,14 +716,14 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
                     rgba: [255, 128, 0, 255],
                     semantic: RgbaMipSemantic::LinearData,
                 },
-                "weapon neutral mask texture".to_string(),
+                "model neutral mask texture".to_string(),
             )
         });
     let (emissive_key, emissive_label) = material
         .emissive_texture
         .and_then(|index| model.textures().get(index).map(|texture| (index, texture)))
         .map(|(index, texture)| {
-            let label = format!("weapon emissive texture {}", texture.path);
+            let label = format!("model emissive texture {}", texture.path);
             {
                 (
                     MaterialTextureKey::Mipped {
@@ -742,7 +742,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
                     rgba: [0, 0, 0, 255],
                     semantic: RgbaMipSemantic::SrgbColor,
                 },
-                "weapon black emissive texture".to_string(),
+                "model black emissive texture".to_string(),
             )
         });
     let (normal_key, normal_label) = effective_normal_texture
@@ -753,7 +753,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
                     index,
                     semantic: RgbaMipSemantic::PackedNormalRg,
                 },
-                format!("weapon normal texture {}", texture.path),
+                format!("model normal texture {}", texture.path),
             )
         })
         .unwrap_or_else(|| {
@@ -762,14 +762,14 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
                     rgba: [128, 128, 255, 255],
                     semantic: RgbaMipSemantic::PackedNormalRg,
                 },
-                "weapon flat normal texture".to_string(),
+                "model flat normal texture".to_string(),
             )
         });
     let (specular_key, specular_label) = material
         .specular_texture
         .and_then(|index| model.textures().get(index).map(|texture| (index, texture)))
         .map(|(index, texture)| {
-            let label = format!("weapon specular texture {}", texture.path);
+            let label = format!("model specular texture {}", texture.path);
             {
                 (
                     MaterialTextureKey::Mipped {
@@ -797,7 +797,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
                     },
                     semantic: RgbaMipSemantic::LinearData,
                 },
-                "weapon neutral specular texture".to_string(),
+                "model neutral specular texture".to_string(),
             )
         });
     let uses_secondary_maps = prepared_material.feature_flags.uses_secondary_maps;
@@ -820,7 +820,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
                     index,
                     format: secondary_format,
                 },
-                format!("weapon secondary color texture {}", texture.path),
+                format!("model secondary color texture {}", texture.path),
             )
         })
         .unwrap_or_else(|| {
@@ -833,7 +833,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
                     },
                     format: secondary_format,
                 },
-                "weapon neutral secondary color texture".to_string(),
+                "model neutral secondary color texture".to_string(),
             )
         });
     // bgcrestchange PS samples ColorMap1 at map2 UV and blends it over ColorMap0.
@@ -851,7 +851,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
                     index,
                     format: wgpu::TextureFormat::Rgba8Unorm,
                 },
-                format!("weapon ColorTable index texture {}", texture.path),
+                format!("model ColorTable index texture {}", texture.path),
             )
         })
         .unwrap_or_else(|| {
@@ -860,7 +860,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
                     rgba: [0, 0, 0, 255],
                     format: wgpu::TextureFormat::Rgba8Unorm,
                 },
-                "weapon neutral ColorTable index texture".to_string(),
+                "model neutral ColorTable index texture".to_string(),
             )
         });
     let (decal_key, decal_label) = material
@@ -880,7 +880,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
                         RgbaMipSemantic::SrgbColor
                     },
                 },
-                format!("weapon face decal texture {}", texture.path),
+                format!("model face decal texture {}", texture.path),
             )
         })
         .unwrap_or_else(|| {
@@ -889,7 +889,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
                     rgba: [0; 4],
                     semantic: RgbaMipSemantic::SrgbColor,
                 },
-                "weapon transparent face decal texture".to_string(),
+                "model transparent face decal texture".to_string(),
             )
         });
     let decal_texture = cached_material_texture(
@@ -1101,7 +1101,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     let material_bind_group =
         MaterialBindings::new(device, layout, profile.bindings().contains(&31), bindings);
     let overlay_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("weapon surface overlay bind group"),
+        label: Some("model surface overlay bind group"),
         layout: overlay_layout,
         entries: &[
             wgpu::BindGroupEntry {

@@ -31,7 +31,7 @@ impl ModelRenderContext {
         pan: [f32; 2],
         options: ModelRenderOptions,
         batches: &[&VfxParticles],
-        auras: &[&WeaponVfxAuraResource],
+        auras: &[&ModelVfxAuraResource],
         dissolves: &[&VfxDissolveResource],
     ) {
         let options = options.normalized();
@@ -254,7 +254,7 @@ impl ModelRenderContext {
     fn upload_frame(
         &self,
         uniform: &CameraUniform,
-        auras: &[&WeaponVfxAuraResource],
+        auras: &[&ModelVfxAuraResource],
         options: ModelRenderOptions,
     ) {
         self.gpu
@@ -309,7 +309,7 @@ impl ModelRenderContext {
         pan: [f32; 2],
         options: ModelRenderOptions,
         batches: &[&VfxParticles],
-        auras: &[&WeaponVfxAuraResource],
+        auras: &[&ModelVfxAuraResource],
     ) -> PreparedFrame {
         let (bounds_center, bounds_radius) = scene_bounds(instances);
         let mut uniform = camera_uniform(

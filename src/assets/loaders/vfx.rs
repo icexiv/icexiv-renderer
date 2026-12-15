@@ -9,7 +9,7 @@ use crate::assets::skeleton::{ModelSkeleton, load_skeleton_from_sklb_bytes};
 pub fn load_weapon_vfx_from_resource<R: crate::assets::resource::Resource>(
     resource: &mut R,
     model: &LoadedModel,
-) -> anyhow::Result<Option<crate::assets::WeaponVfxData>> {
+) -> anyhow::Result<Option<crate::assets::ModelVfxData>> {
     block_on_ready(load_weapon_vfx_from_async_resource(
         &SyncResource::new(resource),
         model,
@@ -19,7 +19,7 @@ pub fn load_weapon_vfx_from_resource<R: crate::assets::resource::Resource>(
 pub async fn load_weapon_vfx_from_async_resource<R: AsyncResource + ?Sized>(
     resource: &R,
     model: &LoadedModel,
-) -> anyhow::Result<Option<crate::assets::WeaponVfxData>> {
+) -> anyhow::Result<Option<crate::assets::ModelVfxData>> {
     load_weapon_vfx_model_from_async_resource(
         resource,
         model.model_main,
@@ -32,7 +32,7 @@ async fn load_weapon_vfx_model_from_async_resource<R: AsyncResource + ?Sized>(
     resource: &R,
     model: PackedModelId,
     model_path: &str,
-) -> anyhow::Result<Option<crate::assets::WeaponVfxData>> {
+) -> anyhow::Result<Option<crate::assets::ModelVfxData>> {
     use anyhow::Context;
 
     let Some(body_id) = weapon_vfx_body(model, model_path)? else {
@@ -104,7 +104,7 @@ async fn load_weapon_vfx_model_from_async_resource<R: AsyncResource + ?Sized>(
             }
         }
         let bind_points = match resource.read(model_path).await {
-            Ok(bytes) => parse_weapon_vfx_bind_points(model_path, &bytes, &mut diagnostics),
+            Ok(bytes) => parse_model_vfx_bind_points(model_path, &bytes, &mut diagnostics),
             Err(error) => {
                 diagnostics.push(format!(
                     "VFX bind point resource unavailable: {model_path}: {error}"
@@ -124,8 +124,8 @@ async fn load_weapon_vfx_model_from_async_resource<R: AsyncResource + ?Sized>(
             }
         };
         let skeleton =
-            parse_weapon_vfx_skeleton(&skeleton_path, skeleton_bytes.as_deref(), &mut diagnostics);
-        return Ok(Some(crate::assets::WeaponVfxData {
+            parse_model_vfx_skeleton(&skeleton_path, skeleton_bytes.as_deref(), &mut diagnostics);
+        return Ok(Some(crate::assets::ModelVfxData {
             avfx_path,
             vfx_id,
             bind_points,
@@ -179,7 +179,7 @@ fn weapon_vfx_body(model: PackedModelId, path: &str) -> anyhow::Result<Option<u1
 pub fn load_weapon_vfx_attachments_from_resource<R: crate::assets::resource::Resource>(
     resource: &mut R,
     model: &LoadedModel,
-) -> anyhow::Result<Option<crate::assets::WeaponVfxAttachments>> {
+) -> anyhow::Result<Option<crate::assets::ModelVfxAttachments>> {
     block_on_ready(load_weapon_vfx_attachments_from_async_resource(
         &SyncResource::new(resource),
         model,
@@ -189,31 +189,31 @@ pub fn load_weapon_vfx_attachments_from_resource<R: crate::assets::resource::Res
 pub async fn load_weapon_vfx_attachments_from_async_resource<R: AsyncResource + ?Sized>(
     resource: &R,
     model: &LoadedModel,
-) -> anyhow::Result<Option<crate::assets::WeaponVfxAttachments>> {
+) -> anyhow::Result<Option<crate::assets::ModelVfxAttachments>> {
     let models = loaded_weapon_vfx_models(model)?;
-    let mut loaded = crate::assets::WeaponVfxAttachments {
+    let mut loaded = crate::assets::ModelVfxAttachments {
         model_skin_targets: weapon_vfx_model_targets(&models),
         ..Default::default()
     };
     for (packed, path) in models {
         let result = load_weapon_vfx_model_from_async_resource(resource, packed, path).await;
-        collect_weapon_vfx_attachment(&mut loaded, path, result);
+        collect_model_vfx_attachment(&mut loaded, path, result);
     }
-    finish_weapon_vfx_attachments(loaded)
+    finish_model_vfx_attachments(loaded)
 }
 
 /// Asynchronous counterpart of [`load_weapon_vfx_attachments_from_resource`].
 
 pub(crate) fn loaded_weapon_aura_targets(
     model: &LoadedModel,
-) -> anyhow::Result<crate::assets::WeaponVfxModelTargets> {
+) -> anyhow::Result<crate::assets::ModelVfxModelTargets> {
     Ok(weapon_vfx_model_targets(&loaded_weapon_vfx_models(model)?))
 }
 
 fn weapon_vfx_model_targets(
     models: &[(PackedModelId, &str)],
-) -> crate::assets::WeaponVfxModelTargets {
-    crate::assets::WeaponVfxModelTargets {
+) -> crate::assets::ModelVfxModelTargets {
+    crate::assets::ModelVfxModelTargets {
         weapon: models.first().map(|(_, path)| (*path).to_string()),
         off_hand: models.get(1).map(|(_, path)| (*path).to_string()),
         ..Default::default()
@@ -241,13 +241,13 @@ fn loaded_weapon_vfx_models(model: &LoadedModel) -> anyhow::Result<Vec<(PackedMo
     Ok(targets)
 }
 
-fn collect_weapon_vfx_attachment(
-    loaded: &mut crate::assets::WeaponVfxAttachments,
+fn collect_model_vfx_attachment(
+    loaded: &mut crate::assets::ModelVfxAttachments,
     model_path: &str,
-    result: anyhow::Result<Option<crate::assets::WeaponVfxData>>,
+    result: anyhow::Result<Option<crate::assets::ModelVfxData>>,
 ) {
     match result {
-        Ok(Some(data)) => loaded.attachments.push(crate::assets::WeaponVfxAttachment {
+        Ok(Some(data)) => loaded.attachments.push(crate::assets::ModelVfxAttachment {
             model_path: model_path.to_string(),
             data,
         }),
@@ -256,9 +256,9 @@ fn collect_weapon_vfx_attachment(
     }
 }
 
-fn finish_weapon_vfx_attachments(
-    loaded: crate::assets::WeaponVfxAttachments,
-) -> anyhow::Result<Option<crate::assets::WeaponVfxAttachments>> {
+fn finish_model_vfx_attachments(
+    loaded: crate::assets::ModelVfxAttachments,
+) -> anyhow::Result<Option<crate::assets::ModelVfxAttachments>> {
     if !loaded.attachments.is_empty() {
         Ok(Some(loaded))
     } else if loaded.diagnostics.is_empty() {
@@ -268,7 +268,7 @@ fn finish_weapon_vfx_attachments(
     }
 }
 
-fn parse_weapon_vfx_bind_points(
+fn parse_model_vfx_bind_points(
     path: &str,
     bytes: &[u8],
     diagnostics: &mut Vec<String>,
@@ -292,7 +292,7 @@ fn parse_weapon_vfx_bind_points(
     }
 }
 
-fn parse_weapon_vfx_skeleton(
+fn parse_model_vfx_skeleton(
     path: &str,
     bytes: Option<&[u8]>,
     diagnostics: &mut Vec<String>,

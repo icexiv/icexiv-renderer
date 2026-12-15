@@ -44,7 +44,7 @@ impl ModelRenderContext {
             cache.bind(
                 &self.gpu.device,
                 &wgpu::BindGroupDescriptor {
-                    label: Some("weapon vfx scene-copy bind group"),
+                    label: Some("model vfx scene-copy bind group"),
                     layout: &self.gpu.vfx_scene_bind_group_layout,
                     entries: &scene_entries(),
                 },
@@ -64,7 +64,7 @@ impl ModelRenderContext {
             cache.bind(
                 &self.gpu.device,
                 &wgpu::BindGroupDescriptor {
-                    label: Some("weapon vfx decal projection bind group"),
+                    label: Some("model vfx decal projection bind group"),
                     layout: &self.gpu.vfx_decal_bind_group_layout,
                     entries: &[
                         wgpu::BindGroupEntry {
@@ -165,9 +165,9 @@ impl ModelRenderContext {
                 .expect("soft depth target is initialized")
         });
         let source_depth_bind_group = soft_depth_view
-            .map(|_| create_depth_bind_group(depth_view, "weapon VFX source depth bind group"));
+            .map(|_| create_depth_bind_group(depth_view, "model VFX source depth bind group"));
         let soft_depth_bind_group = soft_depth_view
-            .map(|view| create_depth_bind_group(view, "weapon VFX soft-particle depth bind group"));
+            .map(|view| create_depth_bind_group(view, "model VFX soft-particle depth bind group"));
 
         ParticleBindings {
             scene: scene_copy_bind_group,
@@ -196,7 +196,7 @@ impl ModelRenderContext {
                 Phase::Snapshot => target.snapshot_scene(encoder, target.post.snapshot()),
                 Phase::SoftDepth => {
                     let mut depth_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("weapon VFX soft depth snapshot pass"),
+                        label: Some("model VFX soft depth snapshot pass"),
                         color_attachments: &[],
                         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                             view: soft_depth_view.expect("soft segment requires a depth snapshot"),

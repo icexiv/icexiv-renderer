@@ -449,7 +449,7 @@ struct AmbientTargets {
 pub(super) struct Casters<'a> {
     pub(super) models: &'a [&'a ModelInstance],
     pub(super) lods: &'a [FrameLod],
-    pub(super) auras: &'a [&'a WeaponVfxAuraResource],
+    pub(super) auras: &'a [&'a ModelVfxAuraResource],
     pub(super) dissolves: &'a [&'a VfxDissolveResource],
 }
 

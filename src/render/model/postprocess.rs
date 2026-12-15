@@ -100,7 +100,7 @@ impl PostProcessState {
     ) -> Self {
         let scene_texture = create_post_texture(
             device,
-            "weapon scene texture",
+            "model scene texture",
             width,
             height,
             wgpu::TextureUsages::COPY_SRC,
@@ -126,14 +126,14 @@ impl PostProcessState {
                     .create_view(&wgpu::TextureViewDescriptor::default())
             })
         };
-        let msaa_scene_view = multisampled("weapon msaa scene texture");
+        let msaa_scene_view = multisampled("model msaa scene texture");
         let msaa_glare_delta = multisampled("multisampled material glare");
         let glare_delta = create_post_texture_view(device, "material glare", width, height);
-        let blur_a_view = create_post_texture_view(device, "weapon-bloom-pass a", width, height);
-        let blur_b_view = create_post_texture_view(device, "weapon-bloom-pass b", width, height);
+        let blur_a_view = create_post_texture_view(device, "model-bloom-pass a", width, height);
+        let blur_b_view = create_post_texture_view(device, "model-bloom-pass b", width, height);
 
         let blur_horizontal_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("weapon-bloom-pass horizontal uniform"),
+            label: Some("model-bloom-pass horizontal uniform"),
             contents: bytemuck::bytes_of(&PostUniform {
                 params: [1.0 / width as f32, 0.0, BLOOM_THRESHOLD, 1.0],
                 mask: [0.; 4],
@@ -142,7 +142,7 @@ impl PostProcessState {
             usage: wgpu::BufferUsages::UNIFORM,
         });
         let blur_vertical_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("weapon-bloom-pass vertical uniform"),
+            label: Some("model-bloom-pass vertical uniform"),
             contents: bytemuck::bytes_of(&PostUniform {
                 params: [0.0, 1.0 / height as f32, 0.0, 0.0],
                 mask: [0.; 4],
@@ -159,7 +159,7 @@ impl PostProcessState {
             &blur_horizontal_buffer,
             &glare_delta,
             &scene_view,
-            "weapon-bloom-pass scene bind group",
+            "model-bloom-pass scene bind group",
         );
         let blur_a_bind_group = create_post_bind_group(
             device,
@@ -169,7 +169,7 @@ impl PostProcessState {
             &blur_vertical_buffer,
             &blur_a_view,
             &blur_a_view,
-            "weapon-bloom-pass a bind group",
+            "model-bloom-pass a bind group",
         );
         let compose_bind_group = create_post_bind_group(
             device,
@@ -179,7 +179,7 @@ impl PostProcessState {
             compose_uniform_buffer,
             &blur_b_view,
             &scene_view,
-            "weapon compose bind group",
+            "model compose bind group",
         );
 
         Self {
@@ -355,7 +355,7 @@ impl PostProcessState {
             return;
         }
         let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("weapon VFX soft-particle depth snapshot"),
+            label: Some("model VFX soft-particle depth snapshot"),
             size: wgpu::Extent3d {
                 width: self.width,
                 height: self.height,

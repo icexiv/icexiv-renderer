@@ -11,13 +11,13 @@ use super::mesh::{
     load_model_meshes_from_async_resource,
 };
 use super::staining::{
-    WeaponStainingTemplates, load_weapon_staining_templates_from_async_resource,
+    StainingTemplates, load_staining_templates_from_async_resource,
     normalize_stain_ids,
 };
 use super::texture::attach_shared_material_arrays_from_async_resource;
 #[cfg(not(target_arch = "wasm32"))]
-use super::weapon::normalize_game_dir;
-use super::weapon::{model_load_candidate, resource_error_status};
+use super::model_load::normalize_game_dir;
+use super::model_load::{model_load_candidate, resource_error_status};
 use crate::assets::chara_assemble::{CharacterCustomize, EarConcealment, character_part_paths};
 use crate::assets::character_make::CharacterAppearanceColors;
 use crate::assets::equipment_params::{
@@ -99,7 +99,7 @@ pub struct DressedCharacterData {
 /// 逐件着装场景的单件装备：该件独立网格/材质/纹理（种族骨变形已烘焙到请求
 /// 种族），附带遮蔽判定所需的 IMC/EQP 解析结果。`stain_ids` 传 `[0, 0]` 时
 /// 结果对（model_main, model_sub, 槽位, race）恒定，可做件级缓存；染色经
-/// [`apply_weapon_model_stains`](super::apply_weapon_model_stains) 在缓存副本上增量落地。
+/// [`apply_model_stains`](super::apply_model_stains) 在缓存副本上增量落地。
 #[derive(Clone, Debug)]
 pub struct DressedPieceModel {
     pub item_id: u32,
@@ -117,7 +117,7 @@ pub struct DressedPieceModel {
     /// （姿势世界 × 校正），不走 inverse bind。
     pub attach: Option<WeaponAttachInfo>,
     /// 该件模型（Rc 共享：免染基准可跨染色组合复用，染色副本由调用方经
-    /// [`apply_weapon_model_stains`](super::apply_weapon_model_stains) 另建）。
+    /// [`apply_model_stains`](super::apply_model_stains) 另建）。
     pub model: std::rc::Rc<LoadedModel>,
 }
 
@@ -302,10 +302,10 @@ pub(super) async fn load_imc_entry_from_async_resource<R: AsyncResource + ?Sized
 /// 共享染色模板按件克隆并覆写 stain_ids（模板本体 stain-agnostic，全装配
 /// 只读取一次 STM 文件）。
 fn staining_templates_for_piece(
-    shared: &WeaponStainingTemplates,
+    shared: &StainingTemplates,
     stain_ids: [u8; 2],
-) -> WeaponStainingTemplates {
-    WeaponStainingTemplates {
+) -> StainingTemplates {
+    StainingTemplates {
         stain_ids: normalize_stain_ids(stain_ids),
         legacy: shared.legacy.clone(),
         dawntrail: shared.dawntrail.clone(),
@@ -348,7 +348,7 @@ pub(crate) async fn load_dressed_model<R: AsyncResource + ?Sized>(
     let mut textures = Vec::new();
     let mut meshes = Vec::new();
     let mut color_table_sources = HashMap::new();
-    let staining = WeaponStainingTemplates::disabled([0, 0]);
+    let staining = StainingTemplates::disabled([0, 0]);
 
     // 身体部件循环与裸装装配一致（禁用染色 + per-part 外观切片写入）。
     let parts = character_part_paths(&request.customize);
@@ -409,10 +409,10 @@ pub(crate) async fn load_dressed_model<R: AsyncResource + ?Sized>(
         .iter()
         .any(|piece| piece.stain_ids.iter().any(|stain_id| *stain_id != 0));
     let equipment_staining = if any_stains {
-        load_weapon_staining_templates_from_async_resource(resource, [1, 0], &mut loaded_paths)
+        load_staining_templates_from_async_resource(resource, [1, 0], &mut loaded_paths)
             .await
     } else {
-        WeaponStainingTemplates::disabled([0, 0])
+        StainingTemplates::disabled([0, 0])
     };
     let eqp_table = load_equipment_parameter_table_from_async_resource(
         resource,
@@ -659,7 +659,7 @@ pub fn load_dressed_character_from_game_dir(
 struct DressedPieceLoadContext<'a> {
     race_code: u16,
     skeleton: Option<&'a ModelSkeleton>,
-    equipment_staining: &'a WeaponStainingTemplates,
+    equipment_staining: &'a StainingTemplates,
     eqp_table: Option<&'a EquipmentParameterTable>,
 }
 
@@ -1027,7 +1027,7 @@ async fn load_dressed_piece_from_async_resource<R: AsyncResource + ?Sized>(
 /// 加载逐件着装场景：身体走裸装角色装配管线，装备逐件
 /// 独立加载（按槽位序），遮蔽不在加载期落地（调用方按
 /// [`plan_dressed_concealment`] 组装隐藏标签）。件染色为 `[0, 0]` 时各件
-/// 结果可跨染色组合复用（件级缓存），染色经 [`apply_weapon_model_stains`](super::apply_weapon_model_stains)
+/// 结果可跨染色组合复用（件级缓存），染色经 [`apply_model_stains`](super::apply_model_stains)
 /// 增量落地。
 pub fn load_dressed_character_scene_from_resource<R: crate::assets::resource::Resource>(
     resource: &mut R,
@@ -1058,10 +1058,10 @@ pub async fn load_dressed_character_scene_from_async_resource<R: AsyncResource +
         .iter()
         .any(|piece| piece.stain_ids.iter().any(|stain_id| *stain_id != 0));
     let equipment_staining = if any_stains {
-        load_weapon_staining_templates_from_async_resource(resource, [1, 0], &mut loaded_paths)
+        load_staining_templates_from_async_resource(resource, [1, 0], &mut loaded_paths)
             .await
     } else {
-        WeaponStainingTemplates::disabled([0, 0])
+        StainingTemplates::disabled([0, 0])
     };
     let eqp_table = load_equipment_parameter_table_from_async_resource(
         resource,
@@ -1134,10 +1134,10 @@ pub async fn load_dressed_piece_model_from_async_resource<R: AsyncResource + ?Si
     let mut load_diagnostics = Vec::new();
     let mut loaded_paths = Vec::new();
     let equipment_staining = if piece.stain_ids.iter().any(|stain_id| *stain_id != 0) {
-        load_weapon_staining_templates_from_async_resource(resource, [1, 0], &mut loaded_paths)
+        load_staining_templates_from_async_resource(resource, [1, 0], &mut loaded_paths)
             .await
     } else {
-        WeaponStainingTemplates::disabled([0, 0])
+        StainingTemplates::disabled([0, 0])
     };
     let eqp_table = load_equipment_parameter_table_from_async_resource(
         resource,
@@ -1247,16 +1247,6 @@ impl EquipmentAttributeOcclusion {
             _ => false,
         }
     }
-
-    fn note_for(&self, slot_category: u32, name: &str) -> Option<String> {
-        match slot_category {
-            4 if self.top_hide.contains(&name) => Some(format!("top-gear:{name}")),
-            7 if (self.has_sho && name == "atr_leg") || self.dwn_hide.contains(&name) => {
-                Some(format!("dwn-gear:{name}"))
-            }
-            _ => None,
-        }
-    }
 }
 
 /// 计算逐件着装场景的遮蔽计划（纯函数，不动模型数据）：规则与合并版
@@ -1277,6 +1267,47 @@ pub fn plan_dressed_concealment(
     body: &LoadedModel,
     pieces: &[DressedPieceModel],
 ) -> DressedConcealmentPlan {
+    let garments: Vec<_> = pieces
+        .iter()
+        .filter(|piece| piece.attach.is_none())
+        .map(|piece| Garment {
+            item_id: piece.item_id,
+            equip_slot_category: piece.equip_slot_category,
+            is_accessory: piece.is_accessory,
+            imc_mask: piece.imc_mask,
+            eqp: piece.eqp,
+            meshes: &piece.model.meshes,
+        })
+        .collect();
+    plan_visibility(customize, &body.meshes, &garments).scene
+}
+
+/// Only loaded garments participate. The body collection is separate because
+/// an explicitly equipped e0001 has the same path as a default body slot.
+struct Garment<'a> {
+    item_id: u32,
+    equip_slot_category: u32,
+    is_accessory: bool,
+    imc_mask: Option<u16>,
+    eqp: Option<EquipmentParameterEntry>,
+    meshes: &'a [ModelMesh],
+}
+
+/// Retain local mesh decisions alongside the cached renderer's attribute names.
+/// Names alone cannot disambiguate two MDLs with different IMC masks.
+#[derive(Default)]
+struct VisibilityPlan {
+    scene: DressedConcealmentPlan,
+    body_attribute_meshes: Vec<usize>,
+    hair_shapes: Vec<usize>,
+    hidden_meshes: Vec<(usize, usize)>,
+}
+
+fn plan_visibility(
+    customize: &CharacterCustomize,
+    body: &[ModelMesh],
+    pieces: &[Garment<'_>],
+) -> VisibilityPlan {
     use EquipmentParameterEntry as E;
 
     let piece_in_slot = |category: u32| {
@@ -1391,16 +1422,12 @@ pub fn plan_dressed_concealment(
     // 尾部显隐（猫魅/敖龙）：top 条目 ShowTail(13) 或腿部来源（dwn 条目，
     // BodyShowLeg 关闭时改读 top 条目）LegShowTail(22) 任一关闭即隐藏
     // （任一说藏即藏；TT 未规定优先级，取保守交集）。
-    let leg_eqp = if body_show_leg {
-        dwn.and_then(|piece| piece.eqp)
-    } else {
-        top_eqp
-    };
     let tail_hide = customize.has_tail()
         && (!top_eqp.is_none_or(|eqp| eqp.flag(E::BODY_SHOW_TAIL))
-            || !leg_eqp.is_none_or(|eqp| eqp.flag(E::LEG_SHOW_TAIL)));
+            || !dwn_source.is_none_or(|eqp| eqp.flag(E::LEG_SHOW_TAIL)));
 
-    let mut plan = DressedConcealmentPlan::default();
+    let mut result = VisibilityPlan::default();
+    let plan = &mut result.scene;
     fn record_note(plan: &mut DressedConcealmentPlan, note: String) {
         if !plan.hidden_notes.contains(&note) {
             plan.hidden_notes.push(note);
@@ -1413,76 +1440,81 @@ pub fn plan_dressed_concealment(
         }
     }
 
-    for (index, mesh) in body.meshes.iter().enumerate() {
+    for (index, mesh) in body.iter().enumerate() {
         let region = classify_dressed_body_mesh(mesh);
         if let Some(note) = replaced_default_region(region, top.is_some(), dwn.is_some()) {
             plan.body_hidden_meshes.push(index);
-            record_note(&mut plan, note.to_string());
+            record_note(plan, note.to_string());
             continue;
         }
         match region {
             DressedBodyRegion::TopSkin => {
                 for name in submesh_zipped_attribute_names(mesh) {
                     if top_skin_hide.contains(&name) {
-                        push_hidden_attribute(&mut plan, name);
-                        record_note(&mut plan, format!("top:skin:{name}"));
+                        result.body_attribute_meshes.push(index);
+                        push_hidden_attribute(plan, name);
+                        record_note(plan, format!("top:skin:{name}"));
                     }
                 }
             }
             DressedBodyRegion::DwnSkin => {
                 for name in submesh_zipped_attribute_names(mesh) {
                     if dwn_skin_hide.contains(&name) {
-                        push_hidden_attribute(&mut plan, name);
-                        record_note(&mut plan, format!("dwn:skin:{name}"));
+                        result.body_attribute_meshes.push(index);
+                        push_hidden_attribute(plan, name);
+                        record_note(plan, format!("dwn:skin:{name}"));
                     }
                 }
             }
             DressedBodyRegion::BodySho if sho.is_some() => {
                 plan.body_hidden_meshes.push(index);
-                record_note(&mut plan, "sho:body".to_string());
+                record_note(plan, "sho:body".to_string());
             }
             DressedBodyRegion::BodyGlv if glv.is_some() => {
                 plan.body_hidden_meshes.push(index);
-                record_note(&mut plan, "glv:body".to_string());
+                record_note(plan, "glv:body".to_string());
             }
             DressedBodyRegion::Hair => {
                 if hair_hide_all {
                     plan.body_hidden_meshes.push(index);
-                    record_note(&mut plan, "hair:all".to_string());
+                    record_note(plan, "hair:all".to_string());
                 } else if hair_hide_scalp
                     && submesh_zipped_attribute_names(mesh).contains(&"atr_top")
                 {
-                    push_hidden_attribute(&mut plan, "atr_top");
-                    record_note(&mut plan, "hair:atr_top".to_string());
-                } else if hair_hide_kam
-                    && submesh_zipped_attribute_names(mesh).contains(&"atr_kam")
+                    result.body_attribute_meshes.push(index);
+                    push_hidden_attribute(plan, "atr_top");
+                    record_note(plan, "hair:atr_top".to_string());
+                } else if hair_hide_kam && submesh_zipped_attribute_names(mesh).contains(&"atr_kam")
                 {
-                    push_hidden_attribute(&mut plan, "atr_kam");
-                    record_note(&mut plan, "hair:atr_kam".to_string());
+                    result.body_attribute_meshes.push(index);
+                    push_hidden_attribute(plan, "atr_kam");
+                    record_note(plan, "hair:atr_kam".to_string());
                 } else if hair_enable_hib && mesh_has_named_shape(mesh, "shp_hib") {
-                    record_note(&mut plan, "hair:shape:shp_hib".to_string());
+                    result.hair_shapes.push(index);
+                    record_note(plan, "hair:shape:shp_hib".to_string());
                 }
             }
             DressedBodyRegion::Face => {
                 if face_hide_all {
                     plan.body_hidden_meshes.push(index);
-                    record_note(&mut plan, "face:all".to_string());
+                    record_note(plan, "face:all".to_string());
                 } else {
                     for name in submesh_zipped_attribute_names(mesh) {
                         if face_hide_attributes.contains(&name) {
-                            push_hidden_attribute(&mut plan, name);
-                            record_note(&mut plan, format!("face:{name}"));
+                            result.body_attribute_meshes.push(index);
+                            push_hidden_attribute(plan, name);
+                            record_note(plan, format!("face:{name}"));
                         }
                     }
                 }
             }
             DressedBodyRegion::Zear if zear_hide => {
                 plan.body_hidden_meshes.push(index);
-                record_note(&mut plan, "zear:all".to_string());
+                record_note(plan, "zear:all".to_string());
             }
             DressedBodyRegion::Tail if tail_hide => {
                 plan.body_hidden_meshes.push(index);
-                record_note(&mut plan, "tail:all".to_string());
+                record_note(plan, "tail:all".to_string());
             }
             _ => {}
         }
@@ -1490,7 +1522,7 @@ pub fn plan_dressed_concealment(
     if ear_unsupported {
         // 猫魅耳在脸部基础网格内、无 attribute 隔离（真实探测结论）：不隐藏，
         // 仅记诊断。
-        record_note(&mut plan, "face:ear-miqo-unsupported".to_string());
+        record_note(plan, "face:ear-miqo-unsupported".to_string());
     }
 
     let piece_occlusion = EquipmentAttributeOcclusion::new(
@@ -1504,51 +1536,56 @@ pub fn plan_dressed_concealment(
         show_cuff,
     );
 
-    for piece in pieces {
-        // 武器件不参与遮蔽：无 IMC/EQP，网格全显示（挂点骨挂接与身体遮蔽
-        // 规则无关）。
-        if piece.attach.is_some() {
-            continue;
-        }
+    for (piece_index, piece) in pieces.iter().enumerate() {
+        let hide_piece = earring_hide && piece.is_accessory && piece.equip_slot_category == 9;
         // 按 MDL attribute 名映射 IMC 变体位（A..J -> bits 0..9），非变体位
         // （atr_lod/atr_ude/atr_hij/atr_arm 等）不受 IMC 误杀，仅服从跨件 EQP
         // 遮挡规则；IMC 缺失 → 所有变体位启用。
         let mut enabled = Vec::new();
-        for mesh in &piece.model.meshes {
+        for (mesh_index, mesh) in piece.meshes.iter().enumerate() {
+            if hide_piece {
+                result.hidden_meshes.push((piece_index, mesh_index));
+            }
             let Some(submesh) = &mesh.submesh else {
                 continue;
             };
             let imc_mask = submesh.imc_attribute_mask.or(piece.imc_mask);
+            let mut visible = true;
             for (_bit, name) in submesh.attribute_entries() {
                 if piece_occlusion.is_hidden(piece.equip_slot_category, name) {
-                    if let Some(note) = piece_occlusion.note_for(piece.equip_slot_category, name) {
-                        record_note(&mut plan, note);
+                    visible = false;
+                    match piece.equip_slot_category {
+                        4 => record_note(plan, format!("top-gear:{name}")),
+                        7 => record_note(plan, format!("dwn-gear:{name}")),
+                        _ => {}
                     }
                     continue;
                 }
-                if is_attribute_enabled_by_imc(name, imc_mask)
-                    && !enabled.iter().any(|existing| existing == name)
-                {
+                if !is_attribute_enabled_by_imc(name, imc_mask) {
+                    visible = false;
+                } else if !enabled.iter().any(|existing| existing == name) {
                     enabled.push(name.to_string());
                 }
+            }
+            if !visible && !hide_piece {
+                result.hidden_meshes.push((piece_index, mesh_index));
             }
         }
         // 跨件规则：sho 在身时记录 dwn-gear:atr_leg（保留既有诊断行为）。
         if piece.equip_slot_category == 7 && sho.is_some() {
-            enabled.retain(|name| name != "atr_leg");
-            record_note(&mut plan, "dwn-gear:atr_leg".to_string());
+            record_note(plan, "dwn-gear:atr_leg".to_string());
         }
         plan.piece_enabled_attributes
             .push(((piece.equip_slot_category, piece.item_id), enabled));
         // 耳饰件整件隐藏（头部条目耳饰位门控）。
-        if earring_hide && piece.is_accessory && piece.equip_slot_category == 9 {
+        if hide_piece {
             plan.hidden_pieces
                 .push((piece.equip_slot_category, piece.item_id));
-            record_note(&mut plan, "ear:gear".to_string());
+            record_note(plan, "ear:gear".to_string());
         }
     }
 
-    plan
+    result
 }
 
 /// 着装合并的身体区域判定。身体网格按 `mesh.path` 识别（小衣 e0001 / 裸肤
@@ -1573,7 +1610,11 @@ enum DressedBodyRegion {
 
 // Call only for the default body collection. An explicitly equipped e0001 has the
 // same MDL path and belongs to the equipment collection.
-fn replaced_default_region(region: DressedBodyRegion, top: bool, dwn: bool) -> Option<&'static str> {
+fn replaced_default_region(
+    region: DressedBodyRegion,
+    top: bool,
+    dwn: bool,
+) -> Option<&'static str> {
     match region {
         DressedBodyRegion::TopSkin | DressedBodyRegion::TopCloth if top => Some("top:body"),
         DressedBodyRegion::DwnSkin | DressedBodyRegion::DwnCloth if dwn => Some("dwn:body"),
@@ -1625,18 +1666,7 @@ fn submesh_zipped_attribute_names(mesh: &ModelMesh) -> Vec<&str> {
     let Some(submesh) = &mesh.submesh else {
         return Vec::new();
     };
-    let mut names = submesh.attribute_names.iter();
-    let mut zipped = Vec::new();
-    for bit in 0..u32::BITS {
-        if submesh.attribute_index_mask & (1 << bit) == 0 {
-            continue;
-        }
-        let Some(name) = names.next() else {
-            break;
-        };
-        zipped.push(name.as_str());
-    }
-    zipped
+    submesh.attribute_entries().map(|(_, name)| name).collect()
 }
 
 fn mesh_has_named_shape(mesh: &ModelMesh, name: &str) -> bool {
@@ -1695,264 +1725,34 @@ pub(super) fn apply_dressed_visibility(
     pieces: &[DressedPieceLoad],
     customize: &CharacterCustomize,
 ) -> Vec<String> {
-    use EquipmentParameterEntry as E;
-
-    let piece_in_slot = |category: u32| {
-        pieces
-            .iter()
-            .find(|piece| piece.equip_slot_category == category && !piece.is_accessory)
-    };
-    let met = piece_in_slot(3);
-    let top = piece_in_slot(4);
-    let glv = piece_in_slot(5);
-    let dwn = piece_in_slot(7);
-    let sho = piece_in_slot(8);
-    let earring = pieces
+    let garments: Vec<_> = pieces
         .iter()
-        .find(|piece| piece.equip_slot_category == 9 && piece.is_accessory);
-    let top_eqp = top.and_then(|piece| piece.eqp);
-    // 身体显示位关闭时，对应区域的遮蔽数据改从 top 套装条目解析
-    // （xivModdingFramework `EquipmentParameterFlag` 注释）；条目缺失按显示处理。
-    let body_show_leg = top_eqp.is_none_or(|eqp| eqp.flag(E::BODY_SHOW_LEG));
-    let body_show_hand = top_eqp.is_none_or(|eqp| eqp.flag(E::BODY_SHOW_HAND));
-    let body_show_head = top_eqp.is_none_or(|eqp| eqp.flag(E::BODY_SHOW_HEAD));
-    // 头部遮蔽数据源（发/颈/耳饰/耳）：BodyShowHead 关闭时改读 top 条目。
-    let head_eqp = if body_show_head {
-        met.and_then(|piece| piece.eqp)
-    } else {
-        top_eqp
-    };
-
-    let hand_source = if body_show_hand {
-        glv.and_then(|piece| piece.eqp)
-    } else {
-        top_eqp
-    };
-    let show_cuff = glove_cuff_visible(top_eqp, hand_source);
-    let mut top_skin_hide = Vec::new();
-    if let Some(source) = hand_source {
-        if source.flag(E::HAND_HIDE_FOREARM) {
-            top_skin_hide.push("atr_ude");
-        }
-        if source.flag(E::HAND_HIDE_ELBOW) && source.flag(E::HAND_HIDE_FOREARM) {
-            top_skin_hide.push("atr_hij");
-        }
-    }
-
-    let mut dwn_skin_hide: Vec<&'static str> = Vec::new();
-    let (dwn_source, sho_source) = if body_show_leg {
-        (
-            dwn.and_then(|piece| piece.eqp),
-            sho.and_then(|piece| piece.eqp),
-        )
-    } else {
-        (top_eqp, top_eqp)
-    };
-    if let Some(source) = dwn_source {
-        if source.flag(E::LEG_HIDE_KNEE_PADS) {
-            dwn_skin_hide.push("atr_hiz");
-        }
-        if source.flag(E::LEG_HIDE_SHORT_BOOT) || source.flag(E::LEG_HIDE_HALF_BOOT) {
-            dwn_skin_hide.push("atr_sne");
-        }
-    }
-    if let Some(source) = sho_source {
-        if source.flag(E::FOOT_HIDE_KNEE) && source.flag(E::FOOT_HIDE_CALF) {
-            dwn_skin_hide.push("atr_hiz");
-        }
-        if source.flag(E::FOOT_HIDE_ANKLE) {
-            dwn_skin_hide.push("atr_sne");
-        }
-    }
-
-    let mut hair_hide_scalp = false;
-    let mut hair_hide_all = false;
-    let hair_mode = head_eqp.and_then(EquipmentParameterEntry::head_hair_mode);
-    let hair_hide_kam = hair_mode == Some(1);
-    let hair_enable_hib = hair_mode == Some(1);
-    let mut face_hide_attributes: Vec<&'static str> = Vec::new();
-    let mut zear_hide = false;
-    let mut earring_hide = false;
-    let mut ear_unsupported = false;
-    if let Some(eqp) = head_eqp {
-        if eqp.flag(E::HEAD_HIDE_SCALP) {
-            hair_hide_scalp = true;
-        }
-        if eqp.flag(E::HEAD_HIDE_HAIR) && !eqp.flag(E::HEAD_SHOW_HAIR_OVERRIDE) {
-            hair_hide_all = true;
-        }
-        if eqp.flag(E::HEAD_HIDE_NECK) {
-            top_skin_hide.push("atr_nek");
-        }
-        // 耳饰件（slot 9 饰品）：角色种族组耳饰位关闭 → 整件网格丢弃。
-        earring_hide = earring.is_some() && !eqp.flag(customize.earring_eqp_bit());
-        // 耳朵几何：按种族机制（脸部 attribute / zear 部件 / 不可隔离记诊断）。
-        match customize.ear_concealment() {
-            EarConcealment::FaceAttribute(bit, name) => {
-                if !eqp.flag(bit) {
-                    face_hide_attributes.push(name);
-                }
-            }
-            EarConcealment::ZearPart(bit) => {
-                zear_hide = !eqp.flag(bit);
-            }
-            EarConcealment::Unsupported(bit) => {
-                ear_unsupported = !eqp.flag(bit);
-            }
-            EarConcealment::None => {}
-        }
-    }
-    // 全身套装（top 条目 BodyShowHead 关闭）：脸部网格整体丢弃。
-    let face_hide_all = top.is_some() && !body_show_head;
-    // 尾部（猫魅/敖龙）：top 条目 ShowTail 或腿部来源 LegShowTail 任一关闭
-    // 即丢弃（任一说藏即藏；TT 未规定优先级，取保守交集）。
-    let leg_eqp = if body_show_leg {
-        dwn.and_then(|piece| piece.eqp)
-    } else {
-        top_eqp
-    };
-    let tail_hide = customize.has_tail()
-        && (!top_eqp.is_none_or(|eqp| eqp.flag(E::BODY_SHOW_TAIL))
-            || !leg_eqp.is_none_or(|eqp| eqp.flag(E::LEG_SHOW_TAIL)));
-
+        .map(|piece| Garment {
+            item_id: piece.item_id,
+            equip_slot_category: piece.equip_slot_category,
+            is_accessory: piece.is_accessory,
+            imc_mask: piece.imc_mask,
+            eqp: piece.eqp,
+            meshes: &meshes[piece.mesh_start..piece.mesh_end],
+        })
+        .collect();
+    let plan = plan_visibility(customize, &meshes[..body_mesh_count], &garments);
     let mut dropped = vec![false; meshes.len()];
-    let mut hib_meshes = Vec::new();
-    let mut hidden: Vec<String> = Vec::new();
-    let record = |hidden: &mut Vec<String>, entry: String| {
-        if !hidden.contains(&entry) {
-            hidden.push(entry);
-        }
-    };
-    for (index, mesh) in meshes.iter().enumerate().take(body_mesh_count) {
-        let region = classify_dressed_body_mesh(mesh);
-        if let Some(note) = replaced_default_region(region, top.is_some(), dwn.is_some()) {
-            dropped[index] = true;
-            record(&mut hidden, note.to_string());
-            continue;
-        }
-        match region {
-            DressedBodyRegion::TopSkin => {
-                for name in submesh_zipped_attribute_names(mesh) {
-                    if top_skin_hide.contains(&name) {
-                        dropped[index] = true;
-                        record(&mut hidden, format!("top:skin:{name}"));
-                    }
-                }
-            }
-            DressedBodyRegion::DwnSkin => {
-                for name in submesh_zipped_attribute_names(mesh) {
-                    if dwn_skin_hide.contains(&name) {
-                        dropped[index] = true;
-                        record(&mut hidden, format!("dwn:skin:{name}"));
-                    }
-                }
-            }
-            DressedBodyRegion::BodySho if sho.is_some() => {
-                dropped[index] = true;
-                record(&mut hidden, "sho:body".to_string());
-            }
-            DressedBodyRegion::BodyGlv if glv.is_some() => {
-                dropped[index] = true;
-                record(&mut hidden, "glv:body".to_string());
-            }
-            DressedBodyRegion::Hair => {
-                if hair_hide_all {
-                    dropped[index] = true;
-                    record(&mut hidden, "hair:all".to_string());
-                } else if hair_hide_scalp
-                    && submesh_zipped_attribute_names(mesh).contains(&"atr_top")
-                {
-                    dropped[index] = true;
-                    record(&mut hidden, "hair:atr_top".to_string());
-                } else if hair_hide_kam
-                    && submesh_zipped_attribute_names(mesh).contains(&"atr_kam")
-                {
-                    dropped[index] = true;
-                    record(&mut hidden, "hair:atr_kam".to_string());
-                } else if hair_enable_hib && mesh_has_named_shape(mesh, "shp_hib") {
-                    hib_meshes.push(index);
-                }
-            }
-            DressedBodyRegion::Face => {
-                if face_hide_all {
-                    dropped[index] = true;
-                    record(&mut hidden, "face:all".to_string());
-                } else {
-                    for name in submesh_zipped_attribute_names(mesh) {
-                        if face_hide_attributes.contains(&name) {
-                            dropped[index] = true;
-                            record(&mut hidden, format!("face:{name}"));
-                        }
-                    }
-                }
-            }
-            DressedBodyRegion::Zear if zear_hide => {
-                dropped[index] = true;
-                record(&mut hidden, "zear:all".to_string());
-            }
-            DressedBodyRegion::Tail if tail_hide => {
-                dropped[index] = true;
-                record(&mut hidden, "tail:all".to_string());
-            }
-            _ => {}
-        }
+    for index in plan
+        .scene
+        .body_hidden_meshes
+        .into_iter()
+        .chain(plan.body_attribute_meshes)
+    {
+        dropped[index] = true;
     }
-    for index in hib_meshes {
-        if apply_named_shape(&mut meshes[index], "shp_hib") {
-            record(&mut hidden, "hair:shape:shp_hib".to_string());
-        }
+    for (piece, mesh) in plan.hidden_meshes {
+        dropped[pieces[piece].mesh_start + mesh] = true;
     }
-    if ear_unsupported {
-        record(&mut hidden, "face:ear-miqo-unsupported".to_string());
+    for index in plan.hair_shapes {
+        apply_named_shape(&mut meshes[index], "shp_hib");
     }
-
-    let piece_occlusion = EquipmentAttributeOcclusion::new(
-        met.and_then(|piece| piece.eqp),
-        glv.and_then(|piece| piece.eqp),
-        sho.and_then(|piece| piece.eqp),
-        sho.is_some(),
-        body_show_head,
-        body_show_hand,
-        body_show_leg,
-        show_cuff,
-    );
-
-    for piece in pieces {
-        // 耳饰件整件丢弃（头部条目耳饰位门控）。
-        if earring_hide && piece.is_accessory && piece.equip_slot_category == 9 {
-            for index in piece.mesh_start..piece.mesh_end {
-                dropped[index] = true;
-            }
-            record(&mut hidden, "ear:gear".to_string());
-            continue;
-        }
-        for index in piece.mesh_start..piece.mesh_end {
-            let Some(submesh) = &meshes[index].submesh else {
-                continue;
-            };
-            let imc_mask = submesh.imc_attribute_mask.or(piece.imc_mask);
-            if !submesh.is_visible_for_imc(imc_mask) {
-                dropped[index] = true;
-            }
-            for (_bit, name) in submesh.attribute_entries() {
-                if piece_occlusion.is_hidden(piece.equip_slot_category, name) {
-                    dropped[index] = true;
-                    if let Some(note) = piece_occlusion.note_for(piece.equip_slot_category, name) {
-                        record(&mut hidden, note);
-                    }
-                }
-            }
-        }
-    }
-
-    if dropped.iter().any(|dropped| *dropped) {
-        let mut kept = Vec::with_capacity(meshes.len());
-        for (index, mesh) in meshes.drain(..).enumerate() {
-            if !dropped[index] {
-                kept.push(mesh);
-            }
-        }
-        *meshes = kept;
-    }
-    hidden
+    let mut flags = dropped.into_iter();
+    meshes.retain(|_| !flags.next().unwrap());
+    plan.scene.hidden_notes
 }

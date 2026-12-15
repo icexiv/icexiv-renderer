@@ -538,3 +538,110 @@ fn weapon_attach_bake_forces_single_joint_and_reports_articulation() {
         }
     }
 }
+
+#[test]
+fn merged_and_cached_outfits_agree_on_variants_cuffs_and_boots() {
+    use super::outfit::{DressedPieceLoad, apply_dressed_visibility};
+    use EquipmentParameterEntry as E;
+
+    let customize = customize(6);
+    let mut defaults = Vec::new();
+    for level in 0..3 {
+        for (slot, attr) in [("top", "atr_ude"), ("dwn", "atr_sne")] {
+            let mut mesh = mesh_with_attributes(&format!("e0001_{slot}"), "b0001", &[attr]);
+            mesh.lod.level = level;
+            defaults.push(mesh);
+        }
+    }
+    let body = piece_model(defaults);
+    let attributes = |path: &str, names: &[&str]| {
+        names
+            .iter()
+            .map(|name| mesh_with_attributes(path, "b0001", &[name]))
+            .collect()
+    };
+    let short = eqp_bits(&[E::HAND_HIDE_ELBOW]);
+    let long = eqp_bits(&[E::HAND_HIDE_ELBOW, E::HAND_HIDE_FOREARM]);
+    let boots = eqp_bits(&[E::FOOT_HIDE_ANKLE, E::FOOT_HIDE_CALF, E::FOOT_HIDE_KNEE]);
+    for (item, variant, letter) in [(30690, 0x3fe, "atr_tv_b"), (30685, 0x3fd, "atr_tv_a")] {
+        for glove in [short, long] {
+            for shoe in [0, boots] {
+                let mut top = piece(
+                    4,
+                    eqp_bits(&[E::BODY_SHOW_HAND, E::BODY_SHOW_LEG, E::BODY_SHOW_HEAD]),
+                    Some(variant),
+                    attributes("e0672_top", &["atr_tv_a", "atr_tv_b", "atr_ude", "atr_hij"]),
+                );
+                top.item_id = item;
+                let pieces = [
+                    top,
+                    piece(5, glove, None, attributes("glove", &["atr_arm"])),
+                    piece(
+                        7,
+                        0,
+                        None,
+                        attributes("skirt", &["atr_leg", "atr_sne", "atr_hiz"]),
+                    ),
+                    piece(8, shoe, None, vec![body_mesh("shoe", "cloth")]),
+                ];
+                let plan = plan_dressed_concealment(&customize, &body, &pieces);
+                assert_eq!(plan.body_hidden_meshes, (0..6).collect::<Vec<_>>());
+                assert!(plan.body_hidden_attributes.is_empty());
+                let mut merged = body.meshes.clone();
+                let mut ranges = Vec::new();
+                let mut visible = Vec::new();
+                for piece in &pieces {
+                    let start = merged.len();
+                    merged.extend_from_slice(&piece.model.meshes);
+                    ranges.push(DressedPieceLoad {
+                        item_id: piece.item_id,
+                        equip_slot_category: piece.equip_slot_category,
+                        is_accessory: false,
+                        imc_mask: piece.imc_mask,
+                        eqp: piece.eqp,
+                        material_start: 0,
+                        material_end: 0,
+                        mesh_start: start,
+                        mesh_end: merged.len(),
+                    });
+                    let key = (piece.equip_slot_category, piece.item_id);
+                    let (_, enabled) = plan
+                        .piece_enabled_attributes
+                        .iter()
+                        .find(|(k, _)| *k == key)
+                        .unwrap();
+                    visible.extend(
+                        piece
+                            .model
+                            .meshes
+                            .iter()
+                            .filter(|mesh| {
+                                mesh.submesh.as_ref().is_none_or(|s| {
+                                    s.attribute_names.iter().all(|a| enabled.contains(a))
+                                })
+                            })
+                            .cloned(),
+                    );
+                }
+                let notes =
+                    apply_dressed_visibility(&mut merged, body.meshes.len(), &ranges, &customize);
+                assert_eq!(notes, plan.hidden_notes);
+                assert_eq!(merged, visible);
+                let names: Vec<_> = merged
+                    .iter()
+                    .filter_map(|m| m.submesh.as_ref())
+                    .flat_map(|s| s.attribute_names.iter().map(String::as_str))
+                    .collect();
+                let mut expected = vec![letter];
+                if glove == short {
+                    expected.extend(["atr_ude", "atr_hij"]);
+                }
+                expected.push("atr_arm");
+                if shoe == 0 {
+                    expected.extend(["atr_sne", "atr_hiz"]);
+                }
+                assert_eq!(names, expected);
+            }
+        }
+    }
+}

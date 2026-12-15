@@ -1,6 +1,6 @@
 use super::material::{assign_model_materials_from_async_resource, push_loaded_path};
-use super::staining::{LoadedMaterialColorTable, WeaponStainingTemplates};
-use super::weapon::{WeaponModelMeshLoadFailure, model_load_candidate, resource_error_status};
+use super::staining::{LoadedMaterialColorTable, StainingTemplates};
+use super::model_load::{ModelMeshLoadFailure, model_load_candidate, resource_error_status};
 use crate::assets::chara_assemble::{
     CharacterCustomize, CharacterPartKind, character_material_candidate_paths,
 };
@@ -540,7 +540,7 @@ pub async fn load_exact_model_from_async_resource<R: AsyncResource + ?Sized>(
     load_model_meshes_from_async_resource(
         resource,
         ModelPathContext::Exact(path, materials, variant),
-        &WeaponStainingTemplates::disabled([0, 0]),
+        &StainingTemplates::disabled([0, 0]),
         &mut model.loaded_paths,
         &mut model.materials,
         &mut model.textures,
@@ -548,7 +548,7 @@ pub async fn load_exact_model_from_async_resource<R: AsyncResource + ?Sized>(
         &mut HashMap::new(),
     )
     .await
-    .map_err(WeaponModelMeshLoadFailure::into_error)?;
+    .map_err(ModelMeshLoadFailure::into_error)?;
     super::texture::attach_shared_material_arrays_from_async_resource(
         resource,
         &mut model.materials,
@@ -562,13 +562,13 @@ pub async fn load_exact_model_from_async_resource<R: AsyncResource + ?Sized>(
 pub(super) async fn load_model_meshes_from_async_resource<R: AsyncResource + ?Sized>(
     resource: &R,
     paths: ModelPathContext,
-    staining: &WeaponStainingTemplates,
+    staining: &StainingTemplates,
     loaded_paths: &mut Vec<String>,
     materials: &mut Vec<ModelMaterial>,
     textures: &mut Vec<ModelTexture>,
     meshes: &mut Vec<ModelMesh>,
     color_table_sources: &mut HashMap<u16, LoadedMaterialColorTable>,
-) -> Result<(), WeaponModelMeshLoadFailure> {
+) -> Result<(), ModelMeshLoadFailure> {
     use anyhow::Context;
 
     let mut candidates = Vec::new();
@@ -621,7 +621,7 @@ pub(super) async fn load_model_meshes_from_async_resource<R: AsyncResource + ?Si
                     ModelLoadCandidateStatus::ParseError,
                     format!("{error:#}"),
                 ));
-                return Err(WeaponModelMeshLoadFailure::new(
+                return Err(ModelMeshLoadFailure::new(
                     paths.diagnostic_model(),
                     candidates,
                 ));
@@ -634,7 +634,7 @@ pub(super) async fn load_model_meshes_from_async_resource<R: AsyncResource + ?Si
         resource.assembly_choice("mdl", &first, Some(&path), Some(_index));
         let imc_entry = paths.load_imc_entry(resource, &path, loaded_paths).await.map_err(|error| {
             candidates.push(error);
-            WeaponModelMeshLoadFailure::new(paths.diagnostic_model(), candidates)
+            ModelMeshLoadFailure::new(paths.diagnostic_model(), candidates)
         })?;
         push_loaded_path(loaded_paths, path.clone());
         if let Some(entry) = imc_entry {
@@ -661,7 +661,7 @@ pub(super) async fn load_model_meshes_from_async_resource<R: AsyncResource + ?Si
 
     #[cfg(feature = "assembly-audit")]
     resource.assembly_choice("mdl", &first, None, None);
-    Err(WeaponModelMeshLoadFailure::new(
+    Err(ModelMeshLoadFailure::new(
         paths.diagnostic_model(),
         candidates,
     ))

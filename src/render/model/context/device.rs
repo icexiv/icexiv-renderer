@@ -11,7 +11,7 @@ impl ModelRenderContext {
         let msaa_samples = if msaa_samples >= 3 { 4 } else { 1 };
 
         let camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("weapon camera uniform"),
+            label: Some("model camera uniform"),
             size: std::mem::size_of::<CameraUniform>() as wgpu::BufferAddress,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
@@ -79,7 +79,7 @@ impl ModelRenderContext {
                 (
                     kind,
                     device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: Some("weapon pipeline layout"),
+                        label: Some("model pipeline layout"),
                         bind_group_layouts: &[
                             Some(&camera_bind_group_layout),
                             Some(layout),
@@ -145,7 +145,7 @@ impl ModelRenderContext {
                 ],
             });
         let post_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("weapon-bloom-pass pipeline layout"),
+            label: Some("model-bloom-pass pipeline layout"),
             bind_group_layouts: &[Some(&post_bind_group_layout)],
             immediate_size: 0,
         });
@@ -157,7 +157,7 @@ impl ModelRenderContext {
         // 11 网格实例 storage，12/13 TP，14 Polyline storage，15/16 TN。
         let vfx_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("weapon vfx particle bind group layout"),
+                label: Some("model vfx particle bind group layout"),
                 entries: &[
                     wgpu::BindGroupLayoutEntry {
                         binding: 0,
@@ -307,7 +307,7 @@ impl ModelRenderContext {
             });
         let vfx_scene_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("weapon vfx scene-copy bind group layout"),
+                label: Some("model vfx scene-copy bind group layout"),
                 entries: &[
                     vfx_scene_texture_layout_entry(2),
                     vfx_scene_texture_layout_entry(3),
@@ -318,7 +318,7 @@ impl ModelRenderContext {
                 ],
             });
         let vfx_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("weapon vfx particle pipeline layout"),
+            label: Some("model vfx particle pipeline layout"),
             bind_group_layouts: &[
                 Some(&vfx_camera_layout),
                 Some(&vfx_bind_group_layout),
@@ -328,7 +328,7 @@ impl ModelRenderContext {
         });
         let vfx_soft_depth_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("weapon vfx soft-particle depth bind group layout"),
+                label: Some("model vfx soft-particle depth bind group layout"),
                 entries: &[
                     wgpu::BindGroupLayoutEntry {
                         binding: if msaa_samples > 1 { 1 } else { 0 },
@@ -350,7 +350,7 @@ impl ModelRenderContext {
             });
         let vfx_soft_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("weapon vfx soft-particle pipeline layout"),
+                label: Some("model vfx soft-particle pipeline layout"),
                 bind_group_layouts: &[
                     Some(&vfx_camera_layout),
                     Some(&vfx_bind_group_layout),
@@ -360,7 +360,7 @@ impl ModelRenderContext {
             });
         let vfx_decal_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("weapon vfx decal projection bind group layout"),
+                label: Some("model vfx decal projection bind group layout"),
                 entries: &[
                     wgpu::BindGroupLayoutEntry {
                         binding: 0,
@@ -402,7 +402,7 @@ impl ModelRenderContext {
             });
         let vfx_decal_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("weapon vfx decal pipeline layout"),
+                label: Some("model vfx decal pipeline layout"),
                 bind_group_layouts: &[
                     Some(&vfx_camera_layout),
                     Some(&vfx_bind_group_layout),
@@ -412,19 +412,19 @@ impl ModelRenderContext {
             });
         let vfx_decal_vertex_buffer =
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("weapon vfx decal cube vertices"),
+                label: Some("model vfx decal cube vertices"),
                 contents: bytemuck::cast_slice(&VFX_DECAL_CUBE_VERTICES),
                 usage: wgpu::BufferUsages::VERTEX,
             });
         let vfx_decal_index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("weapon vfx decal cube indices"),
+            label: Some("model vfx decal cube indices"),
             contents: bytemuck::cast_slice(&VFX_DECAL_CUBE_INDICES),
             usage: wgpu::BufferUsages::INDEX,
         });
         // Keep a deterministic cube for TR draws without a valid file cube or
         // an application-supplied scene reflection provider.
         let reflection_cube_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("weapon vfx preview reflection cube"),
+            label: Some("model vfx preview reflection cube"),
             size: wgpu::Extent3d {
                 width: 1,
                 height: 1,
@@ -472,12 +472,12 @@ impl ModelRenderContext {
         }
         let vfx_reflection_cube_view =
             reflection_cube_texture.create_view(&wgpu::TextureViewDescriptor {
-                label: Some("weapon vfx preview reflection cube view"),
+                label: Some("model vfx preview reflection cube view"),
                 dimension: Some(wgpu::TextureViewDimension::Cube),
                 ..Default::default()
             });
         let vfx_reflection_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("weapon vfx reflection cube sampler"),
+            label: Some("model vfx reflection cube sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             address_mode_w: wgpu::AddressMode::ClampToEdge,
@@ -487,7 +487,7 @@ impl ModelRenderContext {
             ..Default::default()
         });
         let portrait_fallback = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("weapon vfx portrait fallback"),
+            label: Some("model vfx portrait fallback"),
             size: wgpu::Extent3d {
                 width: 1,
                 height: 1,
@@ -521,7 +521,7 @@ impl ModelRenderContext {
         );
         let vfx_portrait_view = portrait_fallback.create_view(&Default::default());
         let vfx_portrait_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("weapon vfx portrait sampler"),
+            label: Some("model vfx portrait sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             address_mode_w: wgpu::AddressMode::ClampToEdge,
@@ -531,7 +531,7 @@ impl ModelRenderContext {
         });
 
         let post_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("weapon postprocess sampler"),
+            label: Some("model postprocess sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             address_mode_w: wgpu::AddressMode::ClampToEdge,
@@ -541,7 +541,7 @@ impl ModelRenderContext {
             ..Default::default()
         });
         let compose_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("weapon compose uniform"),
+            label: Some("model compose uniform"),
             contents: bytemuck::bytes_of(&PostUniform {
                 params: compose_post_params(DEFAULT_BLOOM_STRENGTH, format),
                 mask: [0.; 4],

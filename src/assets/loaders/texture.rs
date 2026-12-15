@@ -19,7 +19,7 @@ use crate::assets::model::{
 use crate::assets::resource::AsyncResource;
 
 #[derive(Default)]
-pub(super) struct WeaponTextureSet {
+pub(super) struct ModelTextureSet {
     pub(super) indices: Vec<usize>,
     pub(super) base_color: Option<usize>,
     pub(super) secondary_base_color: Option<usize>,
@@ -45,7 +45,7 @@ pub(super) struct WeaponTextureSet {
 }
 
 pub(super) fn apply_color_table_index_fallback(
-    set: &mut WeaponTextureSet,
+    set: &mut ModelTextureSet,
     fallback_index_texture: Option<usize>,
     textures: &[ModelTexture],
 ) {
@@ -64,8 +64,8 @@ pub(super) fn apply_color_table_index_fallback(
     add_unique_index(&mut set.indices, texture_index);
 }
 
-pub(super) fn assign_weapon_texture_slot(
-    set: &mut WeaponTextureSet,
+pub(super) fn assign_model_texture_slot(
+    set: &mut ModelTextureSet,
     texture_index: usize,
     texture: &ModelTexture,
     logical_role: Option<MaterialSamplerLogicalRole>,
@@ -133,12 +133,12 @@ pub(super) fn assign_weapon_texture_slot(
         Some(Role::WaterWhitecap) => {
             set.water_whitecap.get_or_insert(texture_index);
         }
-        None => assign_weapon_texture_slot_from_kind(set, texture_index, texture),
+        None => assign_model_texture_slot_from_kind(set, texture_index, texture),
     }
 }
 
-fn assign_weapon_texture_slot_from_kind(
-    set: &mut WeaponTextureSet,
+fn assign_model_texture_slot_from_kind(
+    set: &mut ModelTextureSet,
     texture_index: usize,
     texture: &ModelTexture,
 ) {
@@ -249,7 +249,7 @@ pub(super) fn texture_alpha_affects_material_transparency(texture: &ModelTexture
 }
 
 pub(super) fn refresh_texture_set_alpha(
-    set: &mut WeaponTextureSet,
+    set: &mut ModelTextureSet,
     textures: &[ModelTexture],
 ) {
     set.has_alpha = set
@@ -262,7 +262,7 @@ pub(super) fn refresh_texture_set_alpha(
             .is_some_and(texture_alpha_affects_material_transparency);
 }
 
-pub(super) fn weapon_color_table_rows(
+pub(super) fn model_color_table_rows(
     color_table: &ParsedColorTable,
 ) -> Option<Vec<ColorTableRowColors>> {
     match color_table {
@@ -457,7 +457,7 @@ impl ColorAccumulator {
     }
 }
 
-pub(super) fn fallback_weapon_material(
+pub(super) fn fallback_model_material(
     slot: usize,
     material_index: u16,
     name: String,

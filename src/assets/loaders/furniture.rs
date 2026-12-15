@@ -2,9 +2,9 @@ use super::material::push_unique_path;
 use super::mesh::{
     FurnitureModelPathContext, ModelPathContext, load_model_meshes_from_async_resource,
 };
-use super::staining::WeaponStainingTemplates;
+use super::staining::StainingTemplates;
 use super::texture::attach_shared_material_arrays_from_async_resource;
-use super::weapon::WeaponModelMeshLoadFailure;
+use super::model_load::ModelMeshLoadFailure;
 use crate::assets::furniture::{
     FurnitureCatalogItem, FurnitureModelKind, extract_sgb_asset_paths, furniture_sgb_path,
 };
@@ -126,7 +126,7 @@ pub async fn load_furniture_model_from_async_resource<R: AsyncResource + ?Sized>
     let mut textures = Vec::new();
     let mut meshes = Vec::new();
     let mut color_table_sources = HashMap::new();
-    let staining = WeaponStainingTemplates::disabled([0, 0]);
+    let staining = StainingTemplates::disabled([0, 0]);
 
     if sgb_assets.models.is_empty() {
         return Err(anyhow::anyhow!(
@@ -154,7 +154,7 @@ pub async fn load_furniture_model_from_async_resource<R: AsyncResource + ?Sized>
         )
         .await;
         if is_primary {
-            result.map_err(WeaponModelMeshLoadFailure::into_error)?;
+            result.map_err(ModelMeshLoadFailure::into_error)?;
             is_primary = false;
         } else if let Err(failure) = result {
             load_diagnostics.push(failure.into_diagnostic(ModelLoadRole::Secondary));
