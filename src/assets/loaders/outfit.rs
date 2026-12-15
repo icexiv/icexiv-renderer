@@ -1181,6 +1181,17 @@ fn glove_cuff_visible(top: Option<EquipmentParameterEntry>, hand: Option<Equipme
     !top.flag(flag)
 }
 
+// Ankle boots (e0004/e0148) set both ANKLE and KNEE but leave the calf exposed.
+fn hide_boot_attributes(eqp: EquipmentParameterEntry, hidden: &mut Vec<&'static str>) {
+    use EquipmentParameterEntry as E;
+    if eqp.flag(E::FOOT_HIDE_CALF) {
+        if eqp.flag(E::FOOT_HIDE_KNEE) {
+            hidden.push("atr_hiz");
+        }
+        hidden.push("atr_sne");
+    }
+}
+
 /// Cross-slot EQP occlusion rules applied to equipped garment non-variant attributes
 /// (shared by both [`plan_dressed_concealment`] and [`apply_dressed_visibility`]).
 struct EquipmentAttributeOcclusion {
@@ -1224,12 +1235,7 @@ impl EquipmentAttributeOcclusion {
         if body_show_leg
             && let Some(eqp) = sho_eqp
         {
-            if eqp.flag(E::FOOT_HIDE_ANKLE) {
-                dwn_hide.push("atr_sne");
-            }
-            if eqp.flag(E::FOOT_HIDE_KNEE) && eqp.flag(E::FOOT_HIDE_CALF) {
-                dwn_hide.push("atr_hiz");
-            }
+            hide_boot_attributes(eqp, &mut dwn_hide);
         }
         Self {
             top_hide,
@@ -1371,12 +1377,7 @@ fn plan_visibility(
         }
     }
     if let Some(source) = sho_source {
-        if source.flag(E::FOOT_HIDE_KNEE) && source.flag(E::FOOT_HIDE_CALF) {
-            dwn_skin_hide.push("atr_hiz");
-        }
-        if source.flag(E::FOOT_HIDE_ANKLE) {
-            dwn_skin_hide.push("atr_sne");
-        }
+        hide_boot_attributes(source, &mut dwn_skin_hide);
     }
 
     let mut hair_hide_scalp = false;
@@ -1702,7 +1703,7 @@ fn apply_named_shape(mesh: &mut ModelMesh, name: &str) -> bool {
 /// - glv 装备：丢弃全部 e0000_glv 裸肤手网格（露指手套自带皮肤网格）。
 /// - dwn 装备：替换默认 BodyDwn 的全部网格。空槽默认腿部皮肤按来源条目
 ///   LegHideKneePads→atr_hiz、LegHideShortBoot|LegHideHalfBoot→atr_sne，加
-///   sho 条目 FootHideKnee(+Calf)→atr_hiz、FootHideAnkle→atr_sne；top 条目
+///   sho 条目 FootHideKnee(+Calf)→atr_hiz、FootHideCalf→atr_sne；top 条目
 ///   BodyShowLeg 关闭时两者都改读 top 条目。sho 装备时额外丢弃 dwn 装备自身
 ///   的 atr_leg 子网格（裤脚塞靴）。尾部另受腿部来源（dwn 条目，
 ///   BodyShowLeg 关闭时改读 top 条目）LegShowTail 关闭影响；top/腿任一

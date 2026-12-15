@@ -295,7 +295,7 @@ fn visibility_dwn_leg_hiding_and_pants_tuck() {
     ];
     let pieces = [
         piece(7, 3, 5, None, 1 << E::LEG_HIDE_KNEE_PADS),
-        piece(8, 5, 5, None, 1 << E::FOOT_HIDE_ANKLE),
+        piece(8, 5, 5, None, 1 << E::FOOT_HIDE_CALF),
     ];
     let hidden = apply_dressed_visibility(&mut meshes, 3, &pieces, &customize(6));
     assert_eq!(kept_paths(&meshes), [gear_dwn_hip]);
@@ -306,6 +306,27 @@ fn visibility_dwn_leg_hiding_and_pants_tuck() {
             "dwn-gear:atr_leg"
         ]
     );
+
+    // Ankle-only boot (FOOT_HIDE_ANKLE=1, FOOT_HIDE_CALF=0, e.g. e0004): must NOT hide atr_sne shin!
+    let gear_dwn_sne = "chara/equipment/e0007/model/c0201e0007_dwn.mdl#part-0-submesh-1";
+    let gear_dwn_hiz = "chara/equipment/e0007/model/c0201e0007_dwn.mdl#part-0-submesh-2";
+    let mut ankle_meshes = vec![
+        mesh(gear_dwn_sne, "mt_c0201e0007_dwn_a.mtrl", 0x1, &["atr_sne"]),
+        mesh(gear_dwn_hiz, "mt_c0201e0007_dwn_a.mtrl", 0x2, &["atr_hiz"]),
+    ];
+    let ankle_pieces = [
+        piece(7, 0, 2, None, 0),
+        piece(
+            8,
+            2,
+            2,
+            None,
+            (1 << E::FOOT_HIDE_ANKLE) | (1 << E::FOOT_HIDE_KNEE),
+        ),
+    ];
+    let ankle_hidden = apply_dressed_visibility(&mut ankle_meshes, 0, &ankle_pieces, &customize(2));
+    assert_eq!(kept_paths(&ankle_meshes), [gear_dwn_sne, gear_dwn_hiz]);
+    assert_eq!(ankle_hidden, ["dwn-gear:atr_leg"]);
 
     // BodyShowLeg 关闭：腿部遮蔽改读 top 条目（dwn/sho 条目忽略）。
     let mut meshes = vec![mesh(DWN_SKIN, SKIN_MAT, 0x1, &["atr_hiz"])];
@@ -1820,4 +1841,171 @@ fn retail_missing_and_loaded_slots_match_cached_visibility() {
             assert_eq!(actual.iter().any(|(_, path)| path.contains(default)), missing);
         }
     }
+}
+
+#[test]
+#[ignore = "verifies retail BodyType 3/4 NPCs and ankle-boot atr_sne visibility; requires XIV_GAME_DIR"]
+fn retail_body_type_4_and_ankle_boot_visibility() {
+    let mut game =
+        crate::assets::SqPackResource::from_existing(std::env::var("XIV_GAME_DIR").unwrap());
+    let gear = |id, model, slot| DressedEquipmentPiece {
+        item_id: id,
+        model_main: model,
+        equip_slot_category: slot,
+        model_sub: 0,
+        item_name: format!("#{id}"),
+        stain_ids: [0, 0],
+    };
+
+    // 1. Alisaie (1007684): Elezen F child c0604, Face=201 (head=200), Hair=201, e9061+e9059+e0007+e0004.
+    let alisaie = CharacterCustomize {
+        race: 2,
+        gender: 1,
+        age: 4,
+        height: 255,
+        tribe: 3,
+        head: 200,
+        hair: 201,
+        highlight_type: 1,
+        r_eye_color: 146,
+        l_eye_color: 146,
+        ear_muscle_tail_size: 50,
+        tail_ears_type: 1,
+        bust: 50,
+        ..Default::default()
+    };
+    assert_eq!(alisaie.race_code(), 604);
+    let alisaie_req = DressedCharacterLoadRequest::new(alisaie, "alisaie").with_equipment(vec![
+        gear(1, 9061 | (1 << 16), 3),
+        gear(2, 9059 | (1 << 16), 4),
+        gear(3, 7 | (82 << 16), 7),
+        gear(4, 4 | (150 << 16), 8),
+    ]);
+    let (alisaie_data, alisaie_skel) =
+        load_dressed_character_with_skeleton_from_resource(&mut game, &alisaie_req)
+            .expect("Alisaie c0604 dressed character must load cleanly");
+    assert!(alisaie_skel.is_some());
+    assert!(
+        alisaie_data
+            .model
+            .meshes
+            .iter()
+            .any(|m| m.path.contains("c0604f0201_fac.mdl"))
+    );
+    assert!(
+        alisaie_data
+            .model
+            .meshes
+            .iter()
+            .any(|m| m.path.contains("c0604h0201_hir.mdl"))
+    );
+    assert!(
+        alisaie_data
+            .model
+            .meshes
+            .iter()
+            .any(|m| m.path.contains("c0604e9059_top.mdl"))
+    );
+    assert!(
+        !alisaie_data
+            .hidden_body_attributes
+            .iter()
+            .any(|n| n == "dwn-gear:atr_sne"),
+        "ankle boot e0004 must NOT hide atr_sne shin: {:?}",
+        alisaie_data.hidden_body_attributes
+    );
+
+    // 2. Alphinaud (1003053): Elezen M child c0504.
+    let alphinaud = CharacterCustomize {
+        race: 2,
+        gender: 0,
+        age: 4,
+        height: 50,
+        tribe: 3,
+        head: 200,
+        hair: 201,
+        highlight_type: 1,
+        r_eye_color: 146,
+        l_eye_color: 146,
+        ..Default::default()
+    };
+    assert_eq!(alphinaud.race_code(), 504);
+    let alph_req = DressedCharacterLoadRequest::new(alphinaud, "alphinaud").with_equipment(vec![
+        gear(1, 9062 | (1 << 16), 3),
+        gear(2, 9059 | (1 << 16), 4),
+    ]);
+    let (alph_data, _) = load_dressed_character_with_skeleton_from_resource(&mut game, &alph_req)
+        .expect("Alphinaud c0504 must load cleanly");
+    assert!(
+        alph_data
+            .model
+            .meshes
+            .iter()
+            .any(|m| m.path.contains("c0504f0201_fac.mdl"))
+    );
+    assert!(
+        alph_data
+            .model
+            .meshes
+            .iter()
+            .any(|m| m.path.contains("c0504e9059_top.mdl"))
+    );
+
+    // 3. Gosetsu (1018057): Roegadyn M elder (age=3 -> c0901), Face=191 (head=190), Hair=201, e9128.
+    let gosetsu = CharacterCustomize {
+        race: 5,
+        gender: 0,
+        age: 3,
+        height: 100,
+        tribe: 10,
+        head: 190,
+        hair: 201,
+        ..Default::default()
+    };
+    assert_eq!(gosetsu.race_code(), 901);
+    let gos_req = DressedCharacterLoadRequest::new(gosetsu, "gosetsu").with_equipment(vec![
+        gear(1, 9128 | (1 << 16), 4),
+        gear(2, 9128 | (1 << 16), 5),
+        gear(3, 9128 | (1 << 16), 7),
+        gear(4, 9128 | (1 << 16), 8),
+    ]);
+    let (gos_data, _) = load_dressed_character_with_skeleton_from_resource(&mut game, &gos_req)
+        .expect("Gosetsu c0901 elder must load cleanly");
+    assert!(
+        gos_data
+            .model
+            .meshes
+            .iter()
+            .any(|m| m.path.contains("c0901f0191_fac.mdl"))
+    );
+    assert!(
+        gos_data
+            .model
+            .meshes
+            .iter()
+            .any(|m| m.path.contains("c0901e9128_top.mdl"))
+    );
+
+    // 4. Child Au Ra M (1024253): c1304 with Xaela Face=101 (head=100 -> f0101 fallback to f0001).
+    let aura_child = CharacterCustomize {
+        race: 6,
+        gender: 0,
+        age: 4,
+        height: 50,
+        tribe: 12,
+        head: 100,
+        hair: 4,
+        ..Default::default()
+    };
+    assert_eq!(aura_child.race_code(), 1304);
+    let aura_req = DressedCharacterLoadRequest::new(aura_child, "aura-child");
+    let (aura_data, _) = load_dressed_character_with_skeleton_from_resource(&mut game, &aura_req)
+        .expect("Child Au Ra c1304 with Xaela face 101 must load cleanly via f0001 fallback");
+    assert!(
+        aura_data
+            .model
+            .meshes
+            .iter()
+            .any(|m| m.path.contains("c1304f0001_fac.mdl"))
+    );
 }

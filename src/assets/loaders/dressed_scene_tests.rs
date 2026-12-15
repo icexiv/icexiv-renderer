@@ -562,10 +562,12 @@ fn merged_and_cached_outfits_agree_on_variants_cuffs_and_boots() {
     };
     let short = eqp_bits(&[E::HAND_HIDE_ELBOW]);
     let long = eqp_bits(&[E::HAND_HIDE_ELBOW, E::HAND_HIDE_FOREARM]);
+    let ankle = eqp_bits(&[E::FOOT_HIDE_ANKLE, E::FOOT_HIDE_KNEE]);
+    let calf = eqp_bits(&[E::FOOT_HIDE_ANKLE, E::FOOT_HIDE_CALF]);
     let boots = eqp_bits(&[E::FOOT_HIDE_ANKLE, E::FOOT_HIDE_CALF, E::FOOT_HIDE_KNEE]);
     for (item, variant, letter) in [(30690, 0x3fe, "atr_tv_b"), (30685, 0x3fd, "atr_tv_a")] {
         for glove in [short, long] {
-            for shoe in [0, boots] {
+            for shoe in [0, ankle, calf, boots] {
                 let mut top = piece(
                     4,
                     eqp_bits(&[E::BODY_SHOW_HAND, E::BODY_SHOW_LEG, E::BODY_SHOW_HEAD]),
@@ -637,8 +639,10 @@ fn merged_and_cached_outfits_agree_on_variants_cuffs_and_boots() {
                     expected.extend(["atr_ude", "atr_hij"]);
                 }
                 expected.push("atr_arm");
-                if shoe == 0 {
+                if shoe == 0 || shoe == ankle {
                     expected.extend(["atr_sne", "atr_hiz"]);
+                } else if shoe == calf {
+                    expected.push("atr_hiz");
                 }
                 assert_eq!(names, expected);
             }

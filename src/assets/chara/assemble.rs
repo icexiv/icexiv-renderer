@@ -75,6 +75,8 @@ pub fn skin_race_for(race_code: u16) -> u16 {
         801 => 201,
         1001 => 401,
         1201 => 1101,
+        // 少年/少女（BodyType 4）：c0204/c0504/c0604 共享 c0104 皮肤材质；c0804/c1304/c1404 自有。
+        204 | 504 | 604 => 104,
         _ => race_code,
     }
 }
@@ -287,19 +289,16 @@ impl CharacterCustomize {
         }
     }
 
-    /// 角色种族编码（c 编码）：`(pair * 2 - 1 + gender) * 100 + 1`。pair 按
+    /// 角色骨架编码考虑体型，成人编码为`(pair * 2 - 1 + gender) * 100 + 1`。pair 按
     /// （部族对）序：中原 01/02、高地 03/04、精灵 05/06、猫魅 07/08、
     /// 鲁加 09/10、拉拉 11/12、敖龙 13/14、硌狮 15/16、维埃拉 17/18。
     /// 注意 c 编码序 ≠ Race byte 序（拉拉 Race 3 在 c 编码第 6 对、猫魅
     /// Race 4 在第 4 对），由 `race_code_from_parts` 的表驱动映射。
     pub fn race_code(&self) -> u16 {
-        Self::race_code_from_parts(self.race, self.tribe, self.gender)
+        Self::race_code_from_parts_with_age(self.race, self.tribe, self.gender, self.age)
     }
 
-    /// 由 race/tribe/gender 计算 c 编码（xivModdingFramework `XivRace` +
-    /// 真实 SqPack 验证）。pair 序：中原(T1) 01/02、高地(T2) 03/04、精灵
-    /// 05/06、猫魅 07/08、鲁加 09/10、拉拉 11/12、敖龙 13/14、硌狮 15/16、
-    /// 维埃拉 17/18；除中原/高地外同 Race 两部落共享一对编码。
+    /// 由 race/tribe/gender 计算成人 c 编码（`cXX01`）。
     pub fn race_code_from_parts(race: u8, tribe: u8, gender: u8) -> u16 {
         let pair = match race {
             RACE_HYUR => u16::from(tribe.clamp(1, 2)),
@@ -313,6 +312,19 @@ impl CharacterCustomize {
             _ => 1,
         };
         (pair * 2 - 1 + u16::from(gender.min(1))) * 100 + 1
+    }
+
+    /// 由 race/tribe/gender/age（BodyType）计算最终骨架 c 编码：
+    /// - `age == 4`（少年/少女）在真实客户端中仅 7 个种族有独立骨架
+    ///   （`0104 / 0204 / 0504 / 0604 / 0804 / 1304 / 1404`）；
+    /// - `age == 3`（老年）及其他无专属少年骨架的种族沿用成人 `cXX01`。
+    pub fn race_code_from_parts_with_age(race: u8, tribe: u8, gender: u8, age: u8) -> u16 {
+        let adult = Self::race_code_from_parts(race, tribe, gender);
+        if age == 4 && matches!(adult, 101 | 201 | 501 | 601 | 801 | 1301 | 1401) {
+            adult + 3
+        } else {
+            adult
+        }
     }
 
     /// 该角色是否有尾部模型（猫魅/敖龙）。
@@ -496,15 +508,22 @@ pub fn character_part_paths(customize: &CharacterCustomize) -> Vec<CharacterPart
     // 脸字节 0 基索引 → 文件号：所有种族从 f0001 起，唯硌狮女（c1601）
     // 脸文件仅 f0005-f0008（4 个），索引从 5 起（真实 SqPack 验证）。
     let head = u16::from(customize.head) + human_face_file_base(race_code);
+    let mut face_alternates = Vec::new();
     // Highlander face sets and their EST keys start at 101.
-    let face_alternates = (customize.race == RACE_HYUR && customize.tribe == 2)
-        .then(|| {
-            let midlander = if customize.gender == 1 { 201 } else { 101 };
-            vec![format!(
-                "chara/human/c{midlander:04}/obj/face/f{head:04}/model/c{midlander:04}f{head:04}_fac.mdl"
-            )]
-        })
-        .unwrap_or_default();
+    if customize.race == RACE_HYUR && customize.tribe == 2 {
+        let midlander = if customize.gender == 1 { 201 } else { 101 };
+        face_alternates.push(format!(
+            "chara/human/c{midlander:04}/obj/face/f{head:04}/model/c{midlander:04}f{head:04}_fac.mdl"
+        ));
+    }
+    // Second-tribe NPC face codes (e.g. Au Ra Xaela child c1304/c1404 with Face 101/102)
+    // map to f0001/f0002 when no f0101+ file exists under that race.
+    if (101..200).contains(&head) {
+        let base_head = head - 100;
+        face_alternates.push(format!(
+            "chara/human/{race}/obj/face/f{base_head:04}/model/{race}f{base_head:04}_fac.mdl"
+        ));
+    }
     parts.push(CharacterPartRequest {
         kind: CharacterPartKind::Face,
         model_path: format!(
@@ -523,7 +542,7 @@ pub fn character_part_paths(customize: &CharacterCustomize) -> Vec<CharacterPart
         required: true,
     };
     hair_part.alternate_model_paths = character_hair_model_alternates(
-        customize.race_code(),
+        race_code,
         u16::from(hair),
         &hair_part.model_path,
     );
@@ -588,7 +607,7 @@ pub fn shared_hair_race_code(race_code: u16, hair_id: u16) -> u16 {
     }
 }
 
-/// 共享发型（h0101-h0200）的备选模型路径。真实 SqPack 里模型根的分布
+/// 发型的备选模型路径。对于共享发型（h0101-h0200），真实 SqPack 里模型根的分布
 /// 不规则：h0101-h0115 各共享族有自身（性别对应）副本，h0116-h0200 部分
 /// 只存中原男根（如 h0116 仅 c0101，h0150 各共享族都有）。候选顺序：
 /// 共享表根 → 中原男/女根，与首选（自身根）合并去重后交给加载方按序尝试。
@@ -597,20 +616,27 @@ pub fn character_hair_model_alternates(
     hair_id: u16,
     primary_path: &str,
 ) -> Vec<String> {
-    if !(101..=200).contains(&hair_id) {
-        return Vec::new();
-    }
     let path = |race: u16| {
         format!(
             "chara/human/c{race:04}/obj/hair/h{hair_id:04}/model/c{race:04}h{hair_id:04}_hir.mdl"
         )
     };
     let mut alternates = Vec::new();
-    for race in [shared_hair_race_code(race_code, hair_id), 101, 201] {
+    let mut add = |race| {
         let candidate = path(race);
         if candidate != primary_path && !alternates.contains(&candidate) {
             alternates.push(candidate);
         }
+    };
+    if (101..=200).contains(&hair_id) {
+        for race in [shared_hair_race_code(race_code, hair_id), 101, 201] {
+            add(race);
+        }
+    }
+    // 少年发型还可借用中原男童或同族成人模型，包括非共享发型。
+    if race_code % 100 == 4 {
+        add(104);
+        add(race_code - 3);
     }
     alternates
 }
@@ -1293,6 +1319,25 @@ mod tests {
         let mut long = bytes.to_vec();
         long.push(0);
         assert!(CharacterCustomize::from_bytes(&long).is_err());
+    }
+
+    #[test]
+    fn youth_skeletons_and_skin_roots() {
+        for (race, gender, code, skin) in [
+            (1, 0, 104, 104),
+            (1, 1, 204, 104),
+            (2, 0, 504, 104),
+            (2, 1, 604, 104),
+            (4, 1, 804, 804),
+            (6, 0, 1304, 1304),
+            (6, 1, 1404, 1404),
+            (4, 0, 701, 101),
+        ] {
+            let code_for = |age| CharacterCustomize::race_code_from_parts_with_age(race, 1, gender, age);
+            assert_eq!(code_for(4), code);
+            assert_eq!(skin_race_for(code), skin);
+            assert_eq!(code_for(3), code_for(1));
+        }
     }
 
     #[test]

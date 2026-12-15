@@ -2853,6 +2853,10 @@ fn equipment_model_race_candidates_follow_deform_tree() {
     assert_eq!(equipment_model_race_candidates(1201), vec![1201, 1101, 101]);
     assert_eq!(equipment_model_race_candidates(1501), vec![1501, 901, 101]);
     // 未知/NPC race code：自身 + 树根兜底。
+    assert_eq!(equipment_model_race_candidates(104), [104, 101]);
+    for race in [204, 504, 604, 804, 1304, 1404] {
+        assert_eq!(equipment_model_race_candidates(race), [race, 104, 101]);
+    }
     assert_eq!(equipment_model_race_candidates(9104), vec![9104, 101]);
     assert_eq!(equipment_model_race_candidates(0), vec![101]);
 }
