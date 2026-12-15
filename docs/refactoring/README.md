@@ -35,7 +35,7 @@ flowchart TB
 | [Step 0 · GPU ColorTable 与共享采样器](00-gpu-color-table.md) | 2 KiB 色表被 CPU 展开成 7～8 张大图，吃爆显存与槽位 | 4 KiB GPU Uniform 查表、共享采样器收拢、纹章与借槽解耦 | 已完成，20 帧原色零差异 |
 | [Step 1 · 上下文拆分与帧编排瘦身](01-context-and-frame-orchestration.md) | `context.rs` 68 字段泥球、每帧建组与白拷贝、`fs_skin_guide` 重跑着色 | 按生命周期拆为 4 层、`FramePlan + FrameTarget` 编排、独立裁剪引导路径 | 已完成，40 份输出零差异 |
 | [Step 2A · 五族材质拆分与强类型化](02a-material-families.md) | 17 种着色器挤在同一 `@group(1)`、138 字段扁平表、`flow0/1` 五路劫持 | 拆五族独立布局与精简 `VertexOutput`、`MaterialKind` 强类型视图、零槽位借用 | 已完成，46 张输出零差异 |
-| [Step 2B · 硬件纹理全面归位](02b-hardware-textures.md) | 阴影/SSAO/波纹塞进一维数组、球图与图集软件采样、双轨 Dissolve | 全面切回原生硬件纹理与 `texture_2d_array`，统一原生与 WebGPU 着色器 | 进行中 |
+| [Step 2B · 硬件纹理全面归位](02b-hardware-textures.md) | 阴影/SSAO/波纹塞进一维数组、球图与图集软件采样、双轨 Dissolve | 全面切回原生硬件纹理与 `texture_2d_array`，统一原生与 WebGPU 着色器 | 已完成，76 组目验通过，回拷归零 |
 | Step 3 · 文件、API 与历史命名收尾 | 巨型文件测试混放、推进入口组合爆炸、双轨装配与 `weapon_*` 残留 | 拆分测试、收敛 `VfxFrameInputs`、统一穿搭遮蔽核、清理旧命名 | 待启动 |
 
 ## 每步文档的归档约定
