@@ -7,6 +7,8 @@ pub(crate) struct SharedGpu {
     pub(super) sky_textures: Option<environment::SkyTextures>,
     pub(super) post_pipeline_layout: wgpu::PipelineLayout,
     pub(super) bg_noise_table: wgpu::Buffer,
+    pub(super) vfx_camera_layout: wgpu::BindGroupLayout,
+    pub(super) caster_layout: wgpu::BindGroupLayout,
     pub(super) camera_layout: wgpu::BindGroupLayout,
     pub(super) material_bind_group_layout: HashMap<MaterialLayoutKind, wgpu::BindGroupLayout>,
     pub(super) surface_overlay_bind_group_layout: wgpu::BindGroupLayout,
@@ -52,7 +54,7 @@ pub(super) struct PipelineCache {
     pub(super) vfx_decal_pipelines: HashMap<VfxBlendMode, wgpu::RenderPipeline>,
 }
 pub(super) struct RenderTargets {
-    pub(super) visibility_buffer: wgpu::Buffer,
+    pub(super) maps: visibility::Maps,
     pub(super) visibility: Option<visibility::VisibilityPass>,
     pub(super) point_shadow_pass: Option<point_shadow::PointShadowPass>,
     pub(super) lens: Option<lens::LensPass>,
@@ -72,7 +74,8 @@ pub(super) struct RenderTargets {
 pub(super) struct FrameState {
     pub(super) camera_buffer: wgpu::Buffer,
     pub(super) camera_bind_group: wgpu::BindGroup,
-    pub(super) wave_field: Vec<f32>,
+    pub(super) wave_field: Option<[[f32; 4]; 2]>,
+    pub(super) vfx_camera: wgpu::BindGroup,
     pub(super) light_cameras: SceneLightCameras,
     pub(super) compose_uniform_buffer: wgpu::Buffer,
     pub(super) refraction_captures: u64,

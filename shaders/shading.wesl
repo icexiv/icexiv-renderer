@@ -5,7 +5,7 @@ import package::point_shadow::model_point_visibility;
 // Compiled for each selected material profile by build.rs.
 import package::dissolve::dissolve_color;
 import package::aura::resolve_aura_surface_color;
-import package::bindings::{FragmentOutput, VertexOutput, camera, face_decal_texture, linear_clamp, linear_repeat, mask_texture, material, toon_ramp, sphere_pixels, iris_reflection};
+import package::bindings::{FragmentOutput, VertexOutput, camera, face_decal_texture, linear_clamp, linear_repeat, mask_texture, material, toon_ramp, sphere_array, iris_reflection};
 import package::world_environment::{weather_fog, weather_sh, weather_sky};
 import package::lighting::{PREVIEW_AMBIENT_SCALE, PREVIEW_DIRECT_DIFFUSE_SCALE, PREVIEW_DIRECT_SPECULAR_SCALE, PREVIEW_KEY_COLOR, PREVIEW_RIM_SCALE, fresnel_schlick, ggx_anisotropic_distribution, ggx_distribution, ggx_geometry_schlick, hemisphere_irradiance, legacy_camera_reflection_lobe, resolve_anisotropy_frame, studio_environment};
 import package::surface::{ExtraProperties, SurfaceSamples, SurfaceState, resolve_specular_mask_factor, resolve_texture_mip_bias, resolve_uv};
@@ -121,27 +121,11 @@ fn resolve_character_family_base(
     return color;
 }
 
-// The original texture2darray is sampled at LOD 0 with linear filtering.
 fn sample_sphere(uv: vec2<f32>, layer: f32) -> vec3<f32> {
-    let layers = u32(material.cloth_params.x);
-    let width = u32(material.cloth_params.w);
-    @if(table) let height = arrayLength(&sphere_pixels) / (width * layers);
-    @if(iris) let height = arrayLength(&iris_reflection) / (width * layers);
-    let last = vec2<u32>(width - 1u, height - 1u);
-    let pixel = clamp(uv * vec2<f32>(f32(width), f32(height)) - 0.5, vec2<f32>(0.0), vec2<f32>(last));
-    let lo = vec2<u32>(pixel);
-    let hi = min(lo + vec2<u32>(1u), last);
-    let start = u32(clamp(round(layer), 0.0, f32(layers - 1u))) * width * height;
-    @if(table) let a = unpack4x8unorm(sphere_pixels[start + lo.y * width + lo.x]);
-    @if(iris) let a = unpack4x8unorm(iris_reflection[start + lo.y * width + lo.x]);
-    @if(table) let b = unpack4x8unorm(sphere_pixels[start + lo.y * width + hi.x]);
-    @if(iris) let b = unpack4x8unorm(iris_reflection[start + lo.y * width + hi.x]);
-    @if(table) let c = unpack4x8unorm(sphere_pixels[start + hi.y * width + lo.x]);
-    @if(iris) let c = unpack4x8unorm(iris_reflection[start + hi.y * width + lo.x]);
-    @if(table) let d = unpack4x8unorm(sphere_pixels[start + hi.y * width + hi.x]);
-    @if(iris) let d = unpack4x8unorm(iris_reflection[start + hi.y * width + hi.x]);
-    let f = fract(pixel);
-    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y).rgb;
+    let index = i32(clamp(round(layer), 0., material.cloth_params.x - 1.));
+    @if(table) return textureSample(sphere_array, linear_clamp, uv, index).rgb;
+    @if(iris) return textureSample(iris_reflection, linear_clamp, uv, index).rgb;
+    @if(!table && !iris) return vec3<f32>(1.);
 }
 
 struct ClothLighting {
@@ -161,7 +145,8 @@ fn character_cloth_lighting(base: vec3<f32>, normal: vec3<f32>, normal_view: f32
             * pow(1.0 - normal_view, max(sheen.z, 0.01));
         let subshader = u32(round(material.character_subshader.x));
         let sphere = extra.sphere.rg * vec2<f32>(255.0, 1.0);
-        if sphere.y != 0.0 && material.cloth_params.x > 0.0 && subshader != 2u && subshader != 3u {
+        // Both weights vanish at zero mask. Keep the implicit mip derivatives uniform.
+        if material.cloth_params.x > 0.0 && subshader != 2u && subshader != 3u {
             let view_normal = vec2<f32>(dot(normal, camera.view_right.xyz), -dot(normal, camera.view_up.xyz));
             let sample_rgb = sample_sphere(view_normal * 0.5 + 0.5, sphere.x);
             let map = select(sample_rgb * sample_rgb, vec3<f32>(1.0), sphere.x < 0.0);

@@ -65,6 +65,7 @@ pub(super) fn dominant(
 pub(super) struct Mirror {
     camera: wgpu::Buffer,
     group: wgpu::BindGroup,
+    vfx_group: wgpu::BindGroup,
     depth: wgpu::TextureView,
     viewport: [u32; 2],
     pipelines: HashMap<(MaterialLayoutKind, bool), SurfacePipeline>,
@@ -74,6 +75,12 @@ pub(super) struct Mirror {
     depth_row: [f32; 4],
 }
 impl Mirror {
+    pub(super) fn rebind(&mut self, gpu: &SharedGpu, maps: &visibility::Maps) {
+        self.group = visibility::camera_group(
+            &gpu.device, &gpu.camera_layout, &self.camera, maps, &gpu.bg_noise_table,
+        );
+    }
+
     pub(super) fn prepare(
         ctx: &ModelRenderContext,
         old: Option<Self>,
@@ -112,10 +119,11 @@ impl Mirror {
                 device,
                 &ctx.gpu.camera_layout,
                 &camera,
-                &ctx.targets.visibility_buffer,
+                &ctx.targets.maps,
                 &ctx.gpu.bg_noise_table,
             );
             Self {
+                vfx_group: vfx_camera_group(device, &ctx.gpu.vfx_camera_layout, &camera),
                 camera,
                 group,
                 depth: depth(),
@@ -147,7 +155,7 @@ impl Mirror {
             *v = (mirror * glam::Vec4::from(*v)).to_array();
         }
         // Screen-space AO belongs to the main camera only.
-        u.visibility_layout[3] = 0;
+        u.occlusion_params = [0.; 4];
         u.material_optics[3] = 1.;
         pass.depth_row = preview_camera_depth_row(&u);
         // Keep the main camera's transparent index streams intact. Pack only
@@ -309,7 +317,7 @@ impl Mirror {
                 continue;
             }
             pass.set_bind_group(2, scene.unwrap(), &[]);
-            ctx.draw_vfx_item(&mut pass, i, batches[i], item, Some(&self.group));
+            ctx.draw_vfx_item(&mut pass, i, batches[i], item, Some(&self.vfx_group));
         }
     }
 }

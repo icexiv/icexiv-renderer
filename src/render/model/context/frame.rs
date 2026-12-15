@@ -136,19 +136,11 @@ impl ModelRenderContext {
             .as_ref()
             .filter(|_| plan.active(Phase::PointShadow))
         {
-            pass.draw(
-                encoder,
-                &self.targets.visibility_buffer,
-                instances,
-                lods,
-                &frame.shadows,
-            );
+            pass.draw(encoder, instances, lods, &frame.shadows);
         }
         if plan.active(Phase::Shadow) || plan.active(Phase::Ssao) {
             self.targets.visibility.as_ref().unwrap().draw(
                 encoder,
-                &self.frame.camera_bind_group,
-                &self.targets.visibility_buffer,
                 visibility::Casters {
                     models: instances,
                     lods,
@@ -354,15 +346,14 @@ impl ModelRenderContext {
         let shadows = self.frame.light_cameras.prepare(
             &self.gpu.device,
             &self.gpu.queue,
-            &self.gpu.camera_layout,
-            &self.targets.visibility_buffer,
-            &self.gpu.bg_noise_table,
+            &self.gpu.vfx_camera_layout,
             &mut uniform,
             batches,
         );
         if shadows.iter().any(Option::is_some) {
             if self.targets.point_shadow_pass.is_none() {
                 self.targets.point_shadow_pass = Some(point_shadow::PointShadowPass::new(self));
+                visibility::refresh(self);
             }
             self.targets.point_shadow_pass.as_ref().unwrap().prepare(
                 &self.gpu.queue,
@@ -556,7 +547,9 @@ impl ModelRenderContext {
                 .filter(|(m, _)| m.surfaces_visible)
                 .flat_map(|(m, lod)| m.batches_for_lod(lod))
         };
-        if let Some(mut pass) = self.targets.visibility.take() {
+        if (plan.active(Phase::Shadow) || plan.active(Phase::Ssao))
+            && let Some(mut pass) = self.targets.visibility.take()
+        {
             for b in casters().filter(|b| {
                 b.draw_role.renders_in_main_pass()
                     && matches!(
@@ -568,7 +561,9 @@ impl ModelRenderContext {
             }
             self.targets.visibility = Some(pass);
         }
-        if let Some(mut pass) = self.targets.point_shadow_pass.take() {
+        if plan.active(Phase::PointShadow)
+            && let Some(mut pass) = self.targets.point_shadow_pass.take()
+        {
             for b in casters().filter(|b| {
                 b.draw_role == ModelMeshDrawRole::ShadowOnly
                     || matches!(
@@ -608,7 +603,7 @@ impl ModelRenderContext {
                 refraction.resize(
                     &self.gpu.device,
                     &self.frame.camera_buffer,
-                    &self.targets.visibility_buffer,
+                    &self.targets.maps,
                     &self.gpu.bg_noise_table,
                     viewport,
                     plan.active(Phase::Mirror),

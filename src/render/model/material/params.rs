@@ -1,5 +1,4 @@
 use super::*;
-use crate::assets::model::texture_array_layout_is_valid;
 
 pub(crate) fn material_array_params(prepared_material: PreparedMaterial) -> [f32; 4] {
     let tile = prepared_material.resource_availability.tile_array;
@@ -53,29 +52,6 @@ pub(crate) fn material_tile_lod_params<M: ModelRenderData + ?Sized>(
         },
         f32::from(rows.is_some() && material.base_color_texture.is_some()),
     ]
-}
-
-pub(crate) fn model_texture_pair_for_kinds<M: ModelRenderData + ?Sized>(
-    model: &M,
-    first_kind: ModelTextureKind,
-    second_kind: ModelTextureKind,
-) -> Option<[usize; 2]> {
-    let textures = model.textures();
-    let first = textures.iter().position(|texture| texture.kind == first_kind)?;
-    let second = textures.iter().position(|texture| texture.kind == second_kind)?;
-    texture_array_pair_is_compatible(&textures[first], &textures[second]).then_some([first, second])
-}
-
-pub(crate) fn texture_array_pair_is_compatible(
-    first: &ModelTexture,
-    second: &ModelTexture,
-) -> bool {
-    texture_array_layout_is_valid(first)
-        && texture_array_layout_is_valid(second)
-        && first.width == second.width
-        && first.height == second.height
-        && first.array_size == second.array_size
-        && first.array_layer_height == second.array_layer_height
 }
 
 pub(crate) fn fallback_material() -> ModelMaterial {

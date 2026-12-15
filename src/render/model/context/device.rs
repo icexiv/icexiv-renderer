@@ -22,31 +22,27 @@ impl ModelRenderContext {
             contents: bytemuck::cast_slice(&CLIENT_BG_NOISE),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
-        let visibility_buffer = visibility::buffer(&device, point_shadow::BUFFER_BYTES);
+        let maps = visibility::Maps::new(&device);
         let camera_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("weapon camera bind group layout"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    },
-                    visibility::layout_entry(),
-                    visibility::noise_layout(),
-                ],
+                label: Some("scene camera"),
+                entries: &visibility::camera_layout(),
             });
-
+        let caster_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("caster camera"),
+            entries: &visibility::caster_layout(),
+        });
+        // VFX decals already bind fourteen fragment textures and only need the camera uniform.
+        let vfx_camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("VFX camera"),
+            entries: &[visibility::uniform_layout()],
+        });
+        let vfx_camera = vfx_camera_group(&device, &vfx_camera_layout, &camera_buffer);
         let camera_bind_group = visibility::camera_group(
             &device,
             &camera_bind_group_layout,
             &camera_buffer,
-            &visibility_buffer,
+            &maps,
             &bg_noise_table,
         );
 
@@ -57,99 +53,24 @@ impl ModelRenderContext {
                     kind,
                     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                         label: Some("model material bind group layout"),
-                        entries: &kind
-                            .bindings()
-                            .iter()
-                            .map(|&binding| {
-                                if binding == 14 {
-                                    return cube_texture_layout_entry(binding);
-                                }
-                                wgpu::BindGroupLayoutEntry {
-                                    binding,
-                                    visibility: if binding == 0 {
-                                        wgpu::ShaderStages::VERTEX_FRAGMENT
-                                    } else {
-                                        wgpu::ShaderStages::FRAGMENT
-                                    },
-                                    ty: match binding {
-                                        0 | 15..=17 | 32 => wgpu::BindingType::Buffer {
-                                            ty: if matches!(binding, 0 | 17) {
-                                                wgpu::BufferBindingType::Uniform
-                                            } else {
-                                                wgpu::BufferBindingType::Storage { read_only: true }
-                                            },
-                                            has_dynamic_offset: false,
-                                            min_binding_size: None,
-                                        },
-                                        18..=22 => wgpu::BindingType::Sampler(
-                                            wgpu::SamplerBindingType::Filtering,
-                                        ),
-                                        _ => wgpu::BindingType::Texture {
-                                            sample_type: wgpu::TextureSampleType::Float {
-                                                filterable: true,
-                                            },
-                                            view_dimension: wgpu::TextureViewDimension::D2,
-                                            multisampled: false,
-                                        },
-                                    },
-                                    count: None,
-                                }
-                            })
-                            .collect::<Vec<_>>(),
+                        entries: &material_entries(kind),
                     }),
                 )
             })
             .collect();
 
-        let neutral_dissolve = DissolveBuffers::new(&device, &queue, [None; 2], [0; 2], 0, None)
+        let neutral_dissolve = DissolveBuffers::new(&device, &queue, [None; 2], [0; 2], 0)
             .expect("neutral 1x1 Dissolve maps");
         let joint_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("model joint and Dissolve bind group layout"),
-                entries: &dissolve::layout_entries(&device.limits()),
+                entries: &dissolve::layout_entries(),
             });
 
         let surface_overlay_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("model surface overlay bind group layout"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2Array,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 2,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 3,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    },
-                ],
+                entries: &overlay_entries(),
             });
 
         let pipeline_layout = material_bind_group_layout
@@ -399,7 +320,7 @@ impl ModelRenderContext {
         let vfx_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("weapon vfx particle pipeline layout"),
             bind_group_layouts: &[
-                Some(&camera_bind_group_layout),
+                Some(&vfx_camera_layout),
                 Some(&vfx_bind_group_layout),
                 Some(&vfx_scene_bind_group_layout),
             ],
@@ -431,7 +352,7 @@ impl ModelRenderContext {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("weapon vfx soft-particle pipeline layout"),
                 bind_group_layouts: &[
-                    Some(&camera_bind_group_layout),
+                    Some(&vfx_camera_layout),
                     Some(&vfx_bind_group_layout),
                     Some(&vfx_soft_depth_bind_group_layout),
                 ],
@@ -483,7 +404,7 @@ impl ModelRenderContext {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("weapon vfx decal pipeline layout"),
                 bind_group_layouts: &[
-                    Some(&camera_bind_group_layout),
+                    Some(&vfx_camera_layout),
                     Some(&vfx_bind_group_layout),
                     Some(&vfx_decal_bind_group_layout),
                 ],
@@ -639,6 +560,8 @@ impl ModelRenderContext {
                 post_pipeline_layout,
                 bg_noise_table,
                 camera_layout: camera_bind_group_layout,
+                vfx_camera_layout,
+                caster_layout,
                 material_bind_group_layout,
                 surface_overlay_bind_group_layout,
                 joint_bind_group_layout,
@@ -685,7 +608,7 @@ impl ModelRenderContext {
                 vfx_decal_pipelines: HashMap::new(),
             },
             targets: RenderTargets {
-                visibility_buffer,
+                maps,
                 visibility: None,
                 point_shadow_pass: None,
                 lens: None,
@@ -705,7 +628,8 @@ impl ModelRenderContext {
             frame: FrameState {
                 camera_buffer,
                 camera_bind_group,
-                wave_field: Vec::new(),
+                wave_field: None,
+                vfx_camera,
                 light_cameras: SceneLightCameras::default(),
                 compose_uniform_buffer,
                 refraction_captures: 0,
@@ -715,4 +639,111 @@ impl ModelRenderContext {
             },
         }
     }
+}
+
+fn material_entries(kind: MaterialLayoutKind) -> Vec<wgpu::BindGroupLayoutEntry> {
+    kind.bindings()
+        .iter()
+        .map(|&binding| {
+            if binding == 14 {
+                return cube_texture_layout_entry(binding);
+            }
+            wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: if binding == 0 {
+                    wgpu::ShaderStages::VERTEX_FRAGMENT
+                } else {
+                    wgpu::ShaderStages::FRAGMENT
+                },
+                ty: match binding {
+                    0 | 16 | 17 => wgpu::BindingType::Buffer {
+                        ty: if matches!(binding, 0 | 17) {
+                            wgpu::BufferBindingType::Uniform
+                        } else {
+                            wgpu::BufferBindingType::Storage { read_only: true }
+                        },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    18..=20 | 22 => wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    _ => wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: if matches!(binding, 11 | 12 | 15 | 32 | 35 | 36) {
+                            wgpu::TextureViewDimension::D2Array
+                        } else {
+                            wgpu::TextureViewDimension::D2
+                        },
+                        multisampled: false,
+                    },
+                },
+                count: None,
+            }
+        })
+        .collect::<Vec<_>>()
+}
+fn overlay_entries() -> [wgpu::BindGroupLayoutEntry; 4] {
+    [
+        wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 3,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+    ]
+}
+
+#[cfg(test)]
+pub(in crate::render::model) fn pipeline_entries(
+    kind: MaterialLayoutKind,
+    entry: &str,
+) -> [Vec<wgpu::BindGroupLayoutEntry>; 4] {
+    let camera = match entry {
+        "fs_visibility_depth" | "fs_point_shadow" => visibility::caster_layout().to_vec(),
+        "fs_refract" => refraction::refraction_layout(),
+        "fs_decal_material_lighting" => deferred_decal::lighting_layout(),
+        _ => visibility::camera_layout(),
+    };
+    let extra = match entry {
+        "fs_point_shadow" | "fs_vertical_fog_depth" => Vec::new(),
+        "fs_vertical_fog" | "fs_vertical_fog_ms" => {
+            vertical_fog::depth_entries(entry.ends_with("_ms")).to_vec()
+        }
+        _ => overlay_entries().to_vec(),
+    };
+    [
+        camera,
+        material_entries(kind),
+        dissolve::layout_entries(),
+        extra,
+    ]
 }

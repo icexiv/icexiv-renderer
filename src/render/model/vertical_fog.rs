@@ -15,18 +15,7 @@ impl VerticalFogPass {
         let depth_binding = u32::from(multisampled);
         let depth_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("vertical fog scene depth"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: depth_binding,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled,
-                    },
-                    count: None,
-                },
-            ],
+            entries: &depth_entries(multisampled),
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("vertical fog layout"),
@@ -93,16 +82,17 @@ impl VerticalFogPass {
         depth: &wgpu::TextureView,
         cache: &mut BindingCache,
     ) -> wgpu::BindGroup {
-        cache.bind(device,&wgpu::BindGroupDescriptor {
-            label: Some("vertical fog scene depth"),
-            layout: &self.depth_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
+        cache.bind(
+            device,
+            &wgpu::BindGroupDescriptor {
+                label: Some("vertical fog scene depth"),
+                layout: &self.depth_layout,
+                entries: &[wgpu::BindGroupEntry {
                     binding: self.depth_binding,
                     resource: wgpu::BindingResource::TextureView(depth),
-                },
-            ],
-        })
+                }],
+            },
+        )
     }
 
     pub(super) fn draw_meshes(
@@ -159,4 +149,18 @@ impl VerticalFogPass {
             }
         }
     }
+}
+
+pub(super) fn depth_entries(multisampled: bool) -> [wgpu::BindGroupLayoutEntry; 1] {
+    let depth_binding = u32::from(multisampled);
+    [wgpu::BindGroupLayoutEntry {
+        binding: depth_binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Depth,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled,
+        },
+        count: None,
+    }]
 }

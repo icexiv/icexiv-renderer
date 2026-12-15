@@ -1,7 +1,8 @@
 // Horizon sampling in reconstructed world space. Independent of scene MSAA.
 import package::camera::Camera;
 @group(0) @binding(0) var<uniform> camera: Camera;
-@group(0) @binding(1) var source: texture_2d<f32>;
+@group(0) @binding(1) var scene_depth: texture_depth_2d;
+@group(0) @binding(2) var source: texture_2d<f32>;
 
 @vertex
 fn vs_fullscreen(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
@@ -10,9 +11,9 @@ fn vs_fullscreen(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f
 }
 
 fn position_at(coord: vec2<i32>) -> vec3<f32> {
-    let p = clamp(coord,vec2<i32>(0),vec2<i32>(textureDimensions(source))-1);
+    let p = clamp(coord,vec2<i32>(0),vec2<i32>(textureDimensions(scene_depth))-1);
     let uv = (vec2<f32>(p)+0.5)/camera.occlusion_params.xy;
-    let depth = textureLoad(source,p,0).x;
+    let depth = textureLoad(scene_depth,p,0);
     let world = camera.inverse_view_proj * vec4<f32>(uv * vec2<f32>(2.,-2.) + vec2<f32>(-1.,1.),depth,1.);
     return world.xyz/world.w;
 }
@@ -20,7 +21,7 @@ fn position_at(coord: vec2<i32>) -> vec3<f32> {
 @fragment
 fn fs_occlusion(@builtin(position) pixel: vec4<f32>) -> @location(0) vec2<f32> {
     let p = vec2<i32>(pixel.xy);
-    if textureLoad(source,p,0).x >= 1. { return vec2<f32>(1.,0.); }
+    if textureLoad(scene_depth,p,0) >= 1. { return vec2<f32>(1.,0.); }
     let center = position_at(p);
     let eye = camera.camera_position.xyz - center;
     let z = dot(eye, camera.view_dir.xyz);

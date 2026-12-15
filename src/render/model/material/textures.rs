@@ -1,84 +1,64 @@
-use crate::color::srgb_to_linear;
 use super::*;
+use crate::color::srgb_to_linear;
 
-pub(crate) fn create_array_pair_texture(
+pub(crate) fn array_layer_mips(
+    texture: &ModelTexture,
+    semantic: RgbaMipSemantic,
+) -> impl Iterator<Item = Vec<RgbaMipLevel>> {
+    let width = u32::from(texture.width);
+    let height = u32::from(texture.array_layer_height);
+    texture
+        .rgba
+        .chunks_exact((width * height * 4) as usize)
+        .map(move |bytes| rgba_mip_chain(width, height, bytes, semantic))
+}
+
+pub(crate) fn create_array_texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     label: &str,
-    pair: Option<(&ModelTexture, &ModelTexture)>,
-    first_semantic: RgbaMipSemantic,
-    second_semantic: RgbaMipSemantic,
-    fallback_first: [u8; 4],
-    fallback_second: [u8; 4],
+    source: &ModelTexture,
+    semantic: RgbaMipSemantic,
 ) -> wgpu::Texture {
-    let Some((first, second)) = pair else {
-        let rgba = [
-            fallback_first[0],
-            fallback_first[1],
-            fallback_first[2],
-            fallback_first[3],
-            fallback_second[0],
-            fallback_second[1],
-            fallback_second[2],
-            fallback_second[3],
-        ];
-        return create_rgba_texture(
-            device,
-            queue,
-            label,
-            2,
-            1,
-            &rgba,
-            wgpu::TextureFormat::Rgba8Unorm,
-        );
+    let size = wgpu::Extent3d {
+        width: source.width.into(),
+        height: source.array_layer_height.into(),
+        depth_or_array_layers: source.array_size.into(),
     };
-
-    let levels = array_pair_mip_chain(first, second, first_semantic, second_semantic);
-    let base = levels
-        .first()
-        .expect("array pair mip chain has a base level");
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
-        size: wgpu::Extent3d {
-            width: base.width,
-            height: base.height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: levels.len() as u32,
+        size,
+        mip_level_count: size.max_mips(wgpu::TextureDimension::D2),
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    for (mip_level, level) in levels.iter().enumerate() {
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: mip_level as u32,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &level.rgba,
-            if level.height == 1 {
+    // Keep only one layer's mip chain in CPU memory at a time.
+    for (layer, levels) in array_layer_mips(source, semantic).enumerate() {
+        for (level, mip) in levels.iter().enumerate() {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    mip_level: level as u32,
+                    origin: wgpu::Origin3d {
+                        z: layer as u32,
+                        ..Default::default()
+                    },
+                    ..texture.as_image_copy()
+                },
+                &mip.rgba,
                 wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: None,
-                    rows_per_image: None,
-                }
-            } else {
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(level.width * 4),
-                    rows_per_image: Some(level.height),
-                }
-            },
-            wgpu::Extent3d {
-                width: level.width,
-                height: level.height,
-                depth_or_array_layers: 1,
-            },
-        );
+                    bytes_per_row: Some(4 * mip.width),
+                    ..Default::default()
+                },
+                wgpu::Extent3d {
+                    width: mip.width,
+                    height: mip.height,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
     }
     texture
 }
@@ -95,7 +75,7 @@ pub(crate) enum RgbaMipSemantic {
 /// bound texture. `Srgb` uploads decode RGB on the GPU (`Rgba8UnormSrgb`,
 /// alpha stays linear); `NonColor` stays raw linear data. This is the single
 /// place where the prepared policy becomes a GPU format decision; special
-/// textures (packed normals, pair atlases, neutral fallbacks)
+/// textures (packed normals, layered arrays, neutral fallbacks)
 /// stay explicit at their call sites instead of being inferred here.
 pub(crate) fn mip_semantic_for_color_space(
     color_space: PreparedTextureColorSpace,
@@ -120,90 +100,6 @@ pub(crate) struct RgbaMipLevel {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) rgba: Vec<u8>,
-}
-
-pub(crate) fn array_pair_mip_chain(
-    first: &ModelTexture,
-    second: &ModelTexture,
-    first_semantic: RgbaMipSemantic,
-    second_semantic: RgbaMipSemantic,
-) -> Vec<RgbaMipLevel> {
-    debug_assert!(texture_array_pair_is_compatible(first, second));
-    let layer_count = u32::from(first.array_size).max(1);
-    let mut layer_width = u32::from(first.width).max(1);
-    let mut layer_height = u32::from(first.array_layer_height).max(1);
-    let width = layer_width * 2;
-    let height = layer_height * layer_count;
-    let mut base = vec![0; width as usize * height as usize * 4];
-    for y in 0..height as usize {
-        let source_offset = y * layer_width as usize * 4;
-        let target_offset = y * width as usize * 4;
-        let row_bytes = layer_width as usize * 4;
-        base[target_offset..target_offset + row_bytes]
-            .copy_from_slice(&first.rgba[source_offset..source_offset + row_bytes]);
-        base[target_offset + row_bytes..target_offset + row_bytes * 2]
-            .copy_from_slice(&second.rgba[source_offset..source_offset + row_bytes]);
-    }
-
-    let mut levels = vec![RgbaMipLevel {
-        width,
-        height,
-        rgba: base,
-    }];
-    while layer_width > 1 && layer_height > 1 && layer_width % 2 == 0 && layer_height % 2 == 0 {
-        let source = levels
-            .last()
-            .expect("array pair mip chain has a base level");
-        let target_layer_width = layer_width / 2;
-        let target_layer_height = layer_height / 2;
-        let target_width = target_layer_width * 2;
-        let target_height = target_layer_height * layer_count;
-        let mut target = vec![0; target_width as usize * target_height as usize * 4];
-
-        for (side, semantic) in [first_semantic, second_semantic].into_iter().enumerate() {
-            let source_side_x = side as u32 * layer_width;
-            let target_side_x = side as u32 * target_layer_width;
-            for layer in 0..layer_count {
-                let source_layer_y = layer * layer_height;
-                let target_layer_y = layer * target_layer_height;
-                for target_y in 0..target_layer_height {
-                    let source_y_start =
-                        source_layer_y + target_y * layer_height / target_layer_height;
-                    let source_y_end = source_layer_y
-                        + ((target_y + 1) * layer_height / target_layer_height)
-                            .max(target_y * layer_height / target_layer_height + 1);
-                    for target_x in 0..target_layer_width {
-                        let source_x_start =
-                            source_side_x + target_x * layer_width / target_layer_width;
-                        let source_x_end = source_side_x
-                            + ((target_x + 1) * layer_width / target_layer_width)
-                                .max(target_x * layer_width / target_layer_width + 1);
-                        let output_x = target_side_x + target_x;
-                        let output_y = target_layer_y + target_y;
-                        let target_offset = ((output_y * target_width + output_x) * 4) as usize;
-                        downsample_rgba_texel(
-                            source,
-                            source_x_start,
-                            source_x_end,
-                            source_y_start,
-                            source_y_end,
-                            semantic,
-                            &mut target[target_offset..target_offset + 4],
-                        );
-                    }
-                }
-            }
-        }
-
-        levels.push(RgbaMipLevel {
-            width: target_width,
-            height: target_height,
-            rgba: target,
-        });
-        layer_width = target_layer_width;
-        layer_height = target_layer_height;
-    }
-    levels
 }
 
 fn bc_wgpu_format(
@@ -618,8 +514,14 @@ pub(crate) fn create_environment_cube(
     let levels = source.map_or(1, |tex| tex.cube_mips.len() as u32);
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
-        size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 6 },
-        mip_level_count: levels, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+        size: wgpu::Extent3d {
+            width: side,
+            height: side,
+            depth_or_array_layers: 6,
+        },
+        mip_level_count: levels,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
@@ -628,10 +530,21 @@ pub(crate) fn create_environment_cube(
         let width = side >> level;
         let data = source.map_or(&[0; 24][..], |tex| tex.cube_mips[level as usize].as_slice());
         queue.write_texture(
-            wgpu::TexelCopyTextureInfo { mip_level: level, ..texture.as_image_copy() },
+            wgpu::TexelCopyTextureInfo {
+                mip_level: level,
+                ..texture.as_image_copy()
+            },
             data,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(width) },
-            wgpu::Extent3d { width, height: width, depth_or_array_layers: 6 },
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(width),
+            },
+            wgpu::Extent3d {
+                width,
+                height: width,
+                depth_or_array_layers: 6,
+            },
         );
     }
     texture
@@ -644,14 +557,21 @@ pub(crate) fn crest_storage_size(texture: &ModelTexture) -> u64 {
     let mut bytes = 4;
     loop {
         bytes += 12 + w * h * 8;
-        if w <= 1 && h <= 1 { return bytes; }
+        if w <= 1 && h <= 1 {
+            return bytes;
+        }
         w = (w / 2).max(1);
         h = (h / 2).max(1);
     }
 }
 
 pub(crate) fn append_crest_storage(bytes: &mut Vec<u8>, texture: &ModelTexture) {
-    let levels = rgba_mip_chain(texture.width.into(), texture.height.into(), &texture.rgba, RgbaMipSemantic::SrgbColor);
+    let levels = rgba_mip_chain(
+        texture.width.into(),
+        texture.height.into(),
+        &texture.rgba,
+        RgbaMipSemantic::SrgbColor,
+    );
     bytes.reserve(crest_storage_size(texture) as usize);
     bytes.extend_from_slice(&(levels.len() as u32).to_le_bytes());
     let table = bytes.len();
@@ -662,8 +582,12 @@ pub(crate) fn append_crest_storage(bytes: &mut Vec<u8>, texture: &ModelTexture) 
         bytes.extend_from_slice(&mip.width.to_le_bytes());
         bytes.extend_from_slice(&mip.height.to_le_bytes());
         for pixel in mip.rgba.chunks_exact(4) {
-            for channel in [srgb_to_linear(pixel[0]), srgb_to_linear(pixel[1]),
-                            srgb_to_linear(pixel[2]), f32::from(pixel[3]) / 255.] {
+            for channel in [
+                srgb_to_linear(pixel[0]),
+                srgb_to_linear(pixel[1]),
+                srgb_to_linear(pixel[2]),
+                f32::from(pixel[3]) / 255.,
+            ] {
                 bytes.extend_from_slice(&f16::from_f32(channel).to_bits().to_le_bytes());
             }
         }

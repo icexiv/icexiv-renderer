@@ -33,13 +33,10 @@ fn cascades_cover_both_sides_of_the_split_even_for_vertical_sun() {
 }
 
 #[test]
-fn default_and_resized_visibility_layouts_respect_copy_alignment() {
+fn visibility_targets_preserve_aspect_ratio_and_bound_resolution() {
     let off = ModelRenderOptions::default().normalized();
     assert!(!off.shadows_enabled && !off.ssao_enabled);
-    assert_eq!(
-        Targets::new([64; 2], off).bytes(),
-        point_shadow::BUFFER_BYTES
-    );
+    assert_eq!(Targets::new([64; 2], off).ao, None);
     let on = ModelRenderOptions {
         shadows_enabled: true,
         ssao_enabled: true,
@@ -53,26 +50,22 @@ fn default_and_resized_visibility_layouts_respect_copy_alignment() {
     ] {
         let targets = Targets::new(size, on);
         assert_eq!(targets.ao, Some(expected));
-        let [first, side, ao, stride] = targets.layout();
-        assert_eq!(ao, first + 2 * side * side);
-        assert_eq!(stride * 4 % wgpu::COPY_BYTES_PER_ROW_ALIGNMENT, 0);
-        assert!(
-            stride >= expected[0] * 2
-                && targets.bytes() >= u64::from(ao + stride * expected[1]) * 4
-        );
+        assert!(targets.shadows);
     }
 }
 
 #[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
 #[test]
-#[ignore = "requires native GPU and XIV_ALLOW_GPU_TESTS=1"]
+
 fn resize_visibility_targets_at_webgpu_binding_limits() -> anyhow::Result<()> {
     crate::render::test_support::require_gpu_test_opt_in().map_err(anyhow::Error::msg)?;
     let adapter =
         pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
-    let mut limits = ModelRenderContext::required_limits(adapter.limits());
-    limits.max_sampled_textures_per_shader_stage = 16;
-    limits.max_samplers_per_shader_stage = 16;
+    let limits = ModelRenderContext::required_limits(adapter.limits());
+    assert!(
+        limits.max_sampled_textures_per_shader_stage <= 16
+            && limits.max_samplers_per_shader_stage <= 16
+    );
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         required_limits: limits,
         ..Default::default()
@@ -102,16 +95,29 @@ fn resize_visibility_targets_at_webgpu_binding_limits() -> anyhow::Result<()> {
         };
         prepare(&mut ctx, &mut c, view, [0.; 3], 1., options);
         let pass = ctx.targets.visibility.as_ref().unwrap();
+        assert_eq!(pass.ao_pipelines.is_some(), ao);
         assert_eq!(
             pass.ambient
                 .as_ref()
-                .map(|a| [a.filtered.width(), a.filtered.height()]),
+                .map(|a| [a.output.texture().width(), a.output.texture().height()]),
             ao.then_some(view)
         );
-        assert!(ctx.targets.visibility_buffer.size() >= pass.targets.bytes());
+        assert_eq!(ctx.targets.maps.ao.texture().format(), Format::Rg16Float);
+        assert_eq!(
+            ctx.targets
+                .maps
+                .directional
+                .texture()
+                .depth_or_array_layers(),
+            2
+        );
+        assert_eq!(
+            ctx.targets.maps.directional.texture().format(),
+            Format::Depth32Float
+        );
     }
     // Test hair and skin endpoints plus the inclusive skin cutoff and separate shadow threshold.
-    // Read the actual R32 map bytes after the forward frame, including row padding.
+    // Read back depth only in this test, after the forward frame.
     use crate::render::{
         model::tests::{test_mesh, test_texture},
         test_support,
@@ -121,7 +127,13 @@ fn resize_visibility_targets_at_webgpu_binding_limits() -> anyhow::Result<()> {
         .create_view(&Default::default());
     let depth = test_support::create_depth_texture(ctx.device(), 91, 73, 4)
         .create_view(&Default::default());
-    for (skin, alpha) in [(false, 0), (false, 255), (true, 0), (true, 128), (true, 255)] {
+    for (skin, alpha) in [
+        (false, 0),
+        (false, 255),
+        (true, 0),
+        (true, 128),
+        (true, 255),
+    ] {
         let mut material = fallback_material();
         material.alpha_mode = MaterialAlphaMode::Mask;
         material.alpha_threshold = 128. / 255.;
@@ -164,8 +176,11 @@ fn resize_visibility_targets_at_webgpu_binding_limits() -> anyhow::Result<()> {
         );
         let visibility = ctx.targets.visibility.as_ref().unwrap();
         for (map, expected) in [
-            (&visibility.shadow.as_ref().unwrap().texture, alpha == 255),
-            (&visibility.ambient.as_ref().unwrap().depth.texture, alpha >= 128),
+            (ctx.targets.maps.directional.texture(), alpha == 255),
+            (
+                visibility.ambient.as_ref().unwrap().depth.texture(),
+                alpha >= 128,
+            ),
         ] {
             let bytes = test_support::read_texture_rgba(&ctx, map, map.width(), map.height())?;
             let coverage = bytes

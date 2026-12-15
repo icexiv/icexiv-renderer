@@ -4,7 +4,7 @@ import package::crest::sample_equipment_crest;
 // Compiled for each selected material profile by build.rs.
 import package::alpha::{resolve_material_alpha};
 import package::arrays::{DetailArraySample, TileArraySample};
-import package::bindings::{housing_crest, reflection_catchlight, VertexOutput, base_color_sampler, base_color_texture, camera, color_table, face_decal_texture, linear_clamp, linear_repeat, mask_texture, material, underlay_base, underlay_normal, underlay_mask, wrinkle_mask, wrinkle_normal, whitecap_texture, scroll_catchlight, normal_texture, secondary_base_texture, secondary_normal_texture, secondary_specular_texture, sphere_pixels};
+import package::bindings::{housing_crest, reflection_catchlight, VertexOutput, base_color_sampler, base_color_texture, camera, color_table, face_decal_texture, linear_clamp, linear_repeat, mask_texture, material, underlay_base, underlay_normal, underlay_mask, wrinkle_mask, wrinkle_normal, whitecap_texture, scroll_catchlight, normal_texture, secondary_base_texture, secondary_normal_texture, secondary_specular_texture, sphere_array};
 import package::color_table::{ColorTableBlend, lookup_color_table, sample_color_table_base, sample_color_table_emissive, sample_color_table_specular};
 import package::crystal::{crystal_base_color, crystal_normal};
 import package::shading::{orient_geometric_normal_toward_viewer, resolve_character_family_base, resolve_emissive, resolve_lightshaft_color, resolve_shader_diffuse_tint, resolve_view_direction};
@@ -278,41 +278,14 @@ fn soft_light_roughness(base_r: f32, tile_g: f32) -> f32 {
     return clamp(select(high, low, g <= 0.5), 0.0, 1.0);
 }
 
-fn sample_sphere_wrap_linear(uv: vec2<f32>, layer: f32) -> vec3<f32> {
-    let layers = u32(material.cloth_params.x);
-    let width = u32(material.cloth_params.w);
-    if layers == 0u || width == 0u {
-        return vec3<f32>(1.0);
-    }
-    let height = arrayLength(&sphere_pixels) / (width * layers);
-    if height == 0u {
-        return vec3<f32>(1.0);
-    }
-    let wrapped = fract(uv);
-    let pixel = wrapped * vec2<f32>(f32(width), f32(height)) - vec2<f32>(0.5);
-    let base_i = vec2<i32>(floor(pixel));
-    let w_i = i32(width);
-    let h_i = i32(height);
-    let lo_x = u32(((base_i.x % w_i) + w_i) % w_i);
-    let lo_y = u32(((base_i.y % h_i) + h_i) % h_i);
-    let hi_x = (lo_x + 1u) % width;
-    let hi_y = (lo_y + 1u) % height;
-    let start = u32(clamp(round(layer), 0.0, f32(layers - 1u))) * width * height;
-    let a = unpack4x8unorm(sphere_pixels[start + lo_y * width + lo_x]).rgb;
-    let b = unpack4x8unorm(sphere_pixels[start + lo_y * width + hi_x]).rgb;
-    let c = unpack4x8unorm(sphere_pixels[start + hi_y * width + lo_x]).rgb;
-    let d = unpack4x8unorm(sphere_pixels[start + hi_y * width + hi_x]).rgb;
-    let f = fract(pixel);
-    let srgb = mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-    return srgb * srgb;
-}
-
-fn sample_character_scroll_layer(uv: vec2<f32>, use_catchlight: bool, sphere_layer: f32) -> vec3<f32> {
+fn sample_character_scroll_layer(uv: vec2<f32>, use_catchlight: bool, sphere_layer: f32, dx: vec2<f32>, dy: vec2<f32>) -> vec3<f32> {
     if use_catchlight && material.character_subshader.z > 0.5 {
         return textureSampleLevel(scroll_catchlight, linear_repeat, uv, 0.0).rgb;
     }
     if material.cloth_params.x > 0.0 {
-        return sample_sphere_wrap_linear(uv, sphere_layer);
+        let index = i32(clamp(round(sphere_layer), 0., material.cloth_params.x - 1.));
+        let srgb = textureSampleGrad(sphere_array, linear_repeat, uv, index, dx, dy).rgb;
+        return srgb * srgb;
     }
     return vec3<f32>(1.0);
 }
@@ -617,6 +590,8 @@ fn resolve_surface_state(
     }
 
     // 3. characterscroll.shpk (PS3/PS12/PS17): UV1 dual-layer additive/multiplicative scroll modulation.
+    @if(scroll) let scroll_dx = dpdx(input.uv1_texcoord2.xy);
+    @if(scroll) let scroll_dy = dpdy(input.uv1_texcoord2.xy);
     @if(scroll) if subshader == 3u && extra.flags.z > 0.5 {
         let slot0 = i32(round(extra.sphere_a.z));
         let mask0 = extra.sphere_a.y;
@@ -631,7 +606,7 @@ fn resolve_surface_state(
             let p0 = select(material.scroll_slot1, material.scroll_slot0, slot0 == 1);
             let uv0 = input.uv1_texcoord2.xy * p0.xy + p0.zw * clock;
             let use_catch0 = material.character_subshader.y > 0.5;
-            let tex0 = sample_character_scroll_layer(uv0, use_catch0, layer0);
+            let tex0 = sample_character_scroll_layer(uv0, use_catch0, layer0, scroll_dx * p0.xy, scroll_dy * p0.xy);
             scroll_val = tex0 * max(mask0, 0.0);
             scroll_active = true;
         }
@@ -639,7 +614,7 @@ fn resolve_surface_state(
             let p1 = select(material.scroll_slot1, material.scroll_slot0, slot1 == 1);
             let uv1 = input.uv1_texcoord2.xy * p1.xy + p1.zw * clock;
             let use_catch1 = material.character_subshader.y > 1.5;
-            let tex1 = sample_character_scroll_layer(uv1, use_catch1, layer1);
+            let tex1 = sample_character_scroll_layer(uv1, use_catch1, layer1, scroll_dx * p1.xy, scroll_dy * p1.xy);
             if mask1 >= 0.0 {
                 scroll_val = scroll_val + tex1 * mask1;
             } else {

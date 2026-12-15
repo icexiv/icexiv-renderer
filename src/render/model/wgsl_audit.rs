@@ -324,6 +324,7 @@ fn check_webgpu_limits(
     use wgpu::naga::{Binding, ImageClass, ShaderStage, TypeInner};
     for (index, entry) in module.entry_points.iter().enumerate() {
         let usage = info.get_entry_point(index);
+        let mut by_group = [[0u32; 4]; 4];
         let mut buffers = 0;
         let (mut sampled, mut samplers, mut storage, mut groups) = (0, 0, 0, 0);
         for (handle, global) in module.global_variables.iter() {
@@ -334,16 +335,27 @@ fn check_webgpu_limits(
                 continue;
             }
             groups = groups.max(binding.group + 1);
+            let counts = &mut by_group[binding.group as usize];
             if matches!(global.space, wgpu::naga::AddressSpace::Storage { .. }) {
                 buffers += 1;
+                counts[3] += 1;
             }
             match module.types[global.ty].inner {
                 TypeInner::Image {
                     class: ImageClass::Storage { .. },
                     ..
-                } => storage += 1,
-                TypeInner::Image { .. } => sampled += 1,
-                TypeInner::Sampler { .. } => samplers += 1,
+                } => {
+                    storage += 1;
+                    counts[2] += 1
+                }
+                TypeInner::Image { .. } => {
+                    sampled += 1;
+                    counts[0] += 1
+                }
+                TypeInner::Sampler { .. } => {
+                    samplers += 1;
+                    counts[1] += 1
+                }
                 _ => {}
             }
         }
@@ -372,11 +384,13 @@ fn check_webgpu_limits(
             _ => {}
         }
         let slots = [sampled, samplers, storage, groups, varyings as u32];
-        eprintln!("{name} {} {slots:?} storage buffers {buffers}", entry.name);
+        let (functions, expressions) = reachable_counts(module, &entry.function);
+        eprintln!(
+            "NAGA {name} {} {slots:?} storage buffers {buffers} groups {by_group:?} calls {functions} expressions {expressions}",
+            entry.name
+        );
         assert!(buffers <= 8);
         if name.starts_with("model_") {
-            let hardware = name.contains("_hardware_dissolve");
-            assert!(sampled <= if hardware { 11 } else { 9 });
             assert!(varyings <= if name.contains("_debug") { 13 } else { 12 });
             assert!(samplers <= 7 && storage <= 2 && buffers <= 4);
         }
@@ -394,7 +408,7 @@ fn check_webgpu_limits(
 #[test]
 fn static_noise_is_separate_from_camera_uploads() {
     use super::{CLIENT_BG_NOISE, CameraUniform};
-    assert_eq!(std::mem::size_of::<CameraUniform>(), 1488);
+    assert_eq!(std::mem::size_of::<CameraUniform>(), 1504);
     assert_eq!(std::mem::size_of_val(&CLIENT_BG_NOISE), 2048);
     let module = wgpu::naga::front::wgsl::parse_str(include_str!(concat!(
         env!("OUT_DIR"),
@@ -445,11 +459,13 @@ fn skin_guide_excludes_lighting_and_visibility_bindings() {
             assert!(used.contains(&required));
         }
         for excluded in [
-            "visibility_words",
+            "directional_shadows",
+            "point_shadows",
+            "ssao_tex",
             "environment_cube",
             "specular_texture",
             "bg_noise_table",
-            "sphere_pixels",
+            "sphere_array",
         ] {
             assert!(!used.contains(&excluded));
         }
@@ -496,33 +512,58 @@ fn reachable_counts(module: &wgpu::naga::Module, entry: &wgpu::naga::Function) -
     )
 }
 
+// Device limits apply to every visible layout entry, including bindings a particular entry point never reads.
+fn layout_counts(
+    kind: super::MaterialLayoutKind,
+    groups: &[Vec<wgpu::BindGroupLayoutEntry>; 4],
+    stage: wgpu::ShaderStages,
+) -> [[usize; 4]; 4] {
+    use super::MaterialLayoutKind as L;
+    use wgpu::BindingType as Type;
+    let counts = groups.each_ref().map(|entries| {
+        let mut count = [0; 4];
+        for e in entries.iter().filter(|e| e.visibility.contains(stage)) {
+            let i = match e.ty {
+                Type::Texture { .. } => 0,
+                Type::Sampler(_) => 1,
+                Type::StorageTexture { .. } => 2,
+                Type::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { .. },
+                    ..
+                } => 3,
+                _ => continue,
+            };
+            count[i] += 1;
+        }
+        count
+    });
+    let limit = match kind {
+        L::CharacterPbr(_) | L::CharacterStockings => 16,
+        L::OpticalWater => 11,
+        L::OpticalCrystal => 12,
+        L::SpecialLightShaft => 8,
+        _ => 15,
+    };
+    for (i, limit) in [limit, 16, 4, 8].into_iter().enumerate() {
+        assert!(
+            counts.iter().map(|g| g[i]).sum::<usize>() <= limit,
+            "{kind:?} {stage:?} {counts:?}"
+        );
+    }
+    counts
+}
+
 #[test]
 fn material_layout_budgets_and_semantic_varyings() {
-    use super::{MaterialLayoutKind as L, OrganicMap};
+    use super::MaterialLayoutKind as L;
+    assert_eq!(MATERIAL_SHADERS.len(), 32);
     use wgpu::naga::{Binding, TypeInner};
     let mut meanings = std::collections::BTreeMap::new();
     for &kind in L::ALL {
         let slots = kind.bindings();
-        let textures = slots
-            .iter()
-            .filter(|&&id| matches!(id,1..=14|23..=31|33|34))
-            .count();
-        assert!(textures <= 8);
-        // Directional shadow, point shadow, SSAO, dissolve pair and overlay. Split the
-        // paired arrays, account for sphere maps and refraction color.
-        let peak = textures
-            + 6
-            + match kind {
-                L::CharacterPbr(_)
-                | L::CharacterStockings
-                | L::CharacterOrganic(OrganicMap::Iris) => 2,
-                L::OpticalGlass => 3,
-                L::EnvironmentBg(_) | L::CharacterOrganic(_) | L::OpticalWater => 1,
-                _ => 0,
-            };
-        assert!(peak <= 16);
+
         for debug in [false, true] {
-            let shader = kind.source(debug, false);
+            let shader = kind.source(debug);
             let module = wgpu::naga::front::wgsl::parse_str(shader).unwrap();
             let mut bytes = 0;
             for (_, g) in module.global_variables.iter() {
@@ -538,6 +579,34 @@ fn material_layout_budgets_and_semantic_varyings() {
                     && let TypeInner::Struct { span, .. } = module.types[g.ty].inner
                 {
                     bytes = span;
+                }
+            }
+            let info = wgpu::naga::valid::Validator::new(
+                wgpu::naga::valid::ValidationFlags::all(),
+                wgpu::naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap();
+            for (index, ep) in module.entry_points.iter().enumerate() {
+                if ep.stage != wgpu::naga::ShaderStage::Fragment {
+                    continue;
+                }
+                let groups = super::context::pipeline_entries(kind, &ep.name);
+                let counts = layout_counts(kind, &groups, wgpu::ShaderStages::FRAGMENT);
+                let usage = info.get_entry_point(index);
+                for (handle, global) in module.global_variables.iter() {
+                    if let Some(binding) = global.binding
+                        && !usage[handle].is_empty()
+                    {
+                        assert!(
+                            groups[binding.group as usize]
+                                .iter()
+                                .any(|e| e.binding == binding.binding
+                                    && e.visibility.contains(wgpu::ShaderStages::FRAGMENT)),
+                            "{kind:?} {} {binding:?} {counts:?}",
+                            ep.name
+                        );
+                    }
                 }
             }
             assert!((16..1552).contains(&bytes));
@@ -591,6 +660,13 @@ fn material_layout_budgets_and_semantic_varyings() {
                 L::OpticalWater | L::OpticalGlass => "fs_refract",
                 _ => "fs_main",
             };
+            let groups = super::context::pipeline_entries(kind, entry);
+            let vs = layout_counts(kind, &groups, wgpu::ShaderStages::VERTEX);
+            let fs = layout_counts(kind, &groups, wgpu::ShaderStages::FRAGMENT);
+            assert_eq!(vs[0], [1, 1, 0, 0]);
+            let textures = fs[1][0];
+            let peak: usize = fs.iter().map(|g| g[0]).sum();
+            eprintln!("LAYOUT {kind:?} VS {vs:?} FS {fs:?}");
             let fragment = module
                 .entry_points
                 .iter()

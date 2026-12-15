@@ -1,27 +1,173 @@
 //! Directional shadow and screen-space visibility prepasses for forward lighting.
 use super::*;
 use glam::{Mat4, Vec3};
-use wgpu::{TextureFormat as Format, TextureUsages as Usage};
+use wgpu::{
+    BindGroupLayoutEntry as LayoutEntry, BindingType as Type, ShaderStages as Stage,
+    TextureFormat as Format, TextureUsages as Usage,
+};
 
-pub(super) fn buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("scene lighting visibility maps"),
-        size,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE,
-        mapped_at_creation: false,
-    })
-}
-
-pub(super) fn layout_entry() -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding: 2,
-        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only: true },
+pub(super) fn uniform_layout() -> LayoutEntry {
+    LayoutEntry {
+        binding: 0,
+        visibility: Stage::VERTEX_FRAGMENT,
+        ty: Type::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
             has_dynamic_offset: false,
             min_binding_size: None,
         },
         count: None,
+    }
+}
+
+pub(super) fn caster_layout() -> [LayoutEntry; 3] {
+    [
+        uniform_layout(),
+        LayoutEntry {
+            binding: 9,
+            visibility: Stage::VERTEX,
+            ty: Type::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        LayoutEntry {
+            binding: 10,
+            visibility: Stage::VERTEX,
+            ty: Type::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
+    ]
+}
+
+pub(super) fn camera_layout() -> Vec<LayoutEntry> {
+    let mut entries = caster_layout().to_vec();
+    let depth = Type::Texture {
+        sample_type: wgpu::TextureSampleType::Depth,
+        view_dimension: wgpu::TextureViewDimension::D2Array,
+        multisampled: false,
+    };
+    let fragment = |binding, ty| LayoutEntry {
+        binding,
+        visibility: Stage::FRAGMENT,
+        ty,
+        count: None,
+    };
+    entries.extend([
+        noise_layout(),
+        fragment(2, depth),
+        fragment(6, depth),
+        fragment(
+            7,
+            Type::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+        ),
+        fragment(8, Type::Sampler(wgpu::SamplerBindingType::Comparison)),
+    ]);
+    entries
+}
+
+pub(super) struct Maps {
+    directional: wgpu::TextureView,
+    pub(super) point: wgpu::TextureView,
+    ao: wgpu::TextureView,
+    wave: wgpu::TextureView,
+    linear: wgpu::Sampler,
+    comparison: wgpu::Sampler,
+}
+
+impl Maps {
+    pub(super) fn new(device: &wgpu::Device) -> Self {
+        let depth = depth_texture(device, [1; 2], 2).create_view(&Default::default());
+        let neutral = texture(
+            device,
+            [1; 2],
+            Format::Rg16Float,
+            Usage::TEXTURE_BINDING | Usage::COPY_DST,
+            "empty RG",
+        )
+        .create_view(&Default::default());
+        let sampler = |compare| {
+            device.create_sampler(&wgpu::SamplerDescriptor {
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                compare,
+                ..Default::default()
+            })
+        };
+        Self {
+            directional: depth.clone(),
+            point: depth,
+            ao: neutral.clone(),
+            wave: neutral,
+            linear: sampler(None),
+            comparison: sampler(Some(wgpu::CompareFunction::LessEqual)),
+        }
+    }
+
+    fn caster_entries<'a>(&'a self, camera: &'a wgpu::Buffer) -> [wgpu::BindGroupEntry<'a>; 3] {
+        [
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: camera.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 9,
+                resource: wgpu::BindingResource::TextureView(&self.wave),
+            },
+            wgpu::BindGroupEntry {
+                binding: 10,
+                resource: wgpu::BindingResource::Sampler(&self.linear),
+            },
+        ]
+    }
+
+    pub(super) fn caster_group(
+        &self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        camera: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("caster camera"),
+            layout,
+            entries: &self.caster_entries(camera),
+        })
+    }
+
+    pub(super) fn entries<'a>(
+        &'a self,
+        camera: &'a wgpu::Buffer,
+        noise: &'a wgpu::Buffer,
+    ) -> Vec<wgpu::BindGroupEntry<'a>> {
+        let mut entries = self.caster_entries(camera).to_vec();
+        entries.extend([
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: noise.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(&self.directional),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::TextureView(&self.point),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: wgpu::BindingResource::TextureView(&self.ao),
+            },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: wgpu::BindingResource::Sampler(&self.comparison),
+            },
+        ]);
+        entries
     }
 }
 
@@ -44,21 +190,6 @@ impl Targets {
                 .ssao_enabled
                 .then(|| viewport.map(|v| v.div_ceil(divisor).max(1))),
         }
-    }
-
-    fn layout(self) -> [u32; 4] {
-        let first = (point_shadow::BUFFER_BYTES / 4) as u32;
-        let side = if self.shadows { CASCADE_SIDE } else { 0 };
-        let ao = first + side * side * CASCADES as u32;
-        let stride = self
-            .ao
-            .map_or(0, |[width, _]| (width * 2).next_multiple_of(64));
-        [first, side, ao, stride]
-    }
-
-    fn bytes(self) -> u64 {
-        let [_, _, start, stride] = self.layout();
-        4 * u64::from(start + stride * self.ao.map_or(0, |s| s[1]))
     }
 }
 
@@ -144,90 +275,90 @@ fn texture(
     })
 }
 
-struct DepthTarget {
-    texture: wgpu::Texture,
-    color: wgpu::TextureView,
-    depth: wgpu::TextureView,
+pub(super) fn depth_texture(device: &wgpu::Device, size: [u32; 2], layers: u32) -> wgpu::Texture {
+    let mut usage = Usage::RENDER_ATTACHMENT | Usage::TEXTURE_BINDING;
+    if cfg!(test) {
+        usage |= Usage::COPY_SRC;
+    }
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("visibility depth"),
+        size: wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: layers,
+        },
+        dimension: wgpu::TextureDimension::D2,
+        format: Format::Depth32Float,
+        mip_level_count: 1,
+        sample_count: 1,
+        usage,
+        view_formats: &[],
+    })
 }
 
-impl DepthTarget {
-    fn new(device: &wgpu::Device, size: [u32; 2]) -> Self {
-        let depth = texture(
-            device,
-            size,
-            Format::Depth24Plus,
-            Usage::empty(),
-            "visibility depth test",
-        )
-        .create_view(&Default::default());
-        let texture = texture(
-            device,
-            size,
-            Format::R32Float,
-            Usage::COPY_SRC | Usage::TEXTURE_BINDING,
-            "visibility depth map",
-        );
-        let color = texture.create_view(&Default::default());
-        Self {
-            texture,
-            color,
-            depth,
-        }
-    }
-
-    fn draw(
-        &self,
-        encoder: &mut FrameEncoder,
-        pipelines: &HashMap<MaterialLayoutKind, [wgpu::RenderPipeline; 2]>,
-        camera: &wgpu::BindGroup,
-        scene: &Casters,
-        shadow: bool,
-    ) {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("visibility depth"),
-            color_attachments: &[attachment(&self.color)],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &self.depth,
-                stencil_ops: None,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.),
-                    store: wgpu::StoreOp::Discard,
-                }),
-            }),
+pub(super) fn depth_layers<const N: usize>(texture: &wgpu::Texture) -> [wgpu::TextureView; N] {
+    std::array::from_fn(|i| {
+        texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2),
+            base_array_layer: i as u32,
+            array_layer_count: Some(1),
             ..Default::default()
-        });
-        pass.set_bind_group(0, camera, &[]);
-        for (&model, lod) in scene.models.iter().zip(scene.lods) {
-            if !model.surfaces_visible || model.asset.draw_batches.is_empty() {
-                continue;
-            }
+        })
+    })
+}
 
-            pass.set_vertex_buffer(0, model.asset.vertex_buffer.slice(..));
-            pass.set_index_buffer(
-                model.asset.index_buffer.slice(..),
-                wgpu::IndexFormat::Uint32,
+fn draw_depth(
+    view: &wgpu::TextureView,
+    encoder: &mut FrameEncoder,
+    pipelines: &HashMap<MaterialLayoutKind, [wgpu::RenderPipeline; 2]>,
+    camera: &wgpu::BindGroup,
+    scene: &Casters,
+    shadow: bool,
+) {
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("visibility depth"),
+        color_attachments: &[],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view,
+            stencil_ops: None,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(1.),
+                store: wgpu::StoreOp::Store,
+            }),
+        }),
+        ..Default::default()
+    });
+    pass.set_bind_group(0, camera, &[]);
+    for (&model, lod) in scene.models.iter().zip(scene.lods) {
+        if !model.surfaces_visible || model.asset.draw_batches.is_empty() {
+            continue;
+        }
+
+        pass.set_vertex_buffer(0, model.asset.vertex_buffer.slice(..));
+        pass.set_index_buffer(
+            model.asset.index_buffer.slice(..),
+            wgpu::IndexFormat::Uint32,
+        );
+        for batch in model.batches_for_lod(lod).filter(|b| {
+            b.draw_role.renders_in_main_pass()
+                && matches!(
+                    b.pass(),
+                    PreparedRenderPass::Opaque | PreparedRenderPass::Cutout
+                )
+        }) {
+            pass.set_pipeline(
+                &pipelines[&batch.layout][usize::from(!shadow && !batch.render_backfaces())],
             );
-            for batch in model.batches_for_lod(lod).filter(|b| {
-                b.draw_role.renders_in_main_pass()
-                    && matches!(
-                        b.pass(),
-                        PreparedRenderPass::Opaque | PreparedRenderPass::Cutout
-                    )
-            }) {
-                pass.set_pipeline(
-                    &pipelines[&batch.layout][usize::from(!shadow && !batch.render_backfaces())],
-                );
-                draw_model_batch_range(
-                    &mut pass,
-                    &model.joint_bind_group,
-                    &model.asset.material_bind_groups,
-                    &model.asset.surface_overlay_bind_groups,
-                    scene.auras,
-                    scene.dissolves,
-                    batch,
-                    batch.index_start..batch.index_start + batch.index_count,
-                );
-            }
+            draw_model_batch_range(
+                &mut pass,
+                &model.joint_bind_group,
+                &model.asset.material_bind_groups,
+                &model.asset.surface_overlay_bind_groups,
+                scene.auras,
+                scene.dissolves,
+                batch,
+                batch.index_start..batch.index_start + batch.index_count,
+            );
         }
     }
 }
@@ -244,28 +375,7 @@ fn attachment(view: &wgpu::TextureView) -> Option<wgpu::RenderPassColorAttachmen
     })
 }
 
-fn copy_map(
-    encoder: &mut FrameEncoder,
-    map: &wgpu::Texture,
-    buffer: &wgpu::Buffer,
-    start: u32,
-    stride: u32,
-) {
-    encoder.raw.copy_texture_to_buffer(
-        map.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: u64::from(start) * 4,
-                bytes_per_row: Some(stride * 4),
-                rows_per_image: None,
-            },
-        },
-        map.size(),
-    );
-}
-
-pub(super) fn noise_layout() -> wgpu::BindGroupLayoutEntry {
+fn noise_layout() -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding: 5,
         visibility: wgpu::ShaderStages::FRAGMENT,
@@ -282,33 +392,55 @@ pub(super) fn camera_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     camera: &wgpu::Buffer,
-    visibility: &wgpu::Buffer,
+    maps: &Maps,
     noise: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("scene camera"),
         layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: camera.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: visibility.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 5,
-                resource: noise.as_entire_binding(),
-            },
-        ],
+        entries: &maps.entries(camera, noise),
     })
 }
 
+fn ao_pipelines(device: &wgpu::Device) -> [wgpu::RenderPipeline; 2] {
+    let ao_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("screen space ambient occlusion"),
+        source: wgpu::ShaderSource::Wgsl(
+            include_str!(concat!(env!("OUT_DIR"), "/ssao.wgsl")).into(),
+        ),
+    });
+    let fullscreen = |entry, format: Format| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(entry),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &ao_shader,
+                entry_point: Some("vs_fullscreen"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &ao_shader,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                targets: &[Some(format.into())],
+            }),
+            depth_stencil: None,
+            primitive: Default::default(),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    [
+        fullscreen("fs_occlusion", Format::Rg32Float),
+        fullscreen("fs_bilateral", Format::Rg16Float),
+    ]
+}
+
 struct AmbientTargets {
-    depth: DepthTarget,
+    depth: wgpu::TextureView,
     raw: wgpu::TextureView,
-    filtered: wgpu::Texture,
     output: wgpu::TextureView,
     sample: wgpu::BindGroup,
     blur: wgpu::BindGroup,
@@ -323,10 +455,10 @@ pub(super) struct Casters<'a> {
 
 pub(super) struct VisibilityPass {
     pipelines: HashMap<MaterialLayoutKind, [wgpu::RenderPipeline; 2]>,
+    scene_camera: wgpu::BindGroup,
     cameras: [(wgpu::Buffer, wgpu::BindGroup); CASCADES],
-    sample: wgpu::RenderPipeline,
-    blur: wgpu::RenderPipeline,
-    shadow: Option<DepthTarget>,
+    ao_pipelines: Option<[wgpu::RenderPipeline; 2]>,
+    shadow: Option<[wgpu::TextureView; CASCADES]>,
     ambient: Option<AmbientTargets>,
     targets: Targets,
 }
@@ -346,7 +478,7 @@ impl VisibilityPass {
             label: Some("visibility casters"),
             immediate_size: 0,
             bind_group_layouts: &[
-                Some(&context.gpu.camera_layout),
+                Some(&context.gpu.caster_layout),
                 Some(&context.gpu.material_bind_group_layout[&kind]),
                 Some(&context.gpu.joint_bind_group_layout),
                 Some(&context.gpu.surface_overlay_bind_group_layout),
@@ -366,10 +498,10 @@ impl VisibilityPass {
                     module: shader,
                     entry_point: Some("fs_visibility_depth"),
                     compilation_options: Default::default(),
-                    targets: &[Some(Format::R32Float.into())],
+                    targets: &[],
                 }),
                 depth_stencil: Some(wgpu::DepthStencilState {
-                    format: Format::Depth24Plus,
+                    format: Format::Depth32Float,
                     depth_write_enabled: Some(true),
                     depth_compare: Some(wgpu::CompareFunction::LessEqual),
                     stencil: Default::default(),
@@ -386,7 +518,7 @@ impl VisibilityPass {
         });
         self.pipelines.insert(kind, pipelines);
     }
-    fn new(context: &mut ModelRenderContext) -> Self {
+    fn new(context: &ModelRenderContext) -> Self {
         let device = &context.gpu.device;
         let cameras = std::array::from_fn(|_| {
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -395,49 +527,22 @@ impl VisibilityPass {
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            let group = camera_group(
-                device,
-                &context.gpu.camera_layout,
-                &buffer,
-                &context.targets.visibility_buffer,
-                &context.gpu.bg_noise_table,
-            );
+            let group =
+                context
+                    .targets
+                    .maps
+                    .caster_group(device, &context.gpu.caster_layout, &buffer);
             (buffer, group)
         });
-        let ao_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("screen space ambient occlusion"),
-            source: wgpu::ShaderSource::Wgsl(
-                include_str!(concat!(env!("OUT_DIR"), "/ssao.wgsl")).into(),
-            ),
-        });
-        let fullscreen = |entry| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(entry),
-                layout: None,
-                vertex: wgpu::VertexState {
-                    module: &ao_shader,
-                    entry_point: Some("vs_fullscreen"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &ao_shader,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    targets: &[Some(Format::Rg32Float.into())],
-                }),
-                depth_stencil: None,
-                primitive: Default::default(),
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
         Self {
             pipelines: HashMap::new(),
+            scene_camera: context.targets.maps.caster_group(
+                device,
+                &context.gpu.caster_layout,
+                &context.frame.camera_buffer,
+            ),
             cameras,
-            sample: fullscreen("fs_occlusion"),
-            blur: fullscreen("fs_bilateral"),
+            ao_pipelines: None,
             shadow: None,
             ambient: None,
             targets: Targets {
@@ -447,13 +552,23 @@ impl VisibilityPass {
         }
     }
 
-    fn resize(&mut self, device: &wgpu::Device, camera: &wgpu::Buffer, targets: Targets) {
+    fn resize(
+        &mut self,
+        device: &wgpu::Device,
+        camera: &wgpu::Buffer,
+        targets: Targets,
+        maps: &mut Maps,
+    ) -> bool {
+        let mut changed = false;
         if targets.shadows && self.shadow.is_none() {
-            self.shadow = Some(DepthTarget::new(device, [CASCADE_SIDE; 2]));
+            let depth = depth_texture(device, [CASCADE_SIDE; 2], CASCADES as u32);
+            self.shadow = Some(depth_layers(&depth));
+            maps.directional = depth.create_view(&Default::default());
+            changed = true;
         }
         if targets.ao != self.targets.ao {
             self.ambient = targets.ao.map(|size| {
-                let depth = DepthTarget::new(device, size);
+                let depth = depth_texture(device, size, 1).create_view(&Default::default());
                 let raw = texture(
                     device,
                     size,
@@ -465,12 +580,14 @@ impl VisibilityPass {
                 let filtered = texture(
                     device,
                     size,
-                    Format::Rg32Float,
-                    Usage::COPY_SRC,
+                    Format::Rg16Float,
+                    Usage::TEXTURE_BINDING,
                     "bilateral SSAO",
                 );
                 let output = filtered.create_view(&Default::default());
-                let group = |pipeline: &wgpu::RenderPipeline, view: &wgpu::TextureView| {
+                maps.ao = output.clone();
+                changed = true;
+                let group = |binding, pipeline: &wgpu::RenderPipeline, view: &wgpu::TextureView| {
                     device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("SSAO inputs"),
                         layout: &pipeline.get_bind_group_layout(0),
@@ -480,18 +597,20 @@ impl VisibilityPass {
                                 resource: camera.as_entire_binding(),
                             },
                             wgpu::BindGroupEntry {
-                                binding: 1,
+                                binding,
                                 resource: wgpu::BindingResource::TextureView(view),
                             },
                         ],
                     })
                 };
-                let sample = group(&self.sample, &depth.color);
-                let blur = group(&self.blur, &raw);
+                let [occlusion, bilateral] = self
+                    .ao_pipelines
+                    .get_or_insert_with(|| ao_pipelines(device));
+                let sample = group(1, occlusion, &depth);
+                let blur = group(2, bilateral, &raw);
                 AmbientTargets {
                     depth,
                     raw,
-                    filtered,
                     output,
                     sample,
                     blur,
@@ -499,35 +618,29 @@ impl VisibilityPass {
             });
         }
         self.targets = targets;
+        changed
     }
 
-    pub(super) fn draw(
-        &self,
-        encoder: &mut FrameEncoder,
-        camera: &wgpu::BindGroup,
-        buffer: &wgpu::Buffer,
-        scene: Casters,
-    ) {
-        let [first, side, start, stride] = self.targets.layout();
+    pub(super) fn draw(&self, encoder: &mut FrameEncoder, scene: Casters) {
         if self.targets.shadows {
-            let map = self.shadow.as_ref().unwrap();
-            for (i, (_, camera)) in self.cameras.iter().enumerate() {
-                map.draw(encoder, &self.pipelines, camera, &scene, true);
-                copy_map(
-                    encoder,
-                    &map.texture,
-                    buffer,
-                    first + i as u32 * side * side,
-                    side,
-                );
+            let layers = self.shadow.as_ref().unwrap();
+            for (depth, (_, camera)) in layers.iter().zip(&self.cameras) {
+                draw_depth(depth, encoder, &self.pipelines, camera, &scene, true);
             }
         }
         if let Some(ao) = &self.ambient {
-            ao.depth
-                .draw(encoder, &self.pipelines, camera, &scene, false);
+            draw_depth(
+                &ao.depth,
+                encoder,
+                &self.pipelines,
+                &self.scene_camera,
+                &scene,
+                false,
+            );
+            let [occlusion, bilateral] = self.ao_pipelines.as_ref().unwrap();
             for (pipeline, group, out) in [
-                (&self.sample, &ao.sample, &ao.raw),
-                (&self.blur, &ao.blur, &ao.output),
+                (occlusion, &ao.sample, &ao.raw),
+                (bilateral, &ao.blur, &ao.output),
             ] {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("screen visibility"),
@@ -538,7 +651,6 @@ impl VisibilityPass {
                 pass.set_bind_group(0, group, &[]);
                 pass.draw(0..3, 0..1);
             }
-            copy_map(encoder, &ao.filtered, buffer, start, stride);
         }
     }
 }
@@ -558,7 +670,7 @@ impl ModelRenderContext {
         rg: &[[f32; 2]],
     ) -> anyhow::Result<()> {
         if rg.is_empty() {
-            self.frame.wave_field.clear();
+            self.frame.wave_field = None;
             return Ok(());
         }
         anyhow::ensure!(
@@ -573,18 +685,74 @@ impl ModelRenderContext {
                 && rg.iter().flatten().all(|x| x.is_finite()),
             "invalid dynamic wave field"
         );
-        self.frame.wave_field.clear();
-        self.frame.wave_field.extend([
-            side as f32,
-            center[0],
-            center[1],
-            radius.recip(),
-            saturation,
-            scale,
-            amplitude,
+        self.frame.wave_field = Some([
+            [center[0], center[1], radius.recip(), saturation],
+            [scale, amplitude, 0., 0.],
         ]);
-        self.frame.wave_field.extend_from_slice(bytemuck::cast_slice(rg));
+        if self.targets.maps.wave.texture().width() != side {
+            let device = &self.gpu.device;
+            self.targets.maps.wave = texture(
+                device,
+                [side; 2],
+                Format::Rg16Float,
+                Usage::TEXTURE_BINDING | Usage::COPY_DST,
+                "BG dynamic wave",
+            )
+            .create_view(&Default::default());
+            if let Some(pass) = &mut self.targets.visibility {
+                pass.scene_camera = self.targets.maps.caster_group(
+                    device,
+                    &self.gpu.caster_layout,
+                    &self.frame.camera_buffer,
+                );
+                for (buffer, group) in &mut pass.cameras {
+                    *group =
+                        self.targets
+                            .maps
+                            .caster_group(device, &self.gpu.caster_layout, buffer);
+                }
+            }
+            if let Some(pass) = &mut self.targets.point_shadow_pass {
+                pass.rebind(device, &self.gpu.caster_layout, &self.targets.maps);
+            }
+            refresh(self);
+        }
+        let data: Vec<u16> = rg
+            .iter()
+            .flatten()
+            .map(|&v| half::f16::from_f32(v.clamp(-65504., 65504.)).to_bits())
+            .collect();
+        let wave = self.targets.maps.wave.texture();
+        self.gpu.queue.write_texture(
+            wave.as_image_copy(),
+            bytemuck::cast_slice(&data),
+            wgpu::TexelCopyBufferLayout {
+                bytes_per_row: Some(side * 4),
+                ..Default::default()
+            },
+            wave.size(),
+        );
         Ok(())
+    }
+}
+
+// Rebind consumers only when a texture handle changes.
+pub(super) fn refresh(ctx: &mut ModelRenderContext) {
+    ctx.frame.camera_bind_group = camera_group(
+        &ctx.gpu.device,
+        &ctx.gpu.camera_layout,
+        &ctx.frame.camera_buffer,
+        &ctx.targets.maps,
+        &ctx.gpu.bg_noise_table,
+    );
+    if let Some(pass) = &mut ctx.targets.material_decals {
+        pass.rebind(&ctx.gpu, &ctx.frame.camera_buffer, &ctx.targets.maps);
+    }
+    if let Some(pass) = &mut ctx.targets.refraction {
+        pass.rebind(&ctx.gpu, &ctx.frame.camera_buffer, &ctx.targets.maps);
+    }
+    if let Some(pass) = &mut ctx.targets.mirror {
+        pass.rebind(&ctx.gpu, &ctx.targets.maps);
     }
 }
 
@@ -597,42 +765,9 @@ pub(super) fn prepare(
     options: ModelRenderOptions,
 ) {
     let targets = Targets::new(viewport, options);
-    let required = targets.bytes() + 4 * ctx.frame.wave_field.len() as u64;
-    if required > ctx.targets.visibility_buffer.size() {
-        // Groups keep resource handles, so refresh every consumer of the shared buffer.
-        ctx.targets.visibility_buffer = buffer(&ctx.gpu.device, required);
-        ctx.frame.camera_bind_group = camera_group(
-            &ctx.gpu.device,
-            &ctx.gpu.camera_layout,
-            &ctx.frame.camera_buffer,
-            &ctx.targets.visibility_buffer,
-            &ctx.gpu.bg_noise_table,
-        );
-        if let Some(pass) = &mut ctx.targets.visibility {
-            for (buffer, group) in &mut pass.cameras {
-                *group = camera_group(
-                    &ctx.gpu.device,
-                    &ctx.gpu.camera_layout,
-                    buffer,
-                    &ctx.targets.visibility_buffer,
-                    &ctx.gpu.bg_noise_table,
-                );
-            }
-        }
-        ctx.frame.light_cameras = SceneLightCameras::default();
-        ctx.targets.point_shadow_pass = None;
-        ctx.targets.material_decals = None;
-        ctx.targets.refraction = None;
-        ctx.targets.mirror = None;
-    }
-    if !ctx.frame.wave_field.is_empty() {
-        // Aligned buffer offsets stay exactly representable at WebGPU storage limits.
-        camera.material_optics[2] = (targets.bytes() / 4) as f32;
-        ctx.gpu.queue.write_buffer(
-            &ctx.targets.visibility_buffer,
-            targets.bytes(),
-            bytemuck::cast_slice(&ctx.frame.wave_field),
-        );
+    if let Some([area, params]) = ctx.frame.wave_field {
+        camera.wave_area = area;
+        camera.wave_params = params;
     }
     if !targets.shadows && targets.ao.is_none() {
         return;
@@ -640,16 +775,23 @@ pub(super) fn prepare(
     if ctx.targets.visibility.is_none() {
         ctx.targets.visibility = Some(VisibilityPass::new(ctx));
     }
-    let pass = ctx.targets.visibility.as_mut().unwrap();
-    pass.resize(&ctx.gpu.device, &ctx.frame.camera_buffer, targets);
-    camera.visibility_layout = targets.layout();
+    if ctx.targets.visibility.as_mut().unwrap().resize(
+        &ctx.gpu.device,
+        &ctx.frame.camera_buffer,
+        targets,
+        &mut ctx.targets.maps,
+    ) {
+        refresh(ctx);
+    }
+    let pass = ctx.targets.visibility.as_ref().unwrap();
     if targets.shadows {
         fit_cascades(camera, center.into(), radius);
         for (i, (buffer, _)) in pass.cameras.iter().enumerate() {
             let mut shadow_camera = *camera;
             shadow_camera.view_proj = camera.cascade_projection[i];
             shadow_camera.occlusion_params[3] = 1.;
-            ctx.gpu.queue
+            ctx.gpu
+                .queue
                 .write_buffer(buffer, 0, bytemuck::bytes_of(&shadow_camera));
         }
     }

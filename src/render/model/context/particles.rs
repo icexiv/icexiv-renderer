@@ -216,7 +216,7 @@ impl ModelRenderContext {
                             .as_ref()
                             .expect("vfx depth copy pipeline prepared"),
                     );
-                    depth_pass.set_bind_group(0, &self.frame.camera_bind_group, &[]);
+                    depth_pass.set_bind_group(0, &self.frame.vfx_camera, &[]);
                     depth_pass.set_bind_group(1, &batches[draws[start].0].bind_groups[0], &[]);
                     depth_pass.set_bind_group(
                         2,
@@ -232,7 +232,7 @@ impl ModelRenderContext {
                     let mut render_pass =
                         target.begin_scene_pass(encoder, node.phase, node.resolve);
                     if segment == VfxDrawSegment::Decal {
-                        render_pass.set_bind_group(0, &self.frame.camera_bind_group, &[]);
+                        render_pass.set_bind_group(0, &self.frame.vfx_camera, &[]);
                         render_pass
                             .set_vertex_buffer(0, self.gpu.vfx_decal_vertex_buffer.slice(..));
                         render_pass.set_index_buffer(
@@ -245,7 +245,7 @@ impl ModelRenderContext {
                                 .frame
                                 .light_cameras
                                 .group(i, vfx, item.draw_order())
-                                .unwrap_or(&self.frame.camera_bind_group);
+                                .unwrap_or(&self.frame.vfx_camera);
                             render_pass.set_bind_group(0, camera, &[]);
                             let VfxDrawItem::Decal(range, receiver) = item else {
                                 unreachable!("decal segment contains ordinary geometry");
@@ -276,7 +276,7 @@ impl ModelRenderContext {
                             );
                         }
                     } else {
-                        render_pass.set_bind_group(0, &self.frame.camera_bind_group, &[]);
+                        render_pass.set_bind_group(0, &self.frame.vfx_camera, &[]);
                         render_pass.set_bind_group(
                             2,
                             if segment == VfxDrawSegment::Soft {
@@ -321,7 +321,7 @@ impl ModelRenderContext {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_bind_group(0, &self.frame.camera_bind_group, &[]);
+        pass.set_bind_group(0, &self.frame.vfx_camera, &[]);
         pass.set_bind_group(1, &batch.bind_groups[range.group], &[]);
         pass.set_bind_group(2, scene_textures, &[]);
         pass.set_vertex_buffer(0, batch.instance_slice());
@@ -348,7 +348,7 @@ impl ModelRenderContext {
                     .light_cameras
                     .group(index, vfx, item.draw_order())
             })
-            .unwrap_or(&self.frame.camera_bind_group);
+            .unwrap_or(&self.frame.vfx_camera);
         render_pass.set_bind_group(0, camera, &[]);
         match item {
             VfxDrawItem::Quad(range) => {

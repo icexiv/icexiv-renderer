@@ -86,7 +86,6 @@ struct Material {
     @if(organic) iris_ring_color: vec4<f32>, // rgb: g_IrisRingColor, a: 启用
     @if(organic) iris_ring_a: vec4<f32>,     // x: g_IrisRingEmissiveIntensity, yz: g_IrisRingUvRadius.xy, w: 左眼 limbal 强度
     @if(organic) iris_ring_b: vec4<f32>,     // xy: g_IrisRingUvFadeWidth.xy, z: 右眼 limbal 强度
-    @if(!fog) dissolve_slots: vec4<u32>, // TC1/TD material binding choices, authored multi-map present
     @if(fog) fog_color: vec4<f32>,
     @if(bg) bg_noise_range: vec4<f32>,
     bg_env_modes: vec4<f32>,
@@ -95,7 +94,7 @@ struct Material {
     @if(fog) fog_layer_scroll: vec4<f32>,
     @if(fog) fog_params: vec4<f32>, // signed density, radial fade start/end, flags (1: vertex alpha, 2: radial fade)
 
-    @if(!fog) cloth_params: vec4<f32>, // sphere layers, character cloth, iris reflection, sphere width
+    @if(!fog) cloth_params: vec4<f32>, // sphere layers, character cloth, iris reflection, authored multi-map
     @if(glass) glass_optics: vec4<f32>, // IOR, maximum thickness, glass enabled
     @if(!fog) movement_shaft: vec4<f32>, // movement scale and limit (m), shaft angle floor and near scale
     @if(bg) detail_color_strength: vec4<f32>, // bg.shpk cb0[4] (0xF769298E): layer0 min/max, layer1 min/max
@@ -182,17 +181,18 @@ struct ColorTableRow {
 @if(bg) @group(1) @binding(8) var secondary_specular_texture: texture_2d<f32>;
 @if(paint || tattoo) @group(1) @binding(9) var face_decal_texture: texture_2d<f32>;
 @if(multi) @group(1) @binding(10) var multi_map_texture: texture_2d<f32>;
-@if(tile) @group(1) @binding(11) var tile_array_pair_texture: texture_2d<f32>;
-@if(bg) @group(1) @binding(12) var detail_array_pair_texture: texture_2d<f32>;
+@if(tile) @group(1) @binding(11) var tile_normal_array: texture_2d_array<f32>;
+@if(tile) @group(1) @binding(35) var tile_orb_array: texture_2d_array<f32>;
+@if(bg) @group(1) @binding(12) var detail_diffuse_array: texture_2d_array<f32>;
+@if(bg) @group(1) @binding(36) var detail_normal_array: texture_2d_array<f32>;
 @if(table) @group(1) @binding(13) var color_table_index_texture: texture_2d<f32>;
 @if(crystal) @group(1) @binding(14) var environment_cube: texture_cube<f32>;
-@if(table) @group(1) @binding(15) var<storage, read> sphere_pixels: array<u32>;
+@if(table) @group(1) @binding(15) var sphere_array: texture_2d_array<f32>;
 @if(pbr) @group(1) @binding(16) var<storage, read> crest_words: array<u32>;
 @if(table) @group(1) @binding(17) var<uniform> color_table: array<ColorTableRow, 32>;
 @group(1) @binding(18) var linear_repeat: sampler;
 @group(1) @binding(19) var linear_clamp: sampler;
 @group(1) @binding(20) var nearest_repeat: sampler;
-@group(1) @binding(21) var effect_sampler: sampler;
 
 @group(1) @binding(22) var base_color_sampler: sampler;
 
@@ -205,7 +205,7 @@ struct ColorTableRow {
 @if(toon) @group(1) @binding(29) var toon_ramp: texture_2d<f32>;
 @if(scroll) @group(1) @binding(30) var scroll_catchlight: texture_2d<f32>;
 @if(auxiliary) @group(1) @binding(31) var aura_auxiliary: texture_2d<f32>;
-@if(iris) @group(1) @binding(32) var<storage, read> iris_reflection: array<u32>;
+@if(iris) @group(1) @binding(32) var iris_reflection: texture_2d_array<f32>;
 
 struct SurfaceOverlay {
     aura_params: array<vec4<f32>, 16>,

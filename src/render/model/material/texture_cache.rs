@@ -6,12 +6,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum AtlasKind {
-    Tile,
-    Detail,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum MaterialTextureKey<I = usize> {
     Mipped {
         index: I,
@@ -29,11 +23,15 @@ pub(crate) enum MaterialTextureKey<I = usize> {
         rgba: [u8; 4],
         format: wgpu::TextureFormat,
     },
-    WaterCaustics { index: I },
-    EnvironmentCube { index: Option<I> },
-    Atlas {
-        pair: Option<[I; 2]>,
-        kind: AtlasKind,
+    WaterCaustics {
+        index: I,
+    },
+    EnvironmentCube {
+        index: Option<I>,
+    },
+    Array {
+        index: I,
+        semantic: RgbaMipSemantic,
     },
 }
 
@@ -49,11 +47,15 @@ impl MaterialTextureKey {
                 index: content(index),
                 format,
             },
-            WaterCaustics { index } => WaterCaustics { index: content(index) },
-            EnvironmentCube { index } => EnvironmentCube { index: index.map(&mut content) },
-            Atlas { pair, kind } => Atlas {
-                pair: pair.map(|indices| indices.map(content)),
-                kind,
+            WaterCaustics { index } => WaterCaustics {
+                index: content(index),
+            },
+            EnvironmentCube { index } => EnvironmentCube {
+                index: index.map(&mut content),
+            },
+            Array { index, semantic } => Array {
+                index: content(index),
+                semantic,
             },
             MippedFallback { rgba, semantic } => MippedFallback { rgba, semantic },
             RgbaFallback { rgba, format } => RgbaFallback { rgba, format },
@@ -205,35 +207,11 @@ pub(crate) fn cached_material_texture<'a>(
                     &volume.rgba,
                 )
             }
-            MaterialTextureKey::EnvironmentCube { index } => create_environment_cube(
-                device, queue, label, index.map(|i| &textures[i]),
-            ),
-            MaterialTextureKey::Atlas { pair, kind } => {
-                use RgbaMipSemantic::{LinearData, PackedNormalRg};
-                let (a, b, fallback_a, fallback_b) = match kind {
-                    AtlasKind::Tile => (
-                        PackedNormalRg,
-                        LinearData,
-                        [128, 128, 255, 255],
-                        [255, 128, 255, 255],
-                    ),
-                    AtlasKind::Detail => (
-                        LinearData,
-                        PackedNormalRg,
-                        [128, 128, 128, 255],
-                        [128, 128, 255, 255],
-                    ),
-                };
-                create_array_pair_texture(
-                    device,
-                    queue,
-                    label,
-                    pair.map(|[i, j]| (&textures[i], &textures[j])),
-                    a,
-                    b,
-                    fallback_a,
-                    fallback_b,
-                )
+            MaterialTextureKey::EnvironmentCube { index } => {
+                create_environment_cube(device, queue, label, index.map(|i| &textures[i]))
+            }
+            MaterialTextureKey::Array { index, semantic } => {
+                create_array_texture(device, queue, label, &textures[index], semantic)
             }
         };
         let resource = Arc::new(SharedTexture::new(texture));
@@ -253,8 +231,8 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "requires XIV_ALLOW_GPU_TESTS=1 and native wgpu"]
-    fn uploads_share_pixel_payloads_and_respect_semantic_and_atlas_identity() {
+
+    fn uploads_share_pixel_payloads_and_respect_semantic_and_array_identity() {
         crate::render::test_support::require_gpu_test_opt_in().unwrap();
         pollster::block_on(async {
             let adapter = wgpu::Instance::default()
@@ -292,25 +270,25 @@ mod tests {
                 );
                 local.finish().pop().unwrap()
             };
-            let atlas = |first, second| MaterialTextureKey::Atlas {
-                pair: Some([first, second]),
-                kind: AtlasKind::Tile,
+            let array = |index| MaterialTextureKey::Array {
+                index,
+                semantic: RgbaMipSemantic::PackedNormalRg,
             };
             let map = |semantic| MaterialTextureKey::Mipped { index: 0, semantic };
-            let tile = upload(&mut cache, &[normal.clone(), orb.clone()], atlas(0, 1));
-            assert_eq!(tile.bytes, (8 * 8 + 4 * 4 + 2 * 2) * 4);
+            let tile = upload(&mut cache, &[normal.clone(), orb.clone()], array(0));
+            assert_eq!(tile.bytes, (4 * 4 + 2 * 2 + 1) * 2 * 4);
             let mut same = normal.clone();
             same.path = "chara/common/n.tex".into();
-            let shared = upload(&mut cache, &[orb.clone(), same.clone()], atlas(1, 0));
+            let shared = upload(&mut cache, &[orb.clone(), same.clone()], array(1));
             assert!(Arc::ptr_eq(&tile, &shared));
-            let swapped = upload(&mut cache, &[orb.clone(), same.clone()], atlas(0, 1));
+            let swapped = upload(&mut cache, &[orb.clone(), same.clone()], array(0));
             assert!(!Arc::ptr_eq(&tile, &swapped));
             let detail = upload(
                 &mut cache,
                 &[same.clone(), orb.clone()],
-                MaterialTextureKey::Atlas {
-                    pair: Some([0, 1]),
-                    kind: AtlasKind::Detail,
+                MaterialTextureKey::Array {
+                    index: 0,
+                    semantic: RgbaMipSemantic::LinearData,
                 },
             );
             assert!(!Arc::ptr_eq(&tile, &detail));
@@ -343,7 +321,11 @@ mod tests {
             // Cycling through independent scenes leaves at most one just-dropped key.
             for value in 0..128 {
                 let texture = make("replacement.tex", value);
-                drop(upload(&mut cache, &[texture], map(RgbaMipSemantic::LinearData)));
+                drop(upload(
+                    &mut cache,
+                    &[texture],
+                    map(RgbaMipSemantic::LinearData),
+                ));
                 assert_eq!(cache.entries.len(), 1);
             }
             cache.prune();

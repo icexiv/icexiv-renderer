@@ -549,9 +549,7 @@ pub(crate) fn draw_model_batch_range<'a>(
         .filter(|r| r.owner_palette == *palette && batch.accepts_dissolve_target(&r.target_model_path))
         .min_by_key(|r| (std::cmp::Reverse(r.priority.get()), r.creation_order.get()))
         .filter(|r| batch.matches_aura_parts(r.body_filter));
-    let dissolve_overlay = dissolve
-        .and_then(|r| r.sampled_overlay(material_bind_group?));
-    let overlay_bind_group = aura.map(|r| &r.overlay_bind_group).or(dissolve_overlay).or_else(|| {
+    let overlay_bind_group = aura.map(|r| &r.overlay_bind_group).or_else(|| {
         surface_overlay_bind_groups
             .get(batch.material_bind_group_index)
             .or_else(|| surface_overlay_bind_groups.first())
@@ -561,10 +559,7 @@ pub(crate) fn draw_model_batch_range<'a>(
         let palette = dissolve.map_or(palette, |r| &r.bind_group);
         render_pass.set_bind_group(2, palette, &[]);
         let index = batch.material_bind_group_index;
-        let separate = aura.and_then(|a| a.texture.separate.as_ref().map(|(_, view)| view));
-        let override_group = dissolve
-            .and_then(|r| r.material_group(index, bind_group, separate))
-            .or_else(|| aura.and_then(|a| a.material_group(index, bind_group)));
+        let override_group = aura.and_then(|a| a.material_group(index, bind_group));
         render_pass.set_bind_group(1, override_group.as_ref().unwrap_or(&bind_group.group), &[]);
         render_pass.set_bind_group(3, overlay_bind_group, &[]);
         render_pass.draw_indexed(indices, 0, 0..1);

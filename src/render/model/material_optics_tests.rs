@@ -553,38 +553,43 @@ fn retail_30690_standalone_skips_diffusion_and_planar_passes() -> Result<()> {
 #[test]
 fn retail_bgprop_dynamic_field_phases() -> Result<()> {
     let mut game = game()?;
-    let mut capture = Capture::new(1)?;
-    let prop = mesh(
-        &mut game,
-        "bgcommon/hou/outdoor/general/0117/bgparts/gar_b0_m0117.mdl",
-    )?;
-    assert!(prop.meshes.iter().any(|m| {
-        prop.materials[m.material_slot]
-            .shader_package_name
-            .as_deref()
-            == Some("bgprop.shpk")
-            && m.vertices
-                .iter()
-                .any(|v| v.color1.is_some_and(|c| c[0] > 0.))
-    }));
-    let model = capture.ctx.create_model(&prop, Default::default());
-    let camera = [0.45, 0.15, 2.3, 0.];
-    let still = capture.draw(&model, camera, Default::default())?;
-    let mut frames = Vec::new();
-    for phase in [0., std::f32::consts::PI] {
-        let field: Vec<_> = (0..64)
-            .map(|i| [0.25 * (phase + (i % 8) as f32 * 0.2).cos(), 0.])
-            .collect();
+    for samples in [1, 4] {
+        let mut capture = Capture::new(samples)?;
+        let prop = mesh(
+            &mut game,
+            "bgcommon/hou/outdoor/general/0117/bgparts/gar_b0_m0117.mdl",
+        )?;
+        assert!(prop.meshes.iter().any(|m| {
+            prop.materials[m.material_slot]
+                .shader_package_name
+                .as_deref()
+                == Some("bgprop.shpk")
+                && m.vertices
+                    .iter()
+                    .any(|v| v.color1.is_some_and(|c| c[0] > 0.))
+        }));
+        let model = capture.ctx.create_model(&prop, Default::default());
+        let camera = [0.45, 0.15, 2.3, 0.];
+        let still = capture.draw(&model, camera, Default::default())?;
+        let mut frames = Vec::new();
+        for phase in [0., std::f32::consts::PI] {
+            let field: Vec<_> = (0..64)
+                .map(|i| [0.25 * (phase + (i % 8) as f32 * 0.2).cos(), 0.])
+                .collect();
+            capture
+                .ctx
+                .set_dynamic_wave(8, [0.; 2], 5., 1., 1., 3., &field)?;
+            frames.push(capture.draw(&model, camera, Default::default())?);
+        }
+        for (idx, rgba) in frames.iter().enumerate() {
+            frame_tests::save_family_frame(&format!("wave-0117-{idx}"), samples, rgba)?;
+        }
+        compare("prop-phases", &frames[0], &frames[1])?;
         capture
             .ctx
-            .set_dynamic_wave(8, [0.; 2], 5., 1., 1., 3., &field)?;
-        frames.push(capture.draw(&model, camera, Default::default())?);
+            .set_dynamic_wave(0, [0.; 2], 0., 0., 0., 0., &[])?;
+        assert!(still == capture.draw(&model, camera, Default::default())?);
     }
-    compare("prop-phases", &frames[0], &frames[1])?;
-    capture
-        .ctx
-        .set_dynamic_wave(0, [0.; 2], 0., 0., 0., 0., &[])?;
-    assert!(still == capture.draw(&model, camera, Default::default())?);
     Ok(())
 }
 
@@ -728,6 +733,44 @@ fn retail_stockings_body_maps_uv2() -> Result<()> {
         let mut dressed = capture.ctx.create_model(&model, actor.options.clone());
         let after = capture.draw(&dressed, camera, options)?;
         frame_tests::save_family_frame("stockings", samples, &after)?;
+        if std::env::var_os("XIV_FRAME_IMAGES").is_some() {
+            let mut floor = crate::render::model::tests::test_mesh("normal", 0.);
+            let b = &model.bounds;
+            let mut vertex = floor.vertices[0].clone();
+            vertex.normal = [0., 1., 0.];
+            floor.vertices = [[-1., -1.], [-1., 1.], [1., 1.], [1., -1.]]
+                .map(|[x, z]| {
+                    let mut v = vertex.clone();
+                    v.position = [
+                        b.center[0] + x * b.radius,
+                        b.min[1],
+                        b.center[2] + z * b.radius,
+                    ];
+                    v
+                })
+                .to_vec();
+            floor.indices = vec![0, 1, 2, 0, 2, 3];
+            let data = crate::render::ModelData {
+                bounds: *b,
+                materials: vec![fallback_material()],
+                meshes: vec![floor],
+                textures: vec![],
+            };
+            let ground = capture.ctx.create_model(&data, Default::default());
+            for (name, enabled) in [("character-lit", false), ("character-contact", true)] {
+                let frame = capture.draw_models(
+                    &[&ground, &dressed],
+                    [0.55, 0.35, 2.6, -0.1],
+                    ModelRenderOptions {
+                        light_yaw: 0.9,
+                        shadows_enabled: enabled,
+                        ssao_enabled: enabled,
+                        ..options
+                    },
+                )?;
+                frame_tests::save_family_frame(name, samples, &frame)?;
+            }
+        }
         for (name, debug_mode) in [
             ("flow26", ModelDebugMode::Flow0),
             ("flow27", ModelDebugMode::Flow1),

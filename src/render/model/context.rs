@@ -2,6 +2,8 @@ use super::*;
 use std::sync::Arc;
 
 mod device;
+#[cfg(test)]
+pub(super) use device::pipeline_entries;
 mod frame;
 mod frame_plan;
 mod frame_target;
@@ -20,7 +22,6 @@ use view::SceneView;
 mod dissolve;
 pub use dissolve::VfxDissolveResource;
 use dissolve::DissolveBuffers;
-pub(super) use dissolve::supports_hardware_sampling;
 
 #[path = "deferred_decal.rs"]
 mod deferred_decal;
@@ -1047,10 +1048,8 @@ impl ModelRenderContext {
         let mut limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter_limits);
         // The decal layout also includes the mesh and Polyline bindings:
         // two storage bindings in VFX group 1, plus decal instances in group 2.
-        // Model fallback additionally combines crest, sphere, shadow and dissolve storage.
         limits.max_storage_buffers_per_shader_stage = 4;
-        // The two read-only screen-refraction snapshot textures
-        // (HDR color + depth) use textureLoad without consuming sampled-texture slots.
+        // Packed refraction depth and the projected material use storage textures.
         limits.max_storage_textures_per_shader_stage = 2;
         let largest_binding = JOINT_STORAGE_BUFFER_SIZE
             .max((Self::VFX_PARTICLE_CAPACITY * std::mem::size_of::<GpuVfxMeshInstance>()) as u64)
@@ -1377,7 +1376,7 @@ impl ModelRenderContext {
 
     #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
     pub(crate) fn unused_environment_resources(&self) -> bool {
-        self.frame.wave_field.capacity() == 0 && self.gpu.sky_textures.is_none() && self.pipelines.sky_pipelines.capacity() == 0
+        self.frame.wave_field.is_none() && self.gpu.sky_textures.is_none() && self.pipelines.sky_pipelines.capacity() == 0
             && self.targets.mirror.is_none() && self.pipelines.mirror_vfx.capacity() == 0
     }
 
@@ -1699,7 +1698,7 @@ impl ModelInstance {
         let mut draw_batches = self.asset.draw_batches.clone();
         for batch in &mut draw_batches {
             let material = model.materials().get(batch.material_slot);
-            // Preserve atlas/resource validation from batch preparation; style changes only affect these flags.
+            // Preserve array/resource validation from batch preparation; style changes only affect these flags.
             let prepared = crate::assets::model::prepare_material_for_draw_role(material, batch.draw_role);
             batch.prepared_material.feature_flags.uses_toon = prepared.feature_flags.uses_toon;
             batch.prepared_material.feature_flags.uses_outline = prepared.feature_flags.uses_outline;

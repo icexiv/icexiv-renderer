@@ -119,7 +119,7 @@ fn refraction_shaders_stay_within_webgpu_resource_and_interstage_limits() {
         MaterialLayoutKind::OpticalWater,
         MaterialLayoutKind::OpticalGlass,
     ] {
-        let model_wgsl = kind.source(false, false);
+        let model_wgsl = kind.source(false);
         let module = wgpu::naga::front::wgsl::parse_str(model_wgsl).expect("parse model.wgsl");
 
         let mut sampled_textures = 0u32;
@@ -153,7 +153,7 @@ fn refraction_shaders_stay_within_webgpu_resource_and_interstage_limits() {
             samplers <= 16,
             "model.wgsl sampler count {samplers} exceeds WebGPU limit 16"
         );
-        // Refract uses two storage textures and decal lighting uses a separate one.
+        // Refract uses one packed storage texture and decal lighting uses a separate one.
         assert!(
             storage_textures <= 4,
             "model.wgsl storage texture count {storage_textures} exceeds WebGPU limit 4"
@@ -786,7 +786,6 @@ mod gpu_tests {
     }
 
     #[test]
-    #[ignore = "requires native GPU and XIV_ALLOW_GPU_TESTS=1"]
     fn screen_refraction_zero_overhead_for_non_refractive_scenes() -> anyhow::Result<()> {
         for msaa in [1, 4] {
             let mut ctx = strict_webgpu_context(msaa)?;
@@ -863,7 +862,6 @@ mod gpu_tests {
     }
 
     #[test]
-    #[ignore = "requires native GPU and XIV_ALLOW_GPU_TESTS=1"]
     fn screen_refraction_glass_distorts_background_and_rejects_foreground_in_1x_and_4x_msaa()
     -> anyhow::Result<()> {
         for msaa in [1, 4] {
@@ -881,6 +879,10 @@ mod gpu_tests {
             let img_refract =
                 render_rgba(&mut ctx, &[&refractive], [128, 128], 0.0, 0.0, 2.2, opts)?;
 
+            if let Some(dir) = std::env::var_os("XIV_FRAME_IMAGES") {
+                let rgba = render_rgba(&mut ctx, &[&refractive], [384; 2], 0., 0., 2.2, opts)?;
+                std::fs::write(std::path::Path::new(&dir).join(format!("glass-edge-{msaa}.rgba")), rgba)?;
+            }
             // Refracted IOR=1.5 shifts the red/blue backdrop seam across the center glass strip.
             let mut shifted_seam_pixels = 0usize;
             for y in 44..84 {
@@ -929,7 +931,6 @@ mod gpu_tests {
     }
 
     #[test]
-    #[ignore = "requires native GPU and XIV_ALLOW_GPU_TESTS=1"]
     fn screen_refraction_water_ripples_underwater_backdrop_and_handles_resize_in_1x_and_4x_msaa()
     -> anyhow::Result<()> {
         for msaa in [1, 4] {
@@ -962,6 +963,10 @@ mod gpu_tests {
                     })
                     .count()
             };
+            if let Some(dir) = std::env::var_os("XIV_FRAME_IMAGES") {
+                let rgba = render_rgba(&mut ctx, &[&wavy], [384; 2], 0.3, 0.85, 2.2, opts_t1)?;
+                std::fs::write(std::path::Path::new(&dir).join(format!("water-checker-{msaa}.rgba")), rgba)?;
+            }
             let calm_vs_wavy = diff(&img_calm, &img_wavy_t0);
             let time_delta = diff(&img_wavy_t0, &img_wavy_t1);
             assert!(
@@ -973,7 +978,7 @@ mod gpu_tests {
                 "MSAA {msaa}: animated water clock must shift refracted underwater pattern (changed={time_delta})"
             );
 
-            // Resize & visibility buffer reallocation (enabling shadows + SSAO mid-session).
+            // Resize and rebind the visibility textures (enabling shadows + SSAO mid-session).
             let opts_vis = ModelRenderOptions {
                 shadows_enabled: true,
                 ssao_enabled: true,

@@ -70,7 +70,7 @@ fn model_shader_keeps_surface_pipeline_stages_separate() {
         shade_material.lines().count() < 70,
         "shade_material grew back into a monolith"
     );
-    let shader = MaterialLayoutKind::OpticalGlass.source(false, false);
+    let shader = MaterialLayoutKind::OpticalGlass.source(false);
     assert!(shader.contains("refract(-view, normal"));
     assert!(shader.contains("material.glass_optics.y / max(abs(dot(ray, normal))"));
 }
@@ -152,7 +152,7 @@ fn model_shader_limits_texture_mip_bias_to_verified_character_samplers() {
         .map(|(section, _)| section)
         .expect("dither depth section");
     let lightshaft = shader_fn_body(
-        MaterialLayoutKind::SpecialLightShaft.source(false, false),
+        MaterialLayoutKind::SpecialLightShaft.source(false),
         "fs_lightshaft",
     );
     let properties = shader
@@ -219,28 +219,21 @@ fn model_shader_composes_colorset_diffuse_at_source_resolution() {
 }
 
 #[test]
-fn model_shader_stays_within_material_binding_budget() {
+fn model_shader_uses_sampled_arrays_and_independent_dissolve() {
     let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
-    let material_bindings = shader.matches("@group(1) @binding").count();
-    let overlay_bindings = shader.matches("@group(3) @binding").count();
-    let texture_bindings = shader
-        .lines()
-        .filter(|line| line.contains("var ") && (line.contains(": texture_2d") || line.contains(": texture_cube")))
-        .count();
-    let sampler_bindings = shader
-        .lines()
-        .filter(|line| line.contains("var ") && line.contains(": sampler"))
-        .count();
-    assert_eq!(
-        material_bindings + overlay_bindings,
-        texture_bindings + sampler_bindings + 5,
-        "three uniforms and two material storage buffers"
-    );
-    assert_eq!(overlay_bindings, 3);
+    for declaration in [
+        "var directional_shadows: texture_depth_2d_array",
+        "var point_shadows: texture_depth_2d_array",
+        "var shadow_sampler: sampler_comparison",
+        "var sphere_array: texture_2d_array<f32>",
+        "var dissolve_noise: texture_2d<f32>",
+        "var dissolve_distortion: texture_2d<f32>",
+        "var dissolve_sampler: sampler",
+    ] {
+        assert!(shader.contains(declaration), "{declaration}");
+    }
     assert!(shader.contains("var<uniform> color_table: array<ColorTableRow, 32>"));
     assert!(shader.contains("var<storage, read> crest_words"));
-    assert!(texture_bindings <= 9);
-    assert!(sampler_bindings <= 6);
 }
 
 #[test]
@@ -1147,9 +1140,9 @@ fn model_shader_applies_verified_tile_mip_bias_only_to_tile_arrays() {
         .map(|(section, _)| section)
         .expect("tile array section");
     let detail = MaterialLayoutKind::EnvironmentBg(BgMap::Secondary)
-        .source(false, false)
+        .source(false)
         .split_once("fn resolve_detail_array")
-        .and_then(|(_, rest)| rest.split_once("struct PairAtlasCoordinates"))
+        .and_then(|(_, rest)| rest.split_once("\n}"))
         .map(|(section, _)| section)
         .expect("detail array section");
 
@@ -1157,10 +1150,10 @@ fn model_shader_applies_verified_tile_mip_bias_only_to_tile_arrays() {
         "min(length(tile_matrix.xz), length(tile_matrix.yw)) * 0.0078125",
         "max(log2(max(matrix_scale, 1e-8)), 0.0)",
         "matrix_bias + material.tile_lod_params.x",
-        "normal_coordinates_a.ddx * exp2(resolve_tile_lod_bias(extra.tile_matrix_a))",
-        "normal_coordinates_b.ddx * exp2(resolve_tile_lod_bias(extra.tile_matrix_b))",
-        "orb_coordinates_a.ddx * exp2(resolve_tile_lod_bias(extra.tile_matrix_a))",
-        "orb_coordinates_b.ddx * exp2(resolve_tile_lod_bias(extra.tile_matrix_b))",
+        "exp2(resolve_tile_lod_bias(extra.tile_matrix_a))",
+        "exp2(resolve_tile_lod_bias(extra.tile_matrix_b))",
+        "textureSampleGrad(tile_normal_array, linear_repeat",
+        "textureSampleGrad(tile_orb_array, linear_repeat",
         "out.normal = normalize(mix(normal_a, normal_b, ramp_blend))",
         "out.orb = mix(",
     ] {
@@ -1169,7 +1162,8 @@ fn model_shader_applies_verified_tile_mip_bias_only_to_tile_arrays() {
             "verified TileMipBiasOffset path must preserve {required}"
         );
     }
-    assert!(tile.contains("textureSampleGrad"));
+    assert_eq!(tile.matches("textureSampleGrad").count(),4);
+    assert_eq!(detail.matches("textureSampleGrad").count(),4);
     assert!(
         !detail.contains("resolve_tile_lod_bias") && !detail.contains("material.tile_lod_params"),
         "TileMipBiasOffset must not expand to the BG detail array samplers"
@@ -2931,7 +2925,7 @@ fn rgba_mip_chain_downsamples_each_texture_semantic() {
 }
 
 #[test]
-fn array_pair_mips_preserve_halves_layers_and_packed_normal_payloads() {
+fn array_mips_preserve_layers_and_packed_normal_payloads() {
     let texture = |kind, rgba| crate::render::ModelTexture {
         path: format!("synthetic/{kind:?}.tex"),
         kind,
@@ -2960,31 +2954,21 @@ fn array_pair_mips_preserve_halves_layers_and_packed_normal_payloads() {
         ],
     );
 
-    let levels = array_pair_mip_chain(
-        &first,
-        &second,
-        RgbaMipSemantic::PackedNormalRg,
-        RgbaMipSemantic::LinearData,
+    let pixels = |t, semantic| {
+        array_layer_mips(t, semantic)
+            .map(|levels| {
+                assert_eq!((levels[1].width, levels[1].height), (1, 1));
+                levels[1].rgba.clone()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        pixels(&first, RgbaMipSemantic::PackedNormalRg),
+        [vec![128, 128, 112, 128], vec![128, 128, 200, 64]]
     );
     assert_eq!(
-        levels
-            .iter()
-            .map(|level| (level.width, level.height))
-            .collect::<Vec<_>>(),
-        [(4, 4), (2, 2)]
-    );
-    assert_eq!(
-        levels[1]
-            .rgba
-            .chunks_exact(4)
-            .map(|pixel| pixel.to_vec())
-            .collect::<Vec<_>>(),
-        [
-            vec![128, 128, 112, 128],
-            vec![25, 0, 0, 255],
-            vec![128, 128, 200, 64],
-            vec![65, 0, 0, 255],
-        ]
+        pixels(&second, RgbaMipSemantic::LinearData),
+        [vec![25, 0, 0, 255], vec![65, 0, 0, 255]]
     );
 }
 
@@ -4987,100 +4971,193 @@ fn check_parallel_or_radial_hdr(base: &[[f32; 4]], actual: &[[f32; 4]], parallel
 #[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
 #[test]
 fn retail_point_light_character_shadow_changes_receiver_hdr() -> anyhow::Result<()> {
-    use crate::assets::{resource::{Resource, SqPackResource}, *};
+    use crate::assets::{
+        resource::{Resource, SqPackResource},
+        *,
+    };
     use crate::render::test_support;
-    use crate::scene::timeline::{ActionPlayer, Preview, Event};
+    use crate::scene::timeline::{ActionPlayer, Event, Preview};
     use serde_json::json;
 
     let path = "vfx/ws/wax_ws_s15/eff/wax_ws_s15c3x.avfx";
     let mut game = SqPackResource::from_existing(std::env::var("XIV_GAME_DIR")?);
     let file = AvfxFile::parse(&game.read(path)?).map_err(anyhow::Error::msg)?;
     let mut playback = VfxPlayback::new(VfxRuntime::new(&file));
-    for _ in 0..30 { playback.advance(1. / 30.).map_err(anyhow::Error::msg)?; }
+    for _ in 0..30 {
+        playback.advance(1. / 30.).map_err(anyhow::Error::msg)?;
+    }
     let mut lights = Vec::new();
     playback.visit_scene_effects(|e| lights.push(e));
-    assert!(lights.iter().any(|e| matches!(e.kind, VfxSceneEffectKind::PointLight { shadow: Some(s), intensity, .. }
-        if s.character && !s.map && s.near == 0.5 && s.far == 15. && intensity[0] > 1.)));
+    assert!(lights.iter().any(
+        |e| matches!(e.kind, VfxSceneEffectKind::PointLight { shadow: Some(s), intensity, .. }
+        if s.character && !s.map && s.near == 0.5 && s.far == 15. && intensity[0] > 1.)
+    ));
     test_support::require_gpu_test_opt_in().map_err(anyhow::Error::msg)?;
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_limits: ModelRenderContext::required_limits(adapter.limits()), ..Default::default()
+        required_limits: ModelRenderContext::required_limits(adapter.limits()),
+        ..Default::default()
     }))?;
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-    let target = test_support::create_target_texture(&device, 192, 192, format);
-    let depth = test_support::create_depth_texture(&device, 192, 192, 1).create_view(&Default::default());
-    let binding = |origin| json!({"origin":origin,"kind":0,"id":-1});
-    let event: Event = serde_json::from_value(json!({
-        "chain":[{"tmb":"point-shadow.tmb","actor":0,"track":0,"command":1,"actor_start":0,"track_start":0,
-            "start":0,"duration":120,"ability_delay":0,"conditions":null}],
-        "avfx":path,"targets":[binding(1),binding(2)],"scale":[1,1,1],"rotation_radians":[0,0,0],
-        "position":[0,0,0],"color":[1,1,1,1],"visibility":0
-    }))?;
-    let config: Preview = serde_json::from_value(json!({"units_per_second":30,
+    for samples in [1, 4] {
+        let target = test_support::create_target_texture(&device, 384, 384, format);
+        let depth = test_support::create_depth_texture(&device, 384, 384, samples)
+            .create_view(&Default::default());
+        let binding = |origin| json!({"origin":origin,"kind":0,"id":-1});
+        let event: Event = serde_json::from_value(json!({
+            "chain":[{"tmb":"point-shadow.tmb","actor":0,"track":0,"command":1,"actor_start":0,"track_start":0,
+                "start":0,"duration":120,"ability_delay":0,"conditions":null}],
+            "avfx":path,"targets":[binding(1),binding(2)],"scale":[1,1,1],"rotation_radians":[0,0,0],
+            "position":[0,0,0],"color":[1,1,1,1],"visibility":0
+        }))?;
+        let config: Preview = serde_json::from_value(json!({"units_per_second":30,
         "bindings":[{"target":binding(1),"position":[0,0,0]},{"target":binding(2),"position":[0,0,0]}]}))?;
-    let (mut action, _) = ActionPlayer::load(vec![event], config, |name| Ok(game.read(name)?))?;
-    for f in 0..=30 { action.advance_to(f as f64 / 30.)?; }
-    let plane = |path: &str, center: [f32; 3], extent: f32| {
-        let mut mesh = test_mesh("normal", 0.);
-        mesh.path = format!("{path}#mesh0");
-        mesh.vertices = [[-1.,-1.],[1.,-1.],[1.,1.],[-1.,1.]].map(|[x,y]| {
-            let mut vertex = test_vertex([center[0]+extent*x, center[1]+extent*y, center[2]]);
-            vertex.normal = [0.,0.,1.];
-            vertex
-        }).to_vec();
-        mesh.indices = vec![0,1,2,0,2,3];
-        mesh
-    };
-    let receiver = "bgcommon/test/shadow_receiver.mdl";
-    let render = |caster: &str, shadow_enabled: bool| -> anyhow::Result<Vec<[f32;4]>> {
-        let model = crate::render::ModelData { bounds: Default::default(), materials: vec![fallback_material()],
-            textures: vec![], meshes: vec![plane(receiver, [0.,0.,0.], 1.8), plane(caster, [0.,0.7,0.6], 0.22)] };
-        let mut renderer = ModelRenderer::new(device.clone(), queue.clone(), format, &model);
-        let mut batch = renderer.context().create_vfx_particles(&[], &[]);
-        action.sample_scene_effects(&mut batch, 0);
-        assert!(batch.scene_effects.iter().any(|(_,_,e)| matches!(e.kind, VfxSceneEffectKind::PointLight { shadow: Some(_), .. })));
-        if !shadow_enabled {
-            for (_,_,effect) in &mut batch.scene_effects {
-                if let VfxSceneEffectKind::PointLight { shadow, .. } = &mut effect.kind { *shadow = None; }
+        let (mut action, _) = ActionPlayer::load(vec![event], config, |name| Ok(game.read(name)?))?;
+        for f in 0..=30 {
+            action.advance_to(f as f64 / 30.)?;
+        }
+        let plane = |path: &str, center: [f32; 3], extent: f32| {
+            let mut mesh = test_mesh("normal", 0.);
+            mesh.path = format!("{path}#mesh0");
+            mesh.vertices = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]]
+                .map(|[x, y]| {
+                    let mut vertex =
+                        test_vertex([center[0] + extent * x, center[1] + extent * y, center[2]]);
+                    vertex.normal = [0., 0., 1.];
+                    vertex
+                })
+                .to_vec();
+            mesh.indices = vec![0, 1, 2, 0, 2, 3];
+            mesh
+        };
+        let receiver = "bgcommon/test/shadow_receiver.mdl";
+        let render = |caster: &str, shadow_enabled: bool| -> anyhow::Result<Vec<[f32; 4]>> {
+            let model = crate::render::ModelData {
+                bounds: Default::default(),
+                materials: vec![fallback_material()],
+                textures: vec![],
+                meshes: vec![
+                    plane(receiver, [0., 0., 0.], 1.8),
+                    plane(caster, [0., 0.7, 0.6], 0.22),
+                ],
+            };
+            let mut renderer = ModelRenderer::new_with_skeleton_and_prepared_options_and_msaa(
+                device.clone(),
+                queue.clone(),
+                format,
+                &model,
+                Default::default(),
+                None,
+                samples,
+            );
+            let mut batch = renderer.context().create_vfx_particles(&[], &[]);
+            action.sample_scene_effects(&mut batch, 0);
+            assert!(batch.scene_effects.iter().any(|(_, _, e)| matches!(
+                e.kind,
+                VfxSceneEffectKind::PointLight {
+                    shadow: Some(_),
+                    ..
+                }
+            )));
+            if !shadow_enabled {
+                for (_, _, effect) in &mut batch.scene_effects {
+                    if let VfxSceneEffectKind::PointLight { shadow, .. } = &mut effect.kind {
+                        *shadow = None;
+                    }
+                }
+            }
+            renderer.render_to(
+                &target.create_view(&Default::default()),
+                &depth,
+                [384, 384],
+                0.,
+                0.,
+                2.8,
+                [0.; 2],
+                Default::default(),
+                Some(&batch),
+            );
+            if caster.starts_with("chara/")
+                && let Some(dir) = std::env::var_os("XIV_FRAME_IMAGES")
+            {
+                let name = if shadow_enabled {
+                    "point-shadow"
+                } else {
+                    "point-lit"
+                };
+                let rgba = test_support::read_texture_rgba(renderer.context(), &target, 384, 384)?;
+                std::fs::write(
+                    std::path::Path::new(&dir).join(format!("{name}-{samples}.rgba")),
+                    rgba,
+                )?;
+            }
+            if let Some(dir) = std::env::var_os("XIV_PIPELINE_IMAGES") {
+                if caster.starts_with("chara/") {
+                    let name = if shadow_enabled {
+                        "shadow-on.png"
+                    } else {
+                        "shadow-off.png"
+                    };
+                    let rgba =
+                        test_support::read_texture_rgba(renderer.context(), &target, 384, 384)?;
+                    image::save_buffer(
+                        std::path::Path::new(&dir).join(name),
+                        &rgba,
+                        384,
+                        384,
+                        image::ColorType::Rgba8,
+                    )?;
+                }
+            }
+            Ok(test_support::read_texture_rgba16f(
+                renderer.context(),
+                renderer.hdr_scene_texture().unwrap(),
+                384,
+                384,
+            )?)
+        };
+        let character = "chara/test/shadow_caster.mdl";
+        let map = "bgcommon/test/shadow_caster.mdl";
+        let lit = render(character, false)?;
+        let shaded = render(character, true)?;
+        let map_only = render(map, true)?;
+        let map_control = render(map, false)?;
+        assert_eq!(
+            map_only, map_control,
+            "character-only light selected a map caster"
+        );
+        assert_eq!(map_control, lit);
+        let darkened = shaded
+            .iter()
+            .zip(&lit)
+            .filter(|(a, b)| b[0] - a[0] > 0.008)
+            .count();
+        let brightened = shaded
+            .iter()
+            .zip(&lit)
+            .filter(|(a, b)| a[0] - b[0] > 0.008)
+            .count();
+        eprintln!("retail frame 30: {darkened} darker HDR pixels, {brightened} brighter");
+        assert!(darkened > 40 && brightened == 0);
+        // Compare neighboring receiver pixels in the difference image so the
+        // caster outline and shading shared by the control cancel out.
+        let delta: Vec<_> = lit.iter().zip(&shaded).map(|(a, b)| a[0] - b[0]).collect();
+        // Interior of the foreground caster. It is directly illuminated and must
+        // retain the unshadowed reference even where it slopes in atlas space.
+        for y in 134..154 {
+            for x in 182..202 {
+                assert!(delta[y * 384 + x].abs() < 0.001, "self-shadow at ({x},{y})");
             }
         }
-        renderer.render_to(&target.create_view(&Default::default()), &depth, [192,192], 0.,0.,2.8,[0.;2],Default::default(), Some(&batch));
-        if let Some(dir) = std::env::var_os("XIV_PIPELINE_IMAGES") {
-            if caster.starts_with("chara/") {
-                let name = if shadow_enabled { "shadow-on.png" } else { "shadow-off.png" };
-                let rgba = test_support::read_texture_rgba(renderer.context(), &target, 192, 192)?;
-                image::save_buffer(std::path::Path::new(&dir).join(name), &rgba, 192, 192, image::ColorType::Rgba8)?;
-            }
-        }
-        Ok(test_support::read_texture_rgba16f(renderer.context(), renderer.hdr_scene_texture().unwrap(), 192, 192)?)
-    };
-    let character = "chara/test/shadow_caster.mdl";
-    let map = "bgcommon/test/shadow_caster.mdl";
-    let lit = render(character, false)?;
-    let shaded = render(character, true)?;
-    let map_only = render(map, true)?;
-    let map_control = render(map, false)?;
-    assert_eq!(map_only, map_control, "character-only light selected a map caster");
-    assert_eq!(map_control, lit);
-    let darkened = shaded.iter().zip(&lit).filter(|(a,b)| b[0] - a[0] > 0.008).count();
-    let brightened = shaded.iter().zip(&lit).filter(|(a,b)| a[0] - b[0] > 0.008).count();
-    eprintln!("retail frame 30: {darkened} darker HDR pixels, {brightened} brighter");
-    assert!(darkened > 40 && brightened == 0);
-    // Compare neighboring receiver pixels in the difference image so the
-    // caster outline and shading shared by the control cancel out.
-    let delta: Vec<_> = lit.iter().zip(&shaded).map(|(a,b)| a[0] - b[0]).collect();
-    // Interior of the foreground caster. It is directly illuminated and must
-    // retain the unshadowed reference even where it slopes in atlas space.
-    for y in 67..77 {
-        for x in 91..101 {
-            assert!(delta[y * 192 + x].abs() < 0.001, "self-shadow at ({x},{y})");
-        }
+        let sharp_edges = delta
+            .chunks_exact(384)
+            .flat_map(|row| row.windows(2))
+            .filter(|pair| (pair[0] - pair[1]).abs() > 0.02)
+            .count();
+        eprintln!("shadow horizontal neighbor contrast >0.02 HDR: {sharp_edges}");
+        assert!(sharp_edges > 10);
     }
-    let sharp_edges = delta.chunks_exact(192).flat_map(|row| row.windows(2))
-        .filter(|pair| (pair[0] - pair[1]).abs() > 0.02).count();
-    eprintln!("shadow horizontal neighbor contrast >0.02 HDR: {sharp_edges}");
-    assert!(sharp_edges > 10);
     Ok(())
 }
 
@@ -5303,7 +5380,7 @@ fn model_shader_skins_bitangent_and_uses_retail_tile_and_multi_formulas() {
         assert!(
             shader.contains(required)
                 || MaterialLayoutKind::CharacterPbr(PbrMap::Multi)
-                    .source(false, false)
+                    .source(false)
                     .contains(required),
             "compiled model.wgsl must include retail DXBC-verified fragment: {required}"
         );

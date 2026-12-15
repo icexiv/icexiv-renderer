@@ -1,6 +1,6 @@
 // Model shader module, part of the `package` WESL package
 // Compiled for each selected material profile by build.rs.
-import package::bindings::{housing_crest, VertexOutput, base_color_texture, camera, detail_array_pair_texture, material, nearest_repeat, secondary_base_texture, tile_array_pair_texture};
+import package::bindings::{housing_crest, VertexOutput, base_color_texture, camera, detail_diffuse_array, detail_normal_array, material, linear_repeat, secondary_base_texture, tile_normal_array, tile_orb_array};
 import package::surface::{ExtraProperties, resolve_uv};
 
 struct TileArraySample {
@@ -71,38 +71,16 @@ fn resolve_tile_array(input: VertexOutput, extra: ExtraProperties) -> TileArrayS
             dot(extra.tile_matrix_b.xy, source_uv),
             dot(extra.tile_matrix_b.zw, source_uv),
         ) * tile_uv_scale;
-        let normal_coordinates_a = pair_atlas_coordinates(tiled_uv_a, layer_a, layer_count, 0.0);
-        let normal_sample_a = textureSampleGrad(
-            tile_array_pair_texture,
-            nearest_repeat,
-            normal_coordinates_a.uv,
-            normal_coordinates_a.ddx * exp2(resolve_tile_lod_bias(extra.tile_matrix_a)),
-            normal_coordinates_a.ddy * exp2(resolve_tile_lod_bias(extra.tile_matrix_a)),
-        );
-        let orb_coordinates_a = pair_atlas_coordinates(tiled_uv_a, layer_a, layer_count, 1.0);
-        let orb_sample_a = textureSampleGrad(
-            tile_array_pair_texture,
-            nearest_repeat,
-            orb_coordinates_a.uv,
-            orb_coordinates_a.ddx * exp2(resolve_tile_lod_bias(extra.tile_matrix_a)),
-            orb_coordinates_a.ddy * exp2(resolve_tile_lod_bias(extra.tile_matrix_a)),
-        );
-        let normal_coordinates_b = pair_atlas_coordinates(tiled_uv_b, layer_b, layer_count, 0.0);
-        let normal_sample_b = textureSampleGrad(
-            tile_array_pair_texture,
-            nearest_repeat,
-            normal_coordinates_b.uv,
-            normal_coordinates_b.ddx * exp2(resolve_tile_lod_bias(extra.tile_matrix_b)),
-            normal_coordinates_b.ddy * exp2(resolve_tile_lod_bias(extra.tile_matrix_b)),
-        );
-        let orb_coordinates_b = pair_atlas_coordinates(tiled_uv_b, layer_b, layer_count, 1.0);
-        let orb_sample_b = textureSampleGrad(
-            tile_array_pair_texture,
-            nearest_repeat,
-            orb_coordinates_b.uv,
-            orb_coordinates_b.ddx * exp2(resolve_tile_lod_bias(extra.tile_matrix_b)),
-            orb_coordinates_b.ddy * exp2(resolve_tile_lod_bias(extra.tile_matrix_b)),
-        );
+        let lod_a = exp2(resolve_tile_lod_bias(extra.tile_matrix_a));
+        let dx_a = dpdx(tiled_uv_a) * lod_a;
+        let dy_a = dpdy(tiled_uv_a) * lod_a;
+        let normal_sample_a = textureSampleGrad(tile_normal_array, linear_repeat, tiled_uv_a, i32(layer_a), dx_a, dy_a);
+        let orb_sample_a = textureSampleGrad(tile_orb_array, linear_repeat, tiled_uv_a, i32(layer_a), dx_a, dy_a);
+        let lod_b = exp2(resolve_tile_lod_bias(extra.tile_matrix_b));
+        let dx_b = dpdx(tiled_uv_b) * lod_b;
+        let dy_b = dpdy(tiled_uv_b) * lod_b;
+        let normal_sample_b = textureSampleGrad(tile_normal_array, linear_repeat, tiled_uv_b, i32(layer_b), dx_b, dy_b);
+        let orb_sample_b = textureSampleGrad(tile_orb_array, linear_repeat, tiled_uv_b, i32(layer_b), dx_b, dy_b);
         let decoded_a = decode_scaled_array_normal(normal_sample_a, tile_alpha_a);
         let decoded_b = decode_scaled_array_normal(normal_sample_b, tile_alpha_b);
         // Installed character.shpk PS1 rotates tile normals by the column-normalized
@@ -184,58 +162,14 @@ fn neutral_detail_array() -> DetailArraySample {
     let uv1_scaled = resolve_uv(input, material.uv_sources2.y, material.uv_scroll_masks2.y)
         * material.uv_scale_b.zw;
 
-    let detail_diffuse_coordinates = pair_atlas_coordinates(
-        uv0_scaled * max(abs(material.detail_color_uv_scale.xy), vec2<f32>(0.001)) * base0_scale,
-        detail_layer,
-        layer_count,
-        0.0,
-    );
-    let detail_diffuse = textureSampleGrad(
-        detail_array_pair_texture,
-        nearest_repeat,
-        detail_diffuse_coordinates.uv,
-        detail_diffuse_coordinates.ddx * 2.0,
-        detail_diffuse_coordinates.ddy * 2.0,
-    ).rgb;
-    let multi_diffuse_coordinates = pair_atlas_coordinates(
-        uv1_scaled * max(abs(material.detail_color_uv_scale.zw), vec2<f32>(0.001)) * base1_scale,
-        multi_layer,
-        layer_count,
-        0.0,
-    );
-    let multi_diffuse = textureSampleGrad(
-        detail_array_pair_texture,
-        nearest_repeat,
-        multi_diffuse_coordinates.uv,
-        multi_diffuse_coordinates.ddx * 2.0,
-        multi_diffuse_coordinates.ddy * 2.0,
-    ).rgb;
-    let detail_normal_coordinates = pair_atlas_coordinates(
-        uv0_scaled * max(abs(material.detail_normal_uv_scale.xy), vec2<f32>(0.001)) * base0_scale,
-        detail_layer,
-        layer_count,
-        1.0,
-    );
-    let detail_normal_sample = textureSampleGrad(
-        detail_array_pair_texture,
-        nearest_repeat,
-        detail_normal_coordinates.uv,
-        detail_normal_coordinates.ddx * 2.0,
-        detail_normal_coordinates.ddy * 2.0,
-    );
-    let multi_normal_coordinates = pair_atlas_coordinates(
-        uv1_scaled * max(abs(material.detail_normal_uv_scale.zw), vec2<f32>(0.001)) * base1_scale,
-        multi_layer,
-        layer_count,
-        1.0,
-    );
-    let multi_normal_sample = textureSampleGrad(
-        detail_array_pair_texture,
-        nearest_repeat,
-        multi_normal_coordinates.uv,
-        multi_normal_coordinates.ddx * 2.0,
-        multi_normal_coordinates.ddy * 2.0,
-    );
+    let detail_diffuse_uv = uv0_scaled * max(abs(material.detail_color_uv_scale.xy), vec2<f32>(0.001)) * base0_scale;
+    let detail_diffuse = textureSampleGrad(detail_diffuse_array, linear_repeat, detail_diffuse_uv, i32(detail_layer), dpdx(detail_diffuse_uv) * 2., dpdy(detail_diffuse_uv) * 2.).rgb;
+    let multi_diffuse_uv = uv1_scaled * max(abs(material.detail_color_uv_scale.zw), vec2<f32>(0.001)) * base1_scale;
+    let multi_diffuse = textureSampleGrad(detail_diffuse_array, linear_repeat, multi_diffuse_uv, i32(multi_layer), dpdx(multi_diffuse_uv) * 2., dpdy(multi_diffuse_uv) * 2.).rgb;
+    let detail_normal_uv = uv0_scaled * max(abs(material.detail_normal_uv_scale.xy), vec2<f32>(0.001)) * base0_scale;
+    let detail_normal_sample = textureSampleGrad(detail_normal_array, linear_repeat, detail_normal_uv, i32(detail_layer), dpdx(detail_normal_uv) * 2., dpdy(detail_normal_uv) * 2.);
+    let multi_normal_uv = uv1_scaled * max(abs(material.detail_normal_uv_scale.zw), vec2<f32>(0.001)) * base1_scale;
+    let multi_normal_sample = textureSampleGrad(detail_normal_array, linear_repeat, multi_normal_uv, i32(multi_layer), dpdx(multi_normal_uv) * 2., dpdy(multi_normal_uv) * 2.);
 
     // Installed bg.shpk PS972/974/976 fades detail over 0..50 m: 1 - saturate(dist * 0.02).
     let fade = 1.0 - clamp(distance(camera.camera_position.xyz, input.world_position) * 0.02, 0.0, 1.0);
@@ -264,24 +198,6 @@ fn neutral_detail_array() -> DetailArraySample {
     out.secondary_tint = select(vec3<f32>(1.0), gamma_tint1 * gamma_tint1, has_secondary);
     out.has_primary = select(0.0, 1.0, has_primary);
     out.has_secondary = select(0.0, 1.0, has_secondary);
-    return out;
-}
-
-struct PairAtlasCoordinates {
-    uv: vec2<f32>,
-    ddx: vec2<f32>,
-    ddy: vec2<f32>,
-};
-
-fn pair_atlas_coordinates(uv: vec2<f32>, layer: f32, layer_count: f32, side: f32) -> PairAtlasCoordinates {
-    let atlas_scale = vec2<f32>(0.5, 1.0 / layer_count);
-    var out: PairAtlasCoordinates;
-    out.uv = vec2<f32>(
-        (fract(uv.x) + side) * 0.5,
-        (fract(uv.y) + layer) / layer_count,
-    );
-    out.ddx = dpdx(uv) * atlas_scale;
-    out.ddy = dpdy(uv) * atlas_scale;
     return out;
 }
 

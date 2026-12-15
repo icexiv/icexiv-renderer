@@ -123,19 +123,18 @@ fn material_shaders() {
     );
     let mut inventory = String::new();
     let mut modules = layouts
-        + ("impl MaterialLayoutKind { pub(crate) fn source(self, debug:bool, hardware:bool) -> &'static str {match (self,debug,hardware) {");
+        + ("impl MaterialLayoutKind { pub(crate) fn source(self, debug:bool) -> &'static str {match (self,debug) {");
     for (name, layout, features) in profiles {
         let fog = name == "VerticalFog";
         for feature in profiles.iter().flat_map(|(_, _, f)| f.split_whitespace()) {
             compiler.set_feature(feature, features.split_whitespace().any(|f| f == feature));
         }
-        for (debug, hardware) in [(false, false), (true, false), (false, true), (true, true)] {
-            if fog && (debug || hardware) {
+        for debug in [false,true] {
+            if fog && debug {
                 continue;
             }
             compiler.set_feature("full", name != "LightShaft" || debug);
             compiler.set_feature("debug_view", debug);
-            compiler.set_feature("hardware_dissolve", hardware);
             let root = if fog {
                 "package::vertical_fog"
             } else {
@@ -155,7 +154,7 @@ fn material_shaders() {
                 .unwrap();
             let ty = format!("{name}Uniform");
             material.ident.rename(ty.clone());
-            if !debug && !hardware {
+            if !debug {
                 writeln!(uniforms,"#[repr(C)] #[derive(Copy,Clone,bytemuck::Pod,bytemuck::Zeroable)] struct {ty} {{").unwrap();
                 writeln!(
                     pack,
@@ -180,15 +179,14 @@ fn material_shaders() {
                 "vertical_fog".to_owned()
             } else {
                 format!(
-                    "model_{}{}{}",
+                    "model_{}{}",
                     name.to_lowercase(),
                     if debug { "_debug" } else { "" },
-                    if hardware { "_hardware_dissolve" } else { "" }
                 )
             };
             shader.write_artifact(&file);
             if !fog {
-                writeln!(modules,"(Self::{layout},{debug},{hardware})=>include_str!(concat!(env!(\"OUT_DIR\"),\"/{file}.wgsl\")),").unwrap();
+                writeln!(modules,"(Self::{layout},{debug})=>include_str!(concat!(env!(\"OUT_DIR\"),\"/{file}.wgsl\")),").unwrap();
                 writeln!(inventory, "{file}.wgsl").unwrap();
             }
         }
@@ -198,13 +196,22 @@ fn material_shaders() {
         format!("{uniforms}{pack} }} }} }}"),
     )
     .unwrap();
-    modules.push_str("(Self::VerticalFog,_,_)=>include_str!(concat!(env!(\"OUT_DIR\"),\"/vertical_fog.wgsl\")), } } }");
+    modules.push_str("(Self::VerticalFog,_)=>include_str!(concat!(env!(\"OUT_DIR\"),\"/vertical_fog.wgsl\")), } } }");
     fs::write(dir.join("modules.rs"), modules).unwrap();
     let entries = inventory
         .lines()
         .map(|name| format!(r#"("{name}",include_str!(concat!(env!("OUT_DIR"),"/{name}"))),"#))
         .collect::<String>();
     fs::write(dir.join("material_inventory.rs"), format!("&[{entries}]")).unwrap();
+    // Cargo reuses OUT_DIR across profile changes. Retire generated modules
+    // that no longer belong to the inventory before browser validation.
+    for entry in fs::read_dir(&dir).unwrap() {
+        let path=entry.unwrap().path();
+        let name=path.file_name().unwrap().to_string_lossy();
+        if name.starts_with("model_") && name.ends_with(".wgsl") && !inventory.lines().any(|n|n==name) {
+            fs::remove_file(path).unwrap();
+        }
+    }
     fs::write(dir.join("materials.txt"), inventory).unwrap();
     compiler.set_feature("emission", true);
     compiler.set_feature("fog", false);

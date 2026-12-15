@@ -451,7 +451,7 @@ impl WeaponVfxAuraResource {
         if let Some((original, active)) = groups.get(&batch) && original == &material.group {
             return Some(active.clone());
         }
-        let group = material.bind_effects(&bindings.device, None, Some(texture));
+        let group = material.bind_aura(&bindings.device, texture);
         groups.insert(batch, (material.group.clone(), group.clone()));
         Some(group)
     }

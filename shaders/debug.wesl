@@ -55,7 +55,7 @@ fn debug_fragment_output(
         let multi_map_uv = resolve_uv(input, material.uv_sources1.x, material.uv_scroll_masks1.x);
         // An absent multi-map had a black 1×1 fallback. Its binding may now hold Dissolve.
         color = vec3<f32>(0.);
-        @if(multi) if material.dissolve_slots.z != 0u {
+        @if(multi) if material.cloth_params.w > 0.5 {
             color = textureSample(multi_map_texture, linear_repeat, multi_map_uv).rgb;
         }
     } else if mode < 16.5 {

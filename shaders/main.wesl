@@ -1,6 +1,6 @@
 import package::alpha::{game_dither_threshold, ordered_dither_threshold, resolve_material_alpha};
 import package::arrays::{neutral_detail_array, resolve_detail_array, resolve_tile_array};
-import package::visibility::visibility_words;
+
 import package::bindings::{housing_crest, reflection_catchlight, FragmentOutput, VertexInput, VertexOutput, base_color_sampler, base_color_texture, camera, emissive_texture, linear_repeat, mask_texture, material, normal_texture, secondary_base_texture};
 import package::color_table::{sample_color_table_base};
 import package::dissolve::dissolve_at;
@@ -31,33 +31,23 @@ fn vertex_wind(input: VertexInput) -> vec3<f32> {
     return offset * min(1.0, material.movement_shaft.y / max(length(offset), 0.00001));
 }
 
-fn wave_texel(base: u32, side: i32, coord: vec2<i32>) -> vec2<f32> {
-    let p = clamp(coord, vec2<i32>(0), vec2<i32>(side - 1));
-    let i = base + 7u + 2u * u32(p.y * side + p.x);
-    return vec2<f32>(visibility_words[i], visibility_words[i + 1u]);
-}
+@group(0) @binding(9) var bg_wave_field: texture_2d<f32>;
+@group(0) @binding(10) var wave_sampler: sampler;
 
 // bgprop VS14/18. The simulation supplies the time-varying RG vector;
 // the vertex program samples mip 0 and bends about the instance origin.
 fn prop_wave(position: vec3<f32>, weight: f32) -> vec3<f32> {
-    let base = u32(camera.material_optics.z);
-    if base == 0u || material.bg_env_modes.y < 1.5 || weight <= 0. { return vec3<f32>(0.); }
-    let side = i32(visibility_words[base]);
-    let center = vec2<f32>(visibility_words[base+1u], visibility_words[base+2u]);
+    if camera.wave_area.z == 0. || material.bg_env_modes.y < 1.5 || weight <= 0. { return vec3<f32>(0.); }
     let world = joint_data.world;
-    let sample_pos = mix(world[3].xz, position.xz, visibility_words[base+5u]);
-    let uv = (sample_pos - center) * visibility_words[base+3u] * 0.5 + 0.5;
-    let p = saturate(uv) * f32(side) - 0.5;
-    let i = vec2<i32>(floor(p));
-    let f = fract(p);
-    let rg = mix(mix(wave_texel(base, side, i), wave_texel(base, side, i + vec2<i32>(1, 0)), f.x),
-                 mix(wave_texel(base, side, i + vec2<i32>(0, 1)), wave_texel(base, side, i + 1), f.x), f.y);
+    let sample_pos = mix(world[3].xz, position.xz, camera.wave_params.x);
+    let uv = (sample_pos - camera.wave_area.xy) * camera.wave_area.z * 0.5 + 0.5;
+    let rg = textureSampleLevel(bg_wave_field, wave_sampler, uv, 0.).rg;
     let magnitude = length(rg);
-    let t = 1. - saturate(magnitude / visibility_words[base+4u]);
+    let t = 1. - saturate(magnitude / camera.wave_area.w);
     let angle = (1. - t*t) * 1.04719758;
     let xz = sin(angle) * rg / (magnitude + 0.00001);
     let scale = length(vec3<f32>(world[0].y, world[1].y, world[2].y));
-    return vec3<f32>(xz.x, cos(angle) - 1., xz.y) * (weight * scale * visibility_words[base+6u]);
+    return vec3<f32>(xz.x, cos(angle) - 1., xz.y) * (weight * scale * camera.wave_params.y);
 }
 
 fn surface_vertex(input: VertexInput) -> VertexOutput {
@@ -197,7 +187,7 @@ fn apply_actor_coverage(input: VertexOutput) {
 
 @if(full)
 @fragment
-fn fs_point_shadow(input: VertexOutput) -> @location(0) f32 {
+fn fs_point_shadow(input: VertexOutput) -> @builtin(frag_depth) f32 {
     // A bilinear comparison can read up to one shadow texel away on both axes.
     // Account for depth variation across that footprint on sloped casters.
     let z = input.clip_position.z;
@@ -301,7 +291,7 @@ fn clip_mask(alpha: f32, pixel: vec2<f32>) {
 
 @if(full)
 @fragment
-fn fs_visibility_depth(input: VertexOutput) -> @location(0) f32 {
+fn fs_visibility_depth(input: VertexOutput) -> @builtin(frag_depth) f32 {
     apply_actor_coverage(input);
     _ = dissolve_at(input);
     if resolve_surface_pass_flags().is_crest_fallback { discard; }

@@ -420,6 +420,12 @@ async function main() {
   }
 
   const materials = readFileSync(path.join(outDir, 'materials.txt'), 'utf8').trim().split(/\r?\n/);
+  const models = wgslFiles.filter((name) => name.startsWith('model_'));
+  const production = materials.filter((name) => !name.endsWith('_debug.wgsl'));
+  if (models.length !== 32 || materials.length !== 32 || production.length !== 16 ||
+      production.some((name) => !materials.includes(name.replace('.wgsl', '_debug.wgsl')))) {
+    throw new Error("Expected 16 production and 16 debug model modules");
+  }
   const expected = [...expectedArtifactsFromBuildRs(), 'vertical_fog.wgsl', ...materials];
   const missing = expected.filter((f) => !wgslFiles.includes(f));
   if (missing.length > 0) {

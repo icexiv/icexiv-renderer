@@ -188,6 +188,47 @@ fn frame_plan_freckles_and_dissolve() -> Result<()> {
             &[&dissolve],
         )?;
         assert!(face != clipped);
+        use crate::assets::avfx::{AvfxFile, decode_atex_rgba};
+        let mut game = game()?;
+        let effect =
+            AvfxFile::parse(&game.read("chara/monster/m0029/obj/body/b0001/vfx/eff/vm0010.avfx")?)
+                .map_err(anyhow::Error::msg)?;
+        let tex = decode_atex_rgba(&game.read(&effect.texture_paths[0])?).unwrap();
+        eprintln!("Dissolve {:?}", effect.texture_paths);
+        let mapped = c
+            .ctx
+            .create_dissolve_resource(&model, path, 0, [Some(&tex), Some(&tex)], [0; 2], 2)
+            .map_err(anyhow::Error::msg)?;
+        rows[5] = [0., f32::from_bits(1), 0., 0.];
+        rows[3] = [0.45, 0., 0.5, 0.2];
+        rows[4][3] = 0.17;
+        for i in [17, 19] {
+            rows[i][0] = (i - 15) as f32;
+            rows[i + 1][1] = (i - 15) as f32;
+        }
+        mapped.update(c.ctx.queue(), &rows, 1, 1);
+        let noisy = capture_frame(
+            &mut c,
+            "dissolve-textured",
+            &model,
+            camera,
+            options,
+            &[],
+            &[&mapped],
+        )?;
+        assert!(noisy != face && noisy != clipped);
+        rows[5][1] = 0.;
+        mapped.update(c.ctx.queue(), &rows, 1, 1);
+        let undistorted = capture_frame(
+            &mut c,
+            "dissolve-noise",
+            &model,
+            camera,
+            options,
+            &[],
+            &[&mapped],
+        )?;
+        assert!(noisy != undistorted);
         assert!(c.ctx.frame_stats().passes.contains(&"SkinGuide"));
     }
     Ok(())
@@ -403,6 +444,62 @@ pub(super) fn save_family_frame(name: &str, samples: u32, rgba: &[u8]) -> Result
         if let Some(i) = expected.iter().zip(rgba).position(|(a, b)| a != b) {
             anyhow::bail!("{file} differs at byte {i}: {} vs {}", expected[i], rgba[i]);
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn shadow_ssao_transparent_receiver() -> Result<()> {
+    let mut scene = layers();
+    for i in 0..2 {
+        scene.materials[i] = fallback_material();
+        scene.materials[i].slot = i;
+    }
+    for (i, mesh) in scene.meshes.iter_mut().enumerate() {
+        let (extent, z) = [(2., 0.), (0.55, 0.07), (0.45, 0.4)][i];
+        for v in &mut mesh.vertices {
+            v.position = [
+                (v.position[0] - 0.32) * extent + i as f32 * 0.05,
+                (v.position[1] - 0.32) * extent,
+                z,
+            ];
+        }
+    }
+    for samples in [1, 4] {
+        let mut c = Capture::new(samples)?;
+        let model = c.ctx.create_model(&scene, Default::default());
+        let camera = [0.25, 0.1, 2.4, 0.];
+        let mut options = ModelRenderOptions {
+            light_yaw: 1.2,
+            bloom: false,
+            ..Default::default()
+        };
+        let mut plane = scene.clone();
+        plane.meshes.truncate(1);
+        let receiver = c.ctx.create_model(&plane, Default::default());
+        let unshadowed = c.draw(&receiver, camera, options)?;
+        let self_shadow = c.draw(
+            &receiver,
+            camera,
+            ModelRenderOptions {
+                shadows_enabled: true,
+                ..options
+            },
+        )?;
+        assert!(
+            unshadowed == self_shadow,
+            "obliquely lit receiver self-shadowed"
+        );
+        let lit = c.draw(&model, camera, options)?;
+        options.shadows_enabled = true;
+        let shadow = c.draw(&model, camera, options)?;
+        assert!(lit != shadow);
+        options.ssao_enabled = true;
+        let ao = c.draw(&model, camera, options)?;
+        assert!(shadow != ao);
+        save_family_frame("shadow-ssao", samples, &ao)?;
+        save_family_frame("shadow", samples, &shadow)?;
+        save_family_frame("lit", samples, &lit)?;
     }
     Ok(())
 }

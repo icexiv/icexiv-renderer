@@ -9,11 +9,7 @@ impl ModelRenderContext {
             let device = &self.gpu.device;
             device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(&format!("{layout:?} debug={debug}")),
-                source: wgpu::ShaderSource::Wgsl(
-                    layout
-                        .source(debug, supports_hardware_sampling(&device.limits()))
-                        .into(),
-                ),
+                source: wgpu::ShaderSource::Wgsl(layout.source(debug).into()),
             })
         })
     }
