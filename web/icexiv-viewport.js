@@ -303,10 +303,10 @@ export class IcexivViewport extends HTMLElement {
         background-position: 0 0, 0 8px, 8px -8px, -8px 0;
       }
       :host([hidden]) { display: none; }
-      canvas { display: block; width: 100%; height: var(--viewport-height, clamp(16rem, 45vw, 29rem)); touch-action: none; cursor: grab; background: transparent; }
+      canvas { display: block; width: 100%; height: var(--viewport-height, clamp(16rem, 45vw, 29rem)); touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; cursor: grab; background: transparent; }
       canvas:active { cursor: grabbing; }
       canvas:focus-visible { outline: 2px solid var(--accent, #17665d); outline-offset: -3px; }
-    </style><canvas tabindex="0" aria-label="3D 预览画布，左键拖动旋转，右键或 Shift 拖动平移，滚轮缩放，方向键微调，Home 复位"></canvas>`;
+    </style><canvas tabindex="0" aria-label="3D 预览画布，左键或单指拖动旋转，右键、Shift 或双指拖动平移，滚轮或双指捏合缩放，方向键微调，Home 复位"></canvas>`;
     this.#bindCanvas(root.querySelector("canvas"));
   }
 
@@ -468,10 +468,20 @@ export class IcexivViewport extends HTMLElement {
 
   #pointers = new Map();
   #pinch = null;
+  #pinchEnded = false;
   #windowWheel = null;
+
+  #panScale(c) {
+    const h = Math.max(1, c.clientHeight || c.getBoundingClientRect?.().height || 0);
+    const w = Math.max(1, c.clientWidth || c.getBoundingClientRect?.().width || 0);
+    const aspectScale = Math.min(1, w / h);
+    // 2 * orbitDistance(zoom, w, h) * tan(fovY / 2) / cssHeight
+    return (2 * 2.8 * Math.tan(Math.PI / 8)) / (Math.max(0.35, this.#zoom) * aspectScale * h);
+  }
 
   #bindCanvas(c) {
     c.oncontextmenu = (e) => e.preventDefault();
+    const MIN_PINCH_DIST = 16;
     const handleWheel = (e) => {
       e.preventDefault();
       if (e.ctrlKey) {
@@ -492,7 +502,7 @@ export class IcexivViewport extends HTMLElement {
       if (this.#pointers.size < 2) { this.#pinch = null; return; }
       const [a, b] = [...this.#pointers.values()];
       this.#pinch = {
-        dist: Math.hypot(b.x - a.x, b.y - a.y) || 1,
+        dist: Math.hypot(b.x - a.x, b.y - a.y),
         cx: (a.x + b.x) * 0.5,
         cy: (a.y + b.y) * 0.5,
       };
@@ -500,12 +510,13 @@ export class IcexivViewport extends HTMLElement {
     c.onpointerdown = (e) => {
       if (e.pointerType === "touch") {
         e.preventDefault();
-        c.setPointerCapture(e.pointerId);
+        try { c.setPointerCapture(e.pointerId); } catch {}
         this.#pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
         if (this.#pointers.size >= 2) {
+          this.#pinchEnded = true;
           stopDrag();
           updatePinch();
-        } else {
+        } else if (!this.#pinchEnded) {
           this.#drag = { id: e.pointerId, x: e.clientX, y: e.clientY, mode: "orbit" };
         }
         return;
@@ -514,7 +525,7 @@ export class IcexivViewport extends HTMLElement {
       const pan = e.button === 2 || e.button === 1 || (e.button === 0 && e.shiftKey);
       if (e.button !== 0 && !pan) return;
       e.preventDefault();
-      c.setPointerCapture(e.pointerId);
+      try { c.setPointerCapture(e.pointerId); } catch {}
       this.#drag = { id: e.pointerId, x: e.clientX, y: e.clientY, mode: pan ? "pan" : "orbit" };
       if (!this.#windowWheel) {
         this.#windowWheel = (we) => {
@@ -525,14 +536,24 @@ export class IcexivViewport extends HTMLElement {
       }
     };
     const releasePointer = (e) => {
-      this.#pointers.delete(e.pointerId);
-      if (this.#pointers.size < 2) this.#pinch = null;
-      if (this.#pointers.size === 1) {
-        const [id, pt] = this.#pointers.entries().next().value;
-        this.#drag = { id, x: pt.x, y: pt.y, mode: "orbit" };
-      } else if (this.#drag?.id === e.pointerId) {
-        stopDrag();
+      if (this.#pointers.delete(e.pointerId)) {
+        if (this.#pointers.size >= 2) {
+          updatePinch();
+        } else {
+          this.#pinch = null;
+          if (this.#pointers.size === 0) {
+            this.#pinchEnded = false;
+            stopDrag();
+          } else if (!this.#pinchEnded) {
+            const [id, pt] = this.#pointers.entries().next().value;
+            this.#drag = { id, x: pt.x, y: pt.y, mode: "orbit" };
+          } else {
+            stopDrag();
+          }
+        }
+        return;
       }
+      if (this.#drag?.id === e.pointerId) stopDrag();
     };
     c.onpointerup = releasePointer;
     c.onpointercancel = releasePointer;
@@ -542,12 +563,33 @@ export class IcexivViewport extends HTMLElement {
         this.#pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
         if (this.#pointers.size >= 2 && this.#pinch) {
           const [a, b] = [...this.#pointers.values()];
-          const dist = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+          const dist = Math.hypot(b.x - a.x, b.y - a.y);
           const cx = (a.x + b.x) * 0.5;
           const cy = (a.y + b.y) * 0.5;
-          this.#scale(dist / this.#pinch.dist);
-          this.#orbit(-(cx - this.#pinch.cx) * 0.008, (cy - this.#pinch.cy) * 0.008);
+          const dcx = cx - this.#pinch.cx;
+          const dcy = cy - this.#pinch.cy;
+          let changed = false;
+          if (dist >= MIN_PINCH_DIST && this.#pinch.dist >= MIN_PINCH_DIST) {
+            const ratio = Math.max(0.5, Math.min(2.0, dist / this.#pinch.dist));
+            const nextZoom = Math.min(4.5, Math.max(0.35, this.#zoom * ratio));
+            if (nextZoom !== this.#zoom) {
+              this.#zoom = nextZoom;
+              changed = true;
+            }
+          }
+          const scale = this.#panScale(c);
+          const nextPanX = Math.max(-1.5, Math.min(1.5, this.#pan[0] - dcx * scale));
+          const nextPanY = Math.max(-1.5, Math.min(1.5, this.#pan[1] + dcy * scale));
+          if (nextPanX !== this.#pan[0] || nextPanY !== this.#pan[1]) {
+            this.#pan[0] = nextPanX;
+            this.#pan[1] = nextPanY;
+            changed = true;
+          }
           this.#pinch = { dist, cx, cy };
+          if (changed) {
+            this.#emitCamera();
+            this.frame();
+          }
           return;
         }
       }
@@ -555,7 +597,7 @@ export class IcexivViewport extends HTMLElement {
       const dx = e.clientX - this.#drag.x;
       const dy = e.clientY - this.#drag.y;
       if (this.#drag.mode === "pan") {
-        const scale = 0.004 / Math.max(0.35, this.#zoom);
+        const scale = this.#panScale(c);
         this.#panBy(-dx * scale, dy * scale);
       } else {
         this.#orbit(-dx * 0.01, dy * 0.01);
@@ -1598,6 +1640,7 @@ export class IcexivViewport extends HTMLElement {
     }
     this.#pointers.clear();
     this.#pinch = null;
+    this.#pinchEnded = false;
     this.#observer?.disconnect();
     this.#visibility?.disconnect();
     document.removeEventListener("visibilitychange", this.#wake);
