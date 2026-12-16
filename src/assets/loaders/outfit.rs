@@ -1192,6 +1192,19 @@ fn hide_boot_attributes(eqp: EquipmentParameterEntry, hidden: &mut Vec<&'static 
     }
 }
 
+/// Mid gloves (`HAND_HIDE_FOREARM`, `cov_sel == 2`) cover the distal forearm (`atr_hij`)
+/// while leaving the proximal upper arm (`atr_ude`) exposed; long gloves
+/// (`HAND_HIDE_FOREARM && HAND_HIDE_ELBOW`, `cov_sel == 3`) cover both.
+fn hide_glove_attributes(eqp: EquipmentParameterEntry, hidden: &mut Vec<&'static str>) {
+    use EquipmentParameterEntry as E;
+    if eqp.flag(E::HAND_HIDE_FOREARM) {
+        if eqp.flag(E::HAND_HIDE_ELBOW) {
+            hidden.push("atr_ude");
+        }
+        hidden.push("atr_hij");
+    }
+}
+
 /// Cross-slot EQP occlusion rules applied to equipped garment non-variant attributes
 /// (shared by both [`plan_dressed_concealment`] and [`apply_dressed_visibility`]).
 struct EquipmentAttributeOcclusion {
@@ -1215,15 +1228,11 @@ impl EquipmentAttributeOcclusion {
     ) -> Self {
         use EquipmentParameterEntry as E;
         let mut top_hide = Vec::new();
-        if body_show_hand && show_cuff {
-            if let Some(eqp) = glv_eqp {
-                if eqp.flag(E::HAND_HIDE_FOREARM) {
-                    top_hide.push("atr_ude");
-                }
-                if eqp.flag(E::HAND_HIDE_ELBOW) && eqp.flag(E::HAND_HIDE_FOREARM) {
-                    top_hide.push("atr_hij");
-                }
-            }
+        if body_show_hand
+            && show_cuff
+            && let Some(eqp) = glv_eqp
+        {
+            hide_glove_attributes(eqp, &mut top_hide);
         }
         if body_show_head
             && let Some(eqp) = met_eqp
@@ -1351,12 +1360,7 @@ fn plan_visibility(
     let show_cuff = glove_cuff_visible(top_eqp, hand_source);
     let mut top_skin_hide = Vec::new();
     if let Some(source) = hand_source {
-        if source.flag(E::HAND_HIDE_FOREARM) {
-            top_skin_hide.push("atr_ude");
-        }
-        if source.flag(E::HAND_HIDE_ELBOW) && source.flag(E::HAND_HIDE_FOREARM) {
-            top_skin_hide.push("atr_hij");
-        }
+        hide_glove_attributes(source, &mut top_skin_hide);
     }
 
     let mut dwn_skin_hide: Vec<&'static str> = Vec::new();
@@ -1368,6 +1372,10 @@ fn plan_visibility(
     } else {
         (top_eqp, top_eqp)
     };
+    let leg_show_foot = dwn_source.is_none_or(|eqp| eqp.flag(E::LEG_SHOW_FOOT));
+    let hide_body_dwn = dwn.is_some() || (top.is_some() && !body_show_leg);
+    let hide_body_glv = glv.is_some() || (top.is_some() && !body_show_hand);
+    let hide_body_sho = sho.is_some() || ((dwn.is_some() || top.is_some()) && !leg_show_foot);
     if let Some(source) = dwn_source {
         if source.flag(E::LEG_HIDE_KNEE_PADS) {
             dwn_skin_hide.push("atr_hiz");
@@ -1443,7 +1451,7 @@ fn plan_visibility(
 
     for (index, mesh) in body.iter().enumerate() {
         let region = classify_dressed_body_mesh(mesh);
-        if let Some(note) = replaced_default_region(region, top.is_some(), dwn.is_some()) {
+        if let Some(note) = replaced_default_region(region, top.is_some(), hide_body_dwn) {
             plan.body_hidden_meshes.push(index);
             record_note(plan, note.to_string());
             continue;
@@ -1467,11 +1475,11 @@ fn plan_visibility(
                     }
                 }
             }
-            DressedBodyRegion::BodySho if sho.is_some() => {
+            DressedBodyRegion::BodySho if hide_body_sho => {
                 plan.body_hidden_meshes.push(index);
                 record_note(plan, "sho:body".to_string());
             }
-            DressedBodyRegion::BodyGlv if glv.is_some() => {
+            DressedBodyRegion::BodyGlv if hide_body_glv => {
                 plan.body_hidden_meshes.push(index);
                 record_note(plan, "glv:body".to_string());
             }
@@ -1526,11 +1534,12 @@ fn plan_visibility(
         record_note(plan, "face:ear-miqo-unsupported".to_string());
     }
 
+    let sho_visible = sho.is_some() && leg_show_foot;
     let piece_occlusion = EquipmentAttributeOcclusion::new(
         met.and_then(|piece| piece.eqp),
         glv.and_then(|piece| piece.eqp),
-        sho.and_then(|piece| piece.eqp),
-        sho.is_some(),
+        sho_visible.then(|| sho.and_then(|piece| piece.eqp)).flatten(),
+        sho_visible,
         body_show_head,
         body_show_hand,
         body_show_leg,
@@ -1538,7 +1547,20 @@ fn plan_visibility(
     );
 
     for (piece_index, piece) in pieces.iter().enumerate() {
-        let hide_piece = earring_hide && piece.is_accessory && piece.equip_slot_category == 9;
+        let hide_note = if earring_hide && piece.is_accessory && piece.equip_slot_category == 9 {
+            Some("ear:gear")
+        } else if !piece.is_accessory {
+            match piece.equip_slot_category {
+                3 if top.is_some() && !body_show_head => Some("met:gear"),
+                5 if top.is_some() && !body_show_hand => Some("glv:gear"),
+                7 if top.is_some() && !body_show_leg => Some("dwn:gear"),
+                8 if (dwn.is_some() || top.is_some()) && !leg_show_foot => Some("sho:gear"),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let hide_piece = hide_note.is_some();
         // 按 MDL attribute 名映射 IMC 变体位（A..J -> bits 0..9），非变体位
         // （atr_lod/atr_ude/atr_hij/atr_arm 等）不受 IMC 误杀，仅服从跨件 EQP
         // 遮挡规则；IMC 缺失 → 所有变体位启用。
@@ -1546,6 +1568,7 @@ fn plan_visibility(
         for (mesh_index, mesh) in piece.meshes.iter().enumerate() {
             if hide_piece {
                 result.hidden_meshes.push((piece_index, mesh_index));
+                continue;
             }
             let Some(submesh) = &mesh.submesh else {
                 continue;
@@ -1568,21 +1591,21 @@ fn plan_visibility(
                     enabled.push(name.to_string());
                 }
             }
-            if !visible && !hide_piece {
+            if !visible {
                 result.hidden_meshes.push((piece_index, mesh_index));
             }
         }
-        // 跨件规则：sho 在身时记录 dwn-gear:atr_leg（保留既有诊断行为）。
-        if piece.equip_slot_category == 7 && sho.is_some() {
+        // 跨件规则：可见 sho 在身时记录 dwn-gear:atr_leg（保留既有诊断行为）。
+        if !hide_piece && piece.equip_slot_category == 7 && sho_visible {
             record_note(plan, "dwn-gear:atr_leg".to_string());
         }
         plan.piece_enabled_attributes
             .push(((piece.equip_slot_category, piece.item_id), enabled));
-        // 耳饰件整件隐藏（头部条目耳饰位门控）。
-        if hide_piece {
+        // 整件隐藏（头部条目耳饰位门控或套装槽位关闭）。
+        if let Some(note) = hide_note {
             plan.hidden_pieces
                 .push((piece.equip_slot_category, piece.item_id));
-            record_note(plan, "ear:gear".to_string());
+            record_note(plan, note.to_string());
         }
     }
 
@@ -1694,17 +1717,19 @@ fn apply_named_shape(mesh: &mut ModelMesh, name: &str) -> bool {
 /// 身体遮蔽诊断记录。
 ///
 /// 规则（EQP 位语义见 [`EquipmentParameterEntry`]；身体 attribute 名为真实
-/// 数据探测结论：top 皮肤 atr_hij 肘/atr_ude 腕前臂/atr_nek 颈，dwn 皮肤
-/// atr_hiz 膝/atr_sne 小腿踝，e0000 裸肤手足无 attribute；人族耳 atr_mim、
+/// 数据探测结论：top 皮肤 atr_ude 上臂（肩→肘）/atr_hij 前臂（肘→腕）/atr_nek 颈，
+/// dwn 皮肤 atr_hiz 膝/atr_sne 小腿踝，e0000 裸肤手足无 attribute；人族耳 atr_mim、
 /// 敖龙角 atr_hrn 在脸部 MDL）：
-/// - top 装备：替换默认 BodyTop 的全部网格（布料和皮肤）。默认前臂遮蔽（HandHideForearm→atr_ude、HandHideElbow+Forearm→
-///   atr_hij）默认读 glv 条目，top 条目 BodyShowHand 关闭时改读 top 条目。
+/// - top 装备：替换默认 BodyTop 的全部网格（布料和皮肤）。默认前臂遮蔽（HandHideForearm→atr_hij、HandHideElbow+Forearm→
+///   atr_ude+atr_hij）默认读 glv 条目，top 条目 BodyShowHand 关闭时改读 top 条目。
+///   BodyShowLeg/BodyShowHand/BodyShowHead 关闭时一并隐藏对应默认身体与已穿戴散件。
 ///   猫魅/敖龙的尾（`/obj/tail/` 网格）在 top 条目 ShowTail 关闭时丢弃。
 /// - glv 装备：丢弃全部 e0000_glv 裸肤手网格（露指手套自带皮肤网格）。
 /// - dwn 装备：替换默认 BodyDwn 的全部网格。空槽默认腿部皮肤按来源条目
 ///   LegHideKneePads→atr_hiz、LegHideShortBoot|LegHideHalfBoot→atr_sne，加
 ///   sho 条目 FootHideKnee(+Calf)→atr_hiz、FootHideCalf→atr_sne；top 条目
-///   BodyShowLeg 关闭时两者都改读 top 条目。sho 装备时额外丢弃 dwn 装备自身
+///   BodyShowLeg 关闭时两者都改读 top 条目。腿部来源 LegShowFoot 关闭时隐藏默认
+///   足部网格及已穿戴 sho 装备。可见 sho 装备时额外丢弃 dwn 装备自身
 ///   的 atr_leg 子网格（裤脚塞靴）。尾部另受腿部来源（dwn 条目，
 ///   BodyShowLeg 关闭时改读 top 条目）LegShowTail 关闭影响；top/腿任一
 ///   关闭即隐藏。

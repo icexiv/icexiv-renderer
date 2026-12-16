@@ -143,22 +143,22 @@ fn visibility_removes_bare_limbs_for_glv_and_sho() {
 #[test]
 fn visibility_gear_imc_mask_is_mdl_local_and_name_collision_safe() {
     use EquipmentParameterEntry as E;
-    // 身体与装备的 attribute 名冲突（atr_ude 两边都有）：身体侧按 EQP 名
+    // 身体与装备的 attribute 名冲突（atr_hij 两边都有）：身体侧按 EQP 名
     // 集合丢弃，装备侧按 IMC 变体名映射（bit 0 -> atr_gv_a，bit 1 -> atr_gv_b）裁剪，
-    // 非变体属性 atr_ude 不受 IMC 误杀。
+    // 非变体属性 atr_hij 不受 IMC 误杀。
     let mut meshes = vec![
-        mesh(TOP_SKIN, SKIN_MAT, 0x1, &["atr_ude"]),
+        mesh(TOP_SKIN, SKIN_MAT, 0x1, &["atr_hij"]),
         mesh(
             "chara/equipment/e0908/model/c1301e0908_glv.mdl#part-0-submesh-0",
             "mt_c1301e0908_glv_a.mtrl",
             0x3,
-            &["atr_ude", "atr_gv_a"],
+            &["atr_hij", "atr_gv_a"],
         ),
         mesh(
             "chara/equipment/e0908/model/c1301e0908_glv.mdl#part-0-submesh-1",
             "mt_c1301e0908_glv_a.mtrl",
             0x5,
-            &["atr_ude", "atr_gv_b"],
+            &["atr_hij", "atr_gv_b"],
         ),
     ];
     let pieces = [piece(5, 1, 3, Some(0b001), 1 << E::HAND_HIDE_FOREARM)];
@@ -167,21 +167,32 @@ fn visibility_gear_imc_mask_is_mdl_local_and_name_collision_safe() {
         kept_paths(&meshes),
         ["chara/equipment/e0908/model/c1301e0908_glv.mdl#part-0-submesh-0"]
     );
-    assert_eq!(hidden, ["top:skin:atr_ude"]);
+    assert_eq!(hidden, ["top:skin:atr_hij"]);
 }
 
 #[test]
 fn visibility_hand_hiding_cross_slot_override() {
     use EquipmentParameterEntry as E;
-    // Retained arms on the equipped top follow the glove EQP only when hands are shown.
-    for (top_eqp, keep) in [(1 << E::BODY_SHOW_HAND, false), (0, true)] {
-        let mut meshes = vec![mesh(GEAR_TOP, SKIN_MAT, 1, &["atr_ude"])];
+    // Retained arms on the equipped top follow the glove EQP only when hands are shown:
+    // mid glove (HAND_HIDE_FOREARM) hides distal forearm (atr_hij) and keeps proximal upper arm (atr_ude).
+    for (top_eqp, keep_hij) in [(1 << E::BODY_SHOW_HAND, false), (0, true)] {
+        let mut meshes = vec![
+            mesh("gear_top#ude", SKIN_MAT, 1, &["atr_ude"]),
+            mesh("gear_top#hij", SKIN_MAT, 1, &["atr_hij"]),
+        ];
         let pieces = [
-            piece(4, 0, 1, None, top_eqp),
-            piece(5, 1, 1, None, 1 << E::HAND_HIDE_FOREARM),
+            piece(4, 0, 2, None, top_eqp),
+            piece(5, 2, 2, None, 1 << E::HAND_HIDE_FOREARM),
         ];
         apply_dressed_visibility(&mut meshes, 0, &pieces, &customize(6));
-        assert_eq!(meshes.len(), usize::from(keep));
+        assert_eq!(
+            kept_paths(&meshes),
+            if keep_hij {
+                vec!["gear_top#ude", "gear_top#hij"]
+            } else {
+                vec!["gear_top#ude"]
+            }
+        );
     }
 
     let mut meshes = vec![mesh(GEAR_TOP, SKIN_MAT, 1, &["atr_nek"])];
@@ -294,7 +305,13 @@ fn visibility_dwn_leg_hiding_and_pants_tuck() {
         mesh(gear_dwn_hip, "mt_c1301e0908_dwn_a.mtrl", 0x1, &["atr_hip"]),
     ];
     let pieces = [
-        piece(7, 3, 5, None, 1 << E::LEG_HIDE_KNEE_PADS),
+        piece(
+            7,
+            3,
+            5,
+            None,
+            (1 << E::LEG_SHOW_FOOT) | (1 << E::LEG_HIDE_KNEE_PADS),
+        ),
         piece(8, 5, 5, None, 1 << E::FOOT_HIDE_CALF),
     ];
     let hidden = apply_dressed_visibility(&mut meshes, 3, &pieces, &customize(6));
@@ -315,7 +332,7 @@ fn visibility_dwn_leg_hiding_and_pants_tuck() {
         mesh(gear_dwn_hiz, "mt_c0201e0007_dwn_a.mtrl", 0x2, &["atr_hiz"]),
     ];
     let ankle_pieces = [
-        piece(7, 0, 2, None, 0),
+        piece(7, 0, 2, None, 1 << E::LEG_SHOW_FOOT),
         piece(
             8,
             2,
@@ -328,15 +345,17 @@ fn visibility_dwn_leg_hiding_and_pants_tuck() {
     assert_eq!(kept_paths(&ankle_meshes), [gear_dwn_sne, gear_dwn_hiz]);
     assert_eq!(ankle_hidden, ["dwn-gear:atr_leg"]);
 
-    // BodyShowLeg 关闭：腿部遮蔽改读 top 条目（dwn/sho 条目忽略）。
-    let mut meshes = vec![mesh(DWN_SKIN, SKIN_MAT, 0x1, &["atr_hiz"])];
-    let pieces = [
-        piece(4, 1, 1, None, 1 << E::LEG_HIDE_KNEE_PADS),
+    // BodyShowLeg 关闭：整个默认下装（布料+皮肤）直接整体隐藏（无需 LEG_HIDE_KNEE_PADS）。
+    let mut meshes = vec![
+        mesh(DWN_CLOTH, "mt_c1301e0001_dwn_a.mtrl", 0, &[]),
+        mesh(DWN_SKIN, SKIN_MAT, 0x1, &["atr_hiz"]),
     ];
-    apply_dressed_visibility(&mut meshes, 1, &pieces, &customize(6));
+    let pieces = [piece(4, 2, 2, None, 0)];
+    let hidden = apply_dressed_visibility(&mut meshes, 2, &pieces, &customize(6));
     assert!(meshes.is_empty());
+    assert_eq!(hidden, ["dwn:body"]);
 
-    // 对照：BodyShowLeg 开启时 top 条目的 LEG 位不生效。
+    // 对照：BodyShowLeg 开启时默认下装保留，且 top 条目的 LEG 位不生效。
     let mut meshes = vec![mesh(DWN_SKIN, SKIN_MAT, 0x1, &["atr_hiz"])];
     let pieces = [
         piece(
@@ -350,6 +369,85 @@ fn visibility_dwn_leg_hiding_and_pants_tuck() {
     let hidden = apply_dressed_visibility(&mut meshes, 1, &pieces, &customize(6));
     assert_eq!(meshes.len(), 1);
     assert!(hidden.is_empty());
+}
+
+#[test]
+fn visibility_onesie_eqp_hides_default_body_and_equipped_slots() {
+    use EquipmentParameterEntry as E;
+    let gear_met = "chara/equipment/e9062/model/c0604e9062_met.mdl";
+    let gear_top = "chara/equipment/e9059/model/c0604e9059_top.mdl";
+    let gear_glv = "chara/equipment/e0009/model/c0101e0009_glv.mdl";
+    let gear_dwn = "chara/equipment/e0007/model/c0101e0007_dwn.mdl";
+    let gear_sho = "chara/equipment/e0004/model/c0101e0004_sho.mdl";
+
+    // Full bodysuit (e9059-like): BODY_SHOW_HEAD=1, BODY_SHOW_LEG=0, BODY_SHOW_HAND=0, LEG_SHOW_FOOT=0.
+    // Must hide default body dwn/glv/sho AND equipped glv/dwn/sho while keeping met + top + face.
+    let mut meshes = vec![
+        mesh(FACE, "mt_c0604f0201_fac_a.mtrl", 0, &[]),
+        mesh(TOP_CLOTH, CLOTH_MAT, 0, &[]),
+        mesh(TOP_SKIN, SKIN_MAT, 0, &[]),
+        mesh(DWN_CLOTH, "mt_c0101e0001_dwn_a.mtrl", 0, &[]),
+        mesh(DWN_SKIN, SKIN_MAT, 0, &[]),
+        mesh(BARE_GLV, SKIN_MAT, 0, &[]),
+        mesh(SMALL_SHO, "mt_c0101e0001_sho_a.mtrl", 0, &[]),
+        mesh(BARE_SHO, SKIN_MAT, 0, &[]),
+        mesh(gear_met, "mt_c0604e9062_met_a.mtrl", 0, &[]),
+        mesh(gear_top, "mt_c0604e9059_top_a.mtrl", 0, &[]),
+        mesh(gear_glv, "mt_c0101e0009_glv_a.mtrl", 0, &[]),
+        mesh(gear_dwn, "mt_c0101e0007_dwn_a.mtrl", 0x1, &["atr_leg"]),
+        mesh(gear_sho, "mt_c0101e0004_sho_a.mtrl", 0, &[]),
+    ];
+    let pieces = [
+        piece(3, 8, 9, None, 1 << E::HEAD_SHOW_EAR_HUMAN),
+        piece(4, 9, 10, None, 1 << E::BODY_SHOW_HEAD),
+        piece(5, 10, 11, None, 0),
+        piece(7, 11, 12, None, 1 << E::LEG_SHOW_FOOT),
+        piece(8, 12, 13, None, 0),
+    ];
+    let hidden = apply_dressed_visibility(&mut meshes, 8, &pieces, &customize(2));
+    assert_eq!(kept_paths(&meshes), [FACE, gear_met, gear_top]);
+    assert_eq!(
+        hidden,
+        [
+            "top:body",
+            "dwn:body",
+            "glv:body",
+            "sho:body",
+            "glv:gear",
+            "dwn:gear",
+            "sho:gear",
+        ]
+    );
+
+    // Full bodysuit with BODY_SHOW_HEAD=0 also hides face and equipped met piece.
+    let mut meshes = vec![
+        mesh(FACE, "mt_c0604f0201_fac_a.mtrl", 0, &[]),
+        mesh(gear_met, "mt_c0604e9062_met_a.mtrl", 0, &[]),
+        mesh(gear_top, "mt_c0604e9059_top_a.mtrl", 0, &[]),
+    ];
+    let pieces = [
+        piece(3, 1, 2, None, 0),
+        piece(4, 2, 3, None, (1 << E::BODY_SHOW_LEG) | (1 << E::BODY_SHOW_HAND)),
+    ];
+    let hidden = apply_dressed_visibility(&mut meshes, 1, &pieces, &customize(2));
+    assert_eq!(kept_paths(&meshes), [gear_top]);
+    assert_eq!(hidden, ["face:all", "met:gear"]);
+
+    // Footed leg garment (dwn with LEG_SHOW_FOOT=0): hides default BodySho and equipped sho,
+    // without triggering dwn-gear:atr_leg tuck against the hidden shoe.
+    let mut meshes = vec![
+        mesh(SMALL_SHO, "mt_c0101e0001_sho_a.mtrl", 0, &[]),
+        mesh(BARE_SHO, SKIN_MAT, 0, &[]),
+        mesh(gear_dwn, "mt_c0101e0007_dwn_a.mtrl", 0x1, &["atr_leg"]),
+        mesh(gear_sho, "mt_c0101e0004_sho_a.mtrl", 0, &[]),
+    ];
+    let pieces = [
+        piece(7, 2, 3, None, 0),
+        piece(8, 3, 4, None, 1 << E::FOOT_HIDE_CALF),
+    ];
+    let hidden = apply_dressed_visibility(&mut meshes, 2, &pieces, &customize(2));
+    assert_eq!(kept_paths(&meshes), [gear_dwn]);
+    assert_eq!(hidden, ["sho:body", "sho:gear"]);
 }
 
 #[test]
@@ -387,7 +485,7 @@ fn visibility_earring_piece_gated_by_race_group_bit() {
     assert!(hidden.is_empty());
 
     // BodyShowHead 关闭：耳饰位改读 top 条目（top 清 46 → 中原耳饰隐藏，
-    // 即使 met 条目置位）。
+    // 即使 met 条目置位；同时 met 散件本身也被整件隐藏）。
     let mut m = meshes();
     let pieces = [
         piece(3, 2, 2, None, 1 << E::HEAD_SHOW_EARRINGS_HYUR_ROE),
@@ -396,7 +494,7 @@ fn visibility_earring_piece_gated_by_race_group_bit() {
     ];
     let hidden = apply_dressed_visibility(&mut m, 2, &pieces, &customize(1));
     assert!(m.is_empty());
-    assert_eq!(hidden, ["ear:gear"]);
+    assert_eq!(hidden, ["met:gear", "ear:gear"]);
 }
 
 #[test]
@@ -479,8 +577,8 @@ fn visibility_body_show_head_clear_hides_face_and_drives_head_rules() {
     assert!(meshes.is_empty());
     assert_eq!(hidden, ["face:all", "hair:all", "top:body"]);
 
-    // top 清 BodyShowHead 时 met 条目的头发位不再生效（全发仍按 top
-    // 条目的 41+42 隐藏——top 条目 41/42 未置位时头发保留）。
+    // top 清 BodyShowHead 时 met 散件被整件隐藏，且 met 条目的头发位不再生效
+    // （全发仍按 top 条目的 41+42 隐藏——top 条目 41/42 未置位时头发保留）。
     let mut meshes = vec![mesh(HAIR, "mt_c1301h0001_a.mtrl", 0x1, &["atr_top"])];
     let pieces = [
         piece(4, 1, 1, None, 0), // BodyShowHead 清、头发位全清
@@ -488,7 +586,7 @@ fn visibility_body_show_head_clear_hides_face_and_drives_head_rules() {
     ];
     let hidden = apply_dressed_visibility(&mut meshes, 1, &pieces, &customize(6));
     assert_eq!(meshes.len(), 1, "BodyShowHead 清时头发规则读 top 条目");
-    assert!(hidden.is_empty());
+    assert_eq!(hidden, ["met:gear"]);
 
     // 对照：BodyShowHead 置位时头发规则读 met 条目。
     let mut meshes = vec![mesh(HAIR, "mt_c1301h0001_a.mtrl", 0x1, &["atr_top"])];
@@ -1509,7 +1607,7 @@ fn visibility_e0672_variant_and_glove_occlusion_rules() {
     apply_dressed_visibility(&mut meshes, 0, &pieces, &customize(6));
     assert_eq!(meshes.len(), 6);
 
-    // Subset 2 (#30690) + mid glove (HAND_HIDE_FOREARM only): hides atr_ude, keeps atr_hij.
+    // Subset 2 (#30690) + mid glove (HAND_HIDE_FOREARM only): hides distal forearm atr_hij, keeps proximal upper arm atr_ude.
     let mut meshes = e0672_meshes();
     let n = meshes.len();
     let pieces = [
@@ -1519,9 +1617,16 @@ fn visibility_e0672_variant_and_glove_occlusion_rules() {
     let hidden = apply_dressed_visibility(&mut meshes, 0, &pieces, &customize(6));
     assert_eq!(
         kept_paths(&meshes),
-        ["e0672_top#base", "e0672_top#waist_lod", "e0672_top#trim_b", "e0672_top#skin_hij"]
+        [
+            "e0672_top#base",
+            "e0672_top#waist_lod",
+            "e0672_top#trim_b",
+            "e0672_top#skin_ude",
+            "e0672_top#skin_ude_b",
+        ]
     );
-    assert!(hidden.contains(&"top-gear:atr_ude".to_string()));
+    assert!(hidden.contains(&"top-gear:atr_hij".to_string()));
+    assert!(!hidden.contains(&"top-gear:atr_ude".to_string()));
 
     // Subset 2 (#30690) + long glove (HAND_HIDE_ELBOW + HAND_HIDE_FOREARM): hides atr_ude & atr_hij.
     let mut meshes = e0672_meshes();
@@ -2008,4 +2113,145 @@ fn retail_body_type_4_and_ankle_boot_visibility() {
             .iter()
             .any(|m| m.path.contains("c1304f0001_fac.mdl"))
     );
+}
+
+#[test]
+#[ignore = "verifies icexiv-db#16 (c0301 + e0009 mid glove) and icexiv-db#17 (c0604 + e9059 onesie) against retail SqPack; requires XIV_GAME_DIR"]
+fn retail_issue_16_mid_glove_and_issue_17_onesie_visibility() {
+    let game_dir = std::env::var("XIV_GAME_DIR").unwrap_or_else(|_| {
+        format!("{}/LinuxGames/ffxiv/game", std::env::var("HOME").unwrap())
+    });
+    let mut game = crate::assets::SqPackResource::from_existing(&game_dir);
+    let gear = |id, model, slot| DressedEquipmentPiece {
+        item_id: id,
+        model_main: model,
+        equip_slot_category: slot,
+        model_sub: 0,
+        item_name: format!("#{id}"),
+        stain_ids: [0, 0],
+    };
+    let has_attr = |meshes: &[ModelMesh], needle_path: &str, attr: &str| {
+        meshes.iter().any(|m| {
+            m.lod.level == 0
+                && m.path.contains(needle_path)
+                && m.submesh
+                    .as_ref()
+                    .is_some_and(|s| s.attribute_names.iter().any(|n| n == attr))
+        })
+    };
+
+    // icexiv-db#16: Geierhard (#1000125, Highlander M c0301) with e0009 top v23 + mid glove v111 + dwn v76 + sho v155.
+    let geierhard = CharacterCustomize {
+        race: 1,
+        gender: 0,
+        age: 1,
+        height: 50,
+        tribe: 2,
+        head: 0,
+        hair: 1,
+        ..Default::default()
+    };
+    assert_eq!(geierhard.race_code(), 301);
+    let geierhard_req = DressedCharacterLoadRequest::new(geierhard, "geierhard-1000125")
+        .with_equipment(vec![
+            gear(4, 1507337, 4),  // e0009 top v23
+            gear(5, 7274505, 5),  // e0009 glv v111 (HAND_HIDE_FOREARM=1, HAND_HIDE_ELBOW=0)
+            gear(7, 4980745, 7),  // e0009 dwn v76
+            gear(8, 10158089, 8), // e0009 sho v155
+        ]);
+    let (geierhard_data, _) =
+        load_dressed_character_with_skeleton_from_resource(&mut game, &geierhard_req)
+            .expect("Geierhard c0301 + e0009 must load cleanly");
+    assert!(
+        has_attr(&geierhard_data.model.meshes, "c0301e0009_top.mdl", "atr_ude"),
+        "mid glove e0009 must preserve proximal upper arm atr_ude on c0301e0009_top.mdl"
+    );
+    assert!(
+        !has_attr(&geierhard_data.model.meshes, "c0301e0009_top.mdl", "atr_hij"),
+        "mid glove e0009 must hide distal forearm atr_hij on c0301e0009_top.mdl"
+    );
+    assert!(
+        geierhard_data
+            .hidden_body_attributes
+            .iter()
+            .any(|n| n == "top-gear:atr_hij"),
+        "expected top-gear:atr_hij note, got {:?}",
+        geierhard_data.hidden_body_attributes
+    );
+    assert!(
+        !geierhard_data
+            .hidden_body_attributes
+            .iter()
+            .any(|n| n == "top-gear:atr_ude"),
+        "must not record top-gear:atr_ude for mid glove, got {:?}",
+        geierhard_data.hidden_body_attributes
+    );
+    let geierhard_scene = load_dressed_character_scene_from_resource(&mut game, &geierhard_req)
+        .expect("Geierhard scene load");
+    let geierhard_plan =
+        plan_dressed_concealment(&geierhard, &geierhard_scene.body, &geierhard_scene.pieces);
+    assert_eq!(geierhard_data.hidden_body_attributes, geierhard_plan.hidden_notes);
+
+    // icexiv-db#17: Alisaie (#1003054, Elezen F child c0604) with e9062 hood + e9059 full bodysuit
+    // (BODY_SHOW_LEG=0, BODY_SHOW_HAND=0, LEG_SHOW_FOOT=0, BODY_SHOW_HEAD=1).
+    let alisaie = CharacterCustomize {
+        race: 2,
+        gender: 1,
+        age: 4,
+        height: 255,
+        tribe: 3,
+        head: 200,
+        hair: 201,
+        highlight_type: 1,
+        r_eye_color: 146,
+        l_eye_color: 146,
+        ear_muscle_tail_size: 50,
+        tail_ears_type: 1,
+        bust: 50,
+        ..Default::default()
+    };
+    assert_eq!(alisaie.race_code(), 604);
+    for (label, equipment) in [
+        (
+            "alisaie-onesie-only",
+            vec![gear(3, 9062 | (1 << 16), 3), gear(4, 9059 | (1 << 16), 4)],
+        ),
+        (
+            "alisaie-onesie-with-extra-slots",
+            vec![
+                gear(3, 9062 | (1 << 16), 3),
+                gear(4, 9059 | (1 << 16), 4),
+                gear(5, 9903 | (1 << 16), 5),
+                gear(7, 9903 | (1 << 16), 7),
+                gear(8, 9903 | (1 << 16), 8),
+            ],
+        ),
+    ] {
+        let req = DressedCharacterLoadRequest::new(alisaie, label).with_equipment(equipment);
+        let (data, _) = load_dressed_character_with_skeleton_from_resource(&mut game, &req)
+            .expect("Alisaie c0604 + e9059 + e9062 must load cleanly");
+        assert!(
+            data.model.meshes.iter().any(|m| m.path.contains("c0604e9059_top.mdl")),
+            "{label}: onesie top must be present"
+        );
+        assert!(
+            data.model.meshes.iter().any(|m| m.path.contains("c0604e9062_met.mdl")),
+            "{label}: hood met must remain visible (BODY_SHOW_HEAD=1)"
+        );
+        for forbidden in ["e0001_top", "e0001_dwn", "e0001_sho", "e0000_sho", "e0000_glv", "e9903_"] {
+            assert!(
+                !data.model.meshes.iter().any(|m| m.path.contains(forbidden)),
+                "{label}: onesie e9059 must hide {forbidden}, found in meshes"
+            );
+        }
+        let scene = load_dressed_character_scene_from_resource(&mut game, &req)
+            .expect("Alisaie scene load");
+        let plan = plan_dressed_concealment(&alisaie, &scene.body, &scene.pieces);
+        assert_eq!(data.hidden_body_attributes, plan.hidden_notes, "{label}");
+        if label == "alisaie-onesie-with-extra-slots" {
+            assert!(plan.hidden_pieces.contains(&(5, 5)), "{label}: glv piece hidden");
+            assert!(plan.hidden_pieces.contains(&(7, 7)), "{label}: dwn piece hidden");
+            assert!(plan.hidden_pieces.contains(&(8, 8)), "{label}: sho piece hidden");
+        }
+    }
 }

@@ -115,7 +115,12 @@ fn concealment_plan_hides_body_regions_and_gates_piece_attributes() {
     let pieces = vec![
         piece(
             4,
-            eqp_bits(&[EquipmentParameterEntry::BODY_HIDE_GORGET]),
+            eqp_bits(&[
+                EquipmentParameterEntry::BODY_HIDE_GORGET,
+                EquipmentParameterEntry::BODY_SHOW_LEG,
+                EquipmentParameterEntry::BODY_SHOW_HAND,
+                EquipmentParameterEntry::BODY_SHOW_HEAD,
+            ]),
             None,
             Vec::new(),
         ),
@@ -401,6 +406,7 @@ fn concealment_plan_body_show_head_clear_hides_face_and_drives_head_rules() {
     let met = piece(3, eqp_bits(&[E::HEAD_HIDE_HAIR]), None, Vec::new());
     let plan = plan_dressed_concealment(&customize(6), &body, &[top, met]);
     assert!(plan.body_hidden_meshes.is_empty());
+    assert_eq!(plan.hidden_pieces, vec![(3, 3)]);
 }
 
 #[test]
@@ -561,12 +567,13 @@ fn merged_and_cached_outfits_agree_on_variants_cuffs_and_boots() {
             .collect()
     };
     let short = eqp_bits(&[E::HAND_HIDE_ELBOW]);
+    let mid = eqp_bits(&[E::HAND_HIDE_FOREARM]);
     let long = eqp_bits(&[E::HAND_HIDE_ELBOW, E::HAND_HIDE_FOREARM]);
     let ankle = eqp_bits(&[E::FOOT_HIDE_ANKLE, E::FOOT_HIDE_KNEE]);
     let calf = eqp_bits(&[E::FOOT_HIDE_ANKLE, E::FOOT_HIDE_CALF]);
     let boots = eqp_bits(&[E::FOOT_HIDE_ANKLE, E::FOOT_HIDE_CALF, E::FOOT_HIDE_KNEE]);
     for (item, variant, letter) in [(30690, 0x3fe, "atr_tv_b"), (30685, 0x3fd, "atr_tv_a")] {
-        for glove in [short, long] {
+        for glove in [short, mid, long] {
             for shoe in [0, ankle, calf, boots] {
                 let mut top = piece(
                     4,
@@ -637,6 +644,8 @@ fn merged_and_cached_outfits_agree_on_variants_cuffs_and_boots() {
                 let mut expected = vec![letter];
                 if glove == short {
                     expected.extend(["atr_ude", "atr_hij"]);
+                } else if glove == mid {
+                    expected.push("atr_ude");
                 }
                 expected.push("atr_arm");
                 if shoe == 0 || shoe == ankle {
