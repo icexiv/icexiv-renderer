@@ -49,6 +49,31 @@ fn playable_duration(ms: f32) -> Option<f64> {
     (ms.is_finite() && ms > 0.).then_some(f64::from(ms) / 1000.)
 }
 
+const AUTO_RECORD_PRIORITY: &[&str] = &[
+    "cbnm_id0",
+    "cbbm_id0",
+    "cblm_id0",
+    "cbnm_fmt_id0",
+];
+
+fn select_auto_record(animations: &[crate::assets::ModelAnimation]) -> Result<usize> {
+    let is_playable =
+        |a: &crate::assets::ModelAnimation| playable_duration(a.duration_ms).is_some();
+    for preferred in AUTO_RECORD_PRIORITY {
+        if let Some(index) = animations
+            .iter()
+            .position(|a| a.name == *preferred && is_playable(a))
+        {
+            return Ok(index);
+        }
+    }
+    animations
+        .iter()
+        .position(|a| a.name.contains("_id0") && is_playable(a))
+        .or_else(|| animations.iter().position(is_playable))
+        .ok_or_else(|| anyhow::anyhow!("PAP contains no playable animation clips"))
+}
+
 impl StandaloneMotion {
     pub(crate) fn load(sk: &ModelSkeleton, pap: &[u8], record: &str) -> Result<Self> {
         let mut m = Self {
@@ -57,14 +82,7 @@ impl StandaloneMotion {
             record: 0,
         };
         m.record = if record.is_empty() || record == "auto" {
-            m.find_record("cbnm_id0")
-                .or_else(|_| {
-                    m.animations
-                        .animations
-                        .iter()
-                        .position(|a| playable_duration(a.duration_ms).is_some())
-                        .ok_or_else(|| anyhow::anyhow!("PAP contains no playable animation clips"))
-                })?
+            select_auto_record(&m.animations.animations)?
         } else {
             m.find_record(record).or_else(|e| {
                 record
@@ -813,5 +831,69 @@ mod tests {
             hidden_mesh_indices_for_attributes(&meshes, &[]),
             Vec::<usize>::new()
         );
+    }
+
+    #[test]
+    fn select_auto_record_follows_idle_priority_and_skips_unplayable() {
+        let clip = |name: &str, duration_ms: f32| crate::assets::ModelAnimation {
+            name: name.into(),
+            duration_ms,
+        };
+
+        // 1. Prefers cbnm_id0 over cbbm_id0 / cblm_id0 / cbnm_fmt_id0 / generic _id0.
+        let clips = vec![
+            clip("cbba_add_dmg_f", 500.0),
+            clip("cbbm_id0", 1200.0),
+            clip("cblm_id0", 1200.0),
+            clip("cbnm_fmt_id0", 1200.0),
+            clip("cbnm_id0", 1200.0),
+        ];
+        assert_eq!(select_auto_record(&clips).unwrap(), 4);
+
+        // 2. Falls back to cbbm_id0 (combat idle) when cbnm_id0 is absent or unplayable.
+        let clips = vec![
+            clip("cbba_add_dmg_f", 500.0),
+            clip("cbnm_id0", 0.0),
+            clip("cblm_id0", 1200.0),
+            clip("cbbm_id0", 1200.0),
+        ];
+        assert_eq!(select_auto_record(&clips).unwrap(), 3);
+
+        // 3. Falls back to cblm_id0 (ornament idle) when neither cbnm_id0 nor cbbm_id0 is playable.
+        let clips = vec![
+            clip("cblm_02f_lp0", 800.0),
+            clip("cbnm_fmt_id0", 1000.0),
+            clip("cblm_id0", 1200.0),
+        ];
+        assert_eq!(select_auto_record(&clips).unwrap(), 2);
+
+        // 4. Falls back to cbnm_fmt_id0 (e.g. Sunforged mount).
+        let clips = vec![
+            clip("cbnm_run_lp", 800.0),
+            clip("custom_id0", 1000.0),
+            clip("cbnm_fmt_id0", 1200.0),
+        ];
+        assert_eq!(select_auto_record(&clips).unwrap(), 2);
+
+        // 5. Falls back to first playable clip containing `_id0`.
+        let clips = vec![
+            clip("cbba_add_dmg_f", 500.0),
+            clip("broken_id0", 0.0),
+            clip("cbnw_id0", 1000.0),
+            clip("other_id0", 1000.0),
+        ];
+        assert_eq!(select_auto_record(&clips).unwrap(), 2);
+
+        // 6. Falls back to first playable clip when no `_id0` clip exists.
+        let clips = vec![
+            clip("zero_len", 0.0),
+            clip("nan_len", f32::NAN),
+            clip("cbnm_trn_l_lp", 900.0),
+        ];
+        assert_eq!(select_auto_record(&clips).unwrap(), 2);
+
+        // 7. Errors when no clip is playable.
+        let clips = vec![clip("cbnm_id0", 0.0), clip("cbbm_id0", -1.0)];
+        assert!(select_auto_record(&clips).is_err());
     }
 }
