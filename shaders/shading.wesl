@@ -239,17 +239,19 @@ fn resolve_surface_output(
         uses_colortable_specular_mask,
     ) * surface.tile_specular_scale;
     let specular_weight = specular_strength * colortable_specular_mask;
-    // Installed Legacy Final shaders do not use raw SpecularStrength as a
-    // GGX/F0 scalar. Legacy MultiMaterial ColorTable rows encode Specular-Gloss
-    // reflectance directly in `material_specular` (modulated by `mask.r`, with
-    // `metalness == 0`), whereas Legacy Compatibility rows tint a dielectric
-    // `0.08` base (`spec = [1,1,1]`).
-    let uses_legacy_multimaterial = uses_legacy_colortable && uses_colortable_specular_mask;
-    let preview_f0_specular_weight = select(
-        0.08 * select(specular_weight, surface.tile_specular_scale, uses_legacy_colortable),
-        colortable_specular_mask,
-        uses_legacy_multimaterial,
-    );
+    // characterlegacy Final PS139/160: the Compatibility Default sampler
+    // carries RGB specular in the mask slot. Square after filtering, then
+    // multiply the ColorTable tint. Mask mode has a separate scalar path.
+    var preview_f0_specular_weight = vec3<f32>(0.08 * specular_weight);
+    if uses_legacy_colortable {
+        if uses_colortable_specular_mask {
+            preview_f0_specular_weight = vec3<f32>(colortable_specular_mask);
+        } else if legacy_specular_mode < 1.5 && material.params.w > 0.5 {
+            preview_f0_specular_weight = surface.mask * surface.mask * surface.tile_specular_scale;
+        } else {
+            preview_f0_specular_weight = vec3<f32>(0.08 * surface.tile_specular_scale);
+        }
+    }
     let dielectric_f0 = clamp(
         surface.material_specular * preview_f0_specular_weight,
         vec3<f32>(0.0),

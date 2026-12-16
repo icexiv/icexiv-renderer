@@ -121,6 +121,59 @@ pub(crate) fn compare(name: &str, before: &[u8], after: &[u8]) -> Result<()> {
 }
 
 #[test]
+fn legacy_default_specular_uses_each_rgb_channel_after_sampling() -> Result<()> {
+    let mut capture = Capture::new(1)?;
+    let mut model = mesh(
+        &mut game()?,
+        "chara/monster/m8100/obj/body/b0001/model/m8100b0001.mdl",
+    )?;
+    let material = &model.materials[0];
+    assert_eq!(material_legacy_specular_mode(material), 1.0);
+    let index = material.mask_texture.expect("Compatibility specular map");
+    let mut render = |rgba: [u8; 4], specular: f32| {
+        for row in model.materials[0].color_table_rows.as_mut().unwrap() {
+            row.specular = [specular; 3];
+        }
+        let map = &mut model.textures[index];
+        map.bc = None;
+        map.rgba = rgba.repeat(usize::from(map.width) * usize::from(map.height));
+        let instance = capture.ctx.create_model(&model, Default::default());
+        capture.draw(
+            &instance,
+            [0.35, 0.1, 2.8, 0.],
+            ModelRenderOptions {
+                bloom: false,
+                ..Default::default()
+            },
+        )
+    };
+    // Halving the encoded sample must match quartering the linear table tint.
+    let half = render([64, 64, 64, 255], 1.0)?;
+    let quarter = render([128, 128, 128, 255], 0.25)?;
+    assert!(half.iter().zip(quarter).all(|(a, b)| a.abs_diff(b) <= 1));
+
+    let black = render([0, 0, 0, 255], 1.0)?;
+    for channel in 0..3 {
+        let mut tint = [0, 0, 0, 255];
+        tint[channel] = 128;
+        let tinted = render(tint, 1.0)?;
+        let mut changes = [0usize; 3];
+        for (a, b) in black.chunks_exact(4).zip(tinted.chunks_exact(4)) {
+            for c in 0..3 {
+                changes[c] += usize::from(b[c].saturating_sub(a[c]) >= 8);
+            }
+        }
+        assert!(
+            changes[channel] > 100,
+            "missing channel {channel}: {changes:?}"
+        );
+        assert!(changes[channel] > changes[(channel + 1) % 3] * 2);
+        assert!(changes[channel] > changes[(channel + 2) % 3] * 2);
+    }
+    Ok(())
+}
+
+#[test]
 fn retail_water_caustics_project_on_captured_beds_at_two_phases() -> Result<()> {
     let mut game = game()?;
     for (name, path, camera) in [
