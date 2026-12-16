@@ -327,7 +327,7 @@ fn clip_final_alpha(alpha: f32, pass_flags: SurfacePassFlags) {
     // A clear pane can still reflect at grazing angles. Evaluate its optical alpha in Final.
     let subshader = u32(round(material.character_subshader.x));
     let alpha_floor = select(0.01, 0.001, subshader == 5u || subshader == 6u);
-    @if(!shaft && !glass && !water) if pass_flags.uses_alpha && alpha < alpha_floor {
+    @if(!shaft && !glass && !water) if material.alpha_composition_params.z < 0.5 && pass_flags.uses_alpha && alpha < alpha_floor {
         discard;
     }
 }
@@ -355,7 +355,7 @@ fn fs_skin_guide(input: VertexOutput) -> @location(0) vec4<f32> {
 @if(full)
 @fragment
 fn fs_mirror(input: VertexOutput) -> @location(0) vec4<f32> {
-    let shaded = shade_material(input, false, vec4<f32>(0., 0., 0., -1.));
+    let shaded = shade_material(input, PASS_SOLID, vec4<f32>(0., 0., 0., -1.));
     if dot(camera.water_plane, vec4<f32>(input.world_position, 1.)) < 0. { discard; }
     return vec4<f32>(shaded.color.rgb, 1.);
 }
@@ -363,21 +363,27 @@ fn fs_mirror(input: VertexOutput) -> @location(0) vec4<f32> {
 @if(full)
 @fragment
 fn fs_mirror_alpha(input: VertexOutput) -> @location(0) vec4<f32> {
-    let shaded = shade_material(input, false, vec4<f32>(0., 0., 0., -1.));
+    let shaded = shade_material(input, PASS_BLEND, vec4<f32>(0., 0., 0., -1.));
     if dot(camera.water_plane, vec4<f32>(input.world_position, 1.)) < 0. { discard; }
     return shaded.color;
 }
 
 @if(full)
 @fragment
+fn fs_opaque(input: VertexOutput) -> FragmentOutput {
+    return shade_material(input, PASS_SOLID, vec4<f32>(0., 0., 0., -1.));
+}
+
+@if(full)
+@fragment
 fn fs_main(input: VertexOutput) -> FragmentOutput {
-    return shade_material(input, false, vec4<f32>(0., 0., 0., -1.));
+    return shade_material(input, PASS_BLEND, vec4<f32>(0., 0., 0., -1.));
 }
 
 @if(full)
 @fragment
 fn fs_decal_material_seed(input: VertexOutput) -> FragmentOutput {
-    return shade_material(input, true, vec4<f32>(0., 0., 0., -1.));
+    return shade_material(input, PASS_DECAL_SEED, vec4<f32>(0., 0., 0., -1.));
 }
 
 @group(0) @binding(1) var projected_material: texture_storage_2d_array<rgba16float, read>;
@@ -386,7 +392,7 @@ fn fs_decal_material_seed(input: VertexOutput) -> FragmentOutput {
 @fragment
 fn fs_decal_material_lighting(input: VertexOutput, @builtin(sample_index) sample: u32) -> FragmentOutput {
     let projected = textureLoad(projected_material, vec2<i32>(input.clip_position.xy), i32(sample));
-    return shade_material(input, false, projected);
+    return shade_material(input, PASS_SOLID, projected);
 }
 
 @if(glass || water)
@@ -432,7 +438,12 @@ fn fs_refract(input: VertexOutput) -> FragmentOutput {
     return apply_screen_refraction(shaded, input);
 }
 
-fn shade_material(input: VertexOutput, seed_decal: bool, projected: vec4<f32>) -> FragmentOutput {
+const PASS_SOLID = 0u;
+const PASS_BLEND = 1u;
+const PASS_DECAL_SEED = 2u;
+
+fn shade_material(input: VertexOutput, pass_kind: u32, projected: vec4<f32>) -> FragmentOutput {
+    let seed_decal = pass_kind == PASS_DECAL_SEED;
     apply_actor_coverage(input);
     let dissolve_state = dissolve_at(input);
     let pass_flags = resolve_surface_pass_flags();
@@ -461,6 +472,18 @@ fn shade_material(input: VertexOutput, seed_decal: bool, projected: vec4<f32>) -
         surface.base = projected.rgb * projected.rgb;
         // Bg packages copy their specular map blue channel to GBuffer1.z.
         if material.feature_params.w > 0.5 { surface.properties.x *= projected.a; }
+    }
+    // character.shpk PS181 writes A >= T to the opaque G-buffer.
+    // PS144 composites 1/255 <= A < T with saturate(A / T).
+    if material.alpha_composition_params.z > 0.5 {
+        let threshold = material.render.w;
+        if pass_kind == PASS_BLEND {
+            if surface.alpha >= threshold || surface.alpha < 1.0 / 255.0 { discard; }
+            surface.alpha /= threshold;
+        } else {
+            if surface.alpha < threshold { discard; }
+            surface.alpha = 1.0;
+        }
     }
     if pass_flags.is_mask { clip_mask(surface.alpha, input.clip_position.xy); }
     @if(debug_view) if !seed_decal && camera.options.w > 0.5 {
@@ -519,7 +542,7 @@ struct WeightedOutput {
 @if(full)
 @fragment
 fn fs_oit(input: VertexOutput) -> WeightedOutput {
-    let shaded = shade_material(input, false, vec4<f32>(0., 0., 0., -1.));
+    let shaded = shade_material(input, PASS_BLEND, vec4<f32>(0., 0., 0., -1.));
     let a = saturate(shaded.color.a);
     // Bounded McGuire/Bavoil weight. Use linear distance to avoid compressing
     // the entire garment into the last few percent of perspective Z.

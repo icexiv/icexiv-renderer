@@ -427,6 +427,7 @@ impl ModelPipelineBlend {
 
     pub(crate) fn fragment_entry(self) -> &'static str {
         match self {
+            ModelPipelineBlend::Opaque => "fs_opaque",
             ModelPipelineBlend::Weighted => "fs_oit",
             ModelPipelineBlend::DitherDepth => "fs_dither_depth",
             _ => "fs_main",

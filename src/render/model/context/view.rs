@@ -8,7 +8,7 @@ pub(super) fn solid_batches<'a>(
         .flat_map(move |phase| {
             instance
                 .batches_for_lod(lod)
-                .filter(move |b| b.pass() == phase)
+                .filter(move |b| b.solid_pass() == Some(phase))
         })
 }
 

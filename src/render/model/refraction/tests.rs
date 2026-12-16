@@ -17,6 +17,7 @@ fn test_draw_batch(
         material_slot: 0,
         layout: MaterialLayoutKind::CharacterPbr(PbrMap::Multi),
         material_bind_group_index: 0,
+        character_alpha_split: false,
         aura_surface_compatible: false,
         dissolve_surface_compatible: false,
         aura_parts: 0,

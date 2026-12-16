@@ -280,6 +280,19 @@ pub(crate) fn material_alpha_policy_params(prepared_material: PreparedMaterial) 
     ]
 }
 
+// character.shpk with ApplyAlphaClip has complementary opaque and
+// semitransparent passes. Keep externally faded surfaces in the blend queue.
+pub(crate) fn has_character_alpha_split(material: &ModelMaterial) -> bool {
+    material.alpha_mode == MaterialAlphaMode::Blend
+        && material.draw_depth_mode == MaterialDrawDepthMode::None
+        && material.opacity == 1.0
+        && material.alpha_threshold > 0.0
+        && material
+            .shader_package_name
+            .as_deref()
+            .is_some_and(|name| name.eq_ignore_ascii_case("character.shpk"))
+}
+
 pub(crate) fn material_alpha_composition_params(material: &ModelMaterial) -> [f32; 4] {
     let package_consumes_vertex_alpha =
         material.shader_package_name.as_deref().is_some_and(|name| {
@@ -297,7 +310,7 @@ pub(crate) fn material_alpha_composition_params(material: &ModelMaterial) -> [f3
         } else {
             0.0
         },
-        0.0,
+        f32::from(has_character_alpha_split(material)),
         0.0,
     ]
 }

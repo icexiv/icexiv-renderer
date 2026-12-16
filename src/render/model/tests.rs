@@ -2177,7 +2177,7 @@ fn prepared_render_pass_reports_pipeline_class() {
 fn model_pipeline_blend_modes_report_blend_and_depth_policy() {
     assert_eq!(ModelPipelineBlend::Opaque.blend_state(), None);
     assert!(ModelPipelineBlend::Opaque.writes_depth());
-    assert_eq!(ModelPipelineBlend::Opaque.fragment_entry(), "fs_main");
+    assert_eq!(ModelPipelineBlend::Opaque.fragment_entry(), "fs_opaque");
     assert_eq!(
         ModelPipelineBlend::Opaque.color_write_mask(),
         wgpu::ColorWrites::ALL
@@ -3204,6 +3204,27 @@ fn material_alpha_params_preserve_shader_inputs() {
     material.shadow_alpha_threshold = 4.0;
     material.transparency = -1.0;
     assert_eq!(material_alpha_params(&material), [2.0, 0.0, 1.0, 0.0]);
+}
+
+#[test]
+fn character_alpha_split_requires_an_unfaded_threshold_blend() {
+    let mut material = fallback_material();
+    material.alpha_mode = MaterialAlphaMode::Blend;
+    material.shader_package_name = Some("character.shpk".into());
+    assert!(!has_character_alpha_split(&material));
+    material.alpha_threshold = 0.5;
+    assert!(has_character_alpha_split(&material));
+    assert_eq!(material_alpha_composition_params(&material)[2], 1.);
+    material.opacity = 0.5;
+    assert!(!has_character_alpha_split(&material));
+    material.opacity = 1.;
+    material.draw_depth_mode = MaterialDrawDepthMode::Dither;
+    assert!(!has_character_alpha_split(&material));
+    material.draw_depth_mode = MaterialDrawDepthMode::None;
+    for package in ["charactertransparency.shpk", "hair.shpk", "characterglass.shpk"] {
+        material.shader_package_name = Some(package.into());
+        assert!(!has_character_alpha_split(&material), "{package}");
+    }
 }
 
 #[test]
@@ -4439,6 +4460,7 @@ fn test_batch(material_slot: usize, pass: PreparedRenderPass, center: [f32; 3]) 
         material_slot,
         layout: MaterialLayoutKind::CharacterPbr(PbrMap::Multi),
         material_bind_group_index: material_slot,
+        character_alpha_split: false,
         aura_surface_compatible: false,
         dissolve_surface_compatible: false,
         aura_parts: 0,

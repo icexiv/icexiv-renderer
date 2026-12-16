@@ -248,7 +248,7 @@ impl ModelRenderContext {
                     });
                 }
                 match batch.pass() {
-                    PreparedRenderPass::Opaque | PreparedRenderPass::Cutout => {
+                    _ if batch.solid_pass().is_some() => {
                         if !(has_material_decals && receives_material_decals(batch)) {
                             self.ensure_model_pipeline(ModelPipelineKey::Surface {
                                 layout: batch.layout,

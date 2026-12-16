@@ -123,6 +123,10 @@ pub(crate) fn flatten_model_with_options_and_skeleton<M: ModelRenderData + ?Size
             } else {
                 MaterialLayoutKind::for_material(model.materials().get(prepared_mesh.material_slot))
             },
+            character_alpha_split: model
+                .materials()
+                .get(prepared_mesh.material_slot)
+                .is_some_and(has_character_alpha_split),
             lod: mesh.lod.level,
             lod_group,
             model_path: path.to_owned(),
@@ -583,6 +587,7 @@ pub(crate) struct DrawBatch {
     pub(crate) model_path: String,
     pub(crate) material_slot: usize,
     pub(crate) material_bind_group_index: usize,
+    pub(crate) character_alpha_split: bool,
     pub(crate) aura_surface_compatible: bool,
     pub(crate) dissolve_surface_compatible: bool,
     pub(crate) aura_parts: u32,
@@ -679,6 +684,17 @@ pub(crate) struct SceneTransparentDraw {
 impl DrawBatch {
     pub(crate) fn pass(&self) -> PreparedRenderPass {
         self.prepared_material.render_pass
+    }
+
+    // The core uses the original indices. The same batch still contributes
+    // its fringe to the sorted (or weighted) transparent queue.
+    pub(super) fn solid_pass(&self) -> Option<PreparedRenderPass> {
+        match self.pass() {
+            PreparedRenderPass::Opaque => Some(PreparedRenderPass::Opaque),
+            PreparedRenderPass::Cutout => Some(PreparedRenderPass::Cutout),
+            _ if self.character_alpha_split => Some(PreparedRenderPass::Cutout),
+            _ => None,
+        }
     }
 
     pub(crate) fn render_backfaces(&self) -> bool {

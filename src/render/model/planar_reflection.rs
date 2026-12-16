@@ -325,8 +325,5 @@ fn receiver(b: &DrawBatch) -> bool {
     b.index_count > 0
         && b.draw_role.renders_in_main_pass()
         && b.prepared_material.shader_family != MaterialShaderFamily::Water
-        && matches!(
-            b.pass(),
-            PreparedRenderPass::Opaque | PreparedRenderPass::Cutout
-        )
+        && b.solid_pass().is_some()
 }

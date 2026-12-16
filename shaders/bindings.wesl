@@ -16,7 +16,7 @@ struct Material {
     @if(!fog) render: vec4<f32>, // x: render mode, y: opacity, z: alpha mode 0=opaque 1=mask 2=blend 3=glass, w: alpha threshold
     @if(!fog) alpha_params: vec4<f32>, // x: aperture, y: offset, z: shadow alpha threshold, w: transparency
     @if(!fog) alpha_policy_params: vec4<f32>, // x: source 0=opaque 1=base alpha 2=normal blue 3=material transparency 4=normal alpha, y: lighting, z: dither depth, w: prepared pass
-    @if(!fog) alpha_composition_params: vec4<f32>, // x: 0xAD94E254, vertex alpha remap toward one
+    @if(!fog) alpha_composition_params: vec4<f32>, // x: vertex alpha remap, y: consume vertex alpha, z: character alpha split
     @if(water) water_deep_color: vec4<f32>, // rgb: deep water, w: shoreline opacity rate
     @if(water) water_refraction_color: vec4<f32>,
     @if(water) water_whitecap_color: vec4<f32>,

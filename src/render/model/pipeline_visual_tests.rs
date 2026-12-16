@@ -39,11 +39,17 @@ impl Capture {
         })
     }
     fn renderer(&self, model: &impl ModelRenderData) -> ModelRenderer {
-        ModelRenderer::new(
+        self.renderer_with_samples(model, 1)
+    }
+    fn renderer_with_samples(&self, model: &dyn ModelRenderData, samples: u32) -> ModelRenderer {
+        ModelRenderer::new_with_skeleton_and_prepared_options_and_msaa(
             self.device.clone(),
             self.queue.clone(),
             self.target.format(),
             model,
+            Default::default(),
+            None,
+            samples,
         )
     }
     fn render(
@@ -136,6 +142,83 @@ fn retail_gauze(game: &mut SqPackResource) -> Result<crate::assets::LoadedModel>
             stain_ids: [0; 2],
         },
     )
+}
+
+#[test]
+fn gpu_character_alpha_split_at_grazing_angles_and_translucent_edges() -> Result<()> {
+    let mut capture = Capture::new()?;
+    let mut game = SqPackResource::from_existing(std::env::var("XIV_GAME_DIR")?);
+    let coat = load_equipment_model_from_resource(
+        &mut game,
+        &EquipmentModelLoadRequest {
+            item_id: 50745,
+            item_name: "fur coat".into(),
+            model_main: 66504,
+            model_sub: 0,
+            equip_slot_category: 4,
+            race_id: 101,
+            stain_ids: [0; 2],
+        },
+    )?;
+    assert!(coat.materials.iter().any(has_character_alpha_split));
+    for samples in [1, 4] {
+        capture.depth = gpu::create_depth_texture(&capture.device, SIDE, SIDE, samples)
+            .create_view(&Default::default());
+        let renderer = |data: &dyn ModelRenderData| capture.renderer_with_samples(data, samples);
+        let mut model = renderer(&coat);
+        for weighted_oit in [false, true] {
+            let options = ModelRenderOptions {
+                weighted_oit,
+                msaa_samples: samples,
+                ..Default::default()
+            };
+            for angle in 5..=20 {
+                model.render_to(
+                    &capture.target.create_view(&Default::default()),
+                    &capture.depth,
+                    [SIDE; 2],
+                    -(angle as f32) / 100.,
+                    -1.28,
+                    1.540335,
+                    [0.; 2],
+                    options,
+                    None,
+                );
+                let name = format!("fur-{samples}x-oit-{weighted_oit}-{angle}");
+                let pixels = capture.read(model.context(), &name)?;
+                // Both windows are inside the light lining at the centroid-order flip.
+                for (x, y) in [(46, 119), (131, 132)] {
+                    let reds = (y..y + 5)
+                        .flat_map(|row| (x..x + 8).map(move |col| row * SIDE as usize + col))
+                        .map(|i| pixels[4 * i]);
+                    assert!(reds.clone().all(|r| r >= 30), "{name} dark triangle at {x},{y}");
+                    assert!(reds.max().unwrap() > 100, "{name} missing lining at {x},{y}");
+                }
+            }
+
+            // A double-sided fringe at A=0.25, T=0.5 should composite exactly
+            // like a regular 50% blend over the other two transparent layers.
+            let fringe = |alpha, threshold| {
+                let mut data = layers();
+                let m = &mut data.materials[1];
+                m.shader_package_name = Some("character.shpk".into());
+                m.opacity = 1.;
+                m.alpha_threshold = threshold;
+                for v in &mut data.meshes[1].vertices {
+                    v.color[3] = alpha;
+                }
+                renderer(&data)
+            };
+            let actual = capture.render(&mut fringe(0.25, 0.5), 0., options, "fringe")?;
+            let reference = capture.render(&mut fringe(0.5, 0.), 0., options, "blend")?;
+            let solid = capture.render(&mut fringe(1., 0.5), 0., options, "core")?;
+            let near_opaque = capture.render(&mut fringe(0.99, 0.5), 0., options, "near-opaque")?;
+            assert_eq!(changed(&solid, &near_opaque), 0);
+            assert_eq!(changed(&actual, &reference), 0);
+            assert!(changed(&actual, &solid) > 100);
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -831,17 +914,7 @@ fn gpu_weighted_oit_crossing_gauze_and_lazy_allocation() -> Result<()> {
             weighted_oit: false,
             ..enabled
         };
-        let renderer = |data: &dyn ModelRenderData| {
-            ModelRenderer::new_with_skeleton_and_prepared_options_and_msaa(
-                capture.device.clone(),
-                capture.queue.clone(),
-                capture.target.format(),
-                data,
-                Default::default(),
-                None,
-                samples,
-            )
-        };
+        let renderer = |data: &dyn ModelRenderData| capture.renderer_with_samples(data, samples);
         let mut opaque = layers();
         opaque.meshes.truncate(1);
         opaque.materials = vec![fallback_material()];
