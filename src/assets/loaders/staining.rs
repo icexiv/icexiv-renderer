@@ -309,11 +309,15 @@ fn restain_materials_with_templates(
         let summary = summarize_material_colors(Some(rows), material.fallback_color);
         material.diffuse_color = [1.0; 3];
         material.specular_color = summary.specular;
-        material.emissive_color = super::texture::preview_emissive_color(
-            summary.emissive,
-            material.has_emission_map(),
-            material.mask_texture.is_some(),
-        );
+        material.emissive_color = if material.emissive_texture.is_some() {
+            super::texture::preview_emissive_color(
+                summary.emissive,
+                true,
+                material.mask_texture.is_some(),
+            )
+        } else {
+            [0.0; 3]
+        };
         material.roughness = summary.roughness;
         material.metalness = summary.metalness;
     }

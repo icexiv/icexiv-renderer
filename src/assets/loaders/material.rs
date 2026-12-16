@@ -597,6 +597,10 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
     let render_mode = model_material_render_mode(alpha_mode);
     let opacity = model_material_opacity(render_mode);
     let render_backfaces = material_render_backfaces(shader_flags);
+    let has_indexed_color_table = texture_set.index.is_some()
+        && color_table_rows
+            .as_deref()
+            .is_some_and(|rows| (2..=32).contains(&rows.len()) && rows.len() % 2 == 0);
     let diffuse_color = if texture_set.base_color.is_some()
         || (texture_set.index.is_some() && color_table_rows.is_some())
     {
@@ -610,12 +614,15 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
             rows.len(), &texture.decoded_rgba(),
         ))
     });
-    let emissive_color = preview_emissive_color(
-        summary.emissive,
-        texture_set.emissive.is_some() || color_table_coverage
-            .zip(color_table_rows.as_deref()).is_some_and(|(usage, rows)| usage.emits(rows)),
-        texture_set.mask.is_some(),
-    );
+    let emissive_color = if has_indexed_color_table && texture_set.emissive.is_none() {
+        [0.0, 0.0, 0.0]
+    } else {
+        preview_emissive_color(
+            summary.emissive,
+            texture_set.emissive.is_some(),
+            texture_set.mask.is_some(),
+        )
+    };
 
     ModelMaterial {
         package: crate::assets::model::MaterialPackageFields {

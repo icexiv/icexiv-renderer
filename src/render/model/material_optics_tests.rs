@@ -174,6 +174,88 @@ fn legacy_default_specular_uses_each_rgb_channel_after_sampling() -> Result<()> 
 }
 
 #[test]
+fn color_table_emissive_ignores_unused_rows_and_keeps_indexed_emission() -> Result<()> {
+    let mut capture = Capture::new(1)?;
+    let mut game = game()?;
+    let options = ModelRenderOptions {
+        bloom: false,
+        ..Default::default()
+    };
+
+    // 1. w1703b0001: Row 6 has bright green emissive [0.167, 0.893, 0.014], but _id.tex
+    //    only references pairs 10-15 (all emissive = 0). Zeroing Row 6 must not change a pixel.
+    let book = mesh(
+        &mut game,
+        "chara/weapon/w1703/obj/body/b0001/model/w1703b0001.mdl",
+    )?;
+    let book_mat = &book.materials[0];
+    let book_rows = book_mat
+        .active_color_table()
+        .expect("w1703b0001 active ColorTable");
+    assert!(book_rows[6].emissive[1] > 0.85);
+    assert!(!book_mat.color_table_coverage.unwrap().emits(book_rows));
+    assert_eq!(book_mat.emissive_color, [0.0, 0.0, 0.0]);
+    assert!(book_mat.has_emission_map());
+
+    let mut book_no_row6 = book.clone();
+    book_no_row6.materials[0].color_table_rows.as_mut().unwrap()[6].emissive = [0.0; 3];
+    let inst_book = capture.ctx.create_model(&book, Default::default());
+    let inst_book_zero = capture.ctx.create_model(&book_no_row6, Default::default());
+    let frame_book = capture.draw(&inst_book, [0.4, 0.15, 2.2, 0.0], options.clone())?;
+    let frame_book_zero = capture.draw(&inst_book_zero, [0.4, 0.15, 2.2, 0.0], options.clone())?;
+    assert_eq!(
+        frame_book, frame_book_zero,
+        "unused ColorTable Row 6 must produce zero pixel difference on w1703b0001"
+    );
+
+    // 2. A retail ColorTable weapon/equipment whose _id.tex genuinely indexes an emitting row
+    //    must still render visible per-pixel ColorTable emission.
+    let glowing = StandaloneSpec::Weapon {
+        model_main: (5004u64 | (8 << 16) | (4 << 32)).to_string(),
+        model_sub: None,
+        stain_ids: [0; 2],
+        item_id: 0,
+        resident: false,
+        hidden_attributes: Vec::new(),
+    }
+    .load(&mut game, None)?
+    .model;
+    let has_indexed_emission = glowing.materials.iter().any(|m| {
+        m.emissive_texture.is_none()
+            && m.active_color_table()
+                .zip(m.color_table_coverage)
+                .is_some_and(|(rows, cov)| cov.emits(rows))
+    });
+    assert!(
+        has_indexed_emission,
+        "expected w5004b0008 v4 to have indexed ColorTable emission"
+    );
+    let mut unlit = glowing.clone();
+    for m in &mut unlit.materials {
+        if let Some(rows) = m.color_table_rows.as_mut() {
+            for row in rows {
+                row.emissive = [0.0; 3];
+            }
+        }
+    }
+    let inst_glow = capture.ctx.create_model(&glowing, Default::default());
+    let inst_unlit = capture.ctx.create_model(&unlit, Default::default());
+    let frame_glow = capture.draw(&inst_glow, [0.4, 0.15, 1.5, 0.0], options.clone())?;
+    let frame_unlit = capture.draw(&inst_unlit, [0.4, 0.15, 1.5, 0.0], options)?;
+    let (mut brightened, mut peak) = (0usize, 0u8);
+    for (g, u) in frame_glow.chunks_exact(4).zip(frame_unlit.chunks_exact(4)) {
+        let diff = (0..3).map(|c| g[c].saturating_sub(u[c])).max().unwrap();
+        brightened += usize::from(diff >= 16);
+        peak = peak.max(diff);
+    }
+    assert!(
+        brightened > 50 && peak >= 64,
+        "indexed ColorTable emission must visibly brighten pixels: brightened={brightened}, peak={peak}"
+    );
+    Ok(())
+}
+
+#[test]
 fn retail_water_caustics_project_on_captured_beds_at_two_phases() -> Result<()> {
     let mut game = game()?;
     for (name, path, camera) in [

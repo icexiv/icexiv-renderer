@@ -4289,3 +4289,316 @@ fn dawntrail_color_table_rows_preserve_scroll_slot_and_signed_mask() {
     assert_eq!(rows[1].scroll_slot, 2.);
     assert!((rows[1].sphere_mask + 0.6).abs() < 1e-6);
 }
+
+fn test_rgba_tex_2d(pixels_rgba: &[[u8; 4]]) -> Vec<u8> {
+    let width = pixels_rgba.len() as u16;
+    let mut bytes = vec![0u8; 80];
+    bytes[..4].copy_from_slice(&0x0080_0000_u32.to_le_bytes());
+    bytes[4..8].copy_from_slice(&0x1450_u32.to_le_bytes());
+    bytes[8..10].copy_from_slice(&width.to_le_bytes());
+    bytes[10..12].copy_from_slice(&1_u16.to_le_bytes());
+    bytes[12..14].copy_from_slice(&1_u16.to_le_bytes());
+    bytes[14] = 1;
+    bytes[28..32].copy_from_slice(&80_u32.to_le_bytes());
+    for &[r, g, b, a] in pixels_rgba {
+        bytes.extend_from_slice(&[b, g, r, a]);
+    }
+    bytes
+}
+
+fn test_dawntrail_color_table_mtrl(row6_emissive: [f32; 3], include_index: bool) -> Vec<u8> {
+    let mut strings = Vec::new();
+    let mut push_str = |s: &str| -> u16 {
+        let off = strings.len() as u16;
+        strings.extend_from_slice(s.as_bytes());
+        strings.push(0);
+        off
+    };
+    let mask_off = push_str("chara/weapon/w1703/obj/body/b0001/texture/v01_w1703b0001_mask.tex");
+    let index_off = include_index
+        .then(|| push_str("chara/weapon/w1703/obj/body/b0001/texture/v01_w1703b0001_id.tex"));
+    let uv_off = push_str("map1");
+    let color_off = push_str("colorSet1");
+    let shader_off = push_str("character.shpk");
+
+    let mut dataset = Vec::with_capacity(32 * 64 + 32 * 4);
+    for row in 0..32usize {
+        let mut lanes = [0.0_f32; 32];
+        lanes[0..3].copy_from_slice(&[1.0, 1.0, 1.0]);
+        lanes[4..7].copy_from_slice(&[1.0, 1.0, 1.0]);
+        lanes[16] = 0.5;
+        lanes[28] = 1.0;
+        lanes[31] = 1.0;
+        if row == 6 {
+            lanes[0..3].copy_from_slice(&[0.288, 1.0, 0.081]);
+            lanes[8..11].copy_from_slice(&row6_emissive);
+        }
+        for lane in lanes {
+            dataset.extend_from_slice(&half::f16::from_f32(lane).to_bits().to_le_bytes());
+        }
+    }
+    for row in 0..32usize {
+        let raw: u32 = if row == 20 {
+            // Enable diffuse dye flag (bit 0) with template 42 on channel 0.
+            0x0001 | (42_u32 << 16)
+        } else {
+            0
+        };
+        dataset.extend_from_slice(&raw.to_le_bytes());
+    }
+
+    let texture_offsets: Vec<u16> = match index_off {
+        Some(idx) => vec![mask_off, idx],
+        None => vec![mask_off],
+    };
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&0x0103_0000_u32.to_le_bytes());
+    bytes.extend_from_slice(&0_u16.to_le_bytes()); // file_size patched below
+    bytes.extend_from_slice(&(dataset.len() as u16).to_le_bytes());
+    bytes.extend_from_slice(&(strings.len() as u16).to_le_bytes());
+    bytes.extend_from_slice(&shader_off.to_le_bytes());
+    bytes.push(texture_offsets.len() as u8);
+    bytes.push(1); // uv_set_count
+    bytes.push(1); // color_set_count
+    bytes.push(4); // additional_data_size
+
+    for off in &texture_offsets {
+        bytes.extend_from_slice(&u32::from(*off).to_le_bytes());
+    }
+    bytes.extend_from_slice(&uv_off.to_le_bytes());
+    bytes.extend_from_slice(&[0, 0]);
+    bytes.extend_from_slice(&color_off.to_le_bytes());
+    bytes.extend_from_slice(&[0, 0]);
+    bytes.extend_from_slice(&strings);
+
+    // Additional data: bit 2 = color table, bit 3 = dye table, width=3 (32 lanes), rows=5 (32 rows).
+    let flags: u32 = 0x04 | 0x08 | (3 << 4) | (5 << 8);
+    bytes.extend_from_slice(&flags.to_le_bytes());
+    bytes.extend_from_slice(&dataset);
+
+    let samplers: Vec<(u32, u8)> = if include_index {
+        vec![
+            (icexiv_data::shpk::name_id(b"g_SamplerMask"), 0),
+            (icexiv_data::shpk::name_id(b"g_SamplerIndex"), 1),
+        ]
+    } else {
+        vec![(icexiv_data::shpk::name_id(b"g_SamplerMask"), 0)]
+    };
+    bytes.extend_from_slice(&0_u16.to_le_bytes()); // constant buffer value size
+    bytes.extend_from_slice(&0_u16.to_le_bytes()); // key_count
+    bytes.extend_from_slice(&0_u16.to_le_bytes()); // constant_count
+    bytes.extend_from_slice(&(samplers.len() as u16).to_le_bytes());
+    bytes.extend_from_slice(&0_u32.to_le_bytes()); // shader_flags
+    for (usage, tex_index) in samplers {
+        bytes.extend_from_slice(&usage.to_le_bytes());
+        bytes.extend_from_slice(&0_u32.to_le_bytes());
+        bytes.push(tex_index);
+        bytes.extend_from_slice(&[0; 3]);
+    }
+
+    let file_size = bytes.len() as u16;
+    bytes[4..6].copy_from_slice(&file_size.to_le_bytes());
+    bytes
+}
+
+#[test]
+fn unused_color_table_emissive_row_does_not_leak_into_flat_fallback_on_load_or_restain() {
+    let mtrl_path = "chara/weapon/w1703/obj/body/b0001/material/v0001/mt_w1703b0001_a.mtrl";
+    let mask_path = "chara/weapon/w1703/obj/body/b0001/texture/v01_w1703b0001_mask.tex";
+    let index_path = "chara/weapon/w1703/obj/body/b0001/texture/v01_w1703b0001_id.tex";
+    let mdl_path = "chara/weapon/w1703/obj/body/b0001/model/w1703b0001.mdl";
+
+    let mdl = crate::assets::mdl_geometry::tests::fixture_mdl_with_normal_and_glass_mesh();
+    let slots: HashMap<_, _> = meshes_from_mdl_bytes(mdl_path, &mdl)
+        .unwrap()
+        .into_iter()
+        .map(|m| (m.material_name, mtrl_path.to_string()))
+        .collect();
+    let row6_green = [0.167, 0.893, 0.014];
+    let mask_tex = test_rgba_tex_2d(&[[128, 128, 0, 255]]);
+    // Only pairs 10-15 (R in {170, 187, 204, 221, 238, 255}), all with emissive = 0.
+    let unused_id_tex = test_rgba_tex_2d(&[
+        [170, 255, 0, 255],
+        [187, 255, 0, 255],
+        [204, 255, 0, 255],
+        [221, 255, 0, 255],
+        [238, 255, 0, 255],
+        [255, 255, 0, 255],
+    ]);
+    let files = HashMap::from([
+        (mdl_path.to_string(), mdl.clone()),
+        (
+            mtrl_path.to_string(),
+            test_dawntrail_color_table_mtrl(row6_green, true),
+        ),
+        (mask_path.to_string(), mask_tex.clone()),
+        (index_path.to_string(), unused_id_tex),
+    ]);
+    let resource = crate::assets::resource::SyncResource::new(
+        crate::assets::MemoryResource::new(files),
+    );
+    let loaded = futures_executor::block_on(load_exact_model_from_async_resource(
+        &resource,
+        mdl_path.to_string(),
+        slots.clone(),
+        1,
+    ))
+    .expect("load synthetic color table model");
+
+    let material = &loaded.materials[0];
+    let rows = material.active_color_table().expect("active 32-row table");
+    assert_eq!(rows.len(), 32);
+    assert!(material.mask_texture.is_some());
+    assert!(material.emissive_texture.is_none());
+    assert!(
+        !material
+            .color_table_coverage
+            .expect("coverage")
+            .emits(rows),
+        "unused Row 6 must not be marked as referenced by _id.tex"
+    );
+    assert_eq!(
+        material.emissive_color,
+        [0.0, 0.0, 0.0],
+        "indexed ColorTable material must not synthesize a flat fallback emissive"
+    );
+    assert!(
+        material.has_emission_map(),
+        "indexed ColorTable material must sample per-pixel ColorTable emissive and disable fallback"
+    );
+
+    // Dynamic restaining (both neutral and stained) must keep flat fallback emissive at zero.
+    let templates = StainingTemplates::from_load_results(
+        Err("not needed".to_string()),
+        Ok(legacy_staining_fixture(42, [0.2, 0.4, 0.8])),
+    );
+    for stain_ids in [[0, 0], [1, 0]] {
+        let restained = apply_model_stains(&loaded, stain_ids, &templates);
+        let mat = &restained.materials[0];
+        assert_eq!(
+            mat.emissive_color,
+            [0.0, 0.0, 0.0],
+            "restain_materials_with_templates({stain_ids:?}) must not leak unused Row 6 emissive"
+        );
+        assert!(mat.has_emission_map());
+    }
+
+    // When _id.tex genuinely references pair 3 (Row 6, R = 51, G = 255), per-pixel emission stays intact.
+    let emitting_id_tex = test_rgba_tex_2d(&[[51, 255, 0, 255], [255, 255, 0, 255]]);
+    let emitting_files = HashMap::from([
+        (mdl_path.to_string(), mdl.clone()),
+        (
+            mtrl_path.to_string(),
+            test_dawntrail_color_table_mtrl(row6_green, true),
+        ),
+        (mask_path.to_string(), mask_tex.clone()),
+        (index_path.to_string(), emitting_id_tex),
+    ]);
+    let emitting_res = crate::assets::resource::SyncResource::new(
+        crate::assets::MemoryResource::new(emitting_files),
+    );
+    let emitting_loaded = futures_executor::block_on(load_exact_model_from_async_resource(
+        &emitting_res,
+        mdl_path.to_string(),
+        slots.clone(),
+        1,
+    ))
+    .expect("load emitting color table model");
+    let emitting_mat = &emitting_loaded.materials[0];
+    let emitting_rows = emitting_mat.active_color_table().expect("active 32-row table");
+    assert!(
+        emitting_mat
+            .color_table_coverage
+            .expect("coverage")
+            .emits(emitting_rows)
+    );
+    assert!(emitting_mat.has_emission_map());
+    assert!(emitting_rows[6].emissive[1] > 0.85);
+
+    // Without an index texture, non-indexed fallback behavior remains unchanged.
+    let unindexed_files = HashMap::from([
+        (mdl_path.to_string(), mdl),
+        (
+            mtrl_path.to_string(),
+            test_dawntrail_color_table_mtrl(row6_green, false),
+        ),
+        (mask_path.to_string(), mask_tex),
+    ]);
+    let unindexed_res = crate::assets::resource::SyncResource::new(
+        crate::assets::MemoryResource::new(unindexed_files),
+    );
+    let unindexed_loaded = futures_executor::block_on(load_exact_model_from_async_resource(
+        &unindexed_res,
+        mdl_path.to_string(),
+        slots,
+        1,
+    ))
+    .expect("load unindexed model");
+    let unindexed_mat = &unindexed_loaded.materials[0];
+    assert!(unindexed_mat.active_color_table().is_none());
+    assert!(!unindexed_mat.has_emission_map());
+    assert!(unindexed_mat.emissive_color[1] > 0.2);
+}
+
+#[test]
+#[ignore = "requires XIV_GAME_DIR with retail FFXIV SqPack"]
+fn installed_w1703b0001_has_no_flat_emissive_fallback() {
+    let game_dir = std::env::var("XIV_GAME_DIR")
+        .unwrap_or_else(|_| "/home/azurice/LinuxGames/ffxiv/game".to_string());
+    let mut game = crate::assets::resource::SqPackResource::from_existing(&game_dir);
+    let model = load_weapon_model_from_resource_request(
+        &mut game,
+        &ModelLoadRequest {
+            item_id: 0,
+            item_name: "w1703b0001".to_string(),
+            model_main: 1703 | (1 << 16) | (1 << 32),
+            model_sub: 0,
+            stain_ids: [0, 0],
+        },
+    )
+    .expect("load retail w1703b0001");
+    let mat = model
+        .materials
+        .iter()
+        .find(|m| m.path.as_deref().is_some_and(|p| p.ends_with("mt_w1703b0001_a.mtrl")))
+        .expect("mt_w1703b0001_a.mtrl");
+    let rows = mat.active_color_table().expect("32-row active color table");
+    assert_eq!(rows.len(), 32);
+    assert!(rows[6].emissive[1] > 0.85, "Row 6 bright green emissive");
+    assert!(
+        !mat.color_table_coverage.expect("coverage").emits(rows),
+        "no _id.tex pixel references Row 6"
+    );
+    assert_eq!(mat.emissive_color, [0.0, 0.0, 0.0]);
+    assert!(mat.has_emission_map());
+
+    let mut template_paths = Vec::new();
+    let templates = load_staining_templates_from_resource(&mut game, [1, 0], &mut template_paths);
+    let restained = apply_model_stains(&model, [1, 0], &templates);
+    let restained_mat = &restained.materials[0];
+    assert_eq!(restained_mat.emissive_color, [0.0, 0.0, 0.0]);
+    assert!(restained_mat.has_emission_map());
+
+    // Genuinely emitting indexed ColorTable weapon (w5004b0008 v4) keeps per-pixel emission active.
+    let glowing = load_weapon_model_from_resource_request(
+        &mut game,
+        &ModelLoadRequest {
+            item_id: 0,
+            item_name: "w5004b0008".to_string(),
+            model_main: 5004 | (8 << 16) | (4 << 32),
+            model_sub: 0,
+            stain_ids: [0, 0],
+        },
+    )
+    .expect("load retail w5004b0008 v4");
+    assert!(
+        glowing.materials.iter().any(|m| {
+            m.emissive_texture.is_none()
+                && m.has_emission_map()
+                && m.active_color_table()
+                    .zip(m.color_table_coverage)
+                    .is_some_and(|(rows, cov)| cov.emits(rows))
+        }),
+        "w5004b0008 v4 must retain active indexed ColorTable emission"
+    );
+}

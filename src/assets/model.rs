@@ -2632,6 +2632,7 @@ impl ColorTableCoverage {
     }
 
     // The blend is affine, so each channel reaches its maximum at an endpoint.
+    #[cfg(test)]
     pub(crate) fn emits(&self, rows: &[ColorTableRowColors]) -> bool {
         rows.chunks_exact(2).zip(self.0).any(|(pair, [lo, hi])| {
             lo <= hi && [lo, hi].into_iter().any(|g| {
@@ -2647,12 +2648,7 @@ impl ColorTableCoverage {
 
 impl ModelMaterial {
     pub(crate) fn has_emission_map(&self) -> bool {
-        self.emissive_texture.is_some() || self.active_color_table().is_some_and(|rows| {
-            self.color_table_coverage.map_or_else(
-                || rows.iter().any(|r| r.emissive.iter().any(|&c| c > 0.001)),
-                |usage| usage.emits(rows),
-            )
-        })
+        self.emissive_texture.is_some() || self.active_color_table().is_some()
     }
 
     pub(crate) fn active_color_table(&self) -> Option<&[ColorTableRowColors]> {
