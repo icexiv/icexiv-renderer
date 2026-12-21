@@ -230,16 +230,9 @@ impl ModelRenderContext {
             );
         }
 
-        let blur_pipeline = &self
-            .pipelines
-            .blur_pipeline
-            .as_ref()
-            .expect("blur pipeline prepared")
-            .gpu;
-
         target.finish_post(
             encoder,
-            blur_pipeline,
+            self.pipelines.blur_pipeline.as_ref().map(|p| &p.gpu),
             self.pipelines
                 .compose_pipelines
                 .get(&self.gpu.format)
@@ -429,7 +422,8 @@ impl ModelRenderContext {
             }
         }
         let viewport = [viewport[0].max(1), viewport[1].max(1)];
-        self.ensure_post_process_targets(viewport);
+        let bloom = options.bloom_strength() > 0.;
+        self.ensure_post_process_targets(viewport, bloom, bloom || !filters.is_empty());
         let has_refraction = options.debug_mode == ModelDebugMode::Final
             && sorted_transparent.draws.iter().any(|draw| {
                 instances
@@ -723,6 +717,7 @@ impl ModelRenderContext {
             lods,
             sorted_transparent,
             options,
+            plan.active(Phase::Diffusion),
             plan.active(Phase::DecalSeed),
             plan.active(Phase::Refraction),
             plan.active(Phase::Effects),

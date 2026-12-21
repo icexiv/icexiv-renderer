@@ -645,7 +645,16 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         uv_scroll_masks3: uv_scroll_masks.3,
         feature_params: material_feature_params(prepared_material),
         shader_types: std::array::from_fn(|i| pack_type(i / 3)[i % 3]),
-        organic_type: pack_type(organic_index),
+        organic_type: {
+            let mut packed = pack_type(organic_index);
+            let row = types[organic_index];
+            // Skin has no hair lobe. Reuse P52 and padding for P60 and P8.
+            packed[2][3] = row[2];
+            if prepared_material.shader_family == MaterialShaderFamily::Skin {
+                packed[2][1] = row[15];
+            }
+            packed
+        },
         family_params: material_family_params(material),
         secondary_map_params: material_secondary_map_params(material, model, prepared_material),
         draw_role_params: role_params,

@@ -222,6 +222,7 @@ impl ModelRenderContext {
         lods: &[FrameLod],
         sorted_transparent: &SortedSceneTransparentDraws,
         options: ModelRenderOptions,
+        diffuse: bool,
         has_material_decals: bool,
         has_refraction: bool,
         has_filters: bool,
@@ -249,7 +250,9 @@ impl ModelRenderContext {
                 }
                 match batch.pass() {
                     _ if batch.solid_pass().is_some() => {
-                        if !(has_material_decals && receives_material_decals(batch)) {
+                        if !(diffuse && sss::skin(batch)
+                            || has_material_decals && receives_material_decals(batch))
+                        {
                             self.ensure_model_pipeline(ModelPipelineKey::Surface {
                                 layout: batch.layout,
                                 debug: options.debug_mode != ModelDebugMode::Final,
@@ -310,7 +313,9 @@ impl ModelRenderContext {
         if has_filters {
             self.ensure_scene_effect_pipeline();
         }
-        self.ensure_blur_pipeline();
+        if options.bloom_strength() > 0. {
+            self.ensure_blur_pipeline();
+        }
         if !grade_enabled {
             self.ensure_compose_pipeline();
         }

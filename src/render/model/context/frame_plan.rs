@@ -11,7 +11,7 @@ pub(super) enum Resource {
     Mirror,
     SceneColor,
     SceneDepth,
-    SkinGuide,
+    SkinMrt,
     Snapshot,
     SoftDepth,
     Refraction,
@@ -32,7 +32,7 @@ pub(super) enum Phase {
     WaterDepth,
     Mirror,
     Opaque,
-    SkinGuide,
+    SkinMrt,
     Diffusion,
     Fog,
     FogBlend,
@@ -64,7 +64,7 @@ impl Phase {
             Self::WaterDepth => "WaterDepth",
             Self::Mirror => "Mirror",
             Self::Opaque => "Opaque",
-            Self::SkinGuide => "SkinGuide",
+            Self::SkinMrt => "SkinMrt",
             Self::Diffusion => "Diffusion",
             Self::Fog => "Fog",
             Self::FogBlend => "FogBlend",
@@ -213,8 +213,11 @@ impl FramePlan {
         }
         plan.add(P::Opaque, &inputs, &[SceneColor, SceneDepth]);
         if diffuse {
-            plan.add(P::SkinGuide, &[SceneDepth], &[SkinGuide]);
-            plan.add(P::Diffusion, &[SceneColor, SkinGuide], &[SceneColor]);
+            plan.add(P::SkinMrt, &inputs, &[SkinMrt, SceneDepth]);
+            plan.add(P::Diffusion, &[SkinMrt], &[SceneColor]);
+        }
+        if diffuse && dither && !refract {
+            plan.add(P::DitherDepth, &[SceneDepth], &[SceneDepth]);
         }
         if fog {
             plan.add(P::Fog, &[SceneDepth], &[SceneColor]);
@@ -312,10 +315,17 @@ impl FramePlan {
                 lens.writes.push(TemporalHistory);
             }
         }
-        self.add(P::Bloom, &[SceneColor], &[PostPingPong]);
+        let bloom = options.bloom_strength() > 0.;
+        if bloom {
+            self.add(P::Bloom, &[SceneColor], &[PostPingPong]);
+        }
         self.add(
             if grade { P::Grade } else { P::Compose },
-            &[SceneColor, PostPingPong],
+            if bloom {
+                &[SceneColor, PostPingPong]
+            } else {
+                &[SceneColor]
+            },
             &[Output],
         );
         self.resolve_versions();

@@ -123,7 +123,7 @@ impl FrameTarget<'_> {
     ) -> wgpu::RenderPass<'a> {
         let (color, resolved) = self.post.scene_color_target();
         let clear = first == Phase::Opaque;
-        let glare = !matches!(first, Phase::Vfx(_) | Phase::Diffusion);
+        let glare = !matches!(first, Phase::Vfx(_));
         let resolve_target = resolved.filter(|_| resolve);
         encoder.stats.scene_resolves += usize::from(resolve_target.is_some());
         let attachments = [
@@ -234,27 +234,27 @@ impl FrameTarget<'_> {
     pub fn finish_post(
         &self,
         encoder: &mut FrameEncoder,
-        blur: &wgpu::RenderPipeline,
+        blur: Option<&wgpu::RenderPipeline>,
         compose: Option<&wgpu::RenderPipeline>,
         grade: Option<&grading::GradePass>,
     ) {
         let p = self.post;
-        let mut ping_pong = [&p.blur_a_view, &p.blur_b_view].into_iter();
-        for (label, group) in [
-            ("bloom horizontal", &p.blur_scene_bind_group),
-            ("bloom vertical", &p.blur_a_bind_group),
-            ("compose", &p.compose_bind_group),
-        ] {
-            let next = ping_pong.next();
-            let mut pass = self.post_process_write(
-                encoder,
-                label,
-                next.unwrap_or(self.output),
-                wgpu::Color::BLACK,
-            );
-            if next.is_some() {
-                pass.set_pipeline(blur);
-            } else if let Some(grade) = grade {
+        if let Some(groups) = &p.blur_groups {
+            for (label, group, output) in [
+                ("bloom horizontal", &groups[0], &p.blur_a_view),
+                ("bloom vertical", &groups[1], &p.blur_b_view),
+            ] {
+                let mut pass = self.post_process_write(encoder, label, output, wgpu::Color::BLACK);
+                pass.set_pipeline(blur.unwrap());
+                pass.set_bind_group(0, group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+        }
+        {
+            let group = &p.compose_bind_group;
+            let mut pass =
+                self.post_process_write(encoder, "compose", self.output, wgpu::Color::BLACK);
+            if let Some(grade) = grade {
                 grade.bind(&mut pass);
             } else {
                 pass.set_pipeline(compose.unwrap());

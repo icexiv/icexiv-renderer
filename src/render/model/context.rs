@@ -1320,13 +1320,23 @@ impl ModelRenderContext {
         self.targets.history_valid=false;
     }
 
-    pub(crate) fn ensure_post_process_targets(&mut self, viewport: [u32; 2]) {
+    pub(crate) fn ensure_post_process_targets(
+        &mut self,
+        viewport: [u32; 2],
+        bloom: bool,
+        scratch: bool,
+    ) {
         let width = viewport[0].max(1);
         let height = viewport[1].max(1);
         let needs_recreate = self
             .targets.post_process
             .as_ref()
-            .map(|targets| targets.width != width || targets.height != height)
+            .map(|targets| {
+                targets.width != width
+                    || targets.height != height
+                    || targets.scratch != scratch
+                    || targets.blur_groups.is_some() != bloom
+            })
             .unwrap_or(true);
 
         if needs_recreate {
@@ -1339,6 +1349,8 @@ impl ModelRenderContext {
                 width,
                 height,
                 self.gpu.msaa_samples,
+                bloom,
+                scratch,
             ));
         }
     }

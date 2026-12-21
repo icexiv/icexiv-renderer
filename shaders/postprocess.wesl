@@ -1,5 +1,5 @@
 struct PostUniform {
-    // blur: xy: texel offset, z: bloom threshold (scene-linear), w: extract bright-pass flag
+    // blur: xy: texel offset, z: weighted sqrt bright-pass threshold, w: extract bright-pass flag
     // compose: x: bloom strength, y: exposure, z: encode sRGB in shader (non-sRGB target), w: custom background active (mask = linear rgb + alpha)
     params: vec4<f32>,
     mask: vec4<f32>,
@@ -41,23 +41,32 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
     return out;
 }
 
-// Scene-linear bright-pass: only HDR highlights above the threshold bloom.
-// The knee smooths the transition so highlights near the threshold do not pop.
-const BLOOM_KNEE = 0.5;
-
-fn bloom_contribution(color: vec3<f32>, threshold: f32) -> vec3<f32> {
-    let luma = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let weight = smoothstep(threshold, threshold + BLOOM_KNEE, luma);
-    return color * weight;
+// The forward renderer stores RGB * (weight - 1) alongside coverage.
+// Recover o0.w after blending so additive AVFX retain their own energy.
+fn bloom_tap(uv: vec2<f32>) -> vec3<f32> {
+    let color = max(textureSampleLevel(source_texture, source_sampler, uv, 0.).rgb, vec3<f32>(0.));
+    if post.params.w < 0.5 { return color; }
+    let delta = textureSampleLevel(bloom_texture, source_sampler, uv, 0.).rgb;
+    let glare = max(color + delta, vec3<f32>(0.));
+    let peak = max(color.r, max(color.g, color.b));
+    let weight = max(glare.r, max(glare.g, glare.b)) / max(0.001, peak);
+    // BrightPassFilterUpdate, far unoccluded limit of its packed depth input.
+    let bright = sqrt(color) * weight;
+    let mean = dot(bright, vec3<f32>(1. / 3.));
+    // Restrict the preview glow to scene highlights, even for unweighted VFX.
+    return select(vec3<f32>(0.), bright * smoothstep(0., 1., peak - 1.), mean >= post.params.z);
 }
 
-fn bloom_tap(uv: vec2<f32>) -> vec3<f32> {
-    let color = textureSample(source_texture, source_sampler, uv).rgb;
-    if post.params.w > 0.5 {
-        let delta = textureSample(bloom_texture, source_sampler, uv).rgb;
-        return bloom_contribution(max(color + delta, vec3<f32>(0.0)), post.params.z);
+fn starblur(uv: vec2<f32>) -> vec3<f32> {
+    let step = 3.230769 / vec2<f32>(textureDimensions(source_texture));
+    let axes = array<vec2<f32>, 4>(vec2<f32>(1.,0.), vec2<f32>(0.,1.),
+        vec2<f32>(1.,1.), vec2<f32>(1.,-1.));
+    var sum = vec3<f32>(0.);
+    for (var i = 0; i < 4; i++) {
+        let offset = axes[i] * step;
+        sum += bloom_tap(uv + offset) + bloom_tap(uv - offset);
     }
-    return color;
+    return sum / 8.;
 }
 
 @fragment
@@ -68,6 +77,9 @@ fn blur_fs(input: VertexOutput) -> @location(0) vec4<f32> {
     color += bloom_tap(input.uv - offset * 1.384615) * 0.316216;
     color += bloom_tap(input.uv + offset * 3.230769) * 0.070270;
     color += bloom_tap(input.uv - offset * 3.230769) * 0.070270;
+    if post.params.w > 0.5 {
+        color = mix(color, starblur(input.uv), 2. * 0.070270);
+    }
     return vec4<f32>(color, 1.0);
 }
 
@@ -90,10 +102,13 @@ fn graded_fs(input: VertexOutput) -> @location(0) vec4<f32> {
 
 fn tone_mapped(input: VertexOutput) -> vec4<f32> {
     let sampled = textureSample(source_texture, source_sampler, input.uv);
-    let bloom = textureSample(bloom_texture, source_sampler, input.uv).rgb;
+    var bloom = vec3<f32>(0.);
+    if post.params.x > 0. && (post.params.w < 0.5 || sampled.a > 0.) {
+        bloom = textureSampleLevel(bloom_texture, source_sampler, input.uv, 0.).rgb;
+    }
     let exposure = post.params.y;
     let color = (sampled.rgb + bloom * post.params.x) * exposure;
-    return vec4<f32>(tonemap_pbr_neutral(color), sampled.a);
+    return vec4<f32>(tonemap_lut(color), sampled.a);
 }
 
 fn composite_background(rgb: vec3<f32>, coverage: f32) -> vec4<f32> {
@@ -118,28 +133,17 @@ fn composite_background(rgb: vec3<f32>, coverage: f32) -> vec4<f32> {
     return vec4<f32>(color, out_alpha);
 }
 
-// Khronos PBR Neutral tone mapper (https://github.com/KhronosGroup/ToneMapping,
-// PBRNeutral.glsl). Identity for peak values below 0.8 - 0.04, smooth
-// compression up to the 1.2 - 0.04 desaturated range for HDR highlights.
-fn tonemap_pbr_neutral(input_color: vec3<f32>) -> vec3<f32> {
-    const start_compression = 0.76;
-    const desaturation = 0.15;
-
-    var color = input_color;
-    let x = min(color.r, min(color.g, color.b));
-    let offset = select(0.04, x - 6.25 * x * x, x < 0.08);
-    color -= vec3<f32>(offset);
-
-    let peak = max(color.r, max(color.g, color.b));
-    if peak < start_compression {
-        return color;
-    }
-
-    let d = 1.0 - start_compression;
-    let new_peak = 1.0 - d * d / (peak + d - start_compression);
-    color *= new_peak / peak;
-    let g = 1.0 - 1.0 / (desaturation * (peak - new_peak) + 1.0);
-    return mix(color, vec3<f32>(new_peak), g);
+// ToneMapLut + ToneMapping. The scene is already linear (the square of
+// retail's encoded RGB). Keep the preview black-level correction upstream
+// and return H * LUT for linear grading and one final sRGB conversion.
+fn tonemap_lut(input_color: vec3<f32>) -> vec3<f32> {
+    let floor_rgb = max(0., min(input_color.r, min(input_color.g, input_color.b)));
+    let toe = select(0.04, floor_rgb - 6.25 * floor_rgb * floor_rgb, floor_rgb < 0.08);
+    let h = max(input_color - toe, vec3<f32>(0.));
+    // Studio uses the constructor's full blend and range 4, neutral adaptation.
+    let x = min(dot(h, vec3<f32>(0.29891, 0.58661, 0.11448)), 4.);
+    let q = max(1. - pow(max(0., 1. - 0.25 * x), 4.), 0.001) / max(0.001, x);
+    return h * q;
 }
 
 fn linear_to_srgb_channel(value: f32) -> f32 {

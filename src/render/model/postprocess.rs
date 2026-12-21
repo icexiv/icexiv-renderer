@@ -5,9 +5,8 @@ use super::*;
 // metal highlights and emissive values above 1.0 intact until tone mapping.
 pub(crate) const POST_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
-/// Scene-linear bloom threshold: only HDR highlights (above display white)
-/// contribute to the bright pass.
-pub(crate) const BLOOM_THRESHOLD: f32 = 1.0;
+/// BrightPassFilterUpdate cBrightPassParam.x, retail DX11 VA 0x1428aa288.
+pub(crate) const BLOOM_THRESHOLD: f32 = 2.5 / 255.;
 
 pub(crate) struct PostProcessState {
     pub(crate) width: u32,
@@ -27,8 +26,8 @@ pub(crate) struct PostProcessState {
     msaa_glare_delta: Option<wgpu::TextureView>,
     pub(crate) blur_a_view: wgpu::TextureView,
     pub(crate) blur_b_view: wgpu::TextureView,
-    pub(crate) blur_scene_bind_group: wgpu::BindGroup,
-    pub(crate) blur_a_bind_group: wgpu::BindGroup,
+    pub(crate) blur_groups: Option<[wgpu::BindGroup; 2]>,
+    pub(crate) scratch: bool,
     pub(crate) compose_bind_group: wgpu::BindGroup,
     effect_passes: Vec<ScreenEffectPass>,
     active_effect_passes: usize,
@@ -97,6 +96,8 @@ impl PostProcessState {
         width: u32,
         height: u32,
         msaa_samples: u32,
+        bloom: bool,
+        scratch: bool,
     ) -> Self {
         let scene_texture = create_post_texture(
             device,
@@ -129,48 +130,61 @@ impl PostProcessState {
         let msaa_scene_view = multisampled("model msaa scene texture");
         let msaa_glare_delta = multisampled("multisampled material glare");
         let glare_delta = create_post_texture_view(device, "material glare", width, height);
-        let blur_a_view = create_post_texture_view(device, "model-bloom-pass a", width, height);
-        let blur_b_view = create_post_texture_view(device, "model-bloom-pass b", width, height);
+        // Screen filters share the ping-pong pair. Unused sampler slots can
+        // refer to the resolved glare texture outside the geometry passes.
+        let ping = |name| {
+            if scratch {
+                create_post_texture_view(device, name, width, height)
+            } else {
+                glare_delta.clone()
+            }
+        };
+        let blur_a_view = ping("model post ping");
+        let blur_b_view = ping("model post pong");
+        let blur_groups = bloom.then(|| {
+            let blur_horizontal_buffer =
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("model-bloom-pass horizontal uniform"),
+                    contents: bytemuck::bytes_of(&PostUniform {
+                        params: [1.0 / width as f32, 0.0, BLOOM_THRESHOLD, 1.0],
+                        mask: [0.; 4],
+                        filter: [0.; 4],
+                    }),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+            let blur_vertical_buffer =
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("model-bloom-pass vertical uniform"),
+                    contents: bytemuck::bytes_of(&PostUniform {
+                        params: [0.0, 1.0 / height as f32, 0.0, 0.0],
+                        mask: [0.; 4],
+                        filter: [0.; 4],
+                    }),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
 
-        let blur_horizontal_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("model-bloom-pass horizontal uniform"),
-            contents: bytemuck::bytes_of(&PostUniform {
-                params: [1.0 / width as f32, 0.0, BLOOM_THRESHOLD, 1.0],
-                mask: [0.; 4],
-                filter: [0.; 4],
-            }),
-            usage: wgpu::BufferUsages::UNIFORM,
+            let blur_scene_bind_group = create_post_bind_group(
+                device,
+                post_layout,
+                &scene_view,
+                sampler,
+                &blur_horizontal_buffer,
+                &glare_delta,
+                &scene_view,
+                "model-bloom-pass scene bind group",
+            );
+            let blur_a_bind_group = create_post_bind_group(
+                device,
+                post_layout,
+                &blur_a_view,
+                sampler,
+                &blur_vertical_buffer,
+                &blur_a_view,
+                &blur_a_view,
+                "model-bloom-pass a bind group",
+            );
+            [blur_scene_bind_group, blur_a_bind_group]
         });
-        let blur_vertical_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("model-bloom-pass vertical uniform"),
-            contents: bytemuck::bytes_of(&PostUniform {
-                params: [0.0, 1.0 / height as f32, 0.0, 0.0],
-                mask: [0.; 4],
-                filter: [0.; 4],
-            }),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
-
-        let blur_scene_bind_group = create_post_bind_group(
-            device,
-            post_layout,
-            &scene_view,
-            sampler,
-            &blur_horizontal_buffer,
-            &glare_delta,
-            &scene_view,
-            "model-bloom-pass scene bind group",
-        );
-        let blur_a_bind_group = create_post_bind_group(
-            device,
-            post_layout,
-            &blur_a_view,
-            sampler,
-            &blur_vertical_buffer,
-            &blur_a_view,
-            &blur_a_view,
-            "model-bloom-pass a bind group",
-        );
         let compose_bind_group = create_post_bind_group(
             device,
             post_layout,
@@ -196,8 +210,8 @@ impl PostProcessState {
             parallel_mask_view: None,
             blur_a_view,
             blur_b_view,
-            blur_scene_bind_group,
-            blur_a_bind_group,
+            blur_groups,
+            scratch,
             compose_bind_group,
             effect_passes: Vec::new(),
             active_effect_passes: 0,

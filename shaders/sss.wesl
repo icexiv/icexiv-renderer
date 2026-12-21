@@ -1,6 +1,6 @@
-// Guide stores resolved coverage, P00, P11 and linear view depth.
+// Both axes consume coverage-premultiplied light and projected depth.
 @group(0) @binding(0) var source: texture_2d<f32>;
-@group(0) @binding(1) var guide: texture_2d<f32>;
+@group(0) @binding(1) var albedo: texture_2d<f32>;
 
 @vertex
 fn vs_sss(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
@@ -21,37 +21,102 @@ const KERNEL = array<vec4<f32>, 9>(
     vec4<f32>(0.003173828125, 0.0001347064971923828, 3.7670135498046875e-05, 2.0),
 );
 
+const PROFILE_5 = array<vec4<f32>, 9>(
+    vec4<f32>(0.0533447265625, 0.0533447265625, 0.0533447265625, -0.0),
+    vec4<f32>(0.06622314453125, 0.06622314453125, 0.06622314453125, 0.03125),
+    vec4<f32>(0.118896484375, 0.118896484375, 0.118896484375, 0.125),
+    vec4<f32>(0.1165771484375, 0.1165771484375, 0.1165771484375, 0.28125),
+    vec4<f32>(0.07086181640625, 0.07086181640625, 0.07086181640625, 0.5),
+    vec4<f32>(0.044158935546875, 0.044158935546875, 0.044158935546875, 0.78125),
+    vec4<f32>(0.029510498046875, 0.029510498046875, 0.029510498046875, 1.125),
+    vec4<f32>(0.0204925537109375, 0.0204925537109375, 0.0204925537109375, 1.53125),
+    vec4<f32>(0.00647735595703125, 0.00647735595703125, 0.00647735595703125, 2.0),
+);
+const PROFILE_6 = array<vec4<f32>, 9>(
+    vec4<f32>(0.5166015625, 0.5166015625, 0.5166015625, -0.0),
+    vec4<f32>(0.033782958984375, 0.033782958984375, 0.033782958984375, 0.03125),
+    vec4<f32>(0.060638427734375, 0.060638427734375, 0.060638427734375, 0.125),
+    vec4<f32>(0.059478759765625, 0.059478759765625, 0.059478759765625, 0.28125),
+    vec4<f32>(0.036163330078125, 0.036163330078125, 0.036163330078125, 0.5),
+    vec4<f32>(0.02252197265625, 0.02252197265625, 0.02252197265625, 0.78125),
+    vec4<f32>(0.0150604248046875, 0.0150604248046875, 0.0150604248046875, 1.125),
+    vec4<f32>(0.0104522705078125, 0.0104522705078125, 0.0104522705078125, 1.53125),
+    vec4<f32>(0.0033054351806640625, 0.0033054351806640625, 0.0033054351806640625, 2.0),
+);
+
+// The packed alpha is at least coverage and strictly below coverage + 1/4.
+// Recover profile and the cosine of the view-normal angle after unweighting.
+fn decode_guide(alpha: f32) -> vec3<f32> {
+    let coverage = floor(alpha * 4.) * 0.25;
+    let packed = (alpha / max(coverage, 0.25) - 1.) * 32.;
+    return vec3<f32>(coverage, floor(packed), fract(packed) / 0.875);
+}
+
+@group(0) @binding(2) var residual: texture_2d<f32>;
+@group(0) @binding(3) var samples: texture_multisampled_2d<f32>;
+
 fn diffusion(p: vec2<i32>, axis: vec2<i32>) -> vec4<f32> {
-    let center = textureLoad(source, p, 0);
-    let g = textureLoad(guide, p, 0);
-    if g.x < 1. { discard; }
-    let size = vec2<i32>(textureDimensions(guide));
-    let projected = 0.5 * g.y;
-    let radius = min(projected * 0.01 / g.w, 1. / 36.);
-    let step = vec2<f32>(axis * size) * vec2<f32>(g.y / g.z, 1.) * radius;
-    var sum = center.rgb * KERNEL[0].rgb;
+    let guide = decode_guide(textureLoad(albedo, p, 0).a);
+    let coverage = guide.x;
+    var kernel = KERNEL;
+    if guide.y == 5. { kernel = PROFILE_5; }
+    if guide.y == 6. { kernel = PROFILE_6; }
+    if coverage == 0. { discard; }
+    let center = textureLoad(source, p, 0) / coverage;
+    let size = vec2<i32>(textureDimensions(source));
+    let radius = min(0.01 / center.a, 1. / 36.);
+    let step = vec2<f32>(axis) * f32(size.y) * radius;
+    var sum = center.rgb * kernel[0].rgb;
+    var weights = kernel[0].rgb;
     for (var i = 1; i < 9; i++) {
-        let tap = KERNEL[i];
+        let tap = kernel[i];
         for (var side = -1; side <= 1; side += 2) {
-            let offset = step * (f32(side) * tap.a);
-            let q = clamp(p + vec2<i32>(round(offset)), vec2<i32>(0), size - 1);
-            let h = textureLoad(guide, q, 0);
+            let q = clamp(p + vec2<i32>(round(step * (f32(side) * tap.a))), vec2<i32>(0), size - 1);
+            let other = decode_guide(textureLoad(albedo, q, 0).a);
             var color = center.rgb;
-            if h.x >= 1. {
-                let fade = saturate(abs(h.w - g.w) * projected * 30.);
-                color = mix(textureLoad(source, q, 0).rgb, center.rgb, fade);
+            if other.x > 0. && other.y == guide.y {
+                let neighbor = textureLoad(source, q, 0) / other.x;
+                let fade = saturate(max(abs(neighbor.a - center.a) * 30., abs(guide.z - other.z)));
+                color = mix(neighbor.rgb, center.rgb, fade);
             }
             sum += color * tap.rgb;
+            weights += tap.rgb;
         }
     }
-    return vec4<f32>(sum, center.a);
+    return vec4<f32>(sum / weights, center.a);
 }
 
 @fragment
 fn fs_x(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-    return diffusion(vec2<i32>(p.xy), vec2<i32>(1,0));
+    let pixel = vec2<i32>(p.xy);
+    return diffusion(pixel, vec2<i32>(1,0)) * decode_guide(textureLoad(albedo, pixel, 0).a).x;
 }
+
+struct Composite {
+    @location(0) scene: vec4<f32>,
+    @location(1) glare_delta: vec4<f32>,
+};
+
+fn compose(p: vec2<i32>) -> Composite {
+    let light = diffusion(p, vec2<i32>(0,1));
+    let base = textureLoad(albedo, p, 0);
+    let coverage = decode_guide(base.a).x;
+    let root = base.rgb / coverage;
+    let spec = textureLoad(residual, p, 0) / coverage;
+    let rgb = spec.rgb + light.rgb * root * root;
+    return Composite(vec4<f32>(rgb, 1.), vec4<f32>(rgb * (spec.a - 1.), 1.));
+}
+
 @fragment
-fn fs_y(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-    return diffusion(vec2<i32>(p.xy), vec2<i32>(0,1));
+fn fs_y(@builtin(position) p: vec4<f32>) -> Composite {
+    return compose(vec2<i32>(p.xy));
+}
+
+// Only overwrite the original covered samples. Hair and clothes keep their
+// own color and depth at the silhouette through subsequent transparent passes.
+@fragment
+fn fs_y_msaa(@builtin(position) p: vec4<f32>, @builtin(sample_index) index: u32) -> Composite {
+    let pixel = vec2<i32>(p.xy);
+    if textureLoad(samples, pixel, i32(index)).a == 0. { discard; }
+    return compose(pixel);
 }

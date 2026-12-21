@@ -50,7 +50,8 @@ impl ModelRenderData for ComponentTestModel {
 #[test]
 fn model_shader_keeps_surface_pipeline_stages_separate() {
     let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
-    let shade_material = shader_fn_body(shader, "shade_material");
+    let layers = shader_fn_body(shader, "shade_layers");
+    assert!(shader_fn_body(shader, "shade_material").contains("shade_layers("));
     assert!(shader_fn_body(shader, "fs_main").contains("shade_material("));
 
     for stage in [
@@ -58,17 +59,17 @@ fn model_shader_keeps_surface_pipeline_stages_separate() {
         "resolve_surface_state(",
         "resolve_surface_output(",
     ] {
-        assert!(shade_material.contains(stage), "shade_material must dispatch {stage}");
+        assert!(layers.contains(stage), "shade_layers must dispatch {stage}");
     }
     for implementation_detail in ["textureSample(", "smoothstep"] {
         assert!(
-            !shade_material.contains(implementation_detail),
-            "shade_material must not inline {implementation_detail}"
+            !layers.contains(implementation_detail),
+            "shade_layers must not inline {implementation_detail}"
         );
     }
     assert!(
-        shade_material.lines().count() < 70,
-        "shade_material grew back into a monolith"
+        layers.lines().count() < 70,
+        "shade_layers grew back into a monolith"
     );
     let shader = MaterialLayoutKind::OpticalGlass.source(false);
     assert!(shader.contains("refract(-view, normal"));
@@ -1763,12 +1764,12 @@ fn post_pipeline_uses_hdr_intermediates_and_tone_mapped_compose() {
     let shader = include_str!(concat!(env!("OUT_DIR"), "/postprocess.wgsl"));
     let compose = shader
         .split_once("fn compose_fs")
-        .and_then(|(_, rest)| rest.split_once("fn tonemap_pbr_neutral"))
+        .and_then(|(_, rest)| rest.split_once("fn tonemap_lut"))
         .map(|(section, _)| section)
         .expect("compose section");
     for required in [
         "let exposure = post.params.y;",
-        "tonemap_pbr_neutral(color)",
+        "tonemap_lut(color)",
         "if post.params.z > 0.5",
     ] {
         assert!(
@@ -1782,22 +1783,20 @@ fn post_pipeline_uses_hdr_intermediates_and_tone_mapped_compose() {
         "compose must encode RGB exactly once inside the non-sRGB branch"
     );
     assert!(
-        shader.contains("fn tonemap_pbr_neutral(input_color: vec3<f32>) -> vec3<f32>"),
-        "compose must use the documented Khronos PBR Neutral operator"
+        shader.contains("fn tonemap_lut(input_color: vec3<f32>) -> vec3<f32>"),
+        "compose must use the retail luminance LUT"
     );
 }
 
 #[test]
-fn bloom_uses_scene_linear_threshold_in_the_post_pass() {
-    assert_eq!(
-        BLOOM_THRESHOLD, 1.0,
-        "bloom threshold is defined in scene-linear units (display white)"
-    );
+fn brightpass_and_starblur_use_weighted_scene_highlights() {
+    assert_eq!(BLOOM_THRESHOLD, 2.5 / 255.);
     let shader = include_str!(concat!(env!("OUT_DIR"), "/postprocess.wgsl"));
     for required in [
-        "fn bloom_contribution(color: vec3<f32>, threshold: f32) -> vec3<f32>",
-        "smoothstep(threshold, threshold + BLOOM_KNEE, luma)",
-        "bloom_contribution(max(color + delta, vec3<f32>(0.0)), post.params.z)",
+        "sqrt(color) * weight",
+        "mean >= post.params.z",
+        "bloom_tap(uv + offset) + bloom_tap(uv - offset)",
+        "starblur(input.uv)",
     ] {
         assert!(
             shader.contains(required),

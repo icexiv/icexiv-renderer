@@ -128,9 +128,15 @@ pub(crate) fn create_model_pipeline_with_fragment_entry(
         write_mask: blend_mode.color_write_mask(),
     });
     let model_targets = [target.clone(), target];
+    let skin_targets = [
+        model_targets[0].clone(),
+        model_targets[1].clone(),
+        Some(POST_FORMAT.into()),
+    ];
     let oit_targets;
     let targets = match fragment_entry {
-        "fs_skin_guide" | "fs_mirror" | "fs_mirror_alpha" | "fs_decal_material_seed" => &model_targets[..1],
+        "fs_skin" => &skin_targets[..],
+        "fs_mirror" | "fs_mirror_alpha" | "fs_decal_material_seed" => &model_targets[..1],
         "fs_oit" => {
             let reveal = wgpu::BlendComponent {
                 src_factor: wgpu::BlendFactor::Zero,
@@ -176,14 +182,8 @@ pub(crate) fn create_model_pipeline_with_fragment_entry(
         },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: wgpu::TextureFormat::Depth24Plus,
-            depth_write_enabled: Some(
-                fragment_entry != "fs_skin_guide" && blend_mode.writes_depth(),
-            ),
-            depth_compare: Some(if fragment_entry == "fs_skin_guide" {
-                wgpu::CompareFunction::Equal
-            } else {
-                blend_mode.depth_compare()
-            }),
+            depth_write_enabled: Some(blend_mode.writes_depth()),
+            depth_compare: Some(blend_mode.depth_compare()),
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
         }),

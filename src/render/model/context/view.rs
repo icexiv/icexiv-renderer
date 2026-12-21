@@ -54,12 +54,9 @@ impl ModelRenderContext {
         while let Some((node, tail)) = nodes.split_first() {
             nodes = tail;
             match node.phase {
-                Phase::SkinGuide => self
-                    .targets
-                    .diffusion
-                    .as_ref()
-                    .unwrap()
-                    .draw_guide(encoder, self, depth_view, instances, lods, auras, dissolves),
+                Phase::SkinMrt => self.targets.diffusion.as_ref().unwrap().draw_skin(
+                    encoder, self, depth_view, instances, lods, auras, dissolves, capture,
+                ),
                 Phase::Diffusion => {
                     self.targets
                         .diffusion
@@ -198,6 +195,7 @@ impl ModelRenderContext {
             .material_decals
             .as_ref()
             .filter(|_| plan.active(Phase::DecalSeed));
+        let diffuse = plan.active(Phase::Diffusion);
         let has_refraction = plan.active(Phase::Refraction);
         if options.weather.is_some() && options.background_color.is_none() {
             let layers = self.sky_layers(options);
@@ -247,6 +245,9 @@ impl ModelRenderContext {
             }
 
             for batch in solid_batches(instance, &lods[index]) {
+                if diffuse && sss::skin(batch) {
+                    continue;
+                }
                 let pass = material_pass.filter(|_| receives_material_decals(batch));
                 render_pass.set_bind_group(
                     0,
@@ -275,7 +276,7 @@ impl ModelRenderContext {
                     capture,
                 );
             }
-            if !has_refraction {
+            if !has_refraction && !diffuse {
                 self.draw_dither_depth(render_pass, view, index, capture);
             }
         }

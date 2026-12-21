@@ -123,7 +123,7 @@ fn frame_plan_retail_model_and_mirror() -> Result<()> {
             &[],
         )?;
         assert_eq!(c.ctx.optical_passes(), (false, false));
-        assert!(!c.ctx.frame_stats().passes.contains(&"SkinGuide"));
+        assert!(!c.ctx.frame_stats().passes.contains(&"SkinMrt"));
         let model = c.ctx.create_model(&water, Default::default());
         capture_frame(
             &mut c,
@@ -229,7 +229,7 @@ fn frame_plan_freckles_and_dissolve() -> Result<()> {
             &[&mapped],
         )?;
         assert!(noisy != undistorted);
-        assert!(c.ctx.frame_stats().passes.contains(&"SkinGuide"));
+        assert!(c.ctx.frame_stats().passes.contains(&"SkinMrt"));
     }
     Ok(())
 }

@@ -1119,29 +1119,35 @@ fn retail_skin_kernel_matches_profile_zero() -> Result<()> {
     let tex = game.read("common/graphics/texture/-sss_kernel_ssst.tex")?;
     let header = icexiv_data::tex::Tex::parse(&tex)?;
     assert_eq!((header.width(), header.height()), (32, 64));
-    let kernel = include_str!("../../../shaders/sss.wesl")
-        .split_once("const KERNEL")
-        .unwrap()
-        .1
-        .split_once(");")
-        .unwrap()
-        .0;
-    let mut values = kernel.lines().skip(1).flat_map(|line| {
-        line.trim()
-            .strip_prefix("vec4<f32>(")
+    for (name, profile) in [
+        ("const KERNEL", 0),
+        ("const PROFILE_5", 5),
+        ("const PROFILE_6", 6),
+    ] {
+        let kernel = include_str!("../../../shaders/sss.wesl")
+            .split_once(name)
             .unwrap()
-            .strip_suffix("),")
+            .1.split_once(");")
             .unwrap()
-            .split(',')
-            .map(|s| s.trim().parse::<f32>().unwrap())
-    });
-    for word in tex[80 + 13 * 8..80 + 22 * 8].chunks_exact(2) {
-        assert_eq!(
-            values.next(),
-            Some(half::f16::from_le_bytes(word.try_into()?).to_f32())
-        );
+            .0;
+        let mut values = kernel.lines().skip(1).flat_map(|line| {
+            line.trim()
+                .strip_prefix("vec4<f32>(")
+                .unwrap()
+                .strip_suffix("),")
+                .unwrap()
+                .split(',')
+                .map(|s| s.trim().parse::<f32>().unwrap())
+        });
+        let start = 80 + (profile * 32 + 13) * 8;
+        for word in tex[start..start + 9 * 8].chunks_exact(2) {
+            assert_eq!(
+                values.next(),
+                Some(half::f16::from_le_bytes(word.try_into()?).to_f32())
+            );
+        }
+        assert!(values.next().is_none());
     }
-    assert!(values.next().is_none());
     Ok(())
 }
 
@@ -1661,5 +1667,186 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
     let rgb = bytemuck::cast_slice::<u8, [f32; 4]>(&bytes);
     assert!(rgb.iter().flatten().all(|v| v.is_finite() && *v >= 0.));
     assert!(rgb.iter().any(|v| v[2] > v[1] && v[1] > v[0] && v[0] > 0.));
+    Ok(())
+}
+
+#[test]
+fn skin_mrt_preserves_freckles_and_msaa_coverage() -> Result<()> {
+    let face = mesh(
+        &mut game()?,
+        "chara/human/c0801/obj/face/f0209/model/c0801f0209_fac.mdl",
+    )?;
+    let mut capture = Capture::new(4)?;
+    let model = capture.ctx.create_model(&face, Default::default());
+    let camera = [0.35, 0.08, 2.45, 0.];
+    let options = ModelRenderOptions {
+        background_color: Some([0.; 4]),
+        bloom_strength: 0.,
+        ..Default::default()
+    };
+    let off = capture.draw(
+        &model,
+        camera,
+        ModelRenderOptions {
+            skin_screen_diffusion: false,
+            ..options
+        },
+    )?;
+    let hdr = |c: &Capture| {
+        gpu::read_texture_rgba16f(&c.ctx, c.ctx.hdr_scene_texture().unwrap(), SIDE, SIDE)
+            .map_err(anyhow::Error::msg)
+    };
+    let before = hdr(&capture)?;
+    let on = capture.draw(&model, camera, options)?;
+    let after = hdr(&capture)?;
+    assert!(!capture.ctx.has_blur_pipeline());
+    assert!(!capture.ctx.frame_stats().passes.contains(&"Bloom"));
+    let albedo = gpu::read_texture_rgba16f(
+        &capture.ctx,
+        capture.ctx.skin_attachments()[1].1,
+        SIDE,
+        SIDE,
+    )
+    .map_err(anyhow::Error::msg)?;
+    let mut edges = [0; 3];
+    let mut gradients = [0u64; 2];
+    for (i, pixel) in albedo.iter().enumerate() {
+        let samples = (pixel[3] * 4.).floor() as usize;
+        let offset = 4 * i;
+        if (1..4).contains(&samples) {
+            edges[samples - 1] += 1;
+            // Coverage in HDR is independent of tone mapping and bloom.
+            assert_eq!(before[i][3], after[i][3], "pixel {i} HDR coverage");
+        }
+        // Evaluate sharp albedo transitions within fully covered skin.
+        if samples == 4
+            && i % SIDE as usize != 0
+            && albedo[i - 1][3] >= 1.
+            && (pixel[0] - albedo[i - 1][0]).abs() > 0.03
+        {
+            for (sum, image) in gradients.iter_mut().zip([&off, &on]) {
+                *sum += u64::from(image[offset].abs_diff(image[offset - 4]));
+            }
+        }
+    }
+    eprintln!("skin edges {edges:?} gradients {gradients:?}");
+    assert!(edges.iter().all(|&count| count > 0));
+    assert!(gradients[0] > 0 && gradients[1] * 10 >= gradients[0] * 9);
+    Ok(())
+}
+
+#[test]
+fn hdr_starblur_preserves_transparent_background_and_neutral_tone() -> Result<()> {
+    let mut capture = Capture::new(4)?;
+    let mut mat = fallback_material();
+    mat.render_mode = MaterialRenderMode::Opaque;
+    mat.alpha_mode = MaterialAlphaMode::Opaque;
+    mat.render_backfaces = true;
+    mat.emissive_color = [3.; 3];
+    let data = crate::render::ModelData {
+        bounds: Default::default(),
+        meshes: vec![test_mesh("normal", 0.)],
+        materials: vec![mat],
+        textures: Vec::new(),
+    };
+    let model = capture.ctx.create_model(&data, Default::default());
+    let camera = [0., 0., 2.8, 0.];
+    let options = ModelRenderOptions {
+        ambient_intensity: 0.,
+        key_light_intensity: 0.,
+        ..Default::default()
+    };
+    let off = capture.draw(
+        &model,
+        camera,
+        ModelRenderOptions {
+            bloom_strength: 0.,
+            ..options
+        },
+    )?;
+    assert!(!capture.ctx.has_blur_pipeline());
+    let on = capture.draw(&model, camera, options)?;
+    assert!(capture.ctx.has_blur_pipeline());
+    let alpha = capture.draw(
+        &model,
+        camera,
+        ModelRenderOptions {
+            background_color: Some([0.; 4]),
+            ..options
+        },
+    )?;
+    let mut halo = 0;
+    let mut neutral = 0;
+    for ((before, after), clear) in off
+        .chunks_exact(4)
+        .zip(on.chunks_exact(4))
+        .zip(alpha.chunks_exact(4))
+    {
+        if clear[3] == 0 {
+            assert_eq!(clear, [0; 4]);
+            halo += usize::from(after[0] > before[0]);
+        }
+        if before[0] >= 250 && before[0] == before[1] && before[1] == before[2] {
+            neutral += 1;
+        }
+    }
+    assert!(halo > 0 && neutral > 0, "halo {halo}, neutral {neutral}");
+    Ok(())
+}
+
+#[test]
+fn uniform_skin_energy_survives_partial_msaa_coverage() -> Result<()> {
+    let mut capture = Capture::new(4)?;
+    let mut mat = fallback_material();
+    mat.shader_package_name = Some("skin.shpk".into());
+    mat.render_mode = MaterialRenderMode::Opaque;
+    mat.alpha_mode = MaterialAlphaMode::Opaque;
+    mat.render_backfaces = true;
+    let mut triangle = test_mesh("normal", 0.);
+    for vertex in &mut triangle.vertices {
+        vertex.normal = [0., 0., 1.];
+    }
+    let data = crate::render::ModelData {
+        bounds: Default::default(),
+        meshes: vec![triangle],
+        materials: vec![mat],
+        textures: Vec::new(),
+    };
+    let model = capture.ctx.create_model(&data, Default::default());
+    let mut draw = |enabled| -> Result<_> {
+        capture.draw(
+            &model,
+            [0.25, 0.15, 2.8, 0.],
+            ModelRenderOptions {
+                background_color: Some([0.; 4]),
+                skin_screen_diffusion: enabled,
+                ssao_enabled: false,
+                shadows_enabled: false,
+                bloom: false,
+                ..Default::default()
+            },
+        )?;
+        gpu::read_texture_rgba16f(
+            &capture.ctx,
+            capture.ctx.hdr_scene_texture().unwrap(),
+            SIDE,
+            SIDE,
+        )
+        .map_err(anyhow::Error::msg)
+    };
+    let off = draw(false)?;
+    let on = draw(true)?;
+    let mut edges = 0;
+    assert!(capture.ctx.optical_passes().0);
+    for (a, b) in off.iter().zip(on) {
+        assert_eq!(a[3], b[3]);
+        if a[3] > 0. && a[3] < 1. {
+            edges += 1;
+            for c in 0..3 {
+                assert!((a[c] - b[c]).abs() < 0.005, "edge energy {a:?} {b:?}");
+            }
+        }
+    }
+    assert!(edges > 0);
     Ok(())
 }

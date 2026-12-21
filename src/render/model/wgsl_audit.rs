@@ -435,43 +435,22 @@ fn static_noise_is_separate_from_camera_uploads() {
 }
 
 #[test]
-fn skin_guide_excludes_lighting_and_visibility_bindings() {
-    use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
-    for (name, source) in
+fn skin_mrt_budget() {
+    for (_, source) in
         shaders().filter(|(n, _)| n.starts_with("model_organic") || n.starts_with("model_skinaura"))
     {
         let module = wgpu::naga::front::wgsl::parse_str(source).unwrap();
-        let info = Validator::new(ValidationFlags::all(), Capabilities::all())
-            .validate(&module)
-            .unwrap();
-        let index = module
+        let entry = module
             .entry_points
             .iter()
-            .position(|e| e.name == "fs_skin_guide")
+            .find(|e| e.name == "fs_skin")
             .unwrap();
-        let usage = info.get_entry_point(index);
-        let used: Vec<_> = module
-            .global_variables
-            .iter()
-            .filter(|(h, v)| v.binding.is_some() && !usage[*h].is_empty())
-            .map(|(_, v)| v.name.as_deref().unwrap())
-            .collect();
-        eprintln!("{name} skin guide {} {used:?}", used.len());
-        assert!(used.len() <= 21);
-        for required in ["camera", "material", "base_color_texture", "dissolve"] {
-            assert!(used.contains(&required));
-        }
-        for excluded in [
-            "directional_shadows",
-            "point_shadows",
-            "ssao_tex",
-            "environment_cube",
-            "specular_texture",
-            "bg_noise_table",
-            "sphere_array",
-        ] {
-            assert!(!used.contains(&excluded));
-        }
+        let result = entry.function.result.as_ref().unwrap();
+        let wgpu::naga::TypeInner::Struct { members, .. } = &module.types[result.ty].inner else {
+            panic!()
+        };
+        assert_eq!(members.len(), 3);
+        assert!(members.len() * super::POST_FORMAT.block_copy_size(None).unwrap() as usize <= 32);
     }
 }
 

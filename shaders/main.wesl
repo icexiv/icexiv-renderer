@@ -343,24 +343,18 @@ fn clip_final_alpha(alpha: f32, pass_flags: SurfacePassFlags) {
     }
 }
 
-// The guide is only scheduled for opaque/cutout skin in Final mode.
-// Use the same opacity samples as the depth pass, including hair dither.
-fn discard_surface_if_clipped(input: VertexOutput) {
-    apply_actor_coverage(input);
-    _ = dissolve_at(input);
-    let flags = resolve_surface_pass_flags();
-    let alpha = depth_alpha(input);
-    if flags.is_mask { clip_mask(alpha, input.clip_position.xy); }
-    clip_final_alpha(alpha, flags);
-}
+struct SkinBuffers {
+    @location(0) residual: vec4<f32>,
+    @location(1) irradiance: vec4<f32>,
+    @location(2) albedo: vec4<f32>,
+};
 
 @if(organic)
 @fragment
-fn fs_skin_guide(input: VertexOutput) -> @location(0) vec4<f32> {
-    discard_surface_if_clipped(input);
-    // Row lengths remove the view rotation from the perspective projection.
-    let rows = transpose(camera.view_proj);
-    return vec4<f32>(1., length(rows[0].xyz), length(rows[1].xyz), 1. / input.clip_position.w);
+fn fs_skin(input: VertexOutput) -> SkinBuffers {
+    var split: SkinBuffers;
+    _ = shade_layers(input, PASS_SOLID, vec4<f32>(0., 0., 0., -1.), &split, true);
+    return split;
 }
 
 @if(full)
@@ -454,6 +448,12 @@ const PASS_BLEND = 1u;
 const PASS_DECAL_SEED = 2u;
 
 fn shade_material(input: VertexOutput, pass_kind: u32, projected: vec4<f32>) -> FragmentOutput {
+    var unused: SkinBuffers;
+    return shade_layers(input, pass_kind, projected, &unused, false);
+}
+
+fn shade_layers(input: VertexOutput, pass_kind: u32, projected: vec4<f32>,
+                split: ptr<function, SkinBuffers>, skin: bool) -> FragmentOutput {
     let seed_decal = pass_kind == PASS_DECAL_SEED;
     apply_actor_coverage(input);
     let dissolve_state = dissolve_at(input);
@@ -522,7 +522,27 @@ fn shade_material(input: VertexOutput, pass_kind: u32, projected: vec4<f32>) -> 
         out.color = surface.lightshaft * vec4<f32>(input.modulation.rgb, 1.0);
         return out;
     }
-    let lit = resolve_surface_output(surface, input, dissolve_state, extra).output;
+    let layers = resolve_surface_output(surface, input, dissolve_state, extra);
+    let lit = layers.output;
+    @if(organic) if skin {
+        let params = material.organic_type[2];
+        let rate = select(1., surface.transmission_mask, material.organic_type[0].w > 0.);
+        let strength = select(0., saturate(params.y * rate * camera.material_optics.x), params.w > 0.);
+        let light = layers.light_diffuse * strength;
+        let modulate = input.modulation.rgb;
+        let peak = max(lit.color.r, max(lit.color.g, lit.color.b));
+        let glare = lit.color.rgb + lit.glare_delta.rgb;
+        let ratio = max(glare.r, max(glare.g, glare.b)) / max(peak, 0.001);
+        let projection = length(transpose(camera.view_proj)[0].xyz);
+        let depth = 1. / max(input.clip_position.w * projection * params.w, 1e-5);
+        (*split).residual = vec4<f32>((lit.color.rgb - light * surface.base) * modulate, ratio);
+        (*split).irradiance = vec4<f32>(light * modulate, min(depth, 65504.));
+        // One covered sample contributes [1, 1.219) to the guide. After
+        // 1x/4x resolve the integer quarter identifies coverage exactly.
+        let profile = clamp(material.organic_type[0].y, 0., 6.);
+        let guide = 1. + (profile + layers.normal_view * 0.875) / 32.;
+        (*split).albedo = vec4<f32>(sqrt(max(surface.base, vec3<f32>(0.))), guide);
+    }
     return FragmentOutput(
         vec4<f32>(lit.color.rgb * input.modulation.rgb, lit.color.a),
         vec4<f32>(lit.glare_delta.rgb * input.modulation.rgb, lit.glare_delta.a),

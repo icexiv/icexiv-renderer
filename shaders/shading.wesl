@@ -143,6 +143,7 @@ fn character_cloth_lighting(base: vec3<f32>, normal: vec3<f32>, normal_view: f32
 }
 
 struct SurfaceShadingResult {
+    light_diffuse: vec3<f32>,
     output: FragmentOutput,
     pre_glass_rgb: vec3<f32>,
     direct_specular: vec3<f32>,
@@ -175,7 +176,7 @@ fn resolve_surface_output(
             vec4<f32>(1.0),
         );
         return SurfaceShadingResult(
-            occ_out,
+            vec3<f32>(0.), occ_out,
             surface.occlusion_mult,
             vec3<f32>(0.0),
             vec3<f32>(0.0),
@@ -557,17 +558,20 @@ fn resolve_surface_output(
     }
     if material.alpha_policy_params.w < 0.5 { out.color.a = 1.0; }
     out.glare_delta.a = out.color.a;
-    if material.specular_glare.w > 0.0 {
+    if typed || material.specular_glare.w > 0.0 {
         // bg_composite stores peak(glare) / peak(scene) beside its color.
         // BrightPassFilter multiplies the original RGB by that scalar.
-        let reflection_glare = direct_specular * camera.viewport.z * key_visibility
+        let reflection_glare = point_specular + direct_specular * camera.viewport.z * key_visibility
             + environment_specular * ambient_visibility * camera.viewport.w;
-        let glare = reflection_glare + surface.emissive * material.specular_glare.w;
+        let glare = reflection_glare + (color_layers.emissive + unscaled_emissive + surface.ring_emission)
+            * select(material.specular_glare.w, 1., typed);
         let peak_scene = max(0.001, max(out.color.r, max(out.color.g, out.color.b)));
         let ratio = max(glare.r, max(glare.g, glare.b)) / peak_scene;
         out.glare_delta = vec4<f32>(out.color.rgb * (ratio - 1.0), out.color.a);
     }
+    let light_diffuse = diffuse_weight * (direct_light + ambient * ambient_scale * diffuse_ao * camera.viewport.w);
     return SurfaceShadingResult(
+        select(vec3<f32>(0.), light_diffuse, lighting_enabled),
         out,
         pre_glass_rgb,
         scaled_direct_specular,

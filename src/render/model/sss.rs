@@ -1,4 +1,4 @@
-//! Depth-equal skin coverage followed by two separable HDR passes.
+//! Shade skin once against opaque depth, then diffuse its irradiance before transparency.
 use super::*;
 
 pub(super) fn skin(b: &DrawBatch) -> bool {
@@ -10,10 +10,29 @@ pub(super) fn skin(b: &DrawBatch) -> bool {
             PreparedRenderPass::Opaque | PreparedRenderPass::Cutout
         )
 }
-struct Targets {
-    scene: wgpu::TextureView,
-    guide: wgpu::TextureView,
+struct Layer {
+    resolved: wgpu::TextureView,
     msaa: Option<wgpu::TextureView>,
+}
+
+impl Layer {
+    fn attachment(&self) -> Option<wgpu::RenderPassColorAttachment<'_>> {
+        Some(wgpu::RenderPassColorAttachment {
+            view: self.msaa.as_ref().unwrap_or(&self.resolved),
+            resolve_target: self.msaa.as_ref().map(|_| &self.resolved),
+            depth_slice: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+        })
+    }
+}
+struct Targets {
+    viewport: [u32; 2],
+    residual: Layer,
+    light: Layer,
+    albedo: Layer,
     intermediate: wgpu::TextureView,
     groups: [wgpu::BindGroup; 2],
 }
@@ -25,79 +44,71 @@ impl Targets {
     ) -> Self {
         let [width, height] = viewport;
         let device = &ctx.gpu.device;
-        let guide = create_post_texture(
-            device,
-            "skin coverage, projection and view depth",
-            width,
-            height,
-            if cfg!(test) {
-                wgpu::TextureUsages::COPY_SRC
-            } else {
-                wgpu::TextureUsages::empty()
-            },
-        )
-        .create_view(&Default::default());
-        let intermediate = create_post_texture(
-            device,
-            "horizontal diffusion",
-            width,
-            height,
-            if cfg!(test) {
-                wgpu::TextureUsages::COPY_SRC
-            } else {
-                wgpu::TextureUsages::empty()
-            },
-        )
-        .create_view(&Default::default());
-        let msaa = (ctx.gpu.msaa_samples > 1).then(|| {
+        let samples = ctx.gpu.msaa_samples;
+        let make = |label, sample_count| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
-                    label: Some("skin coverage"),
+                    label: Some(label),
                     size: wgpu::Extent3d {
                         width,
                         height,
                         depth_or_array_layers: 1,
                     },
                     mip_level_count: 1,
-                    sample_count: ctx.gpu.msaa_samples,
+                    sample_count,
                     dimension: wgpu::TextureDimension::D2,
                     format: POST_FORMAT,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING
+                        | if cfg!(test) && sample_count == 1 {
+                            wgpu::TextureUsages::COPY_SRC
+                        } else {
+                            wgpu::TextureUsages::empty()
+                        },
                     view_formats: &[],
                 })
                 .create_view(&Default::default())
-        });
+        };
+        let layer = |label| Layer {
+            resolved: make(label, 1),
+            msaa: (samples > 1).then(|| make(label, samples)),
+        };
+        let residual = layer("skin specular and emission");
+        let light = layer("skin irradiance and projected depth");
+        let albedo = layer("skin sqrt albedo and coverage");
+        let intermediate = make("horizontal diffusion", 1);
         let groups = std::array::from_fn(|i| {
-            let source = if i == 0 {
-                &ctx.targets.post_process.as_ref().unwrap().scene_view
-            } else {
-                &intermediate
-            };
+            let mut views = vec![
+                if i == 0 {
+                    &light.resolved
+                } else {
+                    &intermediate
+                },
+                &albedo.resolved,
+            ];
+            if i == 1 {
+                views.push(&residual.resolved);
+                views.extend(albedo.msaa.iter());
+            }
+            let entries = views
+                .into_iter()
+                .enumerate()
+                .map(|(binding, v)| wgpu::BindGroupEntry {
+                    binding: binding as u32,
+                    resource: wgpu::BindingResource::TextureView(v),
+                })
+                .collect::<Vec<_>>();
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("diffusion inputs"),
                 layout: &filters[i].get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(source),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&guide),
-                    },
-                ],
+                entries: &entries,
             })
         });
         Self {
-            scene: ctx
-                .targets
-                .post_process
-                .as_ref()
-                .unwrap()
-                .scene_view
-                .clone(),
-            guide,
-            msaa,
+            viewport,
+            residual,
+            light,
+            albedo,
             intermediate,
             groups,
         }
@@ -106,7 +117,7 @@ impl Targets {
 pub(super) struct Diffusion {
     targets: Targets,
     filters: [wgpu::RenderPipeline; 2],
-    guides: HashMap<(MaterialLayoutKind, bool), SurfacePipeline>,
+    skin_pipelines: HashMap<(MaterialLayoutKind, bool), SurfacePipeline>,
 }
 impl Diffusion {
     pub(super) fn prepare(
@@ -135,8 +146,14 @@ impl Diffusion {
                     },
                     fragment: Some(wgpu::FragmentState {
                         module: &shader,
-                        entry_point: Some(["fs_x", "fs_y"][i]),
-                        targets: &[Some(POST_FORMAT.into())],
+                        entry_point: Some(if i == 0 {
+                            "fs_x"
+                        } else if ctx.gpu.msaa_samples == 1 {
+                            "fs_y"
+                        } else {
+                            "fs_y_msaa"
+                        }),
+                        targets: &[Some(POST_FORMAT.into()), Some(POST_FORMAT.into())][..i + 1],
                         compilation_options: Default::default(),
                     }),
                     primitive: Default::default(),
@@ -152,29 +169,32 @@ impl Diffusion {
             Self {
                 targets: Targets::new(ctx, viewport, &filters),
                 filters,
-                guides: HashMap::new(),
+                skin_pipelines: HashMap::new(),
             }
         });
-        if result.targets.scene != ctx.targets.post_process.as_ref().unwrap().scene_view {
+        if result.targets.viewport != viewport {
             result.targets = Targets::new(ctx, viewport, &result.filters);
         }
         for (layout, cull) in culls {
-            result.guides.entry((layout, cull)).or_insert_with(|| {
-                create_model_pipeline_with_fragment_entry(
-                    device,
-                    ctx.model_shader(layout, false),
-                    &ctx.gpu.model_pipeline_layout[&layout],
-                    "skin coverage, projection and view depth",
-                    ModelPipelineBlend::Opaque,
-                    "fs_skin_guide",
-                    cull,
-                    ctx.gpu.msaa_samples,
-                )
-            });
+            result
+                .skin_pipelines
+                .entry((layout, cull))
+                .or_insert_with(|| {
+                    create_model_pipeline_with_fragment_entry(
+                        device,
+                        ctx.model_shader(layout, false),
+                        &ctx.gpu.model_pipeline_layout[&layout],
+                        "skin MRT",
+                        ModelPipelineBlend::Opaque,
+                        "fs_skin",
+                        cull,
+                        ctx.gpu.msaa_samples,
+                    )
+                });
         }
         result
     }
-    pub(super) fn draw_guide(
+    pub(super) fn draw_skin(
         &self,
         encoder: &mut FrameEncoder,
         ctx: &ModelRenderContext,
@@ -183,22 +203,22 @@ impl Diffusion {
         lods: &[FrameLod],
         auras: &[&ModelVfxAuraResource],
         dissolves: &[&VfxDissolveResource],
+        capture: &mut Option<Vec<SurfaceDraw>>,
     ) {
         let t = &self.targets;
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("skin coverage"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: t.msaa.as_ref().unwrap_or(&t.guide),
-                resolve_target: t.msaa.as_ref().map(|_| &t.guide),
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
+            label: Some("skin MRT"),
+            color_attachments: &[
+                t.residual.attachment(),
+                t.light.attachment(),
+                t.albedo.attachment(),
+            ],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: depth,
-                depth_ops: None,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                }),
                 stencil_ops: None,
             }),
             ..Default::default()
@@ -212,14 +232,14 @@ impl Diffusion {
             for b in m.batches_for_lod(&lods[i]).filter(|b| skin(b)) {
                 pass.set_vertex_buffer(0, m.asset.vertex_buffer.slice(..));
                 pass.set_index_buffer(m.asset.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                self.guides[&(b.layout, !b.render_backfaces())].draw(
+                self.skin_pipelines[&(b.layout, !b.render_backfaces())].draw(
                     &mut pass,
                     (i, m),
                     b,
                     None,
                     auras,
                     dissolves,
-                    &mut None,
+                    capture,
                 );
             }
         }
@@ -246,10 +266,12 @@ impl Diffusion {
 
 #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
 impl ModelRenderContext {
-    pub(crate) fn skin_attachments(&self) -> [(&'static str, &wgpu::Texture); 2] {
+    pub(crate) fn skin_attachments(&self) -> [(&'static str, &wgpu::Texture); 4] {
         let targets = &self.targets.diffusion.as_ref().unwrap().targets;
         [
-            ("guide", targets.guide.texture()),
+            ("light", targets.light.resolved.texture()),
+            ("albedo", targets.albedo.resolved.texture()),
+            ("residual", targets.residual.resolved.texture()),
             ("horizontal", targets.intermediate.texture()),
         ]
     }
