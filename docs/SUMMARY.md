@@ -63,6 +63,7 @@
   - [Step 3 · 大文件拆分、API 收敛与命名收尾](refactoring/03-code-hygiene-and-api-cleanup.md)
   - [Phase 1 · IBL 粗糙度封顶、Legacy 双路高光与 Sheen 对齐](refactoring/04-ffxiv-lighting-and-ibl-parity.md)
   - [Phase 2 · Hair Marschner 三瓣与材质类型表对齐](refactoring/05-hair-marschner-and-shader-types.md)
+  - [Phase 3 · 按需 3-MRT 乘反照率前 SSS 与 `ToneMapLut`](refactoring/06-pre-albedo-sss-and-tonemap-parity.md)
 - [发版前测试规范与检查清单](release-checklist.md)
 - [文档归档](archive/README.md)
 
