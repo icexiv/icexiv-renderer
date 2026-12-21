@@ -60,6 +60,8 @@ struct Material {
     @if(!fog) uv_scroll_masks2: vec4<f32>, // secondary base, normal and specular
     @if(!fog) uv_scroll_masks3: vec4<f32>, // ColorTable index, other
     @if(!fog) feature_params: vec4<f32>, // x: use flow0 tangent, y: water, z: secondary bindings, w: bg specular channels
+    @if(pbr) shader_types: array<vec4<f32>, 96>,
+    @if(organic) organic_type: array<vec4<f32>, 3>,
     @if(!fog) family_params: vec4<f32>, // x: exact characterlegacy, y: exact character/legacy Final
     @if(!fog) secondary_map_params: vec4<f32>, // xyz: secondary color/normal/specular present, w: GetMultiValues blend
     @if(!fog) draw_role_params: vec4<f32>, // x: lightshaft, y: transparent crest fallback, z: base material fallback
@@ -143,6 +145,7 @@ struct VertexOutput {
     @if(organic) @location(9) wrinkle_weights: vec4<f32>,
     @if(organic) @location(10) wrinkle_weights_extra: vec2<f32>,
     @if(organic) @location(11) face_paint_uv: vec2<f32>,
+    @if(organic) @location(13) strand: vec3<f32>,
     @if(crystal) @location(9) crystal_emission: vec4<f32>,
     @if(crystal) @location(10) crystal_gain: f32,
     @if(water) @location(9) water_column: f32,

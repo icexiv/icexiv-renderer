@@ -43,6 +43,7 @@ struct SurfaceSamples {
     specular: vec4<f32>,
     secondary_specular: vec3<f32>,
     emissive: vec3<f32>,
+    mask_alpha: f32,
     mask: vec3<f32>,
     properties: vec4<f32>,
     secondary_blend: f32,
@@ -150,6 +151,11 @@ fn resolve_surface_samples(input: VertexOutput, pair: ColorTableBlend) -> Surfac
     var out: SurfaceSamples;
     @if(shaft) out.normal = vec4<f32>(0.5, 0.5, 1., 1.);
     @if(!shaft) out.normal = textureSampleBias(normal_texture, linear_repeat, normal_uv, mip_bias);
+    @if(organic) if material.organic_type[0].x == 1. {
+        // hair.1 samples XY for the normal, ZW for highlights and coverage.
+        out.normal.b = textureSampleBias(normal_texture, linear_repeat, input.uv1_texcoord2.xy, mip_bias).b;
+        out.normal.a = textureSampleBias(normal_texture, linear_repeat, input.uv1_texcoord2.xy, mip_bias - 4.).a;
+    }
     @if(water) if material.feature_params.y > 0.5 && material.params.z > 0.5 {
         out.normal = water_wave_sample(input);
     }
@@ -200,7 +206,9 @@ fn resolve_surface_samples(input: VertexOutput, pair: ColorTableBlend) -> Surfac
         out.secondary_specular,
         out.secondary_blend * material.secondary_map_params.z,
     );
-    out.mask = resolve_mask(mask_uv);
+    let packed_mask = resolve_mask(mask_uv);
+    out.mask = packed_mask.rgb;
+    out.mask_alpha = packed_mask.a;
     out.properties = resolve_material_properties(out.mask, pair);
     let has_bg_specular = material.properties.y > 0.5 || material.secondary_map_params.z > 0.5;
     if material.feature_params.w > 0.5 && has_bg_specular {
@@ -234,6 +242,7 @@ fn resolve_surface_samples(input: VertexOutput, pair: ColorTableBlend) -> Surfac
 }
 
 struct SurfaceState {
+    transmission_mask: f32,
     base: vec3<f32>,
     normal: vec3<f32>,
     mask: vec3<f32>,
@@ -342,7 +351,21 @@ fn resolve_surface_state(
         detail_array,
     );
     out.mask = samples.mask;
+    out.transmission_mask = samples.mask.b;
+    var fur_length = 0.;
+    @if(organic) fur_length = material.organic_type[2].x;
+    @if(pbr) if material.family_params.y > 0.5 && material.family_params.x < 0.5 {
+        let id = select(extra.tile_a.z, extra.tile_b.z, extra.tile_blend > 0.5);
+        fur_length = material.shader_types[3u*u32(clamp(id, 0., 31.))+2u].x;
+    }
+    if fur_length > 0. && material.array_params.z > 0.5 {
+        out.transmission_mask = 1. - (1. - samples.mask.b) * tile_array.orb.r;
+    }
     out.properties = samples.properties;
+    @if(pbr) if material.family_params.y > 0.5 && material.family_params.x < 0.5 {
+        let bias = 2.*out.properties.y - 1.;
+        out.properties.y = samples.mask.g + bias*select(samples.mask.g, 1.-samples.mask.g, bias >= 0.);
+    }
     // Modern character.shpk PS1 modulates roughness via W3C Soft Light with tile ORB.g.
     if material.array_params.z > 0.5 && material.family_params.x <= 0.5 && tile_array.normal_weight > 0.001 {
         out.properties.y = soft_light_roughness(out.properties.y, tile_array.orb.g);
@@ -429,7 +452,9 @@ fn resolve_surface_state(
     }
     @if(organic) if material.skin_optics.x > 0.5 {
         let lip = select(0., clamp(samples.normal.a * material.character_lip.a, 0., 1.), material.params.z > 0.5);
-        out.properties.y *= mix(1., material.skin_optics.y, lip);
+        let x = samples.mask.g * mix(1., material.skin_optics.y, lip);
+        out.properties.y = soft_light_roughness(x, select(0.5, tile_array.orb.g, material.array_params.z > 0.5));
+        out.properties.w = samples.mask.r * input.color.b * out.tile_specular_scale;
     }
     var foam = 0.;
     @if(water) if material.whitecap_layers[1].w > 1.5 {
@@ -723,12 +748,12 @@ fn resolve_texture_mip_bias() -> f32 {
     );
 }
 
-fn resolve_mask(uv: vec2<f32>) -> vec3<f32> {
+fn resolve_mask(uv: vec2<f32>) -> vec4<f32> {
     if material.params.w <= 0.5 {
-        return vec3<f32>(1.0, material.specular_color.a, material.params.y);
+        return vec4<f32>(1.0, material.specular_color.a, material.params.y, 1.);
     }
-    @if(!has_mask) return vec3<f32>(1.,material.specular_color.a,material.params.y);
-    @if(has_mask) return textureSampleBias(mask_texture, linear_repeat, uv, resolve_texture_mip_bias()).rgb;
+    @if(!has_mask) return vec4<f32>(1.,material.specular_color.a,material.params.y, 1.);
+    @if(has_mask) return textureSampleBias(mask_texture, linear_repeat, uv, resolve_texture_mip_bias());
 }
 
 fn resolve_material_properties(mask: vec3<f32>, pair: ColorTableBlend) -> vec4<f32> {

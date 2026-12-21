@@ -1177,7 +1177,7 @@ fn model_shader_uses_camera_aware_energy_conserving_metal_lighting() {
 
     for required in [
         "let view = resolve_view_direction(input.world_position);",
-        "let f0 = mix(dielectric_f0",
+        "let f0 = mix(select(dielectric_f0, vec3<f32>(0.04), typed)",
         "* (1.0 - metalness)",
         "studio_environment(reflection, roughness)",
         "hemisphere_irradiance(normal, view)",
@@ -6070,3 +6070,34 @@ mod bg_environment_tests;
 #[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
 #[path = "material_optics_tests.rs"]
 pub(crate) mod material_optics_tests;
+
+#[test]
+fn hair_highlight_uses_normal_blue_independently_of_roughness() {
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_organic.wgsl"));
+    let base = shader_fn_body(shader, "resolve_character_family_base");
+    assert!(base.contains("saturate((samples.normal.b - 0.015) / 0.985)"));
+    assert!(!base.contains("samples.mask.g"));
+    assert!(base.contains("samples.mask_alpha * material.shader_diffuse_color.rgb"));
+    assert!(shader.contains("surface.mask.r * surface.mask.r"));
+}
+
+#[test]
+fn point_specular_uses_shadowed_attenuation_and_material_lobes() {
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
+    let body = shader_fn_body(shader, "resolve_surface_output");
+    let points = body
+        .split_once("var point_specular")
+        .unwrap()
+        .1
+        .split_once("let reflection =")
+        .unwrap()
+        .0;
+    for term in [
+        "marschner(",
+        "legacy_reflection_lobe(",
+        "ggx_anisotropic_distribution(",
+        "attenuation * point_visibility[i]",
+    ] {
+        assert!(points.contains(term), "{term}");
+    }
+}

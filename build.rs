@@ -167,6 +167,7 @@ fn material_shaders() {
                         "vec4<f32>" => "[f32;4]",
                         "vec4<u32>" => "[u32;4]",
                         "array<vec4<f32>, 3>" => "[[f32;4];3]",
+                        "array<vec4<f32>, 96>" => "[[f32;4];96]",
                         other => panic!("unsupported material field {field}: {other}"),
                     };
                     writeln!(uniforms, "{field}:{rust},").unwrap();

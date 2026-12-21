@@ -1496,3 +1496,170 @@ fn retail_legacy_studio_highlights_keep_headroom() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn retail_hair_highlights_and_strand_direction_are_independent() -> Result<()> {
+    let mut capture = Capture::new(1)?;
+    let mut source = mesh(
+        &mut game()?,
+        "chara/human/c0201/obj/hair/h0001/model/c0201h0001_hir.mdl",
+    )?;
+    let mut draw = |source: &mut LoadedModel, highlights| {
+        for material in &mut source.materials {
+            if material.shader_package_name.as_deref() == Some("hair.shpk") {
+                material.character_colors = Some(ModelMaterialCharacterColors {
+                    decal_texture: None,
+                    colors: crate::render::CharacterAppearanceColors {
+                        main: [0.07, 0.07, 0.07, 1.],
+                        mesh: [1., 0., 0., 1.],
+                        highlights,
+                        ..Default::default()
+                    },
+                });
+            }
+        }
+        let model = capture.ctx.create_model(source, Default::default());
+        capture.draw(
+            &model,
+            [0.35, 0.06, 1.75, 0.],
+            ModelRenderOptions {
+                bloom: false,
+                ..Default::default()
+            },
+        )
+    };
+    let plain = draw(&mut source, false)?;
+    let red = draw(&mut source, true)?;
+    assert!(
+        plain
+            .chunks_exact(4)
+            .zip(red.chunks_exact(4))
+            .any(|(a, b)| b[0].saturating_sub(a[0]) > 32)
+    );
+    for mesh in &mut source.meshes {
+        for v in &mut mesh.vertices {
+            v.flow0 = None;
+        }
+    }
+    let fallback = draw(&mut source, false)?;
+    assert!(plain.iter().zip(fallback).any(|(&a, b)| a.abs_diff(b) > 4));
+    Ok(())
+}
+
+#[test]
+fn retail_point_light_reflects_on_metal_without_diffuse() -> Result<()> {
+    let mut capture = Capture::new(1)?;
+    let mut source = mesh(
+        &mut game()?,
+        "chara/equipment/e0900/model/c0201e0900_top.mdl",
+    )?;
+    for material in &mut source.materials {
+        if let Some(rows) = &mut material.color_table_rows {
+            for row in rows {
+                row.metalness = 1.;
+                row.shader_index = 0;
+                row.sheen_rate = 0.;
+                row.roughness = 0.5;
+            }
+        }
+    }
+    let model = capture.ctx.create_model(&source, Default::default());
+    let mut draw = |power| {
+        capture.draw(
+            &model,
+            [0.35, 0.06, 1.75, 0.],
+            ModelRenderOptions {
+                bloom: false,
+                key_light_intensity: 0.,
+                ambient_intensity: 0.,
+                vfx_point_position: [[0.4, 1.6, 0.55, 2.], [0.; 4]],
+                vfx_point_color: [[4., 1., 0.25, power], [0.; 4]],
+                ..Default::default()
+            },
+        )
+    };
+    let off = draw(0.)?;
+    let on = draw(0.6)?;
+    assert!(
+        off.iter()
+            .zip(on)
+            .filter(|(a, b)| b.saturating_sub(**a) > 8)
+            .count()
+            > 100
+    );
+    Ok(())
+}
+
+#[test]
+fn retail_shader_types_match_fallback_and_marschner_stays_finite() -> Result<()> {
+    use crate::assets::formats::spm;
+    let bytes = game()?.read(spm::PATH)?;
+    assert_eq!(spm::parse(&bytes), Some(spm::retail()));
+    gpu::require_gpu_test_opt_in().map_err(anyhow::Error::msg)?;
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    // Include parallel, antiparallel and grazing directions at zero roughness.
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("strand angular sweep"),
+        source: wgpu::ShaderSource::Wgsl(
+            concat!(
+                include_str!(concat!(env!("OUT_DIR"), "/model_organic.wgsl")),
+                r#"
+@group(0) @binding(31) var<storage,read_write> samples_out: array<vec4<f32>>;
+@compute @workgroup_size(1)
+fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
+    let a = f32(id.x)/16.-1.;
+    let b = f32(id.y)/16.-1.;
+    let t = vec3<f32>(1.,0.,0.);
+    let v = vec3<f32>(a,sqrt(1.-a*a),0.);
+    let l = vec3<f32>(b,sqrt(1.-b*b),0.);
+    let shifts = vec4<f32>(0.8,radians(vec3<f32>(13.,14.,15.)));
+    let lobes = marschner(t,v,l,f32(id.z)*0.5,vec3<f32>(0.,0.1,1.),1.,shifts,vec2<f32>(0.7,0.3));
+    samples_out[id.x+33u*(id.y+33u*id.z)] = vec4<f32>(lobes,0.);
+}"#
+            )
+            .into(),
+        ),
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: &shader,
+        entry_point: Some("probe"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 33 * 33 * 3 * 16,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[wgpu::BindGroupEntry {
+            binding: 31,
+            resource: buffer.as_entire_binding(),
+        }],
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(33, 33, 3);
+    }
+    queue.submit([encoder.finish()]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    wgpu::util::DownloadBuffer::read_buffer(&device, &queue, &buffer.slice(..), move |r| {
+        tx.send(r.map(|b| b.to_vec())).unwrap();
+    });
+    device.poll(wgpu::PollType::wait_indefinitely())?;
+    let bytes = rx.recv()??;
+    let rgb = bytemuck::cast_slice::<u8, [f32; 4]>(&bytes);
+    assert!(rgb.iter().flatten().all(|v| v.is_finite() && *v >= 0.));
+    assert!(rgb.iter().any(|v| v[2] > v[1] && v[1] > v[0] && v[0] > 0.));
+    Ok(())
+}

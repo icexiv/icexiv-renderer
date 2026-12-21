@@ -316,7 +316,29 @@ pub(super) async fn assign_model_materials_from_async_resource<R: AsyncResource 
         }
         selected.push((index, name, input));
     }
+    use crate::assets::formats::spm;
+    let uses_types = selected.iter().any(|(_, _, file)| {
+        file.as_ref().is_some_and(|f| {
+            matches!(
+                f.material.shader_package_name.as_str(),
+                "hair.shpk" | "skin.shpk" | "character.shpk" | "iris.shpk"
+            )
+        })
+    });
+    if uses_types {
+        dependency_paths.push(spm::PATH.to_owned());
+    }
     let dependencies = ReadLayer::fetch(resource, dependency_paths).await;
+    let types = if uses_types {
+        dependencies
+            .read(spm::PATH)
+            .await
+            .ok()
+            .and_then(|b| spm::parse(&b))
+            .filter(|t| *t != spm::retail())
+    } else {
+        None
+    };
     let mut shaders = HashMap::new();
     for (material_index, material_name, input) in selected {
         let slot = materials.len();
@@ -334,7 +356,8 @@ pub(super) async fn assign_model_materials_from_async_resource<R: AsyncResource 
             color_table_sources,
         )
         .await;
-        let material = reuse_loaded_material_for_missing_reference(material, materials);
+        let mut material = reuse_loaded_material_for_missing_reference(material, materials);
+        material.shader_types = types.map(Box::new);
         materials.push(material);
         slots.push((material_index, slot));
     }
@@ -747,6 +770,10 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
         vertex_alpha_to_one,
         shadow_alpha_threshold,
         normal_scale,
+        shader_types: None,
+        shader_type: semantics
+            .material_constant_first_f32(0x59bd_a0b1)
+            .map(|v| v as u8),
         shader_diffuse_color,
         shader_emissive_color,
         ssao_mask,

@@ -107,6 +107,17 @@ fn surface_vertex(input: VertexInput) -> VertexOutput {
         if mode == 26. { out.debug_attribute = input.flow0.xyz; }
         if mode == 27. { out.debug_attribute = input.flow1.xyz; }
     }
+    @if(organic) if material.organic_type[0].x == 1. {
+        // Hair VS TANGENT0 is the packed MDL flow, distinct from BINORMAL0.
+        var strand = input.flow0.xyz * 2. - 1.;
+        if dot(input.flow0.xyz, input.flow0.xyz) == 0. { strand = vec3<f32>(0.); }
+        if joint_data.count > 0u {
+            strand = skin_vertex(vec4<f32>(input.position, 1.), input.normal, strand,
+                input.joints, input.weights0, input.weights1).bitangent;
+        }
+        let world_strand = (joint_data.world * vec4<f32>(strand, 0.)).xyz;
+        out.strand = world_strand / max(length(world_strand), 1e-6);
+    }
     @if(bg || water || pbr) out.authored_tangent = input.flow0.xyz;
     @if(stockings) {
         // Stockings VS2 carries a second packed bitangent for the skin UVs.

@@ -389,9 +389,12 @@ fn check_webgpu_limits(
             "NAGA {name} {} {slots:?} storage buffers {buffers} groups {by_group:?} calls {functions} expressions {expressions}",
             entry.name
         );
-        assert!(buffers <= 8);
+        assert!(buffers <= 4, "{name} uses {buffers} storage buffers");
         if name.starts_with("model_") {
-            assert!(varyings <= if name.contains("_debug") { 13 } else { 12 });
+            let strand = name.starts_with("model_organic")
+                || name.starts_with("model_iris")
+                || name.starts_with("model_skinaura");
+            assert!(varyings <= 12 + usize::from(strand) + usize::from(name.contains("_debug")));
             assert!(samplers <= 7 && storage <= 2 && buffers <= 4);
         }
         assert!(
@@ -609,7 +612,12 @@ fn material_layout_budgets_and_semantic_varyings() {
                     }
                 }
             }
-            assert!((16..1552).contains(&bytes));
+            let type_bytes = match kind {
+                L::CharacterPbr(_) => 32 * 48,
+                L::CharacterOrganic(_) => 48,
+                _ => 0,
+            };
+            assert!((16..1552).contains(&(bytes - type_bytes)));
             let vertex = module
                 .entry_points
                 .iter()
@@ -637,12 +645,18 @@ fn material_layout_budgets_and_semantic_varyings() {
             if debug {
                 continue;
             }
-            assert!((4..=12).contains(&names.len()));
+            assert!(
+                (4..=12)
+                    .contains(&(names.len() - usize::from(matches!(kind, L::CharacterOrganic(_)))))
+            );
             let expected: &[&str] = match kind {
                 L::CharacterStockings => &["underlay_frame", "underlay_color"],
-                L::CharacterOrganic(_) => {
-                    &["face_paint_uv", "wrinkle_weights", "wrinkle_weights_extra"]
-                }
+                L::CharacterOrganic(_) => &[
+                    "face_paint_uv",
+                    "wrinkle_weights",
+                    "wrinkle_weights_extra",
+                    "strand",
+                ],
                 L::OpticalWater => &["water_column"],
                 L::OpticalCrystal => &["crystal_emission", "crystal_gain"],
                 L::SpecialLightShaft => {

@@ -776,6 +776,10 @@ pub struct ModelMaterial {
     pub shadow_alpha_threshold: f32,
     #[serde(default = "default_material_normal_scale")]
     pub normal_scale: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shader_types: Option<Box<crate::assets::formats::spm::ShaderTypes>>,
+    #[serde(default)]
+    pub shader_type: Option<u8>,
     #[serde(default = "default_material_shader_diffuse_color")]
     pub shader_diffuse_color: [f32; 4],
     #[serde(default = "default_material_shader_emissive_color")]
@@ -3944,6 +3948,8 @@ pub struct ColorTableRowColors {
     pub specular_strength: f32,
     pub roughness: f32,
     pub metalness: f32,
+    #[serde(default)]
+    pub shader_index: u8,
     pub anisotropy: f32,
     /// ColorTable Tile Alpha，属于 tile 属性，不等同于材质整体透明度。
     pub tile_alpha: f32,
@@ -3975,6 +3981,7 @@ impl Default for ColorTableRowColors {
             specular_strength: 1.0,
             roughness: 0.5,
             metalness: 0.0,
+            shader_index: 0,
             anisotropy: 0.0,
             tile_alpha: 1.0,
             tile_index: 0.0,

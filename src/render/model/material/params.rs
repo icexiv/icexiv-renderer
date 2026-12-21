@@ -174,6 +174,8 @@ pub(crate) fn fallback_material() -> ModelMaterial {
         vertex_alpha_to_one: 0.0,
         shadow_alpha_threshold: 0.5,
         normal_scale: 1.0,
+        shader_types: None,
+        shader_type: None,
         shader_diffuse_color: [1.0, 1.0, 1.0, 1.0],
         shader_emissive_color: [0.0, 0.0, 0.0, 1.0],
         ssao_mask: 1.0,
@@ -896,10 +898,6 @@ pub(crate) fn material_character_color_channels(
             if colors.highlights {
                 channels.mesh = with_flag(colors.mesh, 1.0);
             }
-            // 头发/尾/兔耳的 mask R 通道是发丝明暗渐变（AO）；脸部 hair 材质
-            // （眉毛/睫毛，obj/face 下）的 mask R 同样是明暗细节图（眉发丝纹理
-            // + 睫毛区中灰压暗，真实纹理解码），一并作明暗细节——脸部毛发只取
-            // 发色平色会亮成白粉点（敖龙女睫毛实证）。
             channels.params = [1.0, 0.0, 0.0, 0.0];
         }
         MaterialShaderFamily::Iris => {

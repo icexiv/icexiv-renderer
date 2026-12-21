@@ -5,10 +5,10 @@ import package::point_shadow::model_point_visibility;
 // Compiled for each selected material profile by build.rs.
 import package::dissolve::dissolve_color;
 import package::aura::resolve_aura_surface_color;
-import package::bindings::{FragmentOutput, VertexOutput, camera, face_decal_texture, linear_clamp, linear_repeat, mask_texture, material, toon_ramp, sphere_array, iris_reflection};
+import package::bindings::{FragmentOutput, VertexOutput, camera, face_decal_texture, linear_clamp, material, toon_ramp, sphere_array, iris_reflection};
 import package::world_environment::{weather_fog, weather_sh, weather_sky};
-import package::lighting::{PREVIEW_AMBIENT_SCALE, PREVIEW_DIRECT_DIFFUSE_SCALE, PREVIEW_DIRECT_SPECULAR_SCALE, PREVIEW_KEY_COLOR, PREVIEW_LEGACY_KEY, PREVIEW_LEGACY_FILL, environment_fresnel_weight, legacy_directional_gloss, legacy_reflection_lobe, fresnel_schlick, ggx_anisotropic_distribution, ggx_distribution, ggx_geometry_schlick, hemisphere_irradiance, legacy_camera_reflection_lobe, resolve_anisotropy_frame, studio_environment};
-import package::surface::{ExtraProperties, SurfaceSamples, SurfaceState, resolve_specular_mask_factor, resolve_texture_mip_bias, resolve_uv};
+import package::lighting::{marschner, backscatter, PREVIEW_AMBIENT_SCALE, PREVIEW_DIRECT_DIFFUSE_SCALE, PREVIEW_DIRECT_SPECULAR_SCALE, PREVIEW_KEY_COLOR, PREVIEW_LEGACY_KEY, PREVIEW_LEGACY_FILL, environment_fresnel_weight, legacy_directional_gloss, legacy_reflection_lobe, fresnel_schlick, ggx_anisotropic_distribution, ggx_distribution, ggx_geometry_schlick, hemisphere_irradiance, legacy_camera_reflection_lobe, resolve_anisotropy_frame, studio_environment};
+import package::surface::{ExtraProperties, SurfaceSamples, SurfaceState, resolve_specular_mask_factor};
 
 // characterinc PS3 samples the centre of the authored ramp row at LOD 0.
 @if(!toon) fn sample_toon_ramp(x: f32, row: f32) -> vec3<f32> { return vec3<f32>(0.); }
@@ -52,30 +52,13 @@ fn resolve_character_family_base(
                 color = mix(color, tint, saturate(mask * material.character_decal.a));
             }
         }
-        // hair family：MainColor 乘 diffuse；头发/尾/兔耳无 base 纹理，mask **R 通道**
-        // 是发丝明暗渐变（AO，真实纹理解码验证：R=渐变、G=挑染区域、B≈常量、
-        // A=R 副本）作明暗细节；脸部 hair 材质（眉毛/睫毛）的 mask R 同为明暗
-        // 细节图（眉发丝纹理 + 睫毛区压暗），平色发色会亮成白粉点（敖龙女实证）。
-        // MeshColor 挑染区域用 **G 通道**。
+        // hair.1:67-81. Normal B uses TEXCOORD.zw independently of mask G.
         if material.character_main.a > 0.5 {
-            let use_mask_detail = material.character_params.x > 0.5 && material.params.w > 0.5;
-            let hair_detail = select(vec3<f32>(1.0), vec3<f32>(samples.mask.r), use_mask_detail);
-            var hair_color = hair_detail * material.character_main.rgb;
-            if material.character_mesh.a > 0.5 && material.params.w > 0.5 {
-                let mask_uv = resolve_uv(input, material.uv_sources0.z, material.uv_scroll_masks0.z);
-                let hair_mask = textureSampleBias(
-                    mask_texture,
-                    linear_repeat,
-                    mask_uv,
-                    resolve_texture_mip_bias(),
-                );
-                hair_color = mix(
-                    hair_color,
-                    hair_detail * material.character_mesh.rgb,
-                    clamp(hair_mask.g * material.character_mesh.a, 0.0, 1.0),
-                );
-            }
-            color = hair_color;
+            let h = saturate((samples.normal.b - 0.015) / 0.985) * material.character_mesh.a;
+            let tint = mix(material.character_main.rgb, material.character_mesh.rgb, h);
+            let diffuse = samples.mask_alpha * material.shader_diffuse_color.rgb;
+            color = tint * diffuse * diffuse;
+            if material.multi_specular_vertex_mode.w == 0. { color *= input.color.rgb; }
         }
         // iris family（MeddleTools iris.shpk 节点组）：单眼材质双眼共享，顶点色
         // G>0.5 选右眼色；diffuse × mix(眼白 g_WhiteEyeColor, 虹膜色, mask.B)。
@@ -212,11 +195,37 @@ fn resolve_surface_output(
     let normal = normalize(surface.normal);
     let light = normalize(camera.light_dir.xyz);
     let view = resolve_view_direction(input.world_position);
-    let half_dir = normalize(light + view);
+    let half_dir = (light + view) / max(length(light + view), 1e-6);
     let normal_light = max(dot(normal, light), 0.0);
-    let normal_view = clamp(dot(normal, view), 0.001, 1.0);
+    let normal_view = saturate(abs(dot(normal, view)));
     let view_half = max(dot(view, half_dir), 0.0);
-    let metalness = clamp(surface.properties.x, 0.0, 1.0);
+    let is_skin = material.skin_optics.x > 0.5 || subshader == 5u;
+    let modern = material.family_params.y > 0.5 && material.family_params.x < 0.5;
+    // Three packed vectors per type: P0/4/12/28, P32/36/40/44, P48/52/56.
+    var controls = vec4<f32>(0.);
+    var shifts = vec4<f32>(0.);
+    var fur = vec4<f32>(0.);
+    var strand = normal;
+    @if(pbr) if modern {
+        let table_id = select(extra.tile_a.z, extra.tile_b.z, extra.tile_blend > 0.5);
+        let id = u32(clamp(table_id, 0., 31.))*3u;
+        controls = material.shader_types[id];
+        shifts = material.shader_types[id+1u];
+        fur = material.shader_types[id+2u];
+    }
+    @if(organic) {
+        controls = material.organic_type[0];
+        shifts = material.organic_type[1];
+        fur = material.organic_type[2];
+        let projected = cross(cross(normal, input.strand),normal);
+        let len2 = dot(projected,projected);
+        if len2 > 1e-8 { strand = projected * inverseSqrt(len2); }
+    }
+    let hair = controls.x == 1.;
+    let transmission = controls.z > 0. || fur.x > 0.;
+    let m = select(1., saturate(surface.transmission_mask), transmission);
+    let absorption = controls.z*(1.-m);
+    let metalness = select(clamp(surface.properties.x, 0.0, 1.0), 0., transmission || controls.w > 0.);
     let specular_strength = max(surface.properties.w, 0.0);
     // Modern Roughness is independent from GlossStrength. Installed Legacy
     // DXBC writes exp2(-GlossStrength / 15) into the same MRT component for
@@ -259,7 +268,8 @@ fn resolve_surface_output(
         vec3<f32>(0.0),
         vec3<f32>(1.0),
     );
-    let f0 = mix(dielectric_f0, clamp(surface.base, vec3<f32>(0.0), vec3<f32>(1.0)), metalness);
+    let typed = modern || hair || is_skin || controls.x == 3.;
+    let f0 = mix(select(dielectric_f0, vec3<f32>(0.04), typed), clamp(surface.base, vec3<f32>(0.0), vec3<f32>(1.0)), metalness);
     let fresnel = fresnel_schlick(view_half, f0);
     let anisotropy_frame = resolve_anisotropy_frame(input, normal);
     let distribution = ggx_anisotropic_distribution(
@@ -271,40 +281,28 @@ fn resolve_surface_output(
     );
     let geometry = ggx_geometry_schlick(normal_view, roughness)
         * ggx_geometry_schlick(normal_light, roughness);
-    let specular_brdf = distribution * geometry * fresnel
-        / max(4.0 * normal_view * normal_light, 0.001);
+    // P28 selects the second, narrower GGX distribution (directionallighting.1:289-354).
+    var dg = distribution * geometry;
+    if controls.w > 0. {
+        let narrow = max(roughness*roughness,0.001);
+        let d2 = ggx_distribution(saturate(dot(normal,half_dir)),narrow);
+        let g2 = ggx_geometry_schlick(normal_view,narrow)*ggx_geometry_schlick(normal_light,narrow);
+        dg = mix(dg,d2*g2,0.15);
+    }
+    let specular_brdf = dg * fresnel
+        / (4.0 * normal_view * normal_light + 1e-8);
     let diffuse_weight = (vec3<f32>(1.0) - fresnel) * (1.0 - metalness);
     let specular_mask = clamp(resolve_specular_mask_factor(surface.mask.r), 0.0, 1.35);
-    let is_skin = material.skin_optics.x > 0.5 || subshader == 5u;
-    var diffuse_term = vec3<f32>(normal_light);
-    if is_skin || (subshader == 2u && surface.stocking_blend < 0.999) {
-        let scatter = select(
-            0.45,
-            clamp(surface.mask.b, 0., 1.),
-            material.params.w > 0.5 && subshader != 5u && subshader != 2u,
-        );
-        let geometric = orient_geometric_normal_toward_viewer(input.normal, view);
-        let broad_normal = normalize(mix(normal, geometric, 0.65 * scatter));
-        let cosine = dot(broad_normal, light);
-        // Shorter blue/green mean free paths keep the terminator warm. Base
-        // albedo filters the result, including the runtime complexion color.
-        let radius = vec3<f32>(0.8, 0.43, 0.25) * scatter;
-        let wrapped = max((cosine + radius) / (1. + radius), vec3<f32>(0.));
-        let rim = pow(1. - clamp(dot(geometric, view), 0., 1.), 1.4);
-        let transmission = scatter * rim * max(-cosine, 0.) * max(-dot(light, view), 0.);
-        // Broad diffusion carries red across the terminator; the narrow lobe
-        // retains detail. The normal deviation controls the broad-lobe weight.
-        let bend = 1. - clamp(dot(geometric, normal), 0., 1.);
-        let wide_radius = vec3<f32>(1.6, 0.70, 0.38) * scatter;
-        let wide = max((dot(geometric, light) + wide_radius) / (1. + wide_radius), vec3<f32>(0.));
-        let dermal = mix(wrapped, wide, select(0., (0.35 + 0.55 * bend) * scatter * camera.material_optics.x, material.skin_optics.x > 0.5));
-        let skin_diffuse = dermal + transmission * vec3<f32>(0.90, 0.30, 0.13);
-        diffuse_term = select(
-            mix(skin_diffuse, diffuse_term, surface.stocking_blend),
-            skin_diffuse,
-            is_skin,
-        );
+    let y601 = vec3<f32>(0.29891,0.58661,0.11448);
+    let mask_squared = surface.mask.r * surface.mask.r;
+    var strength = specular_mask;
+    if modern {
+        strength = mix(dot(surface.material_specular,y601)*mask_squared*surface.tile_specular_scale,1.,metalness);
     }
+    if is_skin { strength = specular_strength; }
+    if hair { strength = mask_squared*(1.+2.*dot(surface.base,y601)); }
+    let transmission_rgb = controls.z * backscatter(controls.y,m);
+    let diffuse_term = vec3<f32>(normal_light) + transmission_rgb*saturate(0.3-dot(normal,light));
     let world_active = camera.weather_key.w > 0.;
     let key_color = select(PREVIEW_KEY_COLOR, camera.weather_key.rgb, world_active);
     let key_irradiance = (diffuse_term * PREVIEW_DIRECT_DIFFUSE_SCALE / 3.14159265) * key_color;
@@ -314,30 +312,56 @@ fn resolve_surface_output(
         * PREVIEW_DIRECT_SPECULAR_SCALE
         * key_color
         * surface.bg_specular_weight
-        * specular_mask;
+        * strength;
     // directionallighting.1:133-153. The preview has no model wetness input.
     let legacy_direct_lobe = legacy_reflection_lobe(
         normal, view, light, legacy_directional_gloss(legacy_gloss_roughness, 0.0),
     );
-    let legacy_direct_specular = f0 * legacy_direct_lobe * PREVIEW_LEGACY_KEY * key_color * specular_mask;
+    let legacy_direct_specular = f0 * legacy_direct_lobe * PREVIEW_LEGACY_KEY * key_color * strength;
     var direct_specular = select(
         ggx_direct_specular,
         legacy_direct_specular,
         uses_legacy_colortable,
     );
 
-    if is_skin {
-        // Broad dermal lobe plus a tighter surface lobe. Mask G sets
-        // roughness, R weights the highlight, and normal detail breaks it up.
-        let nh = clamp(dot(normal, half_dir), 0., 1.);
-        let broad = clamp(roughness * 0.65 + 0.32, 0.32, 0.92);
-        let tight = clamp(roughness * 0.65 + 0.14, 0.2, 0.7);
-        let lobes = mix(ggx_distribution(nh, broad), ggx_distribution(nh, tight), 0.18);
-        let visibility = ggx_geometry_schlick(normal_view, broad) * ggx_geometry_schlick(normal_light, broad);
-        let detail = clamp(dot(normal, orient_geometric_normal_toward_viewer(input.normal, view)), 0., 1.);
-        direct_specular = key_color * fresnel_schlick(view_half, vec3<f32>(0.028))
-            * lobes * visibility * mix(0.4, 1., detail) * specular_strength
-            * PREVIEW_DIRECT_SPECULAR_SCALE / max(4. * normal_view, 0.004);
+    // HALF uses H as the incident specular direction, including for iris (47).
+    if controls.x == 3. {
+        let h2 = (view+half_dir)/max(length(view+half_dir),1e-6);
+        let nl = saturate(dot(normal,half_dir));
+        let d = ggx_distribution(saturate(dot(normal,h2)),roughness);
+        let g = ggx_geometry_schlick(normal_view,roughness)*ggx_geometry_schlick(nl,roughness);
+        direct_specular = fresnel_schlick(dot(view,h2),f0)*d*g*nl/(4.*normal_view*nl+1e-8)
+            * PREVIEW_DIRECT_SPECULAR_SCALE * key_color * strength;
+    }
+    if hair {
+        let lobes = marschner(strand,view,light,roughness,surface.base,absorption,shifts,fur.yz);
+        direct_specular = min(vec3<f32>(100.),3.14159265*normal_light*lobes)
+            * PREVIEW_LEGACY_KEY * key_color * strength;
+    }
+
+    let point_visibility = model_point_visibility(camera, input.world_position, normal);
+    var point_specular = vec3<f32>(0.);
+    for (var i=0u; i<2u; i++) {
+        let color = camera.point_color[i];
+        if color.w <= 0. { continue; }
+        let delta = camera.point_position[i].xyz-input.world_position;
+        let distance_to_light = max(length(delta),1e-3);
+        let l = delta/distance_to_light;
+        let nl = saturate(dot(normal,l));
+        if nl <= 0. { continue; }
+        let attenuation = min(1.,color.w/pow(distance_to_light,camera.point_position[i].w));
+        var response = vec3<f32>(0.);
+        if hair {
+            response = nl*marschner(strand,view,l,roughness,surface.base,absorption,shifts,fur.yz);
+        } else if uses_legacy_colortable {
+            response = f0*legacy_reflection_lobe(normal,view,l,legacy_directional_gloss(legacy_gloss_roughness,0.))/3.14159265;
+        } else {
+            let half_vector = (view+l)/max(length(view+l),1e-6);
+            let d = ggx_anisotropic_distribution(normal,half_vector,roughness,surface.anisotropy,anisotropy_frame);
+            let g = ggx_geometry_schlick(normal_view,roughness)*ggx_geometry_schlick(nl,roughness);
+            response = fresnel_schlick(dot(view,half_vector),f0)*d*g*nl/(4.*normal_view*nl+1e-8);
+        }
+        point_specular += color.rgb*attenuation*point_visibility[i]*strength*min(response,vec3<f32>(100./3.14159265));
     }
 
     let reflection = reflect(-view, normal);
@@ -353,7 +377,7 @@ fn resolve_surface_output(
         * surface.base
         * ambient
         * ambient_scale;
-    let effector_irrad = effector_irradiance(camera, normal, input.world_position, model_point_visibility(camera, input.world_position, normal)) / 3.14159265;
+    let effector_irrad = effector_irradiance(camera, normal, input.world_position, point_visibility) / 3.14159265;
     // hair.3:445-458 and character.3:523-536 use the diffuse light buffer
     // (before albedo), not the reflected sky, to attenuate dark areas.
     let key_visibility = directional_visibility(input.world_position, input.normal);
@@ -365,12 +389,15 @@ fn resolve_surface_output(
         * environment_fresnel
         * surface.bg_specular_weight
         * environment_visibility
-        * specular_mask;
+        * strength;
     let effector_lights = diffuse_weight * surface.base * effector_irrad;
     // Character Final scales ambient visibility by 0.85 * g_SSAOMask.
     let ao_weight = clamp(material.surface_params.x, 0.0, 1.0);
     let screen_ao = screen_visibility(input.clip_position);
-    let ambient_visibility = mix(1.0, camera.particle_tone.w * camera.particle_tone.w * screen_ao, 0.85 * ao_weight);
+    let ao = camera.particle_tone.w * screen_ao;
+    let ambient_visibility = mix(1.0, ao * ao, 0.85 * ao_weight);
+    let ao_exponent = 1.-clamp(surface.base, vec3<f32>(0.),vec3<f32>(0.7));
+    let diffuse_ao = select(vec3<f32>(ambient_visibility),pow(vec3<f32>(max(ambient_visibility,1e-8)),ao_exponent),typed);
     var cloth = character_cloth_lighting(surface.base, normal, normal_view, extra, input.color.b);
     if subshader == 2u {
         cloth.sheen *= surface.stocking_blend;
@@ -384,16 +411,24 @@ fn resolve_surface_output(
     // characterlegacy.3:118-134 adds the camera light independently of
     // directional shadowing. t10 modulates both camera terms.
     let camera_lobe = legacy_camera_reflection_lobe(normal, input.world_position, surface.properties.z);
-    let camera_fill = select(vec3<f32>(0.), f0 * camera_lobe * PREVIEW_LEGACY_FILL
+    var camera_fill = select(vec3<f32>(0.), f0 * camera_lobe * PREVIEW_LEGACY_FILL
         * (0.35 + 0.65 * screen_ao) * specular_mask, uses_legacy_colortable);
+    // cb4[2].y is instance lighting. Use the same studio fill as Legacy.
+    if hair {
+        let delta = camera.camera_position.xyz-input.world_position + camera.view_up.xyz*0.2;
+        let l = delta/max(length(delta),1e-6);
+        let lobes = marschner(strand,view,l,roughness,surface.base,absorption,shifts,fur.yz);
+        camera_fill = min(vec3<f32>(100.), 3.14159265*saturate(dot(normal,l))*lobes)
+            * (strength*PREVIEW_LEGACY_FILL*(0.35+0.65*screen_ao));
+    }
     // character.3:554-605 adds sheen before (1-metal) and irradiance.
     // A negative sphere mask tints both specular paths, never diffuse.
     let sheen_light = cloth.sheen * (1.0 - metalness)
-        * (direct_light + 0.6 * ambient * ambient_scale * ambient_visibility * camera.viewport.w);
-    let lit_specular = direct_specular * camera.viewport.z * key_visibility
+        * (direct_light + 0.6 * ambient * ambient_scale * diffuse_ao * camera.viewport.w);
+    let lit_specular = point_specular + direct_specular * camera.viewport.z * key_visibility
         + (environment_specular * ambient_visibility + camera_fill) * camera.viewport.w;
     var opaque_lit = direct_diffuse * camera.viewport.z * key_visibility
-        + (ambient_diffuse * ambient_visibility + cloth.added) * camera.viewport.w
+        + (ambient_diffuse * diffuse_ao + cloth.added) * camera.viewport.w
         + effector_lights + sheen_light + lit_specular * cloth.tint;
     if subshader == 4u {
         // characterreflection.shpk (PS1/PS3/PS4): view-space MatCap reflection +
@@ -430,7 +465,7 @@ fn resolve_surface_output(
         let spec = sample_toon_ramp(lobe, material.toon_params.z);
         opaque_lit = (surface.base * ramp * max(material.toon_sheen_params.y, 0.)
             + spec * f0 * specular_mask) * key_color * camera.viewport.z * key_visibility
-            + ambient_diffuse * ambient_visibility * camera.viewport.w + effector_lights;
+            + ambient_diffuse * diffuse_ao * camera.viewport.w + effector_lights;
     } else if material.toon_params.w >= 2. {
         let intervals = material.toon_params.w - 1.;
         let scaled = saturate(normal_light * clamp(material.toon_sheen_params.y * 0.5, 0.25, 4.)) * intervals;

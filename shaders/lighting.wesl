@@ -72,10 +72,10 @@ fn legacy_camera_reflection_lobe(
 }
 
 fn ggx_distribution(normal_half: f32, roughness: f32) -> f32 {
-    let alpha = roughness * roughness;
+    let alpha = max(roughness * roughness, 0.001);
     let alpha_squared = alpha * alpha;
     let denominator = normal_half * normal_half * (alpha_squared - 1.0) + 1.0;
-    return alpha_squared / max(3.14159265 * denominator * denominator, 0.0001);
+    return alpha_squared / max(3.14159265 * denominator * denominator, 1e-12);
 }
 
 struct AnisotropyFrame {
@@ -169,4 +169,60 @@ fn hemisphere_irradiance(normal: vec3<f32>, view: vec3<f32>) -> vec3<f32> {
     let view_fill = sqrt(max(dot(normal, view), 0.0));
     return mix(PREVIEW_AMBIENT_GROUND, PREVIEW_AMBIENT_SKY, vertical)
         + PREVIEW_AMBIENT_VIEW_FILL * view_fill;
+}
+
+// directionallighting.1:155-287, hair.3:124-355. All directions share
+// the renderer's world frame. The angular shift table is already in radians.
+fn strand_angle(x: f32) -> f32 {
+    let u = saturate(abs(x));
+    return sign(x) * (1.57079637 - (1.57079637 - 0.156583*u)*sqrt(1.-u));
+}
+
+fn longitudinal(x: f32, width: f32) -> f32 {
+    let s = max(width, 1e-6);
+    let u = x/s;
+    return exp(-0.5*u*u)/(2.50662827*s);
+}
+
+fn strand_fresnel(x: f32) -> f32 {
+    return 0.046521 + 0.953479 * pow(1.-saturate(x), 5.);
+}
+
+fn marschner(t: vec3<f32>, v: vec3<f32>, l: vec3<f32>, r: f32,
+    base: vec3<f32>, absorption: f32, shifts: vec4<f32>, widths: vec2<f32>) -> vec3<f32> {
+    let a = saturate(dot(t,v));
+    let b = clamp(dot(t,l), -1., 1.);
+    let q = dot(v,l);
+    let d = max(cos(0.5*abs(strand_angle(a)-strand_angle(b))), 1e-5);
+    let u = l-b*t;
+    let w = v-a*t;
+    let p = dot(u,w)*inverseSqrt(dot(u,u)*dot(w,w)+0.0001);
+    let h = sqrt(saturate(0.5+0.5*p));
+    let eta = 1.19/d+0.36*d;
+    let s = sin(shifts.y);
+    let offset = 2.*s*(h*cos(shifts.y)*sqrt(1.-a*a)+a*s);
+    let primary = 0.25*h*longitudinal(a+b-offset,1.41421356*h*r*r)
+        * strand_fresnel(sqrt(saturate(0.5+0.5*q))) * mix(1.,absorption,saturate(-q));
+    let k = h*(1.+(0.6-0.8*p)/eta);
+    let color = clamp(abs(shifts.x*base), vec3<f32>(1e-8), vec3<f32>(1.));
+    let width = mix(vec2<f32>(r),vec2<f32>(1.),widths);
+    let transmit = 1.-strand_fresnel(d*sqrt(max(0.,1.-k*k)));
+    let tt = absorption*longitudinal(a+b-shifts.z,width.x*width.x)
+        * exp(-3.65*p-3.98)*transmit*transmit
+        * pow(color,vec3<f32>(0.5*sqrt(max(0.,1.-k*k/(eta*eta)))/d));
+    let f = strand_fresnel(0.5*d);
+    let trt = longitudinal(a+b-shifts.w,width.y*width.y)
+        * exp(17.*p-16.78)*f*(1.-f)*(1.-f)*pow(color,vec3<f32>(0.8/d));
+    return max(vec3<f32>(0.),vec3<f32>(primary)+tt+trt);
+}
+
+// -sss_kernel_ssst.tex, RGBA16F, columns 28..30. Profiles 5 and 6
+// share the red channel of profile 0 across all three channels.
+fn backscatter(profile: f32, m: f32) -> vec3<f32> {
+    if m >= 1. { return vec3<f32>(0.); }
+    let weight = exp2(-16.*m*m*vec3<f32>(40.0748634,10.304965,1.58537912));
+    let rgb = weight.x*vec3<f32>(0.412353516,0.632324219,0.991699219)
+        + weight.y*vec3<f32>(0.392578125,0.3671875,0.00791168213)
+        + weight.z*vec3<f32>(0.18737793,0.00010293722,0.);
+    return select(rgb,rgb.rrr,profile == 5. || profile == 6.);
 }

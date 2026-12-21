@@ -2556,6 +2556,8 @@ fn test_material() -> ModelMaterial {
         vertex_alpha_to_one: 0.0,
         shadow_alpha_threshold: 0.5,
         normal_scale: 1.0,
+        shader_types: None,
+        shader_type: None,
         shader_diffuse_color: [1.0, 1.0, 1.0, 1.0],
         shader_emissive_color: [0.0, 0.0, 0.0, 1.0],
         ssao_mask: 1.0,

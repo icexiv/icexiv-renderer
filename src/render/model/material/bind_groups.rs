@@ -405,6 +405,23 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     let fog_flags = u32::from(fog.vertex_alpha) | (u32::from(fog.radial_fade.is_some()) << 1);
     let (specular_glare, multi_specular_vertex_mode) =
         material_specular_and_vertex_params(material, prepared_material.shader_family);
+    const TYPES: crate::assets::formats::spm::ShaderTypes = crate::assets::formats::spm::retail();
+    let types = material.shader_types.as_deref().unwrap_or(&TYPES);
+    let pack_type = |index: usize| {
+        let p = types[index];
+        [
+            [p[0], p[1], p[3], p[7]],
+            [p[8], p[9], p[10], p[11]],
+            [p[12], p[13], p[14], 0.],
+        ]
+    };
+    let organic_index = match prepared_material.shader_family {
+        MaterialShaderFamily::Hair => material.shader_type.unwrap_or(3),
+        MaterialShaderFamily::Skin => material.shader_type.unwrap_or(1),
+        MaterialShaderFamily::Iris => 15,
+        _ => 0,
+    }
+    .min(31) as usize;
     let uniform = MaterialValues {
         cloth_params: [
             sphere.map_or(0., |(_, t)| f32::from(t.array_size)),
@@ -627,6 +644,8 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         uv_scroll_masks2: uv_scroll_masks.2,
         uv_scroll_masks3: uv_scroll_masks.3,
         feature_params: material_feature_params(prepared_material),
+        shader_types: std::array::from_fn(|i| pack_type(i / 3)[i % 3]),
+        organic_type: pack_type(organic_index),
         family_params: material_family_params(material),
         secondary_map_params: material_secondary_map_params(material, model, prepared_material),
         draw_role_params: role_params,
@@ -1230,6 +1249,8 @@ struct MaterialValues {
     pub(crate) uv_scroll_masks2: [f32; 4],
     pub(crate) uv_scroll_masks3: [f32; 4],
     pub(crate) feature_params: [f32; 4],
+    shader_types: [[f32; 4]; 96],
+    organic_type: [[f32; 4]; 3],
     pub(crate) family_params: [f32; 4],
     pub(crate) secondary_map_params: [f32; 4],
     pub(crate) draw_role_params: [f32; 4],

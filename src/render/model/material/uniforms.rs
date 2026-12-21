@@ -791,7 +791,7 @@ pub(crate) fn gpu_color_table(
                 row.gloss_strength,
                 row.specular_strength,
             ],
-            [row.tile_index / 64., row.tile_alpha, 0., 1.],
+            [row.tile_index / 64., row.tile_alpha, row.shader_index as f32, 1.],
             [row.sheen_rate, row.sheen_tint, row.sheen_aperture, 1.],
             [
                 row.sphere_index / 255.,
