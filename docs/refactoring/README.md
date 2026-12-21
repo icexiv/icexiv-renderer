@@ -48,7 +48,7 @@ flowchart TB
 | 阶段 | 解决的核心画质差距 | 关键动作 | 当前状态 |
 | --- | --- | --- | --- |
 | [Phase 1 · IBL 粗糙度封顶、Legacy 双路高光与 Sheen 对齐](04-ffxiv-lighting-and-ibl-parity.md) | 黑发/皮肤/布料边缘油腻发白、Legacy 装备死白过爆、暗布料 Sheen 自发光 | `max(F0, 1−r)` 封顶、删假 Rim、Studio 灯归一、拆 Legacy 双路、Sheen 辐照度调制 | 已完成，5 组目验通过，过爆清零 |
-| Phase 2 · Hair Marschner 三瓣与材质类型表对齐 | 头发正面各向同性塑料反光、`hair.1` 4 处解码错位、缺少 `.spm` 类型表与点光高光 | 解析 `chara_shader_param.spm`、Marschner `R+TT+TRT` + 相机灯瓣、现代 PBR/Skin 对齐 | 待启动 |
+| [Phase 2 · Hair Marschner 三瓣与材质类型表对齐](05-hair-marschner-and-shader-types.md) | 头发正面各向同性塑料反光、`hair.1` 4 处解码错位、缺少 `.spm` 类型表与点光高光 | 解析 `chara_shader_param.spm`、Marschner `R+TT+TRT` + 相机灯瓣、现代 PBR/Skin/点光对齐 | 已完成，9 组目验通过，零新增槽位 |
 | Phase 3 · 按需 3-MRT 乘反照率前 SSS 与 `ToneMapLut` | 事后 SSS 糊软雀斑与高光、`PBR Neutral` 金属高光去饱和、缺少星芒与逐像素辉光 | 含皮肤时单遍 3-MRT 仅模糊 `Diffuse`（保 `4× MSAA`）、接入原包 `ToneMapLut` 与 `o0.w` | 待启动 |
 
 ## 每步文档的归档约定
