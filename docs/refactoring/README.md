@@ -19,16 +19,21 @@ flowchart TB
     s2a["Step 2A · 五族材质拆分与强类型化<br/>拆分独立 BindGroupLayout 与 VertexOutput，零像素差解耦"]
     s2b["Step 2B · 硬件纹理全面归位<br/>消灭 visibility_words / sphere_pixels / 2D 拼图 / 双轨 Dissolve"]
     s3["Step 3 · 文件、API 与历史命名收尾<br/>拆分巨型测试文件，收敛 VfxFrameInputs，统一穿搭核与命名"]
-    next["后续可选画质升级<br/>Marschner 头发 · Pre-Albedo SSS · ToneMapLut · 延迟光照"]
+    p1["Phase 1 · IBL 粗糙度封顶、Legacy 双路与 Sheen<br/>删假 Rim、环境灯能量归一、去油去白边、消 Legacy 爆白"]
+    p2["Phase 2 · Hair Marschner 三瓣与材质类型表<br/>解析 .spm 常数、修复 hair.1 解码、对齐现代 PBR/Skin/多点光"]
+    p3["Phase 3 · 按需 3-MRT 乘反照率前 SSS 与 ToneMapLut<br/>单遍分离 Diffuse/Albedo/Spec 保 4× MSAA + 原包色调与星芒"]
 
     s0 -->|"先释放 10 个采样器槽，清掉人造烘焙大图"| s1
     s1 -->|"先理清 Pass 边界与资源生命周期"| s2a
     s2a -->|"腾出 7～13 个硬件纹理槽"| s2b
     s2b -->|"硬件归位、材质枚举化后清扫残余债务"| s3
-    s2b -.->|"架构清爽后再做高阶画质演进"| next
+    s3 -->|"底座清爽后进入 1:1 复刻 FFXIV 7.x 管线"| p1
+    p1 --> p2 --> p3
 """#)
 
 ## 重构步骤一览
+
+### 第一阶段：去 Hack 架构清洗（Step 0 → Step 3，已全部完成）
 
 | 步骤 | 解决的核心痛点 | 关键动作 | 当前状态 |
 | --- | --- | --- | --- |
@@ -38,7 +43,13 @@ flowchart TB
 | [Step 2B · 硬件纹理全面归位](02b-hardware-textures.md) | 阴影/SSAO/波纹塞进一维数组、球图与图集软件采样、双轨 Dissolve | 全面切回原生硬件纹理与 `texture_2d_array`，统一原生与 WebGPU 着色器 | 已完成，76 组目验通过，回拷归零 |
 | [Step 3 · 大文件拆分、API 收敛与命名收尾](03-code-hygiene-and-api-cleanup.md) | 巨型文件测试混放、推进入口组合爆炸、双轨装配与 `weapon_*` 残留 | 拆分 53.7k 行测试、收敛 `VfxFrameInputs`、统一穿搭遮蔽核、清理旧命名 | 已完成，全量零回归通过 |
 
-> **系列状态**：Step 0 → Step 3 共五个阶段已全部实施并完成全量门禁验收，GPU 侧结构性 Hack 与工程债务全部清零，已具备进入下一阶段高阶画质演进的清爽底座。
+### 第二阶段：1:1 复刻 FFXIV 7.x 渲染管线（前向对齐 + 按需 3-MRT）
+
+| 阶段 | 解决的核心画质差距 | 关键动作 | 当前状态 |
+| --- | --- | --- | --- |
+| [Phase 1 · IBL 粗糙度封顶、Legacy 双路高光与 Sheen 对齐](04-ffxiv-lighting-and-ibl-parity.md) | 黑发/皮肤/布料边缘油腻发白、Legacy 装备死白过爆、暗布料 Sheen 自发光 | `max(F0, 1−r)` 封顶、删假 Rim、Studio 灯归一、拆 Legacy 双路、Sheen 辐照度调制 | 已完成，5 组目验通过，过爆清零 |
+| Phase 2 · Hair Marschner 三瓣与材质类型表对齐 | 头发正面各向同性塑料反光、`hair.1` 4 处解码错位、缺少 `.spm` 类型表与点光高光 | 解析 `chara_shader_param.spm`、Marschner `R+TT+TRT` + 相机灯瓣、现代 PBR/Skin 对齐 | 待启动 |
+| Phase 3 · 按需 3-MRT 乘反照率前 SSS 与 `ToneMapLut` | 事后 SSS 糊软雀斑与高光、`PBR Neutral` 金属高光去饱和、缺少星芒与逐像素辉光 | 含皮肤时单遍 3-MRT 仅模糊 `Diffuse`（保 `4× MSAA`）、接入原包 `ToneMapLut` 与 `o0.w` | 待启动 |
 
 ## 每步文档的归档约定
 

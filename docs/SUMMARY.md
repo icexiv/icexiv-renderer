@@ -61,6 +61,7 @@
   - [Step 2A · 五族材质拆分与强类型化](refactoring/02a-material-families.md)
   - [Step 2B · 硬件纹理全面归位](refactoring/02b-hardware-textures.md)
   - [Step 3 · 大文件拆分、API 收敛与命名收尾](refactoring/03-code-hygiene-and-api-cleanup.md)
+  - [Phase 1 · IBL 粗糙度封顶、Legacy 双路高光与 Sheen 对齐](refactoring/04-ffxiv-lighting-and-ibl-parity.md)
 - [发版前测试规范与检查清单](release-checklist.md)
 - [文档归档](archive/README.md)
 
