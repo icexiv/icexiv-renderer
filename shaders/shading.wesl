@@ -7,7 +7,7 @@ import package::dissolve::dissolve_color;
 import package::aura::resolve_aura_surface_color;
 import package::bindings::{FragmentOutput, VertexOutput, camera, face_decal_texture, linear_clamp, linear_repeat, mask_texture, material, toon_ramp, sphere_array, iris_reflection};
 import package::world_environment::{weather_fog, weather_sh, weather_sky};
-import package::lighting::{PREVIEW_AMBIENT_SCALE, PREVIEW_DIRECT_DIFFUSE_SCALE, PREVIEW_DIRECT_SPECULAR_SCALE, PREVIEW_KEY_COLOR, PREVIEW_RIM_SCALE, fresnel_schlick, ggx_anisotropic_distribution, ggx_distribution, ggx_geometry_schlick, hemisphere_irradiance, legacy_camera_reflection_lobe, resolve_anisotropy_frame, studio_environment};
+import package::lighting::{PREVIEW_AMBIENT_SCALE, PREVIEW_DIRECT_DIFFUSE_SCALE, PREVIEW_DIRECT_SPECULAR_SCALE, PREVIEW_KEY_COLOR, PREVIEW_LEGACY_KEY, PREVIEW_LEGACY_FILL, environment_fresnel_weight, legacy_directional_gloss, legacy_reflection_lobe, fresnel_schlick, ggx_anisotropic_distribution, ggx_distribution, ggx_geometry_schlick, hemisphere_irradiance, legacy_camera_reflection_lobe, resolve_anisotropy_frame, studio_environment};
 import package::surface::{ExtraProperties, SurfaceSamples, SurfaceState, resolve_specular_mask_factor, resolve_texture_mip_bias, resolve_uv};
 
 // characterinc PS3 samples the centre of the authored ramp row at LOD 0.
@@ -129,11 +129,13 @@ fn sample_sphere(uv: vec2<f32>, layer: f32) -> vec3<f32> {
 }
 
 struct ClothLighting {
+    sheen: vec3<f32>,
     added: vec3<f32>,
     tint: vec3<f32>,
 };
 
 fn character_cloth_lighting(base: vec3<f32>, normal: vec3<f32>, normal_view: f32, extra: ExtraProperties, input_vertex_blue: f32) -> ClothLighting {
+    var added = vec3<f32>(0.0);
     var cloth = vec3<f32>(0.0);
     var sphere_tint = vec3<f32>(1.0);
     @if(table) if material.cloth_params.y > 0.5 {
@@ -150,11 +152,11 @@ fn character_cloth_lighting(base: vec3<f32>, normal: vec3<f32>, normal_view: f32
             let view_normal = vec2<f32>(dot(normal, camera.view_right.xyz), -dot(normal, camera.view_up.xyz));
             let sample_rgb = sample_sphere(view_normal * 0.5 + 0.5, sphere.x);
             let map = select(sample_rgb * sample_rgb, vec3<f32>(1.0), sphere.x < 0.0);
-            cloth += 0.8 * max(sphere.y, 0.0) * map;
+            added += 0.8 * max(sphere.y, 0.0) * map;
             sphere_tint = mix(vec3<f32>(1.0), map, max(-sphere.y, 0.0));
         }
     }
-    return ClothLighting(cloth, sphere_tint);
+    return ClothLighting(cloth, added, sphere_tint);
 }
 
 struct SurfaceShadingResult {
@@ -305,26 +307,19 @@ fn resolve_surface_output(
     }
     let world_active = camera.weather_key.w > 0.;
     let key_color = select(PREVIEW_KEY_COLOR, camera.weather_key.rgb, world_active);
-    let direct_diffuse = diffuse_weight
-        * surface.base
-        * (diffuse_term * PREVIEW_DIRECT_DIFFUSE_SCALE / 3.14159265)
-        * key_color;
+    let key_irradiance = (diffuse_term * PREVIEW_DIRECT_DIFFUSE_SCALE / 3.14159265) * key_color;
+    let direct_diffuse = diffuse_weight * surface.base * key_irradiance;
     let ggx_direct_specular = specular_brdf
         * normal_light
         * PREVIEW_DIRECT_SPECULAR_SCALE
         * key_color
         * surface.bg_specular_weight
         * specular_mask;
-    let legacy_direct_lobe = legacy_camera_reflection_lobe(
-        normal,
-        input.world_position,
-        surface.properties.z,
+    // directionallighting.1:133-153. The preview has no model wetness input.
+    let legacy_direct_lobe = legacy_reflection_lobe(
+        normal, view, light, legacy_directional_gloss(legacy_gloss_roughness, 0.0),
     );
-    let legacy_direct_specular = fresnel
-        * legacy_direct_lobe
-        * PREVIEW_DIRECT_SPECULAR_SCALE
-        * key_color
-        * specular_mask;
+    let legacy_direct_specular = f0 * legacy_direct_lobe * PREVIEW_LEGACY_KEY * key_color * specular_mask;
     var direct_specular = select(
         ggx_direct_specular,
         legacy_direct_specular,
@@ -358,23 +353,27 @@ fn resolve_surface_output(
         * surface.base
         * ambient
         * ambient_scale;
-    let environment_fresnel = fresnel_schlick(normal_view, f0);
-    let environment_visibility = mix(0.82, 0.24, roughness);
+    let effector_irrad = effector_irradiance(camera, normal, input.world_position, model_point_visibility(camera, input.world_position, normal)) / 3.14159265;
+    // hair.3:445-458 and character.3:523-536 use the diffuse light buffer
+    // (before albedo), not the reflected sky, to attenuate dark areas.
+    let key_visibility = directional_visibility(input.world_position, input.normal);
+    let direct_light = key_irradiance * camera.viewport.z * key_visibility + effector_irrad;
+    let light_factor = 0.35 + 0.65 * saturate(dot(direct_light, vec3<f32>(1.0)));
+    let environment_fresnel = environment_fresnel_weight(dot(normal, view), f0, roughness);
+    let environment_visibility = light_factor * mix(0.82, 0.24, roughness);
     let environment_specular = select(reflected, vec3<f32>(0.), material.feature_params.y > 0.5)
         * environment_fresnel
         * surface.bg_specular_weight
         * environment_visibility
         * specular_mask;
-    let rim = select(1., 0., world_active) * pow(1.0 - normal_view, 2.0) * PREVIEW_RIM_SCALE;
-    let rim_tint = mix(vec3<f32>(0.48, 0.58, 0.72), surface.base, metalness * 0.70);
-    let effector_irrad = effector_irradiance(camera, normal, input.world_position, model_point_visibility(camera, input.world_position, normal)) / 3.14159265;
     let effector_lights = diffuse_weight * surface.base * effector_irrad;
     // Character Final scales ambient visibility by 0.85 * g_SSAOMask.
     let ao_weight = clamp(material.surface_params.x, 0.0, 1.0);
-    let ambient_visibility = mix(1.0, camera.particle_tone.w * camera.particle_tone.w * screen_visibility(input.clip_position), 0.85 * ao_weight);
+    let screen_ao = screen_visibility(input.clip_position);
+    let ambient_visibility = mix(1.0, camera.particle_tone.w * camera.particle_tone.w * screen_ao, 0.85 * ao_weight);
     var cloth = character_cloth_lighting(surface.base, normal, normal_view, extra, input.color.b);
     if subshader == 2u {
-        cloth.added *= surface.stocking_blend;
+        cloth.sheen *= surface.stocking_blend;
     }
     @if(iris) if material.cloth_params.x > 0.0 && material.sheen_sphere_params.y >= 0.0 {
         let projected = vec2<f32>(dot(normal, camera.view_right.xyz), -dot(normal, camera.view_up.xyz));
@@ -382,10 +381,20 @@ fn resolve_surface_output(
         let light_scale = 0.7 + 1.1 * clamp(dot(direct_diffuse, vec3<f32>(0.29891, 0.58661, 0.11448)), 0.0, 1.0);
         cloth.added += eye * eye * light_scale * (0.4 + 0.6 * surface.mask.b);
     }
-    let key_visibility = directional_visibility(input.world_position, input.normal);
-    var opaque_lit = (direct_diffuse + direct_specular) * camera.viewport.z * key_visibility
-        + ((ambient_diffuse + environment_specular) * cloth.tint * ambient_visibility + rim_tint * rim + cloth.added) * camera.viewport.w
-        + effector_lights;
+    // characterlegacy.3:118-134 adds the camera light independently of
+    // directional shadowing. t10 modulates both camera terms.
+    let camera_lobe = legacy_camera_reflection_lobe(normal, input.world_position, surface.properties.z);
+    let camera_fill = select(vec3<f32>(0.), f0 * camera_lobe * PREVIEW_LEGACY_FILL
+        * (0.35 + 0.65 * screen_ao) * specular_mask, uses_legacy_colortable);
+    // character.3:554-605 adds sheen before (1-metal) and irradiance.
+    // A negative sphere mask tints both specular paths, never diffuse.
+    let sheen_light = cloth.sheen * (1.0 - metalness)
+        * (direct_light + 0.6 * ambient * ambient_scale * ambient_visibility * camera.viewport.w);
+    let lit_specular = direct_specular * camera.viewport.z * key_visibility
+        + (environment_specular * ambient_visibility + camera_fill) * camera.viewport.w;
+    var opaque_lit = direct_diffuse * camera.viewport.z * key_visibility
+        + (ambient_diffuse * ambient_visibility + cloth.added) * camera.viewport.w
+        + effector_lights + sheen_light + lit_specular * cloth.tint;
     if subshader == 4u {
         // characterreflection.shpk (PS1/PS3/PS4): view-space MatCap reflection +
         // sheen + mask.r^2 modulated metallic GGX/IBL specular without N·L diffuse attenuation.
@@ -406,7 +415,7 @@ fn resolve_surface_output(
             weather_sky(camera, reflection, refl_rough),
             world_active,
         );
-        let refl_env_spec = refl_env * fresnel_schlick(normal_view, refl_f0) * mix(0.95, 0.28, refl_rough);
+        let refl_env_spec = refl_env * environment_fresnel_weight(dot(normal, view), refl_f0, refl_rough) * mix(0.95, 0.28, refl_rough);
         let sheen_luma = dot(surface.base, vec3<f32>(0.29891, 0.58661, 0.11448)) + 0.001;
         let sheen_tint = surface.base / sheen_luma;
         let refl_sheen = material.toon_sheen_params.z
@@ -428,6 +437,7 @@ fn resolve_surface_output(
         let band = (floor(scaled) + smoothstep(0.47, 0.53, fract(scaled))) / intervals;
         let lobe = pow(saturate(dot(normal, half_dir)), clamp(material.toon_params.x, 1., 256.));
         let spec_band = smoothstep(0.45, 0.52, lobe) * clamp(material.toon_params.y, 0., 8.);
+        let rim_tint = mix(vec3<f32>(0.48, 0.58, 0.72), surface.base, metalness * 0.70);
         let edge = smoothstep(0.74, 0.94, 1. - normal_view);
         opaque_lit = (surface.base * (0.15 + 0.95 * band) + f0 * spec_band * specular_mask)
             * key_color * camera.viewport.z * key_visibility
@@ -479,7 +489,7 @@ fn resolve_surface_output(
     @if(water) {
     let water_diffuse_irradiance = diffuse_weight * (
         (diffuse_term * PREVIEW_DIRECT_DIFFUSE_SCALE / 3.14159265) * key_color * camera.viewport.z * key_visibility
-        + ambient * ambient_scale * cloth.tint * ambient_visibility * camera.viewport.w
+        + ambient * ambient_scale * ambient_visibility * camera.viewport.w
         + effector_irrad
     );
     let water_deep_rgb = max(material.water_deep_color.rgb, vec3<f32>(0.0));

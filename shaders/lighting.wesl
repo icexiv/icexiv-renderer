@@ -24,7 +24,28 @@ const PREVIEW_ENV_KEY_COLOR: vec3<f32> = vec3<f32>(1.0, 0.82, 0.64);
 const PREVIEW_ENV_KEY_SCALE: f32 = 1.25;
 const PREVIEW_ENV_FILL_COLOR: vec3<f32> = vec3<f32>(0.48, 0.62, 0.86);
 const PREVIEW_ENV_FILL_SCALE: f32 = 0.55;
-const PREVIEW_RIM_SCALE: f32 = 0.08;
+// Studio substitutes for the directional irradiance and characterlegacy
+// cb4[2].y camera fill. Retail light intensities are frame uniforms.
+const PREVIEW_LEGACY_KEY: f32 = PREVIEW_DIRECT_SPECULAR_SCALE / 3.14159265;
+const PREVIEW_LEGACY_FILL: f32 = 0.12;
+
+fn environment_fresnel_weight(nv: f32, f0: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let grazing = max(f0, vec3<f32>(1.0 - roughness));
+    return mix(f0, grazing, pow(1.0 - saturate(abs(nv)), 5.0));
+}
+
+fn legacy_directional_gloss(g: f32, wetness: f32) -> f32 {
+    return mix(-15.0 * log2(clamp(g, 0.002, 0.99)), 10.0, wetness * wetness);
+}
+
+fn legacy_reflection_lobe(normal: vec3<f32>, view: vec3<f32>, light: vec3<f32>, gloss_strength: f32) -> f32 {
+    let normal_light = clamp(dot(normal, light), 0.0, 1.0);
+    let one_minus_light = 1.0 - normal_light;
+    let visibility = min(3.0 - 3.0 * one_minus_light * one_minus_light, 1.0);
+    let reflected_view = reflect(-view, normal);
+    let reflection_light = clamp(dot(reflected_view, light), 0.0, 1.0);
+    return visibility * pow(reflection_light, max(gloss_strength, 0.0));
+}
 
 fn fresnel_schlick(cos_theta: f32, f0: vec3<f32>) -> vec3<f32> {
     let weight = pow(1.0 - clamp(cos_theta, 0.0, 1.0), 5.0);
@@ -36,7 +57,7 @@ fn legacy_camera_reflection_lobe(
     world_position: vec3<f32>,
     gloss_strength: f32,
 ) -> f32 {
-    // Installed characterlegacy DXBC proves this complete direct-light shape:
+    // Installed characterlegacy DXBC proves the auxiliary lobe:
     // V = normalize(-camera-relative position), L = normalize(-position +
     // (0, 0.2, 0)), R = reflect(-V, N), then
     // min(3 - 3 * (1 - saturate(N.L))^2, 1) * saturate(R.L)^Gloss.
@@ -47,12 +68,7 @@ fn legacy_camera_reflection_lobe(
     let safe_light_direction = to_camera_light
         + select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0), has_light_direction);
     let light = normalize(safe_light_direction);
-    let normal_light = clamp(dot(normal, light), 0.0, 1.0);
-    let one_minus_light = 1.0 - normal_light;
-    let visibility = min(3.0 - 3.0 * one_minus_light * one_minus_light, 1.0);
-    let reflected_view = reflect(-view, normal);
-    let reflection_light = clamp(dot(reflected_view, light), 0.0, 1.0);
-    return visibility * pow(reflection_light, max(gloss_strength, 0.0));
+    return legacy_reflection_lobe(normal, view, light, gloss_strength);
 }
 
 fn ggx_distribution(normal_half: f32, roughness: f32) -> f32 {
@@ -138,14 +154,11 @@ fn studio_environment(direction: vec3<f32>, roughness: f32) -> vec3<f32> {
 
     let key_direction = normalize(vec3<f32>(-0.55, 0.45, 0.70));
     let fill_direction = normalize(vec3<f32>(0.72, 0.18, 0.67));
-    let key = pow(
-        max(dot(ray, key_direction), 0.0),
-        mix(44.0, 5.0, roughness),
-    );
-    let fill = pow(
-        max(dot(ray, fill_direction), 0.0),
-        mix(72.0, 7.0, roughness),
-    );
+    // A cosine-power lobe integrates to 2*pi/(n+1) over its hemisphere.
+    let key_power = mix(44.0, 5.0, roughness);
+    let fill_power = mix(72.0, 7.0, roughness);
+    let key = pow(saturate(dot(ray, key_direction)), key_power) * (key_power + 1.0) / 45.0;
+    let fill = pow(saturate(dot(ray, fill_direction)), fill_power) * (fill_power + 1.0) / 73.0;
     color += PREVIEW_ENV_KEY_COLOR * key * PREVIEW_ENV_KEY_SCALE;
     color += PREVIEW_ENV_FILL_COLOR * fill * PREVIEW_ENV_FILL_SCALE;
     return color;

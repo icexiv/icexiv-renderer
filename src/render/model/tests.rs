@@ -1198,7 +1198,7 @@ fn model_shader_applies_normal_light_once_per_direct_term() {
     let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     let surface_output = shader_fn_body(shader, "resolve_surface_output");
     let direct_diffuse = surface_output
-        .split_once("let direct_diffuse")
+        .split_once("let key_irradiance")
         .and_then(|(_, rest)| rest.split_once("let ggx_direct_specular"))
         .map(|(section, _)| section)
         .expect("direct diffuse section");
@@ -1435,8 +1435,16 @@ fn model_shader_composes_colortable_lighting_fields_independently() {
 #[test]
 fn model_shader_uses_proven_legacy_camera_reflection_lobe() {
     let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
+    let output = shader_fn_body(shader, "resolve_surface_output");
+    assert!(
+        output.contains("legacy_reflection_lobe(normal, view, light, legacy_directional_gloss(")
+    );
+    assert!(output.contains(
+        "legacy_camera_reflection_lobe(normal, input.world_position, surface.properties.z)"
+    ));
+    assert!(shader.contains("mix(-15.0 * log2(clamp(g, 0.002, 0.99)), 10.0, wetness * wetness)"));
     let lobe = shader
-        .split_once("fn legacy_camera_reflection_lobe")
+        .split_once("fn legacy_reflection_lobe")
         .and_then(|(_, rest)| rest.split_once("fn ggx_anisotropic_distribution"))
         .map(|(section, _)| section)
         .expect("Legacy camera-reflection lobe section");
@@ -2409,6 +2417,19 @@ fn camera_uniform_rotates_view_and_studio_key_light_together() {
 }
 
 #[test]
+fn environment_caps_grazing_and_cloth_tints_specular_only() {
+    let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
+    let fresnel = shader_fn_body(shader, "environment_fresnel_weight");
+    assert!(fresnel.contains("max(f0, vec3<f32>(1.0 - roughness))"));
+    assert!(fresnel.contains("pow(1.0 - saturate(abs(nv)), 5.0)"));
+    assert!(!shader.contains("PREVIEW_RIM_SCALE"));
+    let output = shader_fn_body(shader, "resolve_surface_output");
+    assert!(output.contains("environment_fresnel_weight(dot(normal, view), f0, roughness)"));
+    assert!(output.contains("lit_specular * cloth.tint"));
+    assert!(!output.contains("ambient_diffuse * cloth.tint"));
+}
+
+#[test]
 fn preview_lighting_contract_is_explicit_and_stable() {
     let uniform = camera_uniform(
         [0.0; 3],
@@ -2437,7 +2458,8 @@ fn preview_lighting_contract_is_explicit_and_stable() {
         "PREVIEW_AMBIENT_SKY",
         "PREVIEW_ENV_GROUND",
         "PREVIEW_ENV_SKY",
-        "PREVIEW_RIM_SCALE",
+        "PREVIEW_LEGACY_KEY",
+        "PREVIEW_LEGACY_FILL",
     ] {
         assert!(
             shader.contains(constant),

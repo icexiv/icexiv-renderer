@@ -1418,3 +1418,81 @@ fn retail_color_table_regression() -> Result<()> {
 
 #[path = "frame_tests.rs"]
 mod frame_tests;
+
+#[test]
+fn retail_modern_sheen_responds_to_the_key_with_ambient_off() -> Result<()> {
+    let mut capture = Capture::new(4)?;
+    let mut model = mesh(
+        &mut game()?,
+        "chara/equipment/e0900/model/c0201e0900_top.mdl",
+    )?;
+    let mut render = |rate, key| {
+        for material in &mut model.materials {
+            if let Some(rows) = &mut material.color_table_rows {
+                for row in rows {
+                    row.sheen_rate = rate;
+                    row.sheen_aperture = 1.;
+                    row.metalness = 0.;
+                }
+            }
+        }
+        let instance = capture.ctx.create_model(&model, Default::default());
+        capture.draw(
+            &instance,
+            [0.35, 0.06, 1.75, 0.],
+            ModelRenderOptions {
+                key_light_intensity: key,
+                ambient_intensity: 0.,
+                bloom: false,
+                ..Default::default()
+            },
+        )
+    };
+    assert_eq!(render(0., 0.)?, render(1., 0.)?);
+    let plain = render(0., 1.)?;
+    let sheen = render(1., 1.)?;
+    assert!(
+        plain
+            .iter()
+            .zip(sheen)
+            .filter(|(a, b)| b.saturating_sub(**a) > 8)
+            .count()
+            > 100
+    );
+    Ok(())
+}
+
+#[test]
+fn retail_legacy_studio_highlights_keep_headroom() -> Result<()> {
+    let mut capture = Capture::new(4)?;
+    // #30690 selects v0002 on e0672. The silver armor uses v0001.
+    for (id, variant) in [("0672", 2), ("0160", 1)] {
+        let model = StandaloneSpec::Mesh {
+            model: format!("chara/equipment/e{id}/model/c0201e{id}_top.mdl"),
+            materials: Default::default(),
+            variant,
+            sklb: None,
+        }
+        .load(&mut game()?, None)?
+        .model;
+        let instance = capture.ctx.create_model(&model, Default::default());
+        let pixels = capture.draw(
+            &instance,
+            [0.35, 0.06, 1.75, 0.],
+            ModelRenderOptions {
+                bloom: false,
+                ..Default::default()
+            },
+        )?;
+        // Measure the brightest neutral highlight after the display transform.
+        // Even the small silver buttons on dark leather should remain distinct.
+        let peak = pixels
+            .chunks_exact(4)
+            .filter(|p| p[3] > 0)
+            .map(|p| p[0].min(p[1]).min(p[2]))
+            .max()
+            .unwrap();
+        assert!((90..225).contains(&peak), "e{id} neutral peak={peak}");
+    }
+    Ok(())
+}
