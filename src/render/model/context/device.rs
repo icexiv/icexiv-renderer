@@ -468,7 +468,7 @@ pub(in crate::render::model) fn pipeline_entries(
         _ => visibility::camera_layout(),
     };
     let extra = match entry {
-        "fs_point_shadow" | "fs_vertical_fog_depth" => Vec::new(),
+        "fs_vertical_fog_depth" => Vec::new(),
         "fs_vertical_fog" | "fs_vertical_fog_ms" => {
             vertical_fog::depth_entries(entry.ends_with("_ms")).to_vec()
         }

@@ -46,7 +46,7 @@ pub use context::{
 };
 pub use options::{
     ColorVisionFilter, DepthOfField, FurBlurMode, InstanceOptics, ModelDebugMode,
-    ModelGlassBlendMode, ModelRenderOptions, OutputColorMode, ProbeMode, QualityTier, StarBlurMode,
+    ModelGlassBlendMode, ModelRenderOptions, OutputColorMode, ProbeMode, QualityTier, ShadowCascades, ShadowFilter, StarBlurMode,
 };
 pub use pipelines::PipelineInspection;
 pub use vfx::{

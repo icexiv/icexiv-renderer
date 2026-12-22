@@ -221,6 +221,10 @@ struct FrameInput {
     #[serde(default)]
     fur_blur: crate::render::FurBlurMode,
     #[serde(default)]
+    shadow_cascades: crate::render::ShadowCascades,
+    #[serde(default)]
+    shadow_filter: crate::render::ShadowFilter,
+    #[serde(default)]
     star_blur: crate::render::StarBlurMode,
     star_blur_rounds: Option<u8>,
     star_angle_degrees: Option<f32>,
@@ -404,6 +408,8 @@ impl SceneViewportEngine {
         frame.options.subsurface_ao = input.subsurface_ao.unwrap_or(1.);
         frame.options.material_diffusion = input.material_diffusion.unwrap_or(true);
         frame.options.fur_blur = input.fur_blur;
+        frame.options.shadow_cascades = input.shadow_cascades;
+        frame.options.shadow_filter = input.shadow_filter;
         frame.options.star_blur = input.star_blur;
         frame.options.star_blur_rounds = input.star_blur_rounds.unwrap_or(3);
         if let Some(angle) = input.star_angle_degrees {

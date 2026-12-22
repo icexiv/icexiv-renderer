@@ -27,11 +27,14 @@ struct Camera {
     weather_fog_color: vec4<f32>,
     weather_fog_second: vec4<f32>,
     weather_fog_scatter: vec4<f32>,
-    cascade_projection: array<mat4x4<f32>, 2>,
-    cascade_params: vec4<f32>, // split distance, blend half-width, world units per texel
+    cascade_projection: array<mat4x4<f32>, 4>,
+    cascade_texels: vec4<f32>,
+    cascade_splits: vec4<f32>,
+    cascade_focus: vec4<f32>,
+    cascade_params: vec4<f32>, // slice count, blend half-width, filter, light depth span
     wave_area: vec4<f32>, // world XZ center, inverse radius, saturation
     wave_params: vec4<f32>, // sample scale, bend amplitude, PbrParameterCommon[0].z, material diffusion
-    occlusion_params: vec4<f32>, // AO width, height, world sampling radius, shadow caster pass
+    occlusion_params: vec4<f32>, // AO width, height, world sampling radius, reserved
     bg_wind: vec4<f32>, // secondary displacement xyz, phase rate w
     vertical_fog_instance: array<vec4<f32>, 2>, // near/far RGB, base/additional opacity
     env_rotation: vec4<f32>, // normalized world-to-cube quaternion XYZW

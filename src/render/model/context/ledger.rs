@@ -163,7 +163,7 @@ impl FramePlan {
         };
         let hdr = POST_FORMAT;
         let depth = F::Depth24Plus;
-        let shadow = [visibility::CASCADE_SIDE; 2];
+        let shadow = [visibility::cascade_size(o).side; 2];
         let point = [point_shadow::WIDTH; 2];
         for node in &self.nodes {
             let p = node.phase;
@@ -232,7 +232,7 @@ impl FramePlan {
                 F::Depth32Float,
                 shadow,
                 1,
-                visibility::CASCADES as u32,
+                visibility::cascade_size(o).layers,
             );
         }
         if self.active(PointShadow) {
@@ -406,6 +406,33 @@ mod tests {
         bill(4, 5);
     }
     #[test]
+    fn directional_array_matches_allocated_layers() {
+        let mut p = FramePlan::default();
+        p.add(Phase::Shadow, &[], &[]);
+        for (mode, n) in [
+            (ShadowCascades::Two, 2),
+            (ShadowCascades::Three, 3),
+            (ShadowCascades::Four, 4),
+        ] {
+            for (quality_tier, side) in [(QualityTier::High, 1024), (QualityTier::Medium, 512)] {
+                let o = ModelRenderOptions {
+                    shadows_enabled: true,
+                    shadow_cascades: mode,
+                    quality_tier,
+                    ..Default::default()
+                };
+                let ledger = p.ledger(o, HD, F::Rgba8UnormSrgb, false);
+                let t = ledger
+                    .targets
+                    .iter()
+                    .find(|t| t.name == "cascades")
+                    .unwrap();
+                assert_eq!(t.bytes, 4 * side * side * n);
+            }
+        }
+    }
+
+    #[test]
     fn tiers_taa_and_mandatory_floor() {
         use QualityTier::*;
         let caps = caps();
@@ -544,7 +571,7 @@ mod tests {
             (i.race_id, i.camera_fill, i.probe_mode),
             (None, None, ProbeMode::Scene)
         );
-        assert_eq!(std::mem::size_of::<CameraUniform>(), 1520);
+        assert_eq!(std::mem::size_of::<CameraUniform>(), 1696);
         assert_eq!(std::mem::size_of::<PostUniform>(), 48);
     }
 }

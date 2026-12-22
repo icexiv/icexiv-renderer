@@ -22,7 +22,7 @@ pub use capabilities::{
 pub use model::{DeviceCapabilities, FramePass, FrameResourceLedger, FrameTargetCost};
 pub use model::{
     ColorLut, ColorVisionFilter, DepthOfField, FurBlurMode, InstanceOptics, ModelDebugMode,
-    ModelGlassBlendMode, ModelRenderOptions, OutputColorMode, ProbeMode, QualityTier, StarBlurMode,
+    ModelGlassBlendMode, ModelRenderOptions, OutputColorMode, ProbeMode, QualityTier, ShadowCascades, ShadowFilter, StarBlurMode,
 };
 
 /// Advanced/low-level GPU rendering primitives for custom passes and inspectors.

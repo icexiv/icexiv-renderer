@@ -209,10 +209,7 @@ fn fs_point_shadow(input: VertexOutput) -> @builtin(frag_depth) f32 {
     // Account for depth variation across that footprint on sloped casters.
     let z = input.clip_position.z;
     let stored = min(1., z + fwidth(z) + 0.000001);
-    apply_actor_coverage(input);
-    if material.skin_optics.x > 0.5 && resolve_surface_pass_flags().is_mask {
-        clip_skin_shadow(input);
-    }
+    clip_depth(input);
     return stored;
 }
 
@@ -292,14 +289,6 @@ fn depth_alpha(input: VertexOutput) -> f32 {
     );
 }
 
-// skin PS34 uses the shadow threshold and vertex alpha, unlike PS44.
-fn clip_skin_shadow(input: VertexOutput) {
-    let uv = resolve_uv(input, material.uv_sources0.x, material.uv_scroll_masks0.x);
-    @if(reflection) let alpha = textureSampleBias(reflection_catchlight, base_color_sampler, uv, resolve_texture_mip_bias()).a;
-    @if(!reflection) let alpha = textureSampleBias(base_color_texture, base_color_sampler, uv, resolve_texture_mip_bias()).a;
-    if alpha * input.color.a < material.alpha_params.z { discard; }
-}
-
 // Only translucent hair uses screen-door coverage. Skin keeps equality.
 fn clip_mask(alpha: f32, pixel: vec2<f32>) {
     if alpha < material.render.w &&
@@ -307,18 +296,18 @@ fn clip_mask(alpha: f32, pixel: vec2<f32>) {
 }
 
 @if(full)
-@fragment
-fn fs_visibility_depth(input: VertexOutput) -> @builtin(frag_depth) f32 {
+fn clip_depth(input: VertexOutput) {
     apply_actor_coverage(input);
     _ = dissolve_at(input);
-    if resolve_surface_pass_flags().is_crest_fallback { discard; }
-    if material.render.z > 0.5 && material.render.z < 1.5 {
-        if camera.occlusion_params.w > 0.5 && material.skin_optics.x > 0.5 {
-            clip_skin_shadow(input);
-            return input.clip_position.z;
-        }
-        clip_mask(depth_alpha(input), input.clip_position.xy);
-    }
+    let flags = resolve_surface_pass_flags();
+    if flags.is_crest_fallback { discard; }
+    if flags.is_mask { clip_mask(depth_alpha(input), input.clip_position.xy); }
+}
+
+@if(full)
+@fragment
+fn fs_visibility_depth(input: VertexOutput) -> @builtin(frag_depth) f32 {
+    clip_depth(input);
     return input.clip_position.z;
 }
 

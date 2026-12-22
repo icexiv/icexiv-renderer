@@ -218,7 +218,16 @@ impl ModelRenderContext {
             .as_ref()
             .filter(|_| plan.active(Phase::PointShadow))
         {
-            pass.draw(encoder, instances, lods, &frame.shadows);
+            pass.draw(
+                encoder,
+                visibility::Casters {
+                    models: instances,
+                    lods,
+                    auras,
+                    dissolves,
+                },
+                &frame.shadows,
+            );
         }
         if plan.active(Phase::Shadow) || plan.active(Phase::Ssao) {
             self.targets.visibility.as_ref().unwrap().draw(

@@ -16,12 +16,14 @@ fn cascades_cover_both_sides_of_the_split_even_for_vertical_sun() {
     );
     for light in [Vec3::Y, Vec3::NEG_Y, Vec3::new(-1., 0.5, 0.25).normalize()] {
         c.light_dir = light.extend(0.).to_array();
-        fit_cascades(&mut c, center, radius);
+        fit_cascades(&mut c, center, radius, Default::default());
         let eye = Vec3::from_slice(&c.camera_position);
         let direction = -Vec3::from_slice(&c.view_dir);
-        let [split, overlap, near_texel, far_texel] = c.cascade_params;
+        let split = c.cascade_splits[0];
+        let overlap = c.cascade_params[1];
+        let [near_texel, far_texel, ..] = c.cascade_texels;
         assert!(overlap > 0. && split - overlap > 0. && near_texel > 0. && far_texel > 0.);
-        for matrix in c.cascade_projection {
+        for matrix in c.cascade_projection.into_iter().take(2) {
             let vp = Mat4::from_cols_array_2d(&matrix);
             for depth in [split - overlap, split, split + overlap] {
                 let p = vp.transform_point3(eye + direction * depth);
@@ -50,7 +52,7 @@ fn visibility_targets_preserve_aspect_ratio_and_bound_resolution() {
     ] {
         let targets = Targets::new(size, on);
         assert_eq!(targets.ao, Some(expected));
-        assert!(targets.shadows);
+        assert!(targets.shadows.is_some());
     }
 }
 
@@ -116,7 +118,7 @@ fn resize_visibility_targets_at_webgpu_binding_limits() -> anyhow::Result<()> {
             Format::Depth32Float
         );
     }
-    // Test hair and skin endpoints plus the inclusive skin cutoff and separate shadow threshold.
+    // Test hair and skin endpoints plus the inclusive skin cutoff despite a divergent authored shadow threshold.
     // Read back depth only in this test, after the forward frame.
     use crate::render::{
         model::tests::{test_mesh, test_texture},
@@ -176,7 +178,7 @@ fn resize_visibility_targets_at_webgpu_binding_limits() -> anyhow::Result<()> {
         );
         let visibility = ctx.targets.visibility.as_ref().unwrap();
         for (map, expected) in [
-            (ctx.targets.maps.directional.texture(), alpha == 255),
+            (ctx.targets.maps.directional.texture(), alpha >= 128),
             (
                 visibility.ambient.as_ref().unwrap().depth.texture(),
                 alpha >= 128,
@@ -196,4 +198,71 @@ fn resize_visibility_targets_at_webgpu_binding_limits() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn focus_preserves_frustum_slices_and_snaps_to_texels() {
+    let mut c = camera_uniform(
+        [0.; 3],
+        15.,
+        [1920, 1080],
+        0.,
+        0.,
+        2.,
+        [0.; 2],
+        Default::default(),
+    );
+    let options = |shadow_cascades| ModelRenderOptions {
+        shadow_cascades,
+        ..Default::default()
+    };
+    fit_cascades(&mut c, Vec3::ZERO, 15., options(ShadowCascades::Three));
+    let slices = c.cascade_projection;
+    let focus = |x| {
+        options(ShadowCascades::Focus {
+            center: [x, 0., 0.],
+            radius: 0.25,
+        })
+    };
+    fit_cascades(&mut c, Vec3::ZERO, 15., focus(0.));
+    assert_eq!(&slices[..3], &c.cascade_projection[..3]);
+    assert!(c.cascade_texels[3] < c.cascade_texels[0] / 10.);
+    let matrix = c.cascade_projection[3];
+    fit_cascades(&mut c, Vec3::ZERO, 15., focus(1e-5));
+    assert_eq!(matrix, c.cascade_projection[3]);
+    fit_cascades(&mut c, Vec3::ZERO, 15., options(ShadowCascades::Four));
+    assert_eq!(c.cascade_params[0], 4.);
+    assert!(c.cascade_splits.windows(2).all(|s| s[1] > s[0]));
+}
+
+#[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
+impl ModelRenderContext {
+    pub(crate) fn caster_coverage(&self) -> anyhow::Result<[usize; 2]> {
+        let t = &self.targets;
+        let coverage = |map: &wgpu::Texture| -> anyhow::Result<usize> {
+            let bytes = crate::render::test_support::read_texture_rgba(
+                self,
+                map,
+                map.width(),
+                map.height(),
+            )?;
+            Ok(bytes
+                .chunks_exact(4)
+                .filter(|p| f32::from_le_bytes((*p).try_into().unwrap()) < 1.)
+                .count())
+        };
+        Ok([
+            coverage(t.maps.directional.texture())?,
+            coverage(
+                t.visibility
+                    .as_ref()
+                    .unwrap()
+                    .ambient
+                    .as_ref()
+                    .unwrap()
+                    .depth
+                    .texture(),
+            )?,
+        ])
+    }
 }

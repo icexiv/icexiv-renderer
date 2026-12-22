@@ -177,11 +177,14 @@ fn frame_plan_freckles_and_dissolve() -> Result<()> {
         let camera = [0.15, 0.08, 1.65, 0.];
         let options = ModelRenderOptions {
             light_yaw: 1.6,
+            shadows_enabled: true,
+            ssao_enabled: true,
             skin_screen_diffusion: true,
             bloom: false,
             ..Default::default()
         };
         let face = capture_frame(&mut c, "face", &model, camera, options, &[], &[])?;
+        let full_depth = c.ctx.caster_coverage()?;
         let clipped = capture_frame(
             &mut c,
             "dissolve",
@@ -192,6 +195,9 @@ fn frame_plan_freckles_and_dissolve() -> Result<()> {
             &[&dissolve],
         )?;
         assert!(face != clipped);
+        let clipped_depth = c.ctx.caster_coverage()?;
+        eprintln!("dissolve coverage [cascade, view] {full_depth:?} -> {clipped_depth:?}");
+        assert!(clipped_depth.into_iter().zip(full_depth).all(|(after,before)|after < before));
         let mapped = textured_dissolve(&c, &model, path, &mut rows)?;
         let noisy = capture_frame(
             &mut c,

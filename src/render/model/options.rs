@@ -236,6 +236,26 @@ impl Default for DepthOfField {
     }
 }
 
+/// Focus is a preview policy. Supply a world-space bounding sphere for the subject.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ShadowCascades {
+    #[default]
+    Two,
+    Three,
+    Four,
+    Focus { center: [f32; 3], radius: f32 },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ShadowFilter {
+    #[default]
+    Pcf,
+    Rotated20,
+    Pcss,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ModelRenderOptions {
     pub quality_tier: QualityTier,
@@ -269,8 +289,10 @@ pub struct ModelRenderOptions {
     pub depth_of_field: Option<DepthOfField>,
     pub taa_enabled: bool,
     pub normal_mapping: bool,
-    /// Cast two cascades from the active preview or weather key light.
+    /// Cast cascades from the active preview or weather key light.
     pub shadows_enabled: bool,
+    pub shadow_cascades: ShadowCascades,
+    pub shadow_filter: ShadowFilter,
     /// Apply screen-space occlusion to ambient diffuse and environment reflections.
     pub ssao_enabled: bool,
     pub normal_y_sign: f32,
@@ -380,6 +402,8 @@ impl Default for ModelRenderOptions {
             taa_enabled: false,
             normal_mapping: true,
             shadows_enabled: false,
+            shadow_cascades: Default::default(),
+            shadow_filter: Default::default(),
             ssao_enabled: false,
             normal_y_sign: 1.0,
             bloom: true,

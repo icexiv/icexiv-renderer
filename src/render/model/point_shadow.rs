@@ -8,7 +8,7 @@ const DIRECTIONS: [[f32; 3]; 4] = [[-1., 1., 1.], [1., 1., -1.], [1., -1., 1.], 
 
 pub(super) struct PointShadowPass {
     pipeline: HashMap<MaterialLayoutKind, wgpu::RenderPipeline>,
-    layers: [wgpu::TextureView; 4],
+    layers: Vec<wgpu::TextureView>,
     faces: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
 }
 
@@ -29,6 +29,7 @@ impl PointShadowPass {
                 Some(&context.gpu.caster_layout),
                 Some(&context.gpu.material_bind_group_layout[&kind]),
                 Some(&context.gpu.joint_bind_group_layout),
+                Some(&context.gpu.surface_overlay_bind_group_layout),
             ],
             immediate_size: 0,
         });
@@ -140,12 +141,11 @@ impl PointShadowPass {
     pub(super) fn draw(
         &self,
         encoder: &mut FrameEncoder,
-        models: &[&ModelInstance],
-        lods: &[FrameLod],
+        scene: visibility::Casters,
         lights: &[Option<VfxPointShadow>; 2],
     ) {
         if std::env::var_os("ICEXIV_POINT_INSPECT").is_some() {
-            for m in models {
+            for m in scene.models {
                 eprintln!(
                     "casters {:?}",
                     m.asset
@@ -188,18 +188,18 @@ impl PointShadowPass {
                         1.,
                     );
                     pass.set_bind_group(0, &self.faces[slot * 4 + face].1, &[]);
-                    for (i, model) in models
+                    for (i, model) in scene
+                        .models
                         .iter()
                         .enumerate()
                         .filter(|(_, model)| model.surfaces_visible)
                     {
-                        pass.set_bind_group(2, &model.joint_bind_group, &[]);
                         pass.set_vertex_buffer(0, model.asset.vertex_buffer.slice(..));
                         pass.set_index_buffer(
                             model.asset.index_buffer.slice(..),
                             wgpu::IndexFormat::Uint32,
                         );
-                        for batch in model.batches_for_lod(&lods[i]) {
+                        for batch in model.batches_for_lod(&scene.lods[i]) {
                             let is_character = batch.model_path.starts_with("chara/");
                             let is_map = batch.model_path.starts_with("bg/")
                                 || batch.model_path.starts_with("bgcommon/");
@@ -208,26 +208,25 @@ impl PointShadowPass {
                             {
                                 continue;
                             }
-                            let casts = batch.pass() == PreparedRenderPass::Opaque
-                                || (batch.pass() == PreparedRenderPass::Cutout
-                                    && batch.prepared_material.shader_family
-                                        == MaterialShaderFamily::Skin);
+                            let casts = matches!(
+                                batch.pass(),
+                                PreparedRenderPass::Opaque | PreparedRenderPass::Cutout
+                            );
                             if batch.draw_role != ModelMeshDrawRole::ShadowOnly
                                 && !(batch.draw_role.renders_in_main_pass() && casts)
                             {
                                 continue;
                             }
                             pass.set_pipeline(&self.pipeline[&batch.layout]);
-                            pass.set_bind_group(
-                                1,
-                                &model.asset.material_bind_groups[batch.material_bind_group_index]
-                                    .group,
-                                &[],
-                            );
-                            pass.draw_indexed(
+                            draw_model_batch_range(
+                                &mut pass,
+                                &model.joint_bind_group,
+                                &model.asset.material_bind_groups,
+                                &model.asset.surface_overlay_bind_groups,
+                                scene.auras,
+                                scene.dissolves,
+                                batch,
                                 batch.index_start..batch.index_start + batch.index_count,
-                                0,
-                                0..1,
                             );
                         }
                     }
