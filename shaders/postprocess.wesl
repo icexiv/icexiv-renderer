@@ -3,7 +3,7 @@ struct PostUniform {
     // compose: x: bloom strength, y: exposure, z: encode sRGB in shader (non-sRGB target), w: custom background active (mask = linear rgb + alpha)
     params: vec4<f32>,
     mask: vec4<f32>,
-    filter_params: vec4<f32>,
+    filter_params: vec4<f32>, // compose: LUT strength, game exponent (0 = Legacy), straight alpha, reserved
 };
 
 struct VertexOutput {
@@ -88,16 +88,52 @@ fn blur_fs(input: VertexOutput) -> @location(0) vec4<f32> {
 @fragment
 fn compose_fs(input: VertexOutput) -> @location(0) vec4<f32> {
     let scene = tone_mapped(input);
+    if post.filter_params.y > 0. { return game_output(scene, game_background()); }
     return composite_background(scene.rgb, scene.a);
 }
 
 @fragment
 fn graded_fs(input: VertexOutput) -> @location(0) vec4<f32> {
     let scene = tone_mapped(input);
-    let n = vec3<f32>(textureDimensions(grade_lut));
-    let uvw = (clamp(scene.rgb, vec3<f32>(0.), vec3<f32>(1.)) * (n - 1.) + 0.5) / n;
-    let color = mix(scene.rgb, textureSampleLevel(grade_lut, source_sampler, uvw, 0.).rgb, post.filter_params.x);
+    let color = grade(scene.rgb);
+    if post.filter_params.y > 0. {
+        return game_output(vec4<f32>(color, scene.a), grade(game_background()));
+    }
     return composite_background(color, scene.a);
+}
+
+fn grade(rgb: vec3<f32>) -> vec3<f32> {
+    let n = vec3<f32>(textureDimensions(grade_lut));
+    let uvw = (clamp(rgb, vec3<f32>(0.), vec3<f32>(1.)) * (n - 1.) + 0.5) / n;
+    return mix(rgb, textureSampleLevel(grade_lut, source_sampler, uvw, 0.).rgb, post.filter_params.x);
+}
+
+// ToneAdjust receives the square-root signal, including when a cube is active
+// at slider 50. With no cube and exponent one, bypass the whole adjustment.
+fn game_signal(mapped: vec3<f32>) -> vec3<f32> {
+    let signal = sqrt(max(mapped, vec3<f32>(0.)));
+    let exponent = post.filter_params.y;
+    if exponent == 1. && post.filter_params.x == 0. { return signal; }
+    return pow(saturate(signal), vec3<f32>(exponent));
+}
+
+fn game_background() -> vec3<f32> {
+    // The host supplies a display-linear swatch, outside scene exposure.
+    return game_signal(post.mask.rgb);
+}
+
+fn srgb_to_linear(signal: vec3<f32>) -> vec3<f32> {
+    return select(pow((signal + 0.055) / 1.055, vec3<f32>(2.4)),
+        signal / 12.92, signal <= vec3<f32>(0.04045));
+}
+
+fn game_output(fg: vec4<f32>, bg: vec3<f32>) -> vec4<f32> {
+    let back = (1. - fg.a) * saturate(post.mask.a);
+    let alpha = fg.a + back;
+    var signal = saturate(fg.rgb) * fg.a + bg * back;
+    if post.filter_params.z > 0.5 && alpha > 0. { signal /= alpha; }
+    if post.params.z < 0.5 { signal = srgb_to_linear(signal); }
+    return vec4<f32>(signal, alpha);
 }
 
 fn tone_mapped(input: VertexOutput) -> vec4<f32> {
@@ -108,6 +144,16 @@ fn tone_mapped(input: VertexOutput) -> vec4<f32> {
     }
     let exposure = post.params.y;
     let color = (sampled.rgb + bloom * post.params.x) * exposure;
+    if post.filter_params.y > 0. {
+        // Scene blending stores associated radiance. Undo coverage before any
+        // nonlinear transform, then associate in the canvas signal domain.
+        let a = select(1., saturate(sampled.a), post.params.w > 0.5);
+        if a > 0. { return vec4<f32>(game_signal(tonemap_lut(color / a)), a); }
+        // Additive particles can carry radiance without geometry coverage.
+        let energy = saturate(game_signal(tonemap_lut(color)));
+        let peak = max(energy.r, max(energy.g, energy.b));
+        return vec4<f32>(energy / max(peak, 1e-8), peak);
+    }
     return vec4<f32>(tonemap_lut(color), sampled.a);
 }
 
@@ -139,7 +185,7 @@ fn composite_background(rgb: vec3<f32>, coverage: f32) -> vec4<f32> {
 fn tonemap_lut(input_color: vec3<f32>) -> vec3<f32> {
     let floor_rgb = max(0., min(input_color.r, min(input_color.g, input_color.b)));
     let toe = select(0.04, floor_rgb - 6.25 * floor_rgb * floor_rgb, floor_rgb < 0.08);
-    let h = max(input_color - toe, vec3<f32>(0.));
+    let h = max(input_color - select(toe, 0., post.filter_params.y > 0.), vec3<f32>(0.));
     // Studio uses the constructor's full blend and range 4, neutral adaptation.
     let x = min(dot(h, vec3<f32>(0.29891, 0.58661, 0.11448)), 4.);
     let q = max(1. - pow(max(0., 1. - 0.25 * x), 4.), 0.001) / max(0.001, x);

@@ -1327,7 +1327,11 @@ impl ModelRenderContext {
         self.gpu.queue.write_buffer(&self.gpu.bg_noise_table, 0, bytemuck::cast_slice(&table));
     }
 
-    /// Replace the host look. None restores weather-driven grading.
+    pub(crate) fn set_vision_luts(&mut self, luts: [Option<Arc<ColorLut>>; 3]) {
+        self.gpu.vision_luts = luts;
+    }
+
+    /// Set the explicit cube. Legacy mode falls back to weather grading.
     pub fn set_color_lut(&mut self, lut: Option<Arc<ColorLut>>) {
         self.gpu.custom_lut = lut;
     }

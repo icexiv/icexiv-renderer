@@ -3,7 +3,8 @@ use crate::scene::world_environment::WeatherLighting;
 use glam::Vec3;
 use std::sync::Arc;
 
-/// Display-linear RGB cube with red varying fastest, then green, then blue.
+/// RGB cube with red varying fastest, then green, then blue. Legacy grades
+/// display-linear values, GameSqrtUnorm grades the ToneAdjust signal.
 #[derive(Debug)]
 pub struct ColorLut(Lattice);
 

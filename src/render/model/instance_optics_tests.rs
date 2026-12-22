@@ -520,21 +520,12 @@ fn probe() {
     Ok(())
 }
 
-#[test]
-fn dressed_actor_light_and_glare_controls() -> Result<()> {
+fn dressed_actor() -> Result<crate::scene::actor::ActorAssets> {
     use crate::assets::{
         chara::assemble::CharacterCustomize,
         loaders::{DressedCharacterLoadRequest, DressedEquipmentPiece},
     };
-    use crate::prelude::{Assets, EntitySpec, RenderFrame, Renderer, Scene};
     use crate::scene::actor::ActorAssets;
-    let c = Capture::new(1)?;
-    let mut renderer = Renderer::new(
-        c.ctx.device().clone(),
-        c.ctx.queue().clone(),
-        c.ctx.format(),
-        Default::default(),
-    )?;
     let customize = CharacterCustomize {
         race: 6,
         gender: 0,
@@ -557,6 +548,20 @@ fn dressed_actor_light_and_glare_controls() -> Result<()> {
         &mut game()?,
         &DressedCharacterLoadRequest::new(customize, "camera light").with_equipment(vec![top]),
     )?;
+    Ok(actor)
+}
+
+#[test]
+fn dressed_actor_light_and_glare_controls() -> Result<()> {
+    use crate::prelude::{Assets, EntitySpec, RenderFrame, Renderer, Scene};
+    let c = Capture::new(1)?;
+    let mut renderer = Renderer::new(
+        c.ctx.device().clone(),
+        c.ctx.queue().clone(),
+        c.ctx.format(),
+        Default::default(),
+    )?;
+    let actor = dressed_actor()?;
     let mut scene = Scene::new();
     let mut assets = Assets::new();
     let id = scene.spawn(&mut assets, EntitySpec::default(), actor)?;
@@ -631,5 +636,92 @@ fn iris_sphere_rotation_and_gain() -> Result<()> {
     }
     assert!(delta("iris_gain", &off, &on) > 5);
     assert!(delta("iris_rotation", &on, &rotated) > 5);
+    Ok(())
+}
+
+#[test]
+fn retail_output_comparison() -> Result<()> {
+    use crate::prelude::{Assets, EntitySpec, RenderFrame, Renderer, Scene};
+    let mut c = Capture::new(1)?;
+    let mut renderer = Renderer::new(
+        c.ctx.device().clone(),
+        c.ctx.queue().clone(),
+        c.ctx.format(),
+        Default::default(),
+    )?;
+    let mut scene = Scene::new();
+    let mut assets = Assets::new();
+    scene.spawn(&mut assets, EntitySpec::default(), dressed_actor()?)?;
+    let target = c.target.create_view(&Default::default());
+    let mut frame = RenderFrame {
+        viewport: [SIDE; 2],
+        ..Default::default()
+    };
+    frame.camera.yaw = 0.3;
+    frame.camera.zoom = 2.05;
+    frame.camera.pan = [0., 0.16];
+    let mut game = game()?;
+    let gear = c
+        .ctx
+        .create_model(&family(&mut game, "legacy")?, Default::default());
+    let weapon = StandaloneSpec::Weapon {
+        model_main: (5004u64 | (8 << 16) | (4 << 32)).to_string(),
+        model_sub: None,
+        stain_ids: [0; 2],
+        item_id: 0,
+        resident: false,
+        hidden_attributes: Vec::new(),
+    }
+    .load(&mut game, None)?
+    .model;
+    let weapon = c.ctx.create_model(&weapon, Default::default());
+    let mut previous: Option<[Vec<u8>; 3]> = None;
+    for (name, mode, gamma_slider) in [
+        ("legacy", OutputColorMode::LegacySrgb, 50),
+        ("game50", OutputColorMode::GameSqrtUnorm, 50),
+        ("game60", OutputColorMode::GameSqrtUnorm, 60),
+    ] {
+        frame.options = ModelRenderOptions {
+            output_color_mode: mode,
+            gamma_slider,
+            bloom: true,
+            background_color: Some([0.02, 0.03, 0.04, 1.]),
+            ..Default::default()
+        };
+        renderer.render(&target, &scene, &assets, frame)?;
+        let images = [
+            gpu::read_texture_rgba(renderer.context(), &c.target, SIDE, SIDE)?,
+            c.draw(&gear, CAMERA, frame.options)?,
+            c.draw(&weapon, [0.4, 0.15, 1.5, 0.], frame.options)?,
+        ];
+        for (i, asset) in ["actor", "gear", "weapon"].into_iter().enumerate() {
+            let key = format!("{asset}_{name}");
+            save(&key, &images[i])?;
+            if let Some(reference) = &previous {
+                assert!(delta(&key, &reference[i], &images[i]) > 100);
+            }
+        }
+        previous = Some(images);
+    }
+    frame.options.gamma_slider = 50;
+    frame.options.color_grade_strength = 1.;
+    for f in [
+        ColorVisionFilter::Protanopia,
+        ColorVisionFilter::Deuteranopia,
+        ColorVisionFilter::Tritanopia,
+    ] {
+        pollster::block_on(
+            renderer.load_color_vision_filter(&crate::assets::SyncResource::new(&mut game), f),
+        )?;
+        frame.options.color_vision_filter = Some(f);
+        renderer.render(&target, &scene, &assets, frame)?;
+        let filtered = gpu::read_texture_rgba(renderer.context(), &c.target, SIDE, SIDE)?;
+        let key = format!("actor_{f:?}");
+        save(&key, &filtered)?;
+        frame.options.color_vision_filter = None;
+        renderer.render(&target, &scene, &assets, frame)?;
+        let normal = gpu::read_texture_rgba(renderer.context(), &c.target, SIDE, SIDE)?;
+        assert!(delta(&key, &normal, &filtered) > 10);
+    }
     Ok(())
 }

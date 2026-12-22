@@ -326,6 +326,20 @@ impl ModelRenderContext {
         );
     }
 
+    fn output_lut(&self, o: ModelRenderOptions) -> Option<&Arc<ColorLut>> {
+        if o.output_color_mode == OutputColorMode::GameSqrtUnorm
+            && let Some(filter) = o.color_vision_filter
+        {
+            return self.gpu.vision_luts[filter as usize].as_ref().or(self.gpu.custom_lut.as_ref());
+        }
+        self.gpu.custom_lut.as_ref()
+    }
+
+    fn grade_enabled(&self, o: ModelRenderOptions) -> bool {
+        o.color_grade_strength > 0. && (self.output_lut(o).is_some()
+            || (o.output_color_mode == OutputColorMode::LegacySrgb && o.weather.is_some()))
+    }
+
     fn upload_frame(
         &self,
         uniform: &CameraUniform,
@@ -369,7 +383,12 @@ impl ModelRenderContext {
             bytemuck::bytes_of(&PostUniform {
                 params: compose_params,
                 mask: compose_bg,
-                filter: [options.color_grade_strength, 0., 0., 0.],
+                filter: [
+                    if self.grade_enabled(options) { options.color_grade_strength } else { 0. },
+                    options.output_gamma(),
+                    f32::from(options.straight_alpha),
+                    0.,
+                ],
             }),
         );
     }
@@ -498,8 +517,7 @@ impl ModelRenderContext {
         }
         let parallel_writer =
             last_parallel_mask(batches, selected_parallel_document, camera_depth_row);
-        let grade_enabled = options.color_grade_strength > 0.
-            && (self.gpu.custom_lut.is_some() || options.weather.is_some());
+        let grade_enabled = self.grade_enabled(options);
         let mut additive = false;
         let mut dither = false;
         for (m, lod) in instances
@@ -858,10 +876,11 @@ impl ModelRenderContext {
                     self.gpu.format,
                 ));
             }
+            let lut = self.output_lut(options).cloned();
             self.targets.grade.as_mut().unwrap().prepare(
                 &self.gpu.device,
                 &self.gpu.queue,
-                self.gpu.custom_lut.as_ref(),
+                lut.as_ref(),
                 options.weather,
             );
         }

@@ -485,7 +485,6 @@ impl InstanceOptics {
     }
 }
 
-// Output color, gamma and exposure adaptation remain host contracts.
 /// Compose uniform: bloom strength, exposure, and whether the shader must
 /// encode sRGB itself because the target surface is not an sRGB format.
 /// sRGB targets encode on write, so the shader must skip its own encode to

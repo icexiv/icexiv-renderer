@@ -178,6 +178,7 @@ pub struct Renderer {
     taa_enabled: bool,
     color_grade_strength: f32,
     custom_lut: Option<std::sync::Arc<super::ColorLut>>,
+    vision_luts: [Option<std::sync::Arc<super::ColorLut>>; 3],
     options: RendererOptions,
     asset_cache: HashMap<ModelCacheKey, std::sync::Arc<GpuModelAsset>>,
     // An address is indexed only while at least one cached model owns its Arc.
@@ -246,6 +247,7 @@ impl Renderer {
             taa_enabled: false,
             color_grade_strength: 0.,
             custom_lut: None,
+            vision_luts: Default::default(),
             options,
             asset_cache: HashMap::new(),
             cached_texture_references: HashMap::new(),
@@ -297,6 +299,7 @@ impl Renderer {
         );
         self.context.capture_surface_draws(capture);
         self.context.set_color_lut(self.custom_lut.clone());
+        self.context.set_vision_luts(self.vision_luts.clone());
         self.clear_asset_cache();
         Ok(())
     }
@@ -312,7 +315,28 @@ impl Renderer {
         Ok(())
     }
 
-    /// Supply a display-linear cube for colorGradeStrength; None selects ENVB.
+    /// Preload one optional client ToneAdjust cube. Select it with
+    /// color_vision_filter and set color_grade_strength above zero.
+    pub async fn load_color_vision_filter(
+        &mut self,
+        resource: &impl crate::assets::AsyncResource,
+        filter: super::ColorVisionFilter,
+    ) -> anyhow::Result<()> {
+        let suffix = match filter {
+            super::ColorVisionFilter::Protanopia => 'p',
+            super::ColorVisionFilter::Deuteranopia => 'd',
+            super::ColorVisionFilter::Tritanopia => 't',
+        };
+        let path = format!("common/graphics/texture/-output_lut_{suffix}.tex");
+        let view = crate::assets::loaders::load_volume_texture(
+            resource, &path, &self.device, &self.queue,
+        ).await?;
+        self.vision_luts[filter as usize] = Some(std::sync::Arc::new(super::ColorLut::volume(view)?));
+        self.context.set_vision_luts(self.vision_luts.clone());
+        Ok(())
+    }
+
+    /// Supply an explicit cube. Legacy falls back to ENVB, game mode to no grade.
     pub fn set_color_lut(&mut self, lut: Option<super::ColorLut>) {
         self.custom_lut = lut.map(std::sync::Arc::new);
         self.context.set_color_lut(self.custom_lut.clone());

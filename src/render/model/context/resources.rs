@@ -19,6 +19,7 @@ pub(crate) struct SharedGpu {
     pub(super) vfx_pipeline_layout: wgpu::PipelineLayout,
     pub(super) vfx_soft_pipeline_layout: wgpu::PipelineLayout,
     pub(super) custom_lut: Option<Arc<ColorLut>>,
+    pub(super) vision_luts: [Option<Arc<ColorLut>>; 3],
     pub(super) vfx_decal_pipeline_layout: wgpu::PipelineLayout,
     pub(super) vfx_bind_group_layout: wgpu::BindGroupLayout,
     pub(super) vfx_scene_bind_group_layout: wgpu::BindGroupLayout,

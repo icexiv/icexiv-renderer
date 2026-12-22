@@ -303,6 +303,7 @@ impl ModelRenderContext {
                 vfx_pipeline_layout,
                 vfx_soft_pipeline_layout,
                 custom_lut: None,
+                vision_luts: Default::default(),
                 vfx_decal_pipeline_layout,
                 vfx_bind_group_layout,
                 vfx_scene_bind_group_layout,

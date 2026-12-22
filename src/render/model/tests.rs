@@ -1815,6 +1815,18 @@ fn brightpass_and_starblur_use_weighted_scene_highlights() {
 }
 
 #[test]
+fn game_output_gamma_has_an_exact_neutral_slider() {
+    let mut o = ModelRenderOptions::default();
+    assert_eq!(o.output_gamma(), 0.);
+    o.output_color_mode = OutputColorMode::GameSqrtUnorm;
+    assert_eq!(o.output_gamma(), 1.);
+    for (slider, expected) in [(0, 1.2), (60, 0.96), (100, 0.8), (255, 0.8)] {
+        o.gamma_slider = slider;
+        assert!((o.output_gamma() - expected).abs() < 1e-6);
+    }
+}
+
+#[test]
 fn compose_post_params_encode_exactly_once_for_the_target_format() {
     let srgb = compose_post_params(0.68, wgpu::TextureFormat::Rgba8UnormSrgb);
     assert_eq!(

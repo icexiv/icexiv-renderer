@@ -215,9 +215,13 @@ pub struct ModelRenderOptions {
     pub quality_tier: QualityTier,
     /// Deterministic offscreen policy cap. WebGPU limits do not report VRAM.
     pub offscreen_budget_bytes: u64,
-    /// Reserved host settings. W0 keeps the legacy output and uniform layout.
+    /// Final encoding. LegacySrgb keeps the studio toe and standard sRGB transfer.
     pub output_color_mode: OutputColorMode,
+    /// Game ToneAdjust slider. 50 bypasses the power curve.
     pub gamma_slider: u8,
+    /// Return unassociated display RGB for transparent PNGs in GameSqrtUnorm.
+    /// Leave false for premultiplied canvases. Alpha always represents coverage.
+    pub straight_alpha: bool,
     pub color_vision_filter: Option<ColorVisionFilter>,
     pub auto_exposure: bool,
     /// Uniform wetness before material-specific attenuation.
@@ -232,7 +236,8 @@ pub struct ModelRenderOptions {
     pub lod_override: Option<u8>,
     /// Optional frame override for the scene’s sampled world lighting.
     pub weather: Option<crate::scene::world_environment::WeatherLighting>,
-    /// Weight of the display-linear LUT. Zero bypasses grading.
+    /// Legacy uses a display-linear cube. Game mode samples an explicit cube
+    /// after sqrt/Gamma and never applies the weather grade. Zero bypasses both.
     pub color_grade_strength: f32,
     /// Signed CoC is zero in the focus band and grows independently on either side.
     pub depth_of_field: Option<DepthOfField>,
@@ -320,6 +325,7 @@ impl Default for ModelRenderOptions {
             offscreen_budget_bytes: 256 * 1024 * 1024,
             output_color_mode: OutputColorMode::LegacySrgb,
             gamma_slider: 50,
+            straight_alpha: false,
             color_vision_filter: None,
             auto_exposure: false,
             wetness: 0.,
@@ -477,6 +483,15 @@ impl ModelRenderOptions {
             4
         } else {
             1
+        }
+    }
+
+    pub(crate) fn output_gamma(self) -> f32 {
+        match self.output_color_mode {
+            OutputColorMode::LegacySrgb => 0.,
+            OutputColorMode::GameSqrtUnorm => {
+                0.8 + 0.4 * (1. - f32::from(self.gamma_slider.min(100)) / 100.)
+            }
         }
     }
 
