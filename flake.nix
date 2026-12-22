@@ -170,7 +170,7 @@
                 --replace-fail \
                   'pele = { git = "https://github.com/AzurIce/notist-components", subdir = "pele" }' \
                   'pele = { path = "${notist-components}/pele" }'
-              notist build --offline
+              notist ssg build --offline
               cp -r notist-output/icexiv-renderer $out
             '';
       in

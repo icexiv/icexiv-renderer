@@ -1024,4 +1024,138 @@ mod tests {
         assert!(scene.take_transitioned_entities().is_empty());
         assert!((scene.entity(weapon).unwrap().clock - expected_t).abs() < 1e-4);
     }
+
+    #[test]
+    fn non_loop_range_action_wraps_before_render_without_presenting_end_gap() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let mut assets = Assets::new();
+        let mut scene = Scene::new();
+        let actor = scene
+            .spawn(
+                &mut assets,
+                EntitySpec {
+                    name: Some("wearer".into()),
+                    ..Default::default()
+                },
+                crate::scene::actor::ActorAssets {
+                    physics: Default::default(),
+                    model: crate::scene::empty_model_data(),
+                    skeleton: test_actor_skeleton(),
+                    partials: Vec::new(),
+                    options: Default::default(),
+                    bind_points: Vec::new(),
+                    damage_bounds: Default::default(),
+                    vfx_mounts: Default::default(),
+                },
+            )
+            .unwrap();
+        let end = 100.0 / 30.0;
+        let prop = scene
+            .add_entity(EntitySpec {
+                name: Some("@timeline/wearer/c198-0".into()),
+                parent: Some(actor),
+                window: Some([0.0, end]),
+                ..Default::default()
+            })
+            .unwrap();
+        let preview = serde_json::from_value(serde_json::json!({
+            "units_per_second": 30,
+            "bindings": [],
+            "actionEnd": end
+        }))
+        .unwrap();
+        let (player, draw) =
+            crate::scene::timeline::ActionPlayer::load(vec![], preview, |_| unreachable!())
+                .unwrap();
+        scene.play_action(actor, player, draw).unwrap();
+
+        let last_sampled = Rc::new(Cell::new(-1.0_f64));
+        let last_sampled_cb = Rc::clone(&last_sampled);
+        scene
+            .set_action_pose_sampler(actor, move |t| {
+                last_sampled_cb.set(t);
+                // Return an unmistakable sentinel pose if sampled at or past `end`.
+                Ok(locals_with_hand_x(if t >= end { -99.0 } else { 1.0 + t as f32 }))
+            })
+            .unwrap();
+
+        // Simulate 60 Hz frames: advance -> pre-render wrap -> inspect presented pose.
+        let mut wrapped_count = 0usize;
+        scene.advance(&assets, 0.0).unwrap();
+        for _ in 0..250 {
+            scene.advance(&assets, 1.0 / 60.0).unwrap();
+            if scene.wrap_action(&assets, actor, [0.0, end]).unwrap() {
+                wrapped_count += 1;
+            }
+            let age = scene.action_age(actor).unwrap();
+            assert!(age >= 0.0 && age < end, "presented age {age} must stay in [0, {end})");
+            assert!(
+                last_sampled.get() < end,
+                "presented pose must not be sampled at >= end (got {})",
+                last_sampled.get()
+            );
+            let hand_x = scene
+                .entity_world(&assets, actor, Some("n_buki_r"))
+                .unwrap()
+                .w_axis
+                .x;
+            assert!(
+                (hand_x - (1.0 + age as f32)).abs() < 1e-4,
+                "presented hand_x {hand_x} diverged from pose at age {age}"
+            );
+            assert!(
+                scene.entity(prop).unwrap().visible,
+                "action prop must remain visible across wrap frame"
+            );
+        }
+        assert_eq!(wrapped_count, 1);
+
+        // Multi-tick step crossing `end` preserves wrapped phase and stays < end.
+        scene.seek_action(&assets, actor, end - 1.0 / 60.0).unwrap();
+        scene.advance(&assets, 2.0 / 60.0).unwrap();
+        assert!(scene.wrap_action(&assets, actor, [0.0, end]).unwrap());
+        let age = scene.action_age(actor).unwrap();
+        assert!((age - 1.0 / 60.0).abs() < 1e-6);
+        assert!(last_sampled.get() < end);
+
+        // Paused seek to exact duration without dt-driven wrap stays at `end`.
+        scene.seek_action(&assets, actor, end).unwrap();
+        assert!((scene.action_age(actor).unwrap() - end).abs() < 1e-6);
+    }
+
+    #[test]
+    fn wrap_action_preserves_subrange_phase_and_skips_stopping_actions() {
+        let assets = Assets::new();
+        let mut scene = Scene::new();
+        let owner = scene.add_entity(EntitySpec::default()).unwrap();
+        let preview = serde_json::from_value(serde_json::json!({
+            "units_per_second": 30,
+            "bindings": [],
+            "loopRange": [3.5, 5.1],
+            "actionEnd": 5.1
+        }))
+        .unwrap();
+        let (player, draw) =
+            crate::scene::timeline::ActionPlayer::load(vec![], preview, |_| unreachable!())
+                .unwrap();
+        scene.play_action(owner, player, draw).unwrap();
+
+        // Advance right onto 5.1s -> wraps to 3.5s.
+        scene.seek_action(&assets, owner, 5.1 - 1.0 / 60.0).unwrap();
+        scene.advance(&assets, 1.0 / 60.0).unwrap();
+        assert!(scene.wrap_action(&assets, owner, [3.5, 5.1]).unwrap());
+        assert!((scene.action_age(owner).unwrap() - 3.5).abs() < 1e-6);
+
+        // Advance 2 ticks across 5.1s -> preserves 1-tick overflow at 3.5 + 1/60.
+        scene.seek_action(&assets, owner, 5.1 - 1.0 / 60.0).unwrap();
+        scene.advance(&assets, 2.0 / 60.0).unwrap();
+        assert!(scene.wrap_action(&assets, owner, [3.5, 5.1]).unwrap());
+        assert!((scene.action_age(owner).unwrap() - (3.5 + 1.0 / 60.0)).abs() < 1e-6);
+
+        // Stopping actions are never rewound.
+        scene.end_action(owner).unwrap();
+        assert!(!scene.wrap_action(&assets, owner, [3.5, 5.1]).unwrap());
+    }
 }

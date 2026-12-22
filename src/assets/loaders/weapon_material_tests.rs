@@ -10,7 +10,7 @@ use super::material::{
     G_CHARACTER_SCROLL_SPEED_U0, G_CHARACTER_SCROLL_SPEED_U1, G_CHARACTER_SCROLL_SPEED_V0,
     G_CHARACTER_SCROLL_SPEED_V1, G_DETAIL_COLOR, G_DETAIL_COLOR_UV_SCALE, G_DETAIL_ID,
     G_DETAIL_NORMAL_SCALE, G_DETAIL_NORMAL_UV_SCALE, G_DIFFUSE_COLOR, G_EMISSIVE_COLOR,
-    G_GLASS_IOR, G_GLASS_THICKNESS_MAX, G_IRIS_RING_COLOR, G_IRIS_RING_EMISSIVE_INTENSITY,
+    G_GLASS_IOR, G_GLASS_THICKNESS_MAX, G_IRIS_RING_EMISSIVE_INTENSITY, G_IRIS_RING_OVERRIDE_COLOR,
     G_IRIS_RING_UV_RADIUS, G_LIGHTSHAFT_ANGLE_CLIP, G_LIGHTSHAFT_COLOR, G_LIGHTSHAFT_NEAR_CLIP,
     G_LIGHTSHAFT_RAY, G_LIGHTSHAFT_TEX_ANIM, G_LIGHTSHAFT_TEX_U, G_LIGHTSHAFT_TEX_V,
     G_MULTI_DETAIL_COLOR, G_MULTI_DETAIL_ID, G_MULTI_DETAIL_NORMAL_SCALE, G_MULTI_DIFFUSE_COLOR,
@@ -122,7 +122,7 @@ use crate::assets::staining::{DAWNTRAIL_STAINING_TEMPLATE_PATH, MAX_STAIN_ID};
 use std::collections::HashMap;
 
 #[test]
-fn composed_iris_ring_constants_use_meddle_defaults_and_overrides() {
+fn composed_iris_ring_constants_use_dxbc_defaults_and_overrides() {
     let mut semantics = ComposedMaterialSemantics::default();
     assert_eq!(
         composed_material_white_eye_color(&semantics),
@@ -130,7 +130,7 @@ fn composed_iris_ring_constants_use_meddle_defaults_and_overrides() {
     );
     assert_eq!(
         composed_material_iris_ring_color(&semantics),
-        [1.0, 1.0, 1.0, 1.0]
+        [0.0, 0.0, 0.0, 0.0]
     );
     assert_eq!(
         composed_material_iris_ring_emissive_intensity(&semantics),
@@ -145,10 +145,24 @@ fn composed_iris_ring_constants_use_meddle_defaults_and_overrides() {
         [0.04, 0.02]
     );
 
+    // 未被原包 PS1/PS3/PS6 读取的旧常量 0x50E36D56 不应触发材质覆写环色。
     semantics.material_constants.insert(
-        G_IRIS_RING_COLOR,
+        0x50E3_6D56,
         ResolvedMaterialValue {
-            value: vec![0.2, 0.4, 0.6],
+            value: vec![1.0, 1.0, 1.0],
+            source: "test",
+        },
+    );
+    assert_eq!(
+        composed_material_iris_ring_color(&semantics),
+        [0.0, 0.0, 0.0, 0.0]
+    );
+
+    // 原包材质覆写常量 0x58DE06E2（如夕雾金环 c1401f0201）。
+    semantics.material_constants.insert(
+        G_IRIS_RING_OVERRIDE_COLOR,
+        ResolvedMaterialValue {
+            value: vec![0.45, 0.3046, 0.18],
             source: "test",
         },
     );
@@ -168,7 +182,7 @@ fn composed_iris_ring_constants_use_meddle_defaults_and_overrides() {
     );
     assert_eq!(
         composed_material_iris_ring_color(&semantics),
-        [0.2, 0.4, 0.6, 1.0]
+        [0.45, 0.3046, 0.18, 0.0]
     );
     assert_eq!(
         composed_material_iris_ring_emissive_intensity(&semantics),

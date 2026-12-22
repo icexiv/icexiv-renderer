@@ -2,10 +2,10 @@
 //!
 //! 语义来源（均已核实）：
 //! - human.cmp：原始字节由 `physis::cmp::CMP` 解析；公共区 18 个 256 项块
-//!   （Anamnesis ColorData：0=眼/特征、1=挑染、13=唇/面妆上下半各 96+32 跳
-//!   项），其后 32 个（部族, 性别）组 × 5 块（前 3 块未用，+3=肤色 192、
-//!   +4=发色 192/208）。Ktisis `CharaCmpReader` 交叉验证：肤色
-//!   (4608 + idx*1280 + 3*256) 色项处。
+//!   （0=眼色、1=挑染、3=种族特征色/敖龙角膜环色、13=唇/面妆上下半各 96+32 跳
+//!   项），其后 32 个（部族, 性别）组 × 5 块（+0=肤色参数、+1=发色参数×2、
+//!   +3=肤色 UI 192、+4=发色 UI 192/208）。Ktisis `CharaCmpReader` 交叉验证：
+//!   肤色 UI (4608 + idx*1280 + 3*256) 色项处。
 //! - CharaMakeType：32 行 = 8 Race × 2 Tribe × 2 Gender；`Menu[i]` 是菜单号，
 //!   `Customize[i]` 是该菜单写入的捏脸字节偏移（0=不写入，如声音 203），
 //!   `InitVal[i]` 是默认值；SubMenuType 0=列表 1=图标列表 2=色板 3=发色板
@@ -17,7 +17,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::assets::chara_assemble::CharacterCustomize;
+use crate::assets::chara_assemble::{CharacterCustomize, RACE_AU_RA};
 
 pub const CHARACTER_PALETTE_SCHEMA_VERSION: u32 = 1;
 pub const CHARACTER_MAKE_SCHEMA_VERSION: u32 = 1;
@@ -28,7 +28,7 @@ pub const CMP_HIGHLIGHT_LEN: usize = 208;
 /// 唇/面妆导出长度（96 色 + 32 占位置透明）。
 pub const CMP_LIP_FACEPAINT_HALF_LEN: usize = 96;
 pub const CMP_LIP_EXPORT_LEN: usize = 128;
-/// 种族特征色与眼色共用同一上游 CMP 数组。
+/// 种族特征色 UI 导出长度（与眼色 UI 长度同为 192，源色板为 Palette 3 `+0x0C00`）。
 pub const CMP_FEATURE_LEN: usize = CMP_EYE_LEN;
 
 /// 肤色/发色等 RGBA 颜色（u8 通道，顺序 r,g,b,a）。
@@ -45,13 +45,13 @@ pub struct CharacterPalette {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CharacterPaletteCommon {
-    /// 眼色（同时也是种族特征色与胧眼色，192 项）。
+    /// 眼色（Palette 0，UI 导出 192 项；NPC 专属瞳色位于 192..255）。
     pub eye: Vec<RgbaColor>,
     /// 挑染色（208 项；h0101+ 发型可用）。
     pub highlight: Vec<RgbaColor>,
     /// 唇色（128 项含 alpha：96 色 + 32 透明占位）。
     pub lip: Vec<RgbaColor>,
-    /// 种族特征色（与眼色同源，192 项）。
+    /// 种族特征色 / 敖龙角膜环色（Palette 3 `+0x0C00`，UI 导出 192 项）。
     pub feature: Vec<RgbaColor>,
     /// 面妆色（128 项含 alpha：96 色 + 32 透明占位）。
     pub face_paint: Vec<RgbaColor>,
@@ -116,7 +116,7 @@ pub fn character_palette_from_cmp(cmp: &icexiv_data::cmp::Cmp<'_>) -> CharacterP
         eye: palette_range(0, 0, CMP_EYE_LEN),
         highlight: palette_range(1, 0, CMP_HIGHLIGHT_LEN),
         lip: lip_palette(9 + 4, 0),
-        feature: palette_range(0, 0, CMP_FEATURE_LEN),
+        feature: palette_range(3, 0, CMP_FEATURE_LEN),
         face_paint: lip_palette(9 + 4, 128),
     };
 
@@ -158,9 +158,10 @@ pub fn tribe_hair_palette_len(tribe: u8) -> usize {
 /// - `lip`：唇色（LipColor，W = 唇釉不透明度；`lipstick` 关闭时渲染侧不消费）。
 /// - `main`：发色（MainColor，头发/眉毛/尾/兔耳 hair.shpk 共用）。
 /// - `mesh`：挑染色（MeshColor；`highlights` 关闭时渲染侧不消费）。
-/// - `left_iris`/`right_iris`：左/右眼色（虹膜乘色；W = 角膜环强度，
-///   26 字节捏脸无此数据，按 1.0 处理）。
-/// - `option`：种族特征色（OptionColor，charactertattoo.shpk 面纹等）。
+/// - `left_iris`/`right_iris`：左/右眼色（虹膜乘色；W = 敖龙族角膜发光环开关，
+///   仅 `race == 6` 时按 `facial_features` bit 6 (`0x40`) / bit 5 (`0x20`) 置 1.0，
+///   非敖龙恒为 0.0）。
+/// - `option`：种族特征色 / 敖龙角膜环色（OptionColor，human.cmp Palette 3）。
 /// - `decal`：面妆色（DecalColor cbuffer，W = 不透明度）。
 /// - `face_paint_reversed`：面妆镜像开关（FFXIVClientStructs `CustomizeData`
 ///   0x18 bit7；0..6 位为面妆号）。面妆贴图候选见
@@ -221,6 +222,24 @@ fn palette_color_at(colors: &[RgbaColor], index: u8) -> [f32; 4] {
     appearance_color(colors.get(index).copied().unwrap_or([255, 255, 255, 255]))
 }
 
+/// `ffxiv_dx11.exe` `Human::UpdateCustomizeParameter` 实证规则：
+/// 仅敖龙族（`race == 6`）读取 `facial_features` bit 6 (`0x40`, 左眼) 与
+/// bit 5 (`0x20`, 右眼) 启用角膜发光环；其余种族两侧恒为 0.0。
+fn iris_limbal_weights(customize: &CharacterCustomize) -> (f32, f32) {
+    let is_aura = customize.race == RACE_AU_RA;
+    let left = if is_aura && (customize.facial_features & 0x40) != 0 {
+        1.0
+    } else {
+        0.0
+    };
+    let right = if is_aura && (customize.facial_features & 0x20) != 0 {
+        1.0
+    } else {
+        0.0
+    };
+    (left, right)
+}
+
 /// 由捏脸 + 调色板解析角色渲染色（纯函数）。索引越界时钳到色板末位
 /// （捏脸选项本来由菜单约束；调色板缺组时按白色不染色处理）。
 pub fn appearance_colors_from_palette(
@@ -239,9 +258,9 @@ pub fn appearance_colors_from_palette(
         .unwrap_or([1.0, 1.0, 1.0, 0.0]);
     let mut left_iris = palette_color_at(&palette.common.eye, customize.l_eye_color);
     let mut right_iris = palette_color_at(&palette.common.eye, customize.r_eye_color);
-    // 角膜环强度无离线来源（运行态 cbuffer），按满强度处理。
-    left_iris[3] = 1.0;
-    right_iris[3] = 1.0;
+    let (left_limbal, right_limbal) = iris_limbal_weights(customize);
+    left_iris[3] = left_limbal;
+    right_iris[3] = right_limbal;
     CharacterAppearanceColors {
         skin,
         lip: palette_color_at(&palette.common.lip, customize.lips_tone),
@@ -251,6 +270,65 @@ pub fn appearance_colors_from_palette(
         right_iris,
         option: palette_color_at(&palette.common.feature, customize.facial_feature_color),
         decal: palette_color_at(&palette.common.face_paint, customize.face_paint_color),
+        lipstick: customize.mouth & 0x80 != 0,
+        highlights: customize.highlight_type & 0x80 != 0,
+        face_paint_reversed: customize.face_paint & 0x80 != 0,
+    }
+}
+
+/// 由捏脸 + 原始 `human.cmp` 直接解析角色渲染色（支持完整 0..255 查表，不截断 NPC 专属色）：
+/// - `skin` / `main`：使用着色器参数色板（`group_base + 0` / `group_base + 1`）；
+/// - `left_iris` / `right_iris`：Common Palette 0（`+0x0000`）全 256 项（含 NPC 240..243），
+///   W 通道按敖龙 `0x40`/`0x20` 规则设置；
+/// - `mesh`（挑染）：Common Palette 1（`+0x0400`）全 256 项；
+/// - `option`（特征色/敖龙角膜环色）：Common Palette 3（`+0x0C00`）全 256 项。
+pub fn appearance_colors_from_cmp(
+    customize: &CharacterCustomize,
+    cmp: &icexiv_data::cmp::Cmp<'_>,
+) -> CharacterAppearanceColors {
+    let palette_full = |palette: usize, index: u8| -> [f32; 4] {
+        appearance_color(
+            cmp.palette_color(palette, usize::from(index))
+                .unwrap_or([255, 255, 255, 255]),
+        )
+    };
+    let lip_or_paint = |start: usize, index: u8| -> [f32; 4] {
+        let idx = usize::from(index).min(CMP_LIP_EXPORT_LEN - 1);
+        if idx < CMP_LIP_FACEPAINT_HALF_LEN {
+            appearance_color(
+                cmp.palette_color(9 + 4, start + idx)
+                    .unwrap_or([0, 0, 0, 0]),
+            )
+        } else {
+            [0.0, 0.0, 0.0, 0.0]
+        }
+    };
+    let group = customize.palette_group_index();
+    let group_index = if group < 32 { group } else { 0 };
+    let group_base = 18 + group_index * 5;
+    let skin = cmp
+        .palette_color(group_base, usize::from(customize.skintone))
+        .map(appearance_color)
+        .unwrap_or([1.0, 1.0, 1.0, 0.0]);
+    let hair_color_index = (group_base + 1) * 256 + usize::from(customize.hair_tone) * 2;
+    let main = cmp
+        .color(hair_color_index)
+        .map(appearance_color)
+        .unwrap_or([1.0, 1.0, 1.0, 0.0]);
+    let mut left_iris = palette_full(0, customize.l_eye_color);
+    let mut right_iris = palette_full(0, customize.r_eye_color);
+    let (left_limbal, right_limbal) = iris_limbal_weights(customize);
+    left_iris[3] = left_limbal;
+    right_iris[3] = right_limbal;
+    CharacterAppearanceColors {
+        skin,
+        lip: lip_or_paint(0, customize.lips_tone),
+        main,
+        mesh: palette_full(1, customize.highlights),
+        left_iris,
+        right_iris,
+        option: palette_full(3, customize.facial_feature_color),
+        decal: lip_or_paint(128, customize.face_paint_color),
         lipstick: customize.mouth & 0x80 != 0,
         highlights: customize.highlight_type & 0x80 != 0,
         face_paint_reversed: customize.face_paint & 0x80 != 0,
@@ -695,6 +773,7 @@ mod tests {
             buf[offset..offset + 4].copy_from_slice(&rgba);
         };
         set_color(&mut bytes, 0, 0, [10, 20, 30, 255]); // parameters.eyes[0]
+        set_color(&mut bytes, 3, 0, [40, 50, 60, 255]); // parameters.features[0]
         set_color(&mut bytes, 18 + 3, 0, [200, 150, 120, 255]); // races[0].skin_interface[0]
         set_color(&mut bytes, 18 + 4, 0, [11, 22, 33, 255]); // races[0].hair_interface[0]
         bytes
@@ -707,6 +786,8 @@ mod tests {
         let palette = character_palette_from_cmp(&cmp);
         assert_eq!(palette.common.eye.len(), 192);
         assert_eq!(palette.common.eye[0], [10, 20, 30, 255]);
+        assert_eq!(palette.common.feature.len(), 192);
+        assert_eq!(palette.common.feature[0], [40, 50, 60, 255]);
         assert_eq!(palette.common.highlight.len(), 208);
         assert_eq!(palette.common.lip.len(), 128);
         assert_eq!(palette.common.face_paint.len(), 128);
@@ -974,8 +1055,12 @@ mod tests {
             "lip alpha keeps the palette alpha linear"
         );
         assert_eq!(
-            colors.left_iris[3], 1.0,
-            "cornea intensity defaults to full"
+            colors.left_iris[3], 0.0,
+            "non-Au Ra races must not enable left limbal ring"
+        );
+        assert_eq!(
+            colors.right_iris[3], 0.0,
+            "non-Au Ra races must not enable right limbal ring"
         );
         assert!(colors.lipstick, "mouth bit7 = lipstick");
         assert!(colors.highlights, "highlight_type bit7 = highlights");
@@ -1026,5 +1111,133 @@ mod tests {
             ]
         );
         assert!(colors.lip[3] <= 1.0);
+    }
+
+    #[test]
+    fn appearance_colors_limbal_only_enabled_for_au_ra_bits() {
+        let palette = fixture_palette();
+
+        // 非敖龙族（猫魅 race=4）即使 facial_features 全置 1，左右 limbal 也必须为 0.0。
+        let miqote = CharacterCustomize {
+            race: 4,
+            gender: 0,
+            tribe: 7,
+            facial_features: 0xFF,
+            ..Default::default()
+        };
+        let miqote_colors = appearance_colors_from_palette(&miqote, &palette);
+        assert_eq!(miqote_colors.left_iris[3], 0.0);
+        assert_eq!(miqote_colors.right_iris[3], 0.0);
+
+        // 敖龙族（race=6）四态：0x00 双关、0x40 仅左、0x20 仅右、0x60 双开。
+        for (flags, expect_left, expect_right) in [
+            (0x00u8, 0.0f32, 0.0f32),
+            (0x40, 1.0, 0.0),
+            (0x20, 0.0, 1.0),
+            (0x60, 1.0, 1.0),
+            (0x57, 1.0, 0.0),
+            (0x35, 0.0, 1.0),
+        ] {
+            let aura = CharacterCustomize {
+                race: RACE_AU_RA,
+                gender: 0,
+                tribe: 11,
+                facial_features: flags,
+                ..Default::default()
+            };
+            let colors = appearance_colors_from_palette(&aura, &palette);
+            assert_eq!(
+                (colors.left_iris[3], colors.right_iris[3]),
+                (expect_left, expect_right),
+                "Au Ra facial_features=0x{flags:02X}"
+            );
+        }
+    }
+
+    #[test]
+    fn appearance_colors_from_cmp_supports_full_256_eye_and_palette3_feature_colors() {
+        let mut bytes = vec![0_u8; icexiv_data::cmp::FILE_SIZE];
+        let set_color = |buf: &mut [u8], palette: usize, index: usize, rgba: [u8; 4]| {
+            let offset = (palette * 256 + index) * 4;
+            buf[offset..offset + 4].copy_from_slice(&rgba);
+        };
+        // Palette 0: 191 为钳位哨兵，240/241/242/243 为 NPC 专属瞳色。
+        set_color(&mut bytes, 0, 191, [61, 64, 37, 255]);
+        set_color(&mut bytes, 0, 240, [255, 255, 255, 255]);
+        set_color(&mut bytes, 0, 241, [209, 0, 31, 255]);
+        set_color(&mut bytes, 0, 242, [27, 176, 217, 255]);
+        set_color(&mut bytes, 0, 243, [74, 208, 245, 255]);
+        // Palette 1: highlights（索引 220 超出 208 同样完整保留）。
+        set_color(&mut bytes, 1, 220, [12, 34, 56, 255]);
+        // Palette 3 (+0x0C00): features / 敖龙角膜环色（区别于 Palette 0）。
+        set_color(&mut bytes, 0, 114, [1, 2, 3, 255]);
+        set_color(&mut bytes, 3, 114, [180, 40, 120, 255]);
+        set_color(&mut bytes, 3, 251, [240, 210, 60, 255]);
+
+        let cmp = icexiv_data::cmp::Cmp::parse(&bytes).expect("parse cmp");
+        let ch = |v: u8| f32::from(v) / 255.0;
+
+        // 古·拉哈·提亚（猫魅 race=4，左右眼均 241）：精准命中 (209, 0, 31)，limbal 全关。
+        let graha = CharacterCustomize {
+            race: 4,
+            gender: 0,
+            tribe: 7,
+            l_eye_color: 241,
+            r_eye_color: 241,
+            facial_features: 0xFF,
+            highlights: 220,
+            ..Default::default()
+        };
+        let graha_colors = appearance_colors_from_cmp(&graha, &cmp);
+        assert_eq!(graha_colors.left_iris, [ch(209), 0.0, ch(31), 0.0]);
+        assert_eq!(graha_colors.right_iris, [ch(209), 0.0, ch(31), 0.0]);
+        assert_eq!(graha_colors.mesh[..3], [ch(12), ch(34), ch(56)]);
+
+        // 240 / 242 / 243 均不被截断到 191。
+        let special = CharacterCustomize {
+            race: 1,
+            tribe: 1,
+            l_eye_color: 240,
+            r_eye_color: 242,
+            ..Default::default()
+        };
+        let special_colors = appearance_colors_from_cmp(&special, &cmp);
+        assert_eq!(special_colors.left_iris[..3], [1.0, 1.0, 1.0]);
+        assert_eq!(special_colors.right_iris[..3], [ch(27), ch(176), ch(217)]);
+
+        let krile = CharacterCustomize {
+            race: 3,
+            tribe: 5,
+            l_eye_color: 243,
+            r_eye_color: 243,
+            ..Default::default()
+        };
+        let krile_colors = appearance_colors_from_cmp(&krile, &cmp);
+        assert_eq!(krile_colors.left_iris[..3], [ch(74), ch(208), ch(245)]);
+
+        // 敖龙族特征色读 Palette 3（非 Palette 0），且支持 >= 192（如 251）。
+        let aura = CharacterCustomize {
+            race: RACE_AU_RA,
+            tribe: 11,
+            facial_features: 0x60,
+            facial_feature_color: 114,
+            ..Default::default()
+        };
+        let aura_colors = appearance_colors_from_cmp(&aura, &cmp);
+        assert_eq!(aura_colors.option[..3], [ch(180), ch(40), ch(120)]);
+        assert_eq!(aura_colors.left_iris[3], 1.0);
+        assert_eq!(aura_colors.right_iris[3], 1.0);
+
+        let aura_high = CharacterCustomize {
+            race: RACE_AU_RA,
+            tribe: 11,
+            facial_features: 0x40,
+            facial_feature_color: 251,
+            ..Default::default()
+        };
+        let aura_high_colors = appearance_colors_from_cmp(&aura_high, &cmp);
+        assert_eq!(aura_high_colors.option[..3], [ch(240), ch(210), ch(60)]);
+        assert_eq!(aura_high_colors.left_iris[3], 1.0);
+        assert_eq!(aura_high_colors.right_iris[3], 0.0);
     }
 }

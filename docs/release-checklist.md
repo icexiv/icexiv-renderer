@@ -70,7 +70,7 @@ nix flake check --no-update-lock-file
 nix build --no-update-lock-file .#sdk --out-link result-sdk
 ```
 
-确保本地构建与 `.github/workflows/release.yml` 完全一致（涵盖 `native`、`inspector`、`sdk`、`site`、`action-import` 五项产物与 `notist build` 文档站构建）。如新增了文档引用的外部目录，务必确认已加入 `flake.nix` 的 `site` 源集合。
+确保本地构建与 `.github/workflows/release.yml` 完全一致（涵盖 `native`、`inspector`、`sdk`、`site`、`action-import` 五项产物与 `notist ssg build` 文档站构建）。如新增了文档引用的外部目录，务必确认已加入 `flake.nix` 的 `site` 源集合。
 
 ### 5. 能力树与文档检查
 

@@ -520,9 +520,9 @@ impl Renderer {
         Ok(())
     }
 
-    /// Sample camera-dependent Documents before drawing the evaluated scene.
-    pub fn step_and_render(
-        &mut self, target: &wgpu::TextureView, scene: &mut Scene, assets: &Assets,
+    /// Advance the scene with a camera-dependent view without drawing.
+    pub fn step_scene(
+        &mut self, scene: &mut Scene, assets: &Assets,
         frame: RenderFrame, delta: f64,
     ) -> Result<(), RenderError> {
         self.prepare_scene(scene, assets, frame)?;
@@ -538,6 +538,15 @@ impl Renderer {
             super::model::camera_uniform_and_vfx_view(center, radius, frame.viewport,
                 frame.camera.yaw, frame.camera.pitch, frame.camera.zoom, frame.camera.pan, options).1
         })?;
+        Ok(())
+    }
+
+    /// Sample camera-dependent Documents before drawing the evaluated scene.
+    pub fn step_and_render(
+        &mut self, target: &wgpu::TextureView, scene: &mut Scene, assets: &Assets,
+        frame: RenderFrame, delta: f64,
+    ) -> Result<(), RenderError> {
+        self.step_scene(scene, assets, frame, delta)?;
         self.render(target, scene, assets, frame)
     }
 
