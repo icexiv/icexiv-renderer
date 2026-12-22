@@ -66,6 +66,8 @@
   - [Phase 3 · 按需 3-MRT 乘反照率前 SSS 与 `ToneMapLut`](refactoring/06-pre-albedo-sss-and-tonemap-parity.md)
   - [W0 · 显存账本、三档分档、TAA/MSAA 互斥与演进 ABI 冻结](refactoring/07-w0-budget-tiers-and-abi.md)
   - [Wave 1 · P8 双瓣湿身、游戏 `sqrt` 输出、四向彩虹星芒与头盔 `/visor`](refactoring/08-w1-optics-output-starblur-and-visor.md)
+  - [Wave 2 · 索引腾槽、原包双层 `CubeArray` 探针与 218 叠层 Fur/SSS](refactoring/09-w2-index-storage-cubearray-and-fur-sss.md)
+  - [Wave 3 · 多级 CSM、片元 GTAO、16 多灯、逐物体速度 TAA 与战斗预览](refactoring/10-w3-csm-gtao-lights-velocity-taa-and-combat.md)
 - [发版前测试规范与检查清单](release-checklist.md)
 - [文档归档](archive/README.md)
 
