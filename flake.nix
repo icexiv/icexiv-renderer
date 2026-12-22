@@ -154,22 +154,31 @@
             cp web/icexiv-viewport.js web/icexiv-viewport.d.ts web/scene-protocol.d.ts web/scene-recipes.js web/icexiv-controls.js web/icexiv-timeline.js web/effect-worker.js $out/pkg/
           '';
         };
-        siteMounts = (fromTOML (builtins.readFile ./Notist.toml)).site.mounts;
+        siteConfig = fromTOML (builtins.readFile ./Notist.toml);
+        peleSource =
+          pkgs.lib.findFirst (dep: dep.url == siteConfig.dependencies.pele.git) null
+            (fromTOML (builtins.readFile ./Notist.lock)).git;
         site =
+          assert peleSource.rev == notist-components.rev;
           pkgs.runCommand "icexiv-renderer-docs"
             { nativeBuildInputs = [ notist.packages.${system}.default ]; }
             ''
               cp -r ${
-                source ([
-                  ./Notist.toml
-                  ./docs
-                ] ++ map (mount: ./. + "/${mount.source}") siteMounts)
+                source (
+                  [
+                    ./Notist.toml
+                    ./Notist.lock
+                    ./docs
+                  ]
+                  ++ map (mount: ./. + "/${mount.source}") siteConfig.site.mounts
+                )
               }/. .
-              chmod u+w Notist.toml
-              substituteInPlace Notist.toml \
-                --replace-fail \
-                  'pele = { git = "https://github.com/AzurIce/notist-components", subdir = "pele" }' \
-                  'pele = { path = "${notist-components}/pele" }'
+              # Keep Notist's Git package identity so component URLs match local builds.
+              export XDG_CACHE_HOME="$TMPDIR/cache"
+              checkout="$XDG_CACHE_HOME/notist/git/${builtins.hashString "sha256" peleSource.url}/checkouts/${peleSource.rev}"
+              mkdir -p "$checkout"
+              cp -r ${notist-components}/. "$checkout/"
+              printf '%s\n' 'version = 1' 'url = "${peleSource.url}"' 'sha = "${peleSource.rev}"' > "$checkout.meta.toml"
               notist ssg build --offline
               cp -r notist-output/icexiv-renderer $out
             '';

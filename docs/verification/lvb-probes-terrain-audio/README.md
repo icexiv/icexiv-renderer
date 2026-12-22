@@ -27,7 +27,7 @@ scene.set_weather(Some(env.sample_at(region.eorzea_seconds, position, &probes)?)
 
 两个示例均为形状 2，Range 为 100。白银乡局部半轴为 (10.149, 9.174, 19.132)，绕 Y 轴旋转 −0.66928 弧度。利姆萨半轴为 (9.5, 10, 10)，无旋转。
 
-测试为 `sgb_embedded_envset_and_location_offsets`、`rotated_probe_shape_distances`、`gpu_map_local_probe_transitions`。既有天空与天气证据见[上一轮报告](../bgprop-water-env/)。
+测试为 `sgb_embedded_envset_and_location_offsets`、`rotated_probe_shape_distances`、`gpu_map_local_probe_transitions`。既有天空与天气证据见[上一轮报告](../bgprop-water-env/README.md)。
 
 ## 两块地形的公共边
 
@@ -49,7 +49,7 @@ scene.set_weather(Some(env.sample_at(region.eorzea_seconds, position, &probes)?)
 
 ### 整合建议
 
-对 `assembly.vertex_extra` 合并以下字段，保留其余属性。此前[河面与地形验证](../mdl-extra-uv/)仍适用。本分支未修改 02。
+对 `assembly.vertex_extra` 合并以下字段，保留其余属性。此前[河面与地形验证](../mdl-extra-uv/README.md)仍适用。本分支未修改 02。
 
 ```json
 {
@@ -83,7 +83,7 @@ Chromium 159.0.8154.58 的 OfflineAudioContext 使用真实 wasm-bindgen 产物�
 |045cdc8c / 4|2, 0.8, 4, 1|0.00514279 → 0.00010948|1.72e−5 → 1.47e−7|4.06e−4 → 6.58e−6|6.78e−6 → 2.41e−6|
 |b615ff9b / 15|1, 0.9, 1.414, 1|0.02204355 → 0.02204305|1.9471e−3 → 1.9467e−3|2.2018e−4 → 2.2017e−4|2.20e−5 → 1.97e−5|
 
-`0e780446` 的 Sound 4 为 60/40 两组，连续三次 RMS 为 0.03932569、0.03474960、0.03932569。嵌套样本 RMS 为 0.06044145。此前 [HCA 与 Jump](../audio-hca-mix/) 的 Chromium 断言也通过。没有客户端总线波形基准。
+`0e780446` 的 Sound 4 为 60/40 两组，连续三次 RMS 为 0.03932569、0.03474960、0.03932569。嵌套样本 RMS 为 0.06044145。此前 [HCA 与 Jump](../audio-hca-mix/README.md) 的 Chromium 断言也通过。没有客户端总线波形基准。
 
 测试为 `scd_cross_bank_nested_timing_and_cycles`、`scd_weighted_no_repeat_excludes_entire_layer_group`、`scd_client_selection_replaces_repeat_with_largest_delta`、`biquad_bands_preserve_channel_isolation` 和 `retail_scd_census`。
 

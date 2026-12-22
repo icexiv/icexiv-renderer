@@ -1,6 +1,6 @@
 # 相交透明、BG 噪声表与垂直雾
 
-国服 Win32 2026.11.25.0000.0000，RTX 4070 Ti SUPER，Vulkan。所有 PNG 均为渲染器回读。这里验证算法和原包输入，未做游戏进程同机位比色。[蒙皮排序基线](../world-env-and-skinned-sort/) · [BG 分支与雾附加层](../bg-noise-env-shaders/) · [雾深度双遍](../model-vertical-fog/)
+国服 Win32 2026.11.25.0000.0000，RTX 4070 Ti SUPER，Vulkan。所有 PNG 均为渲染器回读。这里验证算法和原包输入，未做游戏进程同机位比色。[蒙皮排序基线](../world-env-and-skinned-sort/README.md) · [BG 分支与雾附加层](../bg-noise-env-shaders/README.md) · [雾深度双遍](../model-vertical-fog/README.md)
 
 ## 相交透明
 

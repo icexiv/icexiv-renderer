@@ -2,7 +2,7 @@
 
 国服 Win32 `2026.11.25.0000.0000`。静态读取 ffxiv_dx11.exe，SHA-256 为 `15a24e8e26491b0cd0cb210897b8cc3540b786cf9d982e4102f6681fefdb3fb4`。下表是十六进制 RVA，镜像基址 `0x140000000`。沿以零结尾的标签找到描述表内的字符串指针，向前 16 字节为描述项起点，从起点 +40 取工厂，再追构造器的虚表写入和槽 31、32、27、65。共享处理器按内部枚举分派。字段偏移从载荷首字节起算，不计 8 字节 tag/size。
 
-运行 `python3 docs/verification/tmb-cutscene-parity/census.py "$XIV_GAME_DIR/sqpack"` 可重计。59 个主索引、1,803,008 条索引记录，按文件签名命中 24,344 个独立 TMLB、4,013 个 CUTB。统计包括未还原路径的资源。39,928 段 CTTL 以紧凑 TMLB/TMDH 开始，另 6 段非标准前缀跳过。下面统计原始记录数，不保证条件轨可达。独立封套与布局原始证据见[扩展格式](../parity-100pct-and-tmb-ext/)和[低频命令](../anim-tmb-parity/)。
+运行 `python3 docs/verification/tmb-cutscene-parity/census.py "$XIV_GAME_DIR/sqpack"` 可重计。59 个主索引、1,803,008 条索引记录，按文件签名命中 24,344 个独立 TMLB、4,013 个 CUTB。统计包括未还原路径的资源。39,928 段 CTTL 以紧凑 TMLB/TMDH 开始，另 6 段非标准前缀跳过。下面统计原始记录数，不保证条件轨可达。独立封套与布局原始证据见[扩展格式](../parity-100pct-and-tmb-ext/README.md)和[低频命令](../anim-tmb-parity/README.md)。
 
 ## 客户端处理器
 

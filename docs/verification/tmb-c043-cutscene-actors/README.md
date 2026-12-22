@@ -1,6 +1,6 @@
 # 国服 C043、CUTB 真实演员与 C063 音视验证
 
-国服 Win32，客户端 SHA-256 `15a24e8e26491b0cd0cb210897b8cc3540b786cf9d982e4102f6681fefdb3fb4`。只读分析，未启动或修改进程。所有地址为十六进制 RVA，基址 0x140000000。REA 校验了 PE 身份，指令提供器不可用，以下反汇编来自 GNU objdump。可用 `objdump -Mintel -d --start-address=0x140b29920 --stop-address=0x140b29c14 "$XIV_GAME_DIR/ffxiv_dx11.exe"` 复查。独立与嵌入时间线的计数方法见[前次扫描](../tmb-cutscene-parity/)。
+国服 Win32，客户端 SHA-256 `15a24e8e26491b0cd0cb210897b8cc3540b786cf9d982e4102f6681fefdb3fb4`。只读分析，未启动或修改进程。所有地址为十六进制 RVA，基址 0x140000000。REA 校验了 PE 身份，指令提供器不可用，以下反汇编来自 GNU objdump。可用 `objdump -Mintel -d --start-address=0x140b29920 --stop-address=0x140b29c14 "$XIV_GAME_DIR/ffxiv_dx11.exe"` 复查。独立与嵌入时间线的计数方法见[前次扫描](../tmb-cutscene-parity/README.md)。
 
 [回归代码](../../../src/scene/cutscene/gpu.rs)使用 RTX 4070 Ti SUPER、Vulkan、256 × 256 RGBA8 sRGB 读回。逐像素比较，任一分量不同计一次。图为渲染器实拍，未采集零售客户端帧。标为键的 16 位十六进制数由主索引目录和文件名的两个 32 位哈希拼接。测试直接查索引定位 DAT，不依赖机器上的固定文件偏移。
 

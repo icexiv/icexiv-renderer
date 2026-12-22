@@ -26,7 +26,7 @@
 
 ### 表情映射的证据与限制
 
-参考[原包 PS14 与采样器取证](../skin-water-crystal-materials/)。六对权重依次影响 WrinklesMask.rgba 和 Normal2.ba，由副切线符号选择一侧。三个种族均读到 `chara/human/{race}/skeleton/face/f0002/skl_{race}f0002.sklb` 的 80 骨及 `animation/f0002/nonresident/{name}.pap`。测试在默认姿态上采样 `cfxf_{name}` 末帧，权重为 1。生产路径在姿态版本变化时使用已混合的 partial rig，包括 C010 动作与宿主局部姿态。它在叠加基础头骨前测量绑定点位移 d 和 X/Y 基向量最大变化 t，同组同侧取 clamp(110d + 1.8t − 0.002, 0, 1) 的最大值。
+参考[原包 PS14 与采样器取证](../skin-water-crystal-materials/README.md)。六对权重依次影响 WrinklesMask.rgba 和 Normal2.ba，由副切线符号选择一侧。三个种族均读到 `chara/human/{race}/skeleton/face/f0002/skl_{race}f0002.sklb` 的 80 骨及 `animation/f0002/nonresident/{name}.pap`。测试在默认姿态上采样 `cfxf_{name}` 末帧，权重为 1。生产路径在姿态版本变化时使用已混合的 partial rig，包括 C010 动作与宿主局部姿态。它在叠加基础头骨前测量绑定点位移 d 和 X/Y 基向量最大变化 t，同组同侧取 clamp(110d + 1.8t − 0.002, 0, 1) 的最大值。
 
 | 组 | 预览驱动骨（省略 j_f_ 和左右后缀） | c0101 flash | c0201 laugh | c0801 smile |
 |---|---|---|---|---|
