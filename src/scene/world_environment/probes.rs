@@ -96,15 +96,31 @@ impl LocalProbe {
         self.shape
     }
     pub fn weight(&self, position: Vec3) -> f32 {
-        let p = self.inverse.transform_point3(position).abs();
-        let distance = match self.shape {
-            Shape::Box => (self.half_size - p).min_element(),
-            Shape::Ellipsoid => 1. - p.length(),
-            Shape::Cylinder => 1. - p.x.hypot(p.z).max(p.y),
-        };
-        let t = (distance / self.fade).clamp(0., 1.);
-        t * t * (3. - 2. * t)
+        volume_weight(
+            self.inverse,
+            self.shape,
+            self.half_size,
+            self.fade,
+            position,
+        )
     }
+}
+
+pub(super) fn volume_weight(
+    inverse: Mat4,
+    shape: Shape,
+    half_size: Vec3,
+    fade: f32,
+    position: Vec3,
+) -> f32 {
+    let p = inverse.transform_point3(position).abs();
+    let distance = match shape {
+        Shape::Box => (half_size - p).min_element(),
+        Shape::Ellipsoid => 1. - p.length(),
+        Shape::Cylinder => 1. - p.x.hypot(p.z).max(p.y),
+    };
+    let t = (distance / fade).clamp(0., 1.);
+    t * t * (3. - 2. * t)
 }
 
 impl WorldEnvironment {
@@ -165,6 +181,41 @@ fn probe_box_smoothly_fades_inside_faces() {
     }
 }
 
+pub(super) async fn layouts(
+    source: &impl AsyncResource,
+    lvb: &str,
+    data: &[u8],
+) -> Result<Vec<(Mat4, Arc<Layout>)>> {
+    let mut cache = HashMap::from([(lvb.to_owned(), Arc::new(Layout::parse(data)?))]);
+    let mut stack = vec![(lvb.to_owned(), Mat4::IDENTITY, 0)];
+    let mut layouts = Vec::new();
+    let mut budget = 200_000usize;
+    while let Some((path, parent, depth)) = stack.pop() {
+        ensure!(depth < 32, "cyclic or deep scene graph");
+        if !cache.contains_key(&path) {
+            let Some(bytes) = source.read_optional(&path).await? else {
+                continue;
+            };
+            cache.insert(
+                path.clone(),
+                Arc::new(Layout::parse(&bytes).with_context(|| format!("layout {path}"))?),
+            );
+        }
+        let layout = &cache[&path];
+        budget = budget
+            .checked_sub(layout.children.len() + layout.volumes.len() + layout.reflections.len())
+            .context("probe traversal budget")?;
+        stack.extend(
+            layout
+                .children
+                .iter()
+                .map(|(p, t)| (p.clone(), parent * *t, depth + 1)),
+        );
+        layouts.push((parent, layout.clone()));
+    }
+    Ok(layouts)
+}
+
 impl RegionWeather {
     /// Resolve a TerritoryType forecast or a manually selected map LVB and weather owner.
     pub async fn local_probes(
@@ -190,32 +241,9 @@ impl RegionWeather {
             }
         }
         let slot = slot.context("missing global weather owner")?;
-        let mut cache = HashMap::from([(self.lvb.clone(), Layout::parse(&data)?)]);
-        let mut stack = vec![(self.lvb.clone(), Mat4::IDENTITY, 0)];
         let mut probes = Vec::new();
         let mut phases = HashMap::new();
-        let mut budget = 200_000usize;
-        while let Some((path, parent, depth)) = stack.pop() {
-            ensure!(depth < 32, "cyclic or deep scene graph");
-            if !cache.contains_key(&path) {
-                let Some(bytes) = source.read_optional(&path).await? else {
-                    continue;
-                };
-                cache.insert(
-                    path.clone(),
-                    Layout::parse(&bytes).with_context(|| format!("layout {path}"))?,
-                );
-            }
-            let layout = &cache[&path];
-            budget = budget
-                .checked_sub(layout.children.len() + layout.volumes.len())
-                .context("probe traversal budget")?;
-            stack.extend(
-                layout
-                    .children
-                    .iter()
-                    .map(|(p, t)| (p.clone(), parent * *t, depth + 1)),
-            );
+        for (parent, layout) in layouts(source, &self.lvb, &data).await? {
             for v in &layout.volumes {
                 let Some(amb) = layout.locations.get(&v.location) else {
                     continue;

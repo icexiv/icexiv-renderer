@@ -23,6 +23,7 @@ pub struct Volume {
 pub struct Layout {
     pub volumes: Vec<Volume>,
     pub locations: HashMap<u32, String>,
+    pub reflections: HashMap<u32, (String, Vec3)>,
     pub children: Vec<(String, Mat4)>,
 }
 
@@ -137,6 +138,13 @@ impl Layout {
                     match r.word(a)? {
                         47 => {
                             let path = r.path(a, a + 48)?;
+                            // EnvLocation stores two independent relative paths.
+                            if let Ok(tex) = r.path(a, a + 52)
+                                && tex.ends_with(".tex")
+                                && let Ok(transform) = r.transform(a)
+                            {
+                                result.reflections.insert(id, (tex, transform.w_axis.truncate()));
+                            }
                             if path.ends_with(".amb") {
                                 result.locations.insert(id, path);
                             }

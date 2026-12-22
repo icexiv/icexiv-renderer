@@ -157,6 +157,8 @@ pub struct Scene {
     clock: SceneClock,
     paused: bool,
     environment: SceneEnvironment,
+    pub(crate) probes: super::world_environment::reflection::ProbeState,
+    territory: Option<u32>,
     weather: Option<SceneWeather>,
     entities: Vec<Entity>,
     indices: HashMap<InstanceId, usize>,
@@ -191,6 +193,8 @@ impl Scene {
             clock: SceneClock::default(),
             paused: false,
             environment: SceneEnvironment::default(),
+            probes: Default::default(),
+            territory: None,
             weather: None,
             entities: Vec::new(),
             indices: HashMap::new(),
@@ -264,7 +268,23 @@ impl Scene {
         &self.environment
     }
 
+    /// Resolve the active reflection maps. Reuse the current pair for calibration-only edits.
+    pub async fn set_environment_async(&mut self, environment: SceneEnvironment, source: &impl crate::assets::AsyncResource) {
+        // A native host may play LVB/ENVB weather without loading territory collision.
+        let weather_lvb = match &self.weather {
+            Some(SceneWeather::Clocked { environment, .. }) if self.territory.is_none() => environment.lvb.as_deref(),
+            _ => None,
+        };
+        self.probes.resolve(&environment.probe, self.territory, weather_lvb, source).await;
+        self.environment = environment;
+        self.revision += 1;
+    }
+
+    /// Change lighting and calibration without I/O. Use set_environment_async to load new maps.
     pub fn set_environment(&mut self, environment: SceneEnvironment) {
+        if !environment.probe.same_route(&self.environment.probe) {
+            self.probes = Default::default();
+        }
         self.environment = environment;
         self.revision += 1;
     }

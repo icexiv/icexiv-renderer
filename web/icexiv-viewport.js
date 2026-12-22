@@ -235,6 +235,7 @@ export class IcexivViewport extends HTMLElement {
   #yaw = HOME.yaw; #pitch = HOME.pitch; #roll = HOME.roll; #zoom = HOME.zoom; #pan = [...HOME.pan];
   #bgMode = "studio"; #bgColor = STUDIO_HEX;
   #lighting = { ...DEFAULT_LIGHTING };
+  #probe = {mode: "procedural"};
   #msaaSamples = null;
   #frameOptions = {};
   #modelLod = "auto";
@@ -685,10 +686,11 @@ export class IcexivViewport extends HTMLElement {
     return {
       background: { mode: this.#bgMode, color: this.#bgColor },
       lighting: { ...this.#lighting },
+      probe: structuredClone(this.#probe),
     };
   }
 
-  async setSceneEnvironment({ background, lighting } = {}) {
+  async setSceneEnvironment({ background, lighting, probe } = {}) {
     if (background) {
       if (background.color !== undefined) {
         this.#bgColor = parseHexRgb(background.color, this.#bgColor).hex;
@@ -705,9 +707,18 @@ export class IcexivViewport extends HTMLElement {
       if (Number.isFinite(lighting.key)) this.#lighting.key = Math.max(0, Math.min(4, lighting.key));
       if (Number.isFinite(lighting.ambient)) this.#lighting.ambient = Math.max(0, Math.min(4, lighting.ambient));
     }
+    const environment = this.getSceneEnvironment();
+    if (probe === null) environment.probe = {mode: "procedural"};
+    else if (probe) Object.assign(environment.probe, structuredClone(probe));
     if (this.#worker) {
-      await this.#send("sceneEnvironment", {environment: this.getSceneEnvironment()});
+      if (this.#source) {
+        const groups = new Map([["scene/", {root: "exd/territorytype.exh", kind: "environment"}]]);
+        await this.#withResources("sceneEnvironment", {environment}, groups, this.#source, this.#loadAbort.signal);
+      } else {
+        await this.#send("sceneEnvironment", {environment});
+      }
     }
+    this.#probe = environment.probe;
     this.dispatchEvent(new CustomEvent("environmentchange", { bubbles: true, detail: this.getSceneEnvironment() }));
     this.frame();
   }
@@ -716,6 +727,7 @@ export class IcexivViewport extends HTMLElement {
     return this.setSceneEnvironment({
       background: { mode: "studio", color: STUDIO_HEX },
       lighting: { ...DEFAULT_LIGHTING },
+      probe: null,
     });
   }
 
@@ -991,7 +1003,10 @@ export class IcexivViewport extends HTMLElement {
 
         active.throwIfAborted();
         this.#assembling = true;
-        const environment = scene.environment ?? this.getSceneEnvironment();
+        const environment = compiled.environment ?? this.getSceneEnvironment();
+        if (environment.probe && !groups.has("scene/")) {
+          groups.set("scene/", {root:"exd/territorytype.exh", kind:"environment"});
+        }
         const snapshot = await this.#withResources("applyScene", {instances, territory:scene.territory, environment, actions:programs.map(p => p.payload)}, groups, source, active);
         this.#compiled = compiled;
         this.#animations = new Map(Object.entries(snapshot.animations));
@@ -1015,6 +1030,7 @@ export class IcexivViewport extends HTMLElement {
           this.#bgMode = environment.background.mode;
           this.#bgColor = environment.background.color;
           this.#lighting = {...environment.lighting};
+          this.#probe = structuredClone(environment.probe ?? {mode:"procedural"});
           this.#applyHostBackgroundStyle();
         }
         this.#variantGroups = new Map(Object.entries(variants));

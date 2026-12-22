@@ -328,7 +328,7 @@ async function dispatch(m) {
       value = await command({...payload, entity: m.entity ?? focus});
     } else if (DIRECT_COMMANDS.has(m.type)) {
       const {id, ...payload} = m;
-      value = await command(payload);
+      value = await command(payload, m.type === "sceneEnvironment" ? remoteResources(m.id, "scene") : undefined);
     } else switch (m.type) {
       case "renderCapabilities":
         await initWasm();

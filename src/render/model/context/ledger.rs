@@ -538,7 +538,7 @@ mod tests {
             (i.race_id, i.camera_fill, i.probe_mode),
             (None, None, ProbeMode::Scene)
         );
-        assert_eq!(std::mem::size_of::<CameraUniform>(), 1504);
+        assert_eq!(std::mem::size_of::<CameraUniform>(), 1520);
         assert_eq!(std::mem::size_of::<PostUniform>(), 48);
     }
 }

@@ -367,3 +367,18 @@ test("selectEntityAnimation supports optional introRecord and syncs loop transit
   assert.equal(viewport.duration, 8.0);
   viewport.dispose();
 });
+
+test("probe calibration survives lighting edits and resets with the scene environment", async () => {
+  const {sent} = createMockWorker();
+  const viewport = new IcexivViewport();
+  await viewport.loadScene({entities:[{id:"wearer",asset:{kind:"actor", customize:[],equipment:[],sklb:"skl"}}]},
+    {source:{read:async () => new Uint8Array([1])}});
+  const probe = {mode:"retailStudio",probeSpecularIntensity:2,probeRotationY:0.3,probeMipBias:1};
+  await viewport.setSceneEnvironment({probe});
+  await viewport.setSceneEnvironment({lighting:{ambient:0.5},probe:{probeBlend:null}});
+  assert.deepEqual(sent.filter(m=>m.type==="sceneEnvironment").at(-1).environment.probe, {...probe,probeBlend:null});
+  assert.deepEqual(viewport.getSceneEnvironment().probe, {...probe,probeBlend:null});
+  await viewport.resetSceneEnvironment();
+  assert.equal(viewport.getSceneEnvironment().probe.mode, "procedural");
+  viewport.dispose();
+});

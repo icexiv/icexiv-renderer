@@ -428,6 +428,7 @@ impl ModelRenderContext {
             pan,
             options,
         );
+        uniform.env_probe = self.targets.maps.probes.params;
         let effects = || {
             batches
                 .iter()

@@ -13,6 +13,7 @@ pub(super) mod star;
 mod particles;
 mod pipeline_cache;
 mod resources;
+mod probes;
 mod view;
 
 use frame_plan::{FramePlan, Phase};

@@ -1,6 +1,7 @@
 import package::visibility::{directional_visibility, screen_visibility};
 import package::camera::effector_irradiance;
 import package::point_shadow::model_point_visibility;
+import package::reflection::probe_radiance;
 // Model shader module, part of the `package` WESL package
 // Compiled for each selected material profile by build.rs.
 import package::dissolve::dissolve_color;
@@ -394,6 +395,7 @@ fn resolve_surface_output(
         ambient = weather_sh(camera, normal, 0.666667, 0.25) * camera.weather_fill.w + camera.weather_fill.rgb;
         reflected = weather_sky(camera, reflection, roughness);
     }
+    reflected = probe_radiance(reflected, reflection, roughness);
     let ambient_diffuse = diffuse_weight
         * surface.base
         * ambient
@@ -499,11 +501,11 @@ fn resolve_surface_output(
             * normal_light
             * PREVIEW_DIRECT_SPECULAR_SCALE
             * key_color;
-        let refl_env = select(
+        let refl_env = probe_radiance(select(
             studio_environment(reflection, refl_rough),
             weather_sky(camera, reflection, refl_rough),
             world_active,
-        );
+        ), reflection, refl_rough);
         let refl_env_spec = refl_env * environment_fresnel_weight(dot(normal, view), refl_f0, refl_rough) * mix(0.95, 0.28, refl_rough);
         let sheen_luma = dot(surface.base, vec3<f32>(0.29891, 0.58661, 0.11448)) + 0.001;
         let sheen_tint = surface.base / sheen_luma;

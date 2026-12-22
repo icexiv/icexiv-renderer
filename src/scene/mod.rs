@@ -37,6 +37,7 @@ pub use protocol::{
     compile_scene_document,
 };
 pub use visor::VisorState;
+pub use world_environment::{EnvProbeMode, EnvProbeSettings};
 pub use runtime::{
     AnimationBinding, AnimationState, Entity, EntitySpec, InstanceId, Scene, SceneId,
 };

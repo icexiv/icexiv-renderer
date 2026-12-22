@@ -56,6 +56,14 @@ pub(super) fn camera_layout() -> Vec<LayoutEntry> {
     };
     entries.extend([
         noise_layout(),
+        fragment(
+            11,
+            Type::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::CubeArray,
+                multisampled: false,
+            },
+        ),
         fragment(2, depth),
         fragment(6, depth),
         fragment(
@@ -72,6 +80,7 @@ pub(super) fn camera_layout() -> Vec<LayoutEntry> {
 }
 
 pub(super) struct Maps {
+    pub(super) probes: probes::ProbeArray,
     empty_depth: wgpu::TextureView,
     empty_ao: wgpu::TextureView,
     directional: wgpu::TextureView,
@@ -102,6 +111,7 @@ impl Maps {
             })
         };
         Self {
+            probes: probes::ProbeArray::empty(device),
             empty_depth: depth.clone(),
             empty_ao: neutral.clone(),
             directional: depth.clone(),
@@ -150,6 +160,10 @@ impl Maps {
     ) -> Vec<wgpu::BindGroupEntry<'a>> {
         let mut entries = self.caster_entries(camera).to_vec();
         entries.extend([
+            wgpu::BindGroupEntry {
+                binding: 11,
+                resource: wgpu::BindingResource::TextureView(&self.probes.view),
+            },
             wgpu::BindGroupEntry {
                 binding: 5,
                 resource: noise.as_entire_binding(),

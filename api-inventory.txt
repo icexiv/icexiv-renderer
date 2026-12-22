@@ -18,7 +18,7 @@ pub use crate::assets::{ AssetError, AssetId, AssetRequest, AssetResponse, Asset
 pub use crate::assets::SqPackResource;
 pub use crate::diagnostics::{DiagnosticCode, DiagnosticDomain, DiagnosticEvent, Severity};
 pub use crate::render::{ Camera, ColorLut, ColorVisionFilter, DepthOfField, DeviceCapabilities, FrameResourceLedger, InstanceOptics, ModelDebugMode, ModelRenderOptions, OutputColorMode, ProbeMode, QualityTier, StarBlurMode, RenderCapabilities, RenderError, RenderFrame, RenderSetting, RenderSettingOption, RenderSettingType, RenderSettingValue, Renderer, RendererOptions, RendererStats, default_render_capabilities, };
-pub use crate::scene::{ ActionPoseMode, AnimationBinding, AnimationState, AttachmentKind, CompiledSceneGraph, Entity, EntityAssetSpec, EntityBundle, EntityPiece, EntitySpec, InstanceId, Scene, SceneAttachmentDoc, SceneClock, SceneDocument, SceneEntityDoc, SceneEnvironment, SceneError, SceneId, SceneSelection, VisorState, compile_scene_document, };
+pub use crate::scene::{ ActionPoseMode, AnimationBinding, AnimationState, AttachmentKind, CompiledSceneGraph, Entity, EntityAssetSpec, EntityBundle, EntityPiece, EntitySpec, InstanceId, Scene, SceneAttachmentDoc, EnvProbeMode, EnvProbeSettings, SceneClock, SceneDocument, SceneEntityDoc, SceneEnvironment, SceneError, SceneId, SceneSelection, VisorState, compile_scene_document, };
 
 [src/diagnostics.rs]
 pub enum Severity
@@ -87,4 +87,5 @@ pub use clock::SceneClock;
 pub use error::SceneError;
 pub use protocol::{ ActorAppearanceSpec, AttachmentKind, BackgroundMode, CameraState, CompiledInstance, CompiledLink, CompiledSceneGraph, EntityAssetSpec, EntityMotionClip, EntityMotionSpec, EntityVariantSpec, EquipmentPieceSpec, FurnitureKindSpec, Matrix4, MeshAnimationSpec, MotionClockMode, RecordSelector, SceneAttachmentDoc, SceneBackground, SceneDocument, SceneEntityDoc, SceneEnvironment, SceneLighting, SceneSelection, StandaloneAnimationSpec, compile_scene_document, };
 pub use visor::VisorState;
+pub use world_environment::{EnvProbeMode, EnvProbeSettings};
 pub use runtime::{ AnimationBinding, AnimationState, Entity, EntitySpec, InstanceId, Scene, SceneId, };

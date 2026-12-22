@@ -141,11 +141,19 @@ impl Scene {
                 reason: format!("{e:#}"),
             })?;
         self.ground.set_territory(Some(region));
+        self.territory = Some(id);
+        if self.environment.probe.mode == crate::scene::EnvProbeMode::WorldProbe {
+            self.probes.resolve(&self.environment.probe, self.territory, None, source).await;
+        }
         Ok(())
     }
 
     pub fn clear_territory(&mut self) {
         self.ground.set_territory(None);
+        self.territory = None;
+        if self.environment.probe.mode == crate::scene::EnvProbeMode::WorldProbe {
+            self.probes = Default::default();
+        }
     }
 
     pub fn ground_hit(&self, start: [f32; 3], end: [f32; 3]) -> Option<VfxGroundHit> {

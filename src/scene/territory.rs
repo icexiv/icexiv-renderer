@@ -63,7 +63,7 @@ impl<'a> Bytes<'a> {
     }
 }
 
-async fn lvb_path(source: &impl AsyncResource, id: u32) -> Result<String> {
+pub(super) async fn lvb_path(source: &impl AsyncResource, id: u32) -> Result<String> {
     let header = Exh::parse(&source.read("exd/territorytype.exh").await?)?;
     ensure!(
         header

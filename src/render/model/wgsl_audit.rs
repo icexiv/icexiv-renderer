@@ -437,14 +437,14 @@ fn check_webgpu_limits(
                 || name.starts_with("model_iris")
                 || name.starts_with("model_skinaura");
             assert!(varyings <= 12 + usize::from(strand) + usize::from(name.contains("_debug")));
-            assert!(sampled <= 15 && samplers <= 6 && storage <= 2 && buffers <= 4);
+            assert!(sampled <= 16 && samplers <= 6 && storage <= 2 && buffers <= 3);
             if entry.name == "fs_main"
                 && matches!(
                     name,
                     "model_characterpbr_debug.wgsl" | "model_stockings.wgsl"
                 )
             {
-                assert_eq!(by_group.map(|g| g[0]), [3, 9, 2, 1]);
+                assert_eq!(by_group.map(|g| g[0]), [4, 9, 2, 1]);
                 assert_eq!(
                     by_group[1][3],
                     if name == "model_stockings.wgsl" { 1 } else { 2 }
@@ -460,7 +460,7 @@ fn check_webgpu_limits(
 #[test]
 fn static_noise_is_separate_from_camera_uploads() {
     use super::{CLIENT_BG_NOISE, CameraUniform};
-    assert_eq!(std::mem::size_of::<CameraUniform>(), 1504);
+    assert_eq!(std::mem::size_of::<CameraUniform>(), 1520);
     assert_eq!(std::mem::size_of_val(&CLIENT_BG_NOISE), 2048);
     let module = wgpu::naga::front::wgsl::parse_str(include_str!(concat!(
         env!("OUT_DIR"),
@@ -571,13 +571,13 @@ fn layout_counts(
     let limit = match kind {
         None => 16,
         Some(kind) => match kind {
-            L::OpticalWater => 11,
-            L::OpticalCrystal => 12,
-            L::SpecialLightShaft => 8,
-            _ => 15,
+            L::OpticalWater => 12,
+            L::OpticalCrystal => 13,
+            L::SpecialLightShaft => 9,
+            _ => 16,
         },
     };
-    for (i, limit) in [limit, 16, 2, 4].into_iter().enumerate() {
+    for (i, limit) in [limit, 10, 2, 3].into_iter().enumerate() {
         assert!(
             counts.iter().map(|g| g[i]).sum::<usize>() <= limit,
             "{kind:?} {stage:?} {counts:?}"
@@ -749,7 +749,7 @@ fn material_layout_budgets_and_semantic_varyings() {
             let fs = layout_counts(Some(kind), &groups, wgpu::ShaderStages::FRAGMENT);
             assert_eq!(vs[0], [1, 1, 0, 0]);
             if matches!(kind, L::CharacterPbr(_) | L::CharacterStockings) {
-                assert_eq!(fs.map(|g| g[0]), [3, 9, 2, 1]);
+                assert_eq!(fs.map(|g| g[0]), [4, 9, 2, 1]);
                 let crest = usize::from(matches!(kind, L::CharacterPbr(_)));
                 assert_eq!(fs.map(|g| g[3]), [0, 1 + crest, 1, 0]);
             }

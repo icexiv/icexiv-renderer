@@ -531,6 +531,15 @@ fn stockings_index_and_two_dissolve_maps_share_the_main_pipeline() -> Result<()>
         .unwrap();
     let path = mesh.path.split('#').next().unwrap();
     let mut c = Capture::new(1)?;
+    let mut scene = crate::scene::Scene::new();
+    let mut env = crate::scene::SceneEnvironment::default();
+    env.probe.mode = crate::scene::EnvProbeMode::RetailStudio;
+    pollster::block_on(scene.set_environment_async(
+        env,
+        &crate::assets::SyncResource::new(&mut game()?),
+    ));
+    assert!(scene.probes.maps.is_some());
+    c.ctx.set_environment_probes(&scene);
     let model = c.ctx.create_model(&actor.model, actor.options);
     assert!(model.accepts_dissolve_target(path));
     let camera = [0.45, 0.05, 2., 0.];

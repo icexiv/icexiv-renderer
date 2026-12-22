@@ -37,6 +37,7 @@ struct Camera {
     env_rotation: vec4<f32>, // normalized world-to-cube quaternion XYZW
     material_optics: vec4<f32>, // skin diffusion, water reflection, uniform wetness, mirror
     water_plane: vec4<f32>,
+    env_probe: vec4<f32>, // gain, Y rotation, mip bias, secondary weight
 
 };
 

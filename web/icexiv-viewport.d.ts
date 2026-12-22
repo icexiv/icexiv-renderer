@@ -390,6 +390,7 @@ export class IcexivViewport extends HTMLElement {
   setSceneEnvironment(env: {
     background?: Partial<SceneBackground>;
     lighting?: Partial<SceneLighting>;
+    probe?: SceneEnvironment["probe"] | null;
   }): Promise<void>;
   resetSceneEnvironment(): Promise<void>;
 

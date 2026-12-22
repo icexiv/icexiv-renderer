@@ -1,6 +1,8 @@
 //! Eorzea-time sampling of map weather, AMB lighting and sky layers.
 pub mod ambient;
 mod probes;
+pub(crate) mod reflection;
+pub use reflection::{EnvProbeMode, EnvProbeSettings, STUDIO_PROBE};
 mod region;
 use self::ambient::{AmbientPhases, AmbientTable};
 use crate::assets::{AsyncResource, Resource, SyncResource};
@@ -17,6 +19,7 @@ const SKYLIGHT: &str = "bgcommon/nature/sky/ambient/skylight.amb";
 
 /// One ENVS section, with its decoded keyframes and the selected sky's AMB phases.
 pub struct WorldEnvironment {
+    pub(super) lvb: Option<String>,
     cycle: f32,
     lighting: Keys<GlobalLighting>,
     fog: Option<Keys<(HeightFog, Vec3)>>,
@@ -234,6 +237,7 @@ impl WorldEnvironment {
                 .try_into()?,
         );
         env.latitude = (degrees as f32).to_radians();
+        env.lvb = Some(path.to_owned());
         Ok(env)
     }
 
@@ -329,6 +333,7 @@ impl WorldEnvironment {
             }
         }
         Ok(Self {
+            lvb: None,
             cycle,
             latitude: 30_f32.to_radians(),
             cloud,
@@ -585,6 +590,7 @@ mod tests {
             moonlight: color([0, 0, 255, 255]),
         };
         let env = WorldEnvironment {
+            lvb: None,
             cycle: 86400.,
             lighting: Keys {
                 times: vec![0., 43200.],

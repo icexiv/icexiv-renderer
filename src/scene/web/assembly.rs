@@ -79,14 +79,14 @@ impl ViewportScene {
             "invalid compiled scene entity count"
         );
         let mut world = Self::default();
-        if let Some(env) = plan.environment {
-            world.scene.set_environment(env);
-        }
         if let Some(id) = plan.territory {
             world
                 .scene
                 .set_territory_async(id, &GroupResource::new("", read))
                 .await?;
+        }
+        if let Some(env) = plan.environment {
+            world.scene.set_environment_async(env, &GroupResource::new("",read)).await;
         }
         for n in plan.instances {
             world.add_instance(n, read).await?;

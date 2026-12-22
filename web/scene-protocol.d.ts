@@ -94,7 +94,23 @@ export interface SceneLighting {
   ambient: number;
 }
 
+export type EnvProbeMode = "procedural" | "retailStudio" | "worldProbe" | "custom";
+export interface EnvProbeSettings {
+  mode?: EnvProbeMode;
+  probeSpecularIntensity?: number;
+  probeExposureScale?: number;
+  /** Radians about positive Y. */
+  probeRotationY?: number;
+  probeMipBias?: number;
+  /** null restores automatic volume weighting. */
+  probeBlend?: number | null;
+  position?: XYZ;
+  lvb?: string | null;
+  paths?: [string | null, string | null];
+}
+
 export interface SceneEnvironment {
+  probe?: EnvProbeSettings;
   background: SceneBackground;
   lighting: SceneLighting;
 }
@@ -298,6 +314,7 @@ export interface CompiledInstance {
 }
 
 export interface CompiledSceneGraph {
+  environment?: SceneEnvironment;
   instances: CompiledInstance[];
   variants: Record<string, EntityVariant[]>;
   selectedVariants: Record<string, string>;

@@ -542,7 +542,11 @@ impl SceneViewportEngine {
             }
             Command::SceneEnvironment { environment } => {
                 self.frame.scene_options(&environment)?;
-                world.scene.set_environment(environment);
+                if let Some(reader) = read {
+                    world.scene.set_environment_async(environment, &GroupResource::new("", &reader)).await;
+                } else {
+                    world.scene.set_environment(environment);
+                }
             }
             Command::SetDepthOfField { lens } => self.renderer.set_depth_of_field(lens)?,
             Command::ResetTemporalHistory => self.renderer.reset_temporal_history(),

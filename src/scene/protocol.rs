@@ -84,10 +84,11 @@ impl Default for SceneLighting {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct SceneEnvironment {
     pub background: SceneBackground,
     pub lighting: SceneLighting,
+    pub probe: super::EnvProbeSettings,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -408,6 +409,8 @@ pub struct CompiledInstance {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompiledSceneGraph {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<SceneEnvironment>,
     pub instances: Vec<CompiledInstance>,
     pub variants: BTreeMap<String, Vec<EntityVariantSpec>>,
     /// The resolved variant ID for each group, including its default.
@@ -722,6 +725,7 @@ pub fn compile_scene_document(
     }
 
     Ok(CompiledSceneGraph {
+        environment: scene.environment.clone(),
         instances,
         variants,
         selected_variants,

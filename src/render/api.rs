@@ -633,6 +633,7 @@ impl Renderer {
             // The simulation admits up to 0.1 seconds (six host ticks) per frame.
             epoch != clock.0 || clock.1 < tick || clock.1 - tick > 6
         });
+        self.context.set_environment_probes(scene);
         self.context.render_frame(
             &instances,
             target,
@@ -792,6 +793,7 @@ mod tests {
         let mut environment = SceneEnvironment {
             background: SceneBackground { mode: BackgroundMode::Solid, color: "#89a".into() },
             lighting: SceneLighting { yaw: 0.5, key: 1.5, ambient: 0.25 },
+            probe: Default::default(),
         };
         let mut frame = RenderFrame::default();
         let options = frame.scene_options(&environment).unwrap();

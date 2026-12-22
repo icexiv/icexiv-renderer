@@ -775,3 +775,88 @@ fn retail_output_comparison() -> Result<()> {
 
 #[path = "visor_tests.rs"]
 mod visor_tests;
+
+#[test]
+fn retail_probe_comparison() -> Result<()> {
+    use crate::scene::{EnvProbeMode, Scene, SceneEnvironment, world_environment::STUDIO_PROBE};
+    const CITY: &str = "bg/ffxiv/sea_s1/twn/s1t1/level/envl/evl2366334.tex";
+    let mut scene = Scene::new();
+
+    let mut g = game()?;
+    let mut c = Capture::new(1)?;
+    for name in ["pbr", "legacy", "black", "silver", "skin", "iris", "actor"] {
+        let model = if name == "actor" {
+            let (actor, _) = stockings_actor()?;
+            c.ctx.create_model(&actor.model, actor.options)
+        } else {
+            let hair = matches!(name, "black" | "silver");
+            let mut source = family(&mut g, if hair { "hair" } else { name })?;
+            if hair {
+                let v = if name == "black" { 0.025 } else { 0.8 };
+                for material in &mut source.materials {
+                    material.character_colors = Some(ModelMaterialCharacterColors {
+                        decal_texture: None,
+                        colors: crate::render::CharacterAppearanceColors {
+                            main: [v, v, v, 1.],
+                            ..Default::default()
+                        },
+                    });
+                }
+            }
+            c.ctx.create_model(&source, Default::default())
+        };
+        let mut env = SceneEnvironment::default();
+        scene.set_environment(env.clone());
+        c.ctx.set_environment_probes(&scene);
+        let pixels = c.draw(&model, CAMERA, preview())?;
+        save(&format!("{name}_procedural"), &pixels)?;
+        for (label, mode, blend) in [
+            ("studio", EnvProbeMode::RetailStudio, None),
+            ("city", EnvProbeMode::WorldProbe, None),
+            ("mix0", EnvProbeMode::Custom, Some(0.)),
+            ("mix50", EnvProbeMode::Custom, Some(0.5)),
+            ("mix1", EnvProbeMode::Custom, Some(1.)),
+        ] {
+            env.probe.mode = mode;
+            env.probe.paths = [Some(STUDIO_PROBE.into()), Some(CITY.into())];
+            env.probe.lvb = Some("bg/ffxiv/sea_s1/twn/s1t1/level/s1t1.lvb".into());
+            env.probe.position = [-106.9312, 10.31473, 50.88303];
+            env.probe.probe_blend = blend;
+            pollster::block_on(
+                scene.set_environment_async(env.clone(), &crate::assets::SyncResource::new(&mut g)),
+            );
+            let pair = scene.probes.maps.as_ref().expect("probe pair");
+            eprintln!(
+                "{label} {} {} {}",
+                pair[0].path, pair[1].path, scene.probes.blend
+            );
+            c.ctx.set_environment_probes(&scene);
+            let out = c.draw(&model, CAMERA, preview())?;
+            save(&format!("{name}_{label}"), &out)?;
+            let n = delta(&format!("{name}_{label}"), &pixels, &out);
+            assert!(n > 0, "{name} {label}");
+            if name == "pbr" && label == "studio" {
+                for (param, value) in [
+                    ("probeSpecularIntensity", 2.),
+                    ("probeExposureScale", 0.5),
+                    ("probeRotationY", 1.4),
+                    ("probeMipBias", -3.),
+                ] {
+                    let mut json = serde_json::to_value(&env)?;
+                    json["probe"][param] = value.into();
+                    scene.set_environment(serde_json::from_value(json)?);
+                    c.ctx.set_environment_probes(&scene);
+                    let adjusted = c.draw(&model, CAMERA, preview())?;
+                    save(param, &adjusted)?;
+                    assert!(delta(param, &out, &adjusted) > 0);
+                }
+            }
+        }
+        env.probe.paths = [Some("missing.tex".into()), None];
+        let missing = crate::assets::MemoryResource::new(Default::default()).into_async();
+        pollster::block_on(scene.set_environment_async(env, &missing));
+        c.ctx.set_environment_probes(&scene);
+        assert!(c.draw(&model, CAMERA, preview())? == pixels);
+    }
+    Ok(())
+}
