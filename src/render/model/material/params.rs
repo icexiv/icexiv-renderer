@@ -511,6 +511,7 @@ pub(crate) fn material_has_character_colortable_final(material: &ModelMaterial) 
     material.color_table_rows.is_some()
         && material.shader_package_name.as_deref().is_some_and(|name| {
             name.eq_ignore_ascii_case("character.shpk")
+                || name.eq_ignore_ascii_case("characterinc.shpk")
                 || name.eq_ignore_ascii_case("characterlegacy.shpk")
                 || name.eq_ignore_ascii_case("charactertransparency.shpk")
                 || name.eq_ignore_ascii_case("characterstockings.shpk")

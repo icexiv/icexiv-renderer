@@ -450,22 +450,6 @@ impl ModelRenderContext {
             .map(|instance| instance.select_lods(eye, options.lod_override))
             .collect();
         let plane = planar_reflection::dominant(instances, &lods, options);
-        let mut skin_culls = Vec::new();
-        if options.debug_mode == ModelDebugMode::Final
-            && options.skin_screen_diffusion
-            && options.skin_diffusion_strength > 0.
-        {
-            for (m, lod) in instances
-                .iter()
-                .zip(&lods)
-                .filter(|(m, _)| m.surfaces_visible && m.asset.has_skin)
-            {
-                for b in m.batches_for_lod(lod).filter(|b| sss::skin(b)) {
-                    skin_culls.push((b.layout, !b.render_backfaces()));
-                }
-            }
-        }
-        let diffuse = !skin_culls.is_empty();
         let has_water_decals = batches.iter().any(|b| {
             b.decal_draw_ranges
                 .iter()
@@ -531,6 +515,8 @@ impl ModelRenderContext {
         let parallel_writer =
             last_parallel_mask(batches, selected_parallel_document, camera_depth_row);
         let grade_enabled = self.grade_enabled(options);
+        let mut scatter = Scattering::default();
+        let mut scatter_keys = Vec::new();
         let mut additive = false;
         let mut dither = false;
         for (m, lod) in instances
@@ -539,6 +525,16 @@ impl ModelRenderContext {
             .filter(|(m, _)| m.surfaces_visible)
         {
             for batch in m.batches_for_lod(lod) {
+                let active = sss::active(batch, options);
+                if active.fur || active.diffuse {
+                    scatter.fur |= active.fur;
+                    scatter.diffuse |= active.diffuse;
+                    scatter_keys.push((
+                        batch.layout,
+                        !batch.render_backfaces(),
+                        receives_material_decals(batch),
+                    ));
+                }
                 additive |= batch.pass().uses_additive_pipeline();
                 dither |= options.dither_depth_prepass && batch.uses_dither_depth_prepass();
             }
@@ -548,7 +544,8 @@ impl ModelRenderContext {
             material: !material_draws.is_empty(),
             water: has_water_decals,
             mirror: plane.is_some() && has_refraction,
-            diffuse,
+            diffuse: scatter.diffuse,
+            fur: scatter.fur,
             fog: has_fog,
             refract: has_refraction,
             mask: parallel_writer.map(|(i, r)| batches[i].scene_inputs[r.group]),
@@ -566,7 +563,8 @@ impl ModelRenderContext {
             let plan = FramePlan::build(
                 o,
                 frame_plan::Features {
-                    diffuse: features.diffuse && o.skin_screen_diffusion,
+                    diffuse: features.diffuse && (o.skin_screen_diffusion || o.material_diffusion),
+                    fur: features.fur && o.fur_blur != FurBlurMode::Off,
                     mirror: features.mirror && o.water_planar_reflections,
                     ..features
                 },
@@ -645,7 +643,7 @@ impl ModelRenderContext {
             parallel_writer,
             &filters,
             &uniform,
-            skin_culls,
+            scatter_keys,
         );
         Ok(PreparedFrame {
             options,
@@ -668,8 +666,10 @@ impl ModelRenderContext {
         if !plan.active(Phase::Accumulate) {
             t.oit = None;
         }
-        if !plan.active(Phase::Diffusion) {
-            t.diffusion = None;
+        if !plan.active(Phase::ScatterMrt) {
+            t.scattering = None;
+        } else if let Some(pass) = &mut t.scattering {
+            pass.release_inactive(plan);
         }
         if !plan.active(Phase::Refraction) {
             t.refraction = None;
@@ -717,7 +717,7 @@ impl ModelRenderContext {
         parallel_writer: Option<(usize, VfxDrawRange)>,
         filters: &[PostUniform],
         uniform: &CameraUniform,
-        skin_culls: Vec<(MaterialLayoutKind, bool)>,
+        scatter_keys: Vec<(MaterialLayoutKind, bool, bool)>,
     ) -> Option<wgpu::TextureView> {
         let casters = || {
             instances
@@ -903,15 +903,21 @@ impl ModelRenderContext {
             lods,
             sorted_transparent,
             options,
-            plan.active(Phase::Diffusion),
+            plan.active(Phase::ScatterMrt),
             plan.active(Phase::DecalSeed),
             plan.active(Phase::Refraction),
             plan.active(Phase::Effects),
             plan.active(Phase::Grade),
         );
-        if plan.active(Phase::Diffusion) {
-            let old = self.targets.diffusion.take();
-            self.targets.diffusion = Some(sss::Diffusion::prepare(self, old, viewport, skin_culls));
+        if plan.active(Phase::ScatterMrt) {
+            let old = self.targets.scattering.take();
+            self.targets.scattering = Some(sss::ScatterPass::prepare(
+                self,
+                old,
+                viewport,
+                plan,
+                scatter_keys,
+            ));
         }
         if plan.active(Phase::Mirror) {
             let old = self.targets.mirror.take();

@@ -85,7 +85,7 @@ fn capture_frame(
     if let Some(dir) = std::env::var_os("XIV_FRAME_IMAGES") {
         let dir = std::path::Path::new(&dir);
         if matches!(name, "face" | "dissolve") {
-            for (attachment, texture) in c.ctx.skin_attachments() {
+            for (attachment, texture) in c.ctx.scattering_attachments() {
                 let hdr = gpu::read_texture_rgba16f(&c.ctx, texture, SIDE, SIDE)
                     .map_err(anyhow::Error::msg)?;
                 std::fs::write(
@@ -127,7 +127,7 @@ fn frame_plan_retail_model_and_mirror() -> Result<()> {
             &[],
         )?;
         assert_eq!(c.ctx.optical_passes(), (false, false));
-        assert!(!c.ctx.frame_stats().passes.contains(&"SkinMrt"));
+        assert!(!c.ctx.frame_stats().passes.contains(&"ScatterMrt"));
         let model = c.ctx.create_model(&water, Default::default());
         capture_frame(
             &mut c,
@@ -215,7 +215,7 @@ fn frame_plan_freckles_and_dissolve() -> Result<()> {
             &[&mapped],
         )?;
         assert!(noisy != undistorted);
-        assert!(c.ctx.frame_stats().passes.contains(&"SkinMrt"));
+        assert!(c.ctx.frame_stats().passes.contains(&"ScatterMrt"));
     }
     Ok(())
 }

@@ -64,7 +64,7 @@ pub(super) struct RenderTargets {
     pub(super) temporal: lens::TemporalSequence,
     pub(super) oit: Option<oit::Oit>,
     pub(super) vertical_fog: Option<VerticalFogPass>,
-    pub(super) diffusion: Option<sss::Diffusion>,
+    pub(super) scattering: Option<sss::ScatterPass>,
     pub(super) mirror: Option<planar_reflection::Mirror>,
     pub(super) refraction: Option<RefractionPass>,
     pub(super) bindings: BindingCache,

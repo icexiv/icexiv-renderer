@@ -118,6 +118,10 @@ pub(crate) fn flatten_model_with_options_and_skeleton<M: ModelRenderData + ?Size
             group.max = group.max.max(position);
         }
         draw_batches.push(DrawBatch {
+            scattering: Scattering::for_material(
+                model.materials().get(prepared_mesh.material_slot),
+                model.textures(),
+            ),
             layout: if prepared_material.render_pass == PreparedRenderPass::AdditiveLightShaft {
                 MaterialLayoutKind::SpecialLightShaft
             } else {
@@ -581,8 +585,49 @@ pub(crate) struct ModelLodGroup {
     pub lod: crate::assets::model::ModelMeshLod,
 }
 
+/// Conservative union for scheduling. The fragment chooses just one row.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Scattering {
+    pub fur: bool,
+    pub diffuse: bool,
+}
+
+impl Scattering {
+    pub(super) fn for_material(
+        material: Option<&ModelMaterial>,
+        textures: &[ModelTexture],
+    ) -> Self {
+        let mut result = Self::default();
+        let Some(m) = material else { return result };
+        let Some(name) = m.shader_package_name.as_deref() else {
+            return result;
+        };
+        const RETAIL: crate::assets::formats::spm::ShaderTypes =
+            crate::assets::formats::spm::retail();
+        let table = m.shader_types.as_deref().unwrap_or(&RETAIL);
+        let mut include = |id: usize| {
+            let p = table[id.min(31)];
+            result.fur |= p[12] > 0.;
+            result.diffuse |= p[2] > 0. && p[15] > 0. && p[0] != 1.;
+        };
+        if material_shader_family(Some(name)) == MaterialShaderFamily::Skin {
+            include(m.shader_type.unwrap_or(1) as usize);
+        } else if (name.eq_ignore_ascii_case("character.shpk")
+            || name.eq_ignore_ascii_case("characterinc.shpk"))
+            && m.index_texture.is_some_and(|i| i < textures.len())
+            && let Some(rows) = m.active_color_table()
+        {
+            for row in rows {
+                include(row.shader_index as usize);
+            }
+        }
+        result
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct DrawBatch {
+    pub(super) scattering: Scattering,
     pub(crate) layout: MaterialLayoutKind,
     pub(crate) lod: u8,
     pub(crate) lod_group: usize,

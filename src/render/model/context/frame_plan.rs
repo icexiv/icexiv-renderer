@@ -11,7 +11,8 @@ pub(super) enum Resource {
     Mirror,
     SceneColor,
     SceneDepth,
-    SkinMrt,
+    ScatterMrt,
+    FurSnapshot,
     Snapshot,
     SoftDepth,
     Refraction,
@@ -33,7 +34,10 @@ pub(super) enum Phase {
     WaterDepth,
     Mirror,
     Opaque,
-    SkinMrt,
+    ScatterMrt,
+    FurSnapshot,
+    FurDirectional,
+    FurFinish,
     Diffusion,
     Fog,
     FogBlend,
@@ -66,7 +70,10 @@ impl Phase {
             Self::WaterDepth => "WaterDepth",
             Self::Mirror => "Mirror",
             Self::Opaque => "Opaque",
-            Self::SkinMrt => "SkinMrt",
+            Self::ScatterMrt => "ScatterMrt",
+            Self::FurSnapshot => "FurSnapshot",
+            Self::FurDirectional => "FurDirectional",
+            Self::FurFinish => "FurFinish",
             Self::Diffusion => "Diffusion",
             Self::Fog => "Fog",
             Self::FogBlend => "FogBlend",
@@ -117,6 +124,7 @@ pub(super) struct Features {
     pub water: bool,
     pub mirror: bool,
     pub diffuse: bool,
+    pub fur: bool,
     pub fog: bool,
     pub refract: bool,
     pub mask: Option<SceneInputs>,
@@ -187,6 +195,7 @@ impl FramePlan {
             water,
             mirror,
             diffuse,
+            fur,
             fog,
             refract,
             mask,
@@ -216,11 +225,25 @@ impl FramePlan {
             }
         }
         plan.add(P::Opaque, &inputs, &[SceneColor, SceneDepth]);
-        if diffuse {
-            plan.add(P::SkinMrt, &inputs, &[SkinMrt, SceneDepth]);
-            plan.add(P::Diffusion, &[SkinMrt], &[SceneColor]);
+        if diffuse || fur {
+            plan.add(
+                P::ScatterMrt,
+                &inputs,
+                &[ScatterMrt, SceneColor, SceneDepth],
+            );
         }
-        if diffuse && dither && !refract {
+        if fur {
+            plan.add(P::FurSnapshot, &[SceneColor], &[FurSnapshot]);
+            plan.add(P::FurDirectional, &[FurSnapshot, ScatterMrt], &[SceneColor]);
+            if options.fur_blur == FurBlurMode::TwoPass {
+                plan.add(P::FurSnapshot, &[SceneColor], &[FurSnapshot]);
+                plan.add(P::FurFinish, &[FurSnapshot, ScatterMrt], &[SceneColor]);
+            }
+        }
+        if diffuse {
+            plan.add(P::Diffusion, &[ScatterMrt], &[SceneColor]);
+        }
+        if (diffuse || fur) && dither && !refract {
             plan.add(P::DitherDepth, &[SceneDepth], &[SceneDepth]);
         }
         if fog {
@@ -457,6 +480,8 @@ pub(super) fn solve<T>(
     loop {
         if o.quality_tier == Low {
             o.skin_screen_diffusion = false;
+            o.material_diffusion = false;
+            o.fur_blur = FurBlurMode::Off;
             o.bloom = false;
             o.ssao_enabled = false;
             o.shadows_enabled = false;

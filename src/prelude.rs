@@ -13,10 +13,10 @@ pub use crate::assets::SqPackResource;
 pub use crate::diagnostics::{DiagnosticCode, DiagnosticDomain, DiagnosticEvent, Severity};
 pub use crate::render::{
     Camera, ColorLut, ColorVisionFilter, DepthOfField, DeviceCapabilities, FrameResourceLedger,
-    InstanceOptics, ModelDebugMode, ModelRenderOptions, OutputColorMode, ProbeMode, QualityTier, StarBlurMode,
-    RenderCapabilities, RenderError, RenderFrame,
-    RenderSetting, RenderSettingOption, RenderSettingType, RenderSettingValue, Renderer,
-    RendererOptions, RendererStats, default_render_capabilities,
+    FurBlurMode, InstanceOptics, ModelDebugMode, ModelRenderOptions, OutputColorMode, ProbeMode,
+    QualityTier, RenderCapabilities, RenderError, RenderFrame, RenderSetting, RenderSettingOption,
+    RenderSettingType, RenderSettingValue, Renderer, RendererOptions, RendererStats, StarBlurMode,
+    default_render_capabilities,
 };
 pub use crate::scene::{
     ActionPoseMode, AnimationBinding, AnimationState, AttachmentKind, CompiledSceneGraph, Entity,

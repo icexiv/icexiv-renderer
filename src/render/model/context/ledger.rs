@@ -184,10 +184,12 @@ impl FramePlan {
                 }
                 SoftDepth | WaterDepth => l.pass(p, "depth", size, n, &[]),
                 Mirror => l.pass(p, "reflection", size, 1, &[hdr]),
-                SkinMrt => l.pass(p, "skin", size, n, &[hdr; 3]),
+                ScatterMrt => l.pass(p, "scene + glare + light + guide", size, n, &[hdr; 4]),
+                FurSnapshot => l.pass(p, "copy HDR scene", size, 1, &[]),
+                FurDirectional | FurFinish => l.pass(p, "fur", size, n, &[hdr]),
                 Diffusion => {
                     l.pass(p, "horizontal", size, 1, &[hdr]);
-                    l.pass(p, "scene + glare", size, n, &[hdr; 2]);
+                    l.pass(p, "irradiance correction", size, n, &[hdr]);
                 }
                 Refraction => l.pass(p, "packed depth", size, 1, &[F::Rg32Uint]),
                 Accumulate => l.pass(p, "OIT", size, n, &[hdr, F::R8Unorm, hdr]),
@@ -214,10 +216,14 @@ impl FramePlan {
         l.hdr("scene", size, n);
         l.hdr("glare", size, n);
         l.target("depth", depth, size, n, 1);
-        if self.active(SkinMrt) {
-            for name in ["residual", "light", "albedo"] {
-                l.hdr(name, size, n);
-            }
+        if self.active(ScatterMrt) {
+            l.hdr("scatter light and depth", size, n);
+            l.hdr("scatter guide", size, n);
+        }
+        if self.active(FurSnapshot) {
+            l.target("fur scene snapshot", hdr, size, 1, 1);
+        }
+        if self.active(Diffusion) {
             l.target("horizontal diffusion", hdr, size, 1, 1);
         }
         if self.active(Shadow) {
@@ -311,7 +317,7 @@ mod tests {
         l.pass(Phase::Opaque, "ordinary", HD, samples, &[POST_FORMAT; 2]);
         if extra > 0 {
             l.pass(
-                Phase::SkinMrt,
+                Phase::ScatterMrt,
                 "additional MRT",
                 HD,
                 samples,
@@ -422,7 +428,7 @@ mod tests {
             }
             p.add(Phase::Opaque, &[], &[]);
             if o.skin_screen_diffusion {
-                p.add(Phase::SkinMrt, &[], &[]);
+                p.add(Phase::ScatterMrt, &[], &[]);
                 p.add(Phase::Diffusion, &[], &[]);
             }
             if o.bloom {

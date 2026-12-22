@@ -22,7 +22,7 @@ pub(crate) struct PostProcessState {
     /// `scene_view`（bloom/compose 仍读单采样 `scene_view`）。
     pub(crate) msaa_scene_view: Option<wgpu::TextureView>,
     parallel_mask_view: Option<wgpu::TextureView>,
-    glare_delta: wgpu::TextureView,
+    pub(crate) glare_delta: wgpu::TextureView,
     msaa_glare_delta: Option<wgpu::TextureView>,
     pub(crate) blur_a_view: wgpu::TextureView,
     pub(crate) blur_b_view: wgpu::TextureView,

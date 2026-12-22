@@ -1708,7 +1708,7 @@ fn skin_mrt_preserves_freckles_and_msaa_coverage() -> Result<()> {
     assert!(!capture.ctx.frame_stats().passes.contains(&"Bloom"));
     let albedo = gpu::read_texture_rgba16f(
         &capture.ctx,
-        capture.ctx.skin_attachments()[1].1,
+        capture.ctx.scattering_attachments()[1].1,
         SIDE,
         SIDE,
     )
@@ -1858,3 +1858,5 @@ fn uniform_skin_energy_survives_partial_msaa_coverage() -> Result<()> {
 
 #[path = "instance_optics_tests.rs"]
 mod instance_optics_tests;
+#[path = "scattering_tests.rs"]
+mod scattering_tests;

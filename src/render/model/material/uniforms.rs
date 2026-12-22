@@ -158,7 +158,12 @@ pub(crate) fn camera_uniform_and_vfx_view(
         cascade_projection: [[[0.; 4]; 4]; 2],
         cascade_params: [0.; 4],
         wave_area: [0.; 4],
-        wave_params: [0., 0., options.subsurface_ao, 0.],
+        wave_params: [
+            0.,
+            0.,
+            options.subsurface_ao,
+            f32::from(options.material_diffusion),
+        ],
         occlusion_params: [0.; 4],
         bg_wind: [options.bg_wind_secondary[0], options.bg_wind_secondary[1], options.bg_wind_secondary[2], options.bg_wind_speed],
         env_rotation: options.env_rotation.to_array(),
@@ -480,7 +485,10 @@ impl InstanceOptics {
                 u32::from(self.race_id.unwrap_or(0)),
                 u32::from(self.override_wetness || self.waterline_enabled || lo > 0.),
                 u32::from(self.camera_light.is_some())
-                    | (u32::from(self.iris_sphere_inverse_rotation) << 1),
+                    | (u32::from(self.iris_sphere_inverse_rotation) << 1)
+                    | (((finite_or(self.fur_composite_alpha, 0.).clamp(0., 1.) * 255.).round()
+                        as u32)
+                        << 8),
             ],
         }
     }

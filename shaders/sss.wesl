@@ -1,11 +1,5 @@
-// Both axes consume coverage-premultiplied light and projected depth.
-@group(0) @binding(0) var source: texture_2d<f32>;
-@group(0) @binding(1) var albedo: texture_2d<f32>;
-
-@vertex
-fn vs_sss(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
-    return vec4<f32>(f32(index & 1u) * 4. - 1., f32(index & 2u) * 2. - 1., 0., 1.);
-}
+import package::scatter::{vs_filter, guide_at, guide, light_depth, source};
+@group(0) @binding(5) var widths: texture_2d<f32>;
 
 // -sss_kernel_ssst.tex, RGBA16F row 0 columns 13..21. RGB is per tap,
 // A is the symmetric offset. chara_shader_param.spm row 1 has width 0.5.
@@ -44,79 +38,48 @@ const PROFILE_6 = array<vec4<f32>, 9>(
     vec4<f32>(0.0033054351806640625, 0.0033054351806640625, 0.0033054351806640625, 2.0),
 );
 
-// The packed alpha is at least coverage and strictly below coverage + 1/4.
-// Recover profile and the cosine of the view-normal angle after unweighting.
-fn decode_guide(alpha: f32) -> vec3<f32> {
-    let coverage = floor(alpha * 4.) * 0.25;
-    let packed = (alpha / max(coverage, 0.25) - 1.) * 32.;
-    return vec3<f32>(coverage, floor(packed), fract(packed) / 0.875);
-}
-
-@group(0) @binding(2) var residual: texture_2d<f32>;
-@group(0) @binding(3) var samples: texture_multisampled_2d<f32>;
-
-fn diffusion(p: vec2<i32>, axis: vec2<i32>) -> vec4<f32> {
-    let guide = decode_guide(textureLoad(albedo, p, 0).a);
-    let coverage = guide.x;
+// Compare the entire local ShaderType ID plus profile, not just the kernel.
+// A tag is an exactly representable half in [1,1.219), zero means bypass.
+fn diffusion(p: vec2<i32>, horizontal: bool) -> vec3<f32> {
+    let tag = guide_at(p).a;
+    if tag < 1. { discard; }
+    let profile = u32((tag - 1.) * 1024.) >> 5u;
     var kernel = KERNEL;
-    if guide.y == 5. { kernel = PROFILE_5; }
-    if guide.y == 6. { kernel = PROFILE_6; }
-    if coverage == 0. { discard; }
-    let center = textureLoad(source, p, 0) / coverage;
-    let size = vec2<i32>(textureDimensions(source));
-    let radius = min(0.01 / center.a, 1. / 36.);
-    let step = vec2<f32>(axis) * f32(size.y) * radius;
-    var sum = center.rgb * kernel[0].rgb;
+    if profile == 5u { kernel = PROFILE_5; }
+    if profile == 6u { kernel = PROFILE_6; }
+    let center = textureLoad(source,p,0).rgb;
+    let z = textureLoad(light_depth,p,0).a;
+    let width = textureLoad(widths,p,0).a;
+    let size = vec2<i32>(textureDimensions(guide));
+    let radius = f32(size.y) * min(0.01 * width / max(z,1e-5), 1. / 36.);
+    let step = select(vec2<f32>(0.,radius), vec2<f32>(radius,0.), horizontal);
+    var sum = center * kernel[0].rgb;
     var weights = kernel[0].rgb;
     for (var i = 1; i < 9; i++) {
         let tap = kernel[i];
         for (var side = -1; side <= 1; side += 2) {
             let q = clamp(p + vec2<i32>(round(step * (f32(side) * tap.a))), vec2<i32>(0), size - 1);
-            let other = decode_guide(textureLoad(albedo, q, 0).a);
-            var color = center.rgb;
-            if other.x > 0. && other.y == guide.y {
-                let neighbor = textureLoad(source, q, 0) / other.x;
-                let fade = saturate(max(abs(neighbor.a - center.a) * 30., abs(guide.z - other.z)));
-                color = mix(neighbor.rgb, center.rgb, fade);
+            var color = center;
+            if guide_at(q).a == tag {
+                let fade = saturate(30. * width * abs(textureLoad(light_depth,q,0).a - z));
+                color = mix(textureLoad(source,q,0).rgb,center,fade);
             }
             sum += color * tap.rgb;
             weights += tap.rgb;
         }
     }
-    return vec4<f32>(sum / weights, center.a);
+    return sum / weights;
 }
 
 @fragment
-fn fs_x(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-    let pixel = vec2<i32>(p.xy);
-    return diffusion(pixel, vec2<i32>(1,0)) * decode_guide(textureLoad(albedo, pixel, 0).a).x;
+fn fs_x(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    return vec4<f32>(diffusion(vec2<i32>(pos.xy),true), 1.);
 }
 
-struct Composite {
-    @location(0) scene: vec4<f32>,
-    @location(1) glare_delta: vec4<f32>,
-};
-
-fn compose(p: vec2<i32>) -> Composite {
-    let light = diffusion(p, vec2<i32>(0,1));
-    let base = textureLoad(albedo, p, 0);
-    let coverage = decode_guide(base.a).x;
-    let root = base.rgb / coverage;
-    let spec = textureLoad(residual, p, 0) / coverage;
-    let rgb = spec.rgb + light.rgb * root * root;
-    return Composite(vec4<f32>(rgb, 1.), vec4<f32>(rgb * (spec.a - 1.), 1.));
-}
-
+// Add only the irradiance correction. Specular, emission and coverage stay sharp.
 @fragment
-fn fs_y(@builtin(position) p: vec4<f32>) -> Composite {
-    return compose(vec2<i32>(p.xy));
-}
-
-// Only overwrite the original covered samples. Hair and clothes keep their
-// own color and depth at the silhouette through subsequent transparent passes.
-@fragment
-fn fs_y_msaa(@builtin(position) p: vec4<f32>, @builtin(sample_index) index: u32) -> Composite {
-    let pixel = vec2<i32>(p.xy);
-    if textureLoad(samples, pixel, i32(index)).a == 0. { discard; }
-    return compose(pixel);
+fn fs_y(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let p = vec2<i32>(pos.xy);
+    let delta = diffusion(p,false) - textureLoad(light_depth,p,0).rgb;
+    return vec4<f32>(delta * textureLoad(guide,p,0).rgb, 0.);
 }

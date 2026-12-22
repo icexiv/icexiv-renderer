@@ -679,7 +679,6 @@ pub(crate) struct ModelCacheKey {
 
 /// Static GPU resources shared by every instance of the same prepared model.
 pub(crate) struct GpuModelAsset {
-    has_skin: bool,
     has_water_plane: bool,
     water_caustics: Option<wgpu::TextureView>,
     pub vertex_buffer: wgpu::Buffer,
@@ -1202,7 +1201,6 @@ impl ModelRenderContext {
             precomputed_texture_ids,
         );
         Arc::new(GpuModelAsset {
-            has_skin: draw_batches.iter().any(sss::skin),
             has_water_plane: draw_batches.iter().any(|b| b.water_plane.is_some()),
             water_caustics,
             vertex_buffer,
@@ -1417,7 +1415,10 @@ impl ModelRenderContext {
 
     #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
     pub(crate) fn optical_passes(&self) -> (bool, bool) {
-        (self.targets.diffusion.is_some(), self.targets.mirror.is_some())
+        (
+            self.targets.scattering.is_some(),
+            self.targets.mirror.is_some(),
+        )
     }
 
     #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
@@ -1761,6 +1762,7 @@ impl ModelInstance {
         let mut draw_batches = self.asset.draw_batches.clone();
         for batch in &mut draw_batches {
             let material = model.materials().get(batch.material_slot);
+            batch.scattering = Scattering::for_material(material, model.textures());
             // Preserve array/resource validation from batch preparation; style changes only affect these flags.
             let prepared = crate::assets::model::prepare_material_for_draw_role(material, batch.draw_role);
             batch.prepared_material.feature_flags.uses_toon = prepared.feature_flags.uses_toon;
@@ -1786,7 +1788,6 @@ impl ModelInstance {
             None,
         );
         self.asset = Arc::new(GpuModelAsset {
-            has_skin: self.asset.has_skin,
             has_water_plane: self.asset.has_water_plane,
             water_caustics,
             vertex_buffer: self.asset.vertex_buffer.clone(),

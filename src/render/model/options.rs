@@ -14,6 +14,15 @@ pub enum QualityTier {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub enum FurBlurMode {
+    Off,
+    Directional,
+    #[default]
+    TwoPass,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum StarBlurMode {
     /// Original preview in LegacySrgb, chromatic rays in GameSqrtUnorm.
     #[default]
@@ -79,6 +88,8 @@ pub struct InstanceOptics {
     pub dynamic_emissive_multiplier: [f32; 4],
     /// Linear RGB and intensity. None follows the scene.
     pub camera_fill: Option<[f32; 4]>,
+    /// Instance[0].w written to G2.a. A value of one excludes this surface from pass two.
+    pub fur_composite_alpha: f32,
     pub probe_mode: ProbeMode,
 }
 
@@ -100,6 +111,7 @@ impl Default for InstanceOptics {
             visor_enabled: false,
             dynamic_emissive_multiplier: [1.; 4],
             camera_fill: None,
+            fur_composite_alpha: 0.,
             probe_mode: ProbeMode::Scene,
         }
     }
@@ -303,6 +315,10 @@ pub struct ModelRenderOptions {
     pub water_planar_reflections: bool,
     /// Apply the two-pass diffusion filter to visible skin.
     pub skin_screen_diffusion: bool,
+    /// Pre-albedo diffusion for modern ColorTable rows with positive P8 and P60.
+    pub material_diffusion: bool,
+    /// Directional scene-color filtering, optionally followed by the main-view four-tap pass.
+    pub fur_blur: FurBlurMode,
     /// Strength of the broad dermal diffusion lobe (zero to one).
     pub skin_diffusion_strength: f32,
     /// World-to-environment orientation applied to the crystal reflection vector.
@@ -388,6 +404,8 @@ impl Default for ModelRenderOptions {
             water_screen_reflections: true,
             water_planar_reflections: true,
             skin_screen_diffusion: true,
+            material_diffusion: true,
+            fur_blur: FurBlurMode::default(),
             skin_diffusion_strength: 1.,
             env_rotation: glam::Quat::IDENTITY,
             light_yaw: 0.0,
@@ -462,6 +480,8 @@ impl ModelRenderOptions {
             water_screen_reflections: self.water_screen_reflections,
             water_planar_reflections: self.water_planar_reflections,
             skin_screen_diffusion: self.skin_screen_diffusion,
+            material_diffusion: self.material_diffusion,
+            fur_blur: self.fur_blur,
             skin_diffusion_strength: if self.skin_diffusion_strength.is_finite() { self.skin_diffusion_strength.clamp(0., 1.) } else { 1. },
             env_rotation: if self.env_rotation.is_finite() && self.env_rotation.length_squared() > 1e-8 && self.env_rotation.length_squared().is_finite() {
                 self.env_rotation.normalize()

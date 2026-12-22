@@ -350,7 +350,7 @@ impl ModelRenderContext {
                 temporal: Default::default(),
                 oit: None,
                 vertical_fog: None,
-                diffusion: None,
+                scattering: None,
                 mirror: None,
                 refraction: None,
                 bindings: Default::default(),
@@ -464,7 +464,7 @@ pub(in crate::render::model) fn pipeline_entries(
     let camera = match entry {
         "fs_visibility_depth" | "fs_point_shadow" => visibility::caster_layout().to_vec(),
         "fs_refract" => refraction::refraction_layout(),
-        "fs_decal_material_lighting" => deferred_decal::lighting_layout(),
+        "fs_decal_material_lighting" | "fs_scatter_decal" => deferred_decal::lighting_layout(),
         _ => visibility::camera_layout(),
     };
     let extra = match entry {
@@ -563,7 +563,7 @@ impl ModelRenderContext {
         t.bindings = Default::default();
         t.oit = None;
         t.vertical_fog = None;
-        t.diffusion = None;
+        t.scattering = None;
         t.refraction = None;
         t.water_receiver = None;
         t.material_decals = None;
@@ -868,6 +868,9 @@ pub(in crate::render::model) fn auxiliary_layouts()
             vfx_decal_entries(samples),
         );
         push("lens", lens::entries(samples > 1), vec![], vec![]);
+        for (fur, label) in [(true, "fur"), (false, "sss")] {
+            push(label, sss::entries(fur, samples), vec![], vec![]);
+        }
         push(
             "refraction depth",
             refraction::depth_entries(samples > 1),

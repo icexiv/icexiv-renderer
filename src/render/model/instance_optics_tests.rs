@@ -63,7 +63,7 @@ fn family(game: &mut SqPackResource, name: &str) -> Result<LoadedModel> {
     Ok(source)
 }
 
-fn save(name: &str, pixels: &[u8]) -> Result<()> {
+pub(super) fn save(name: &str, pixels: &[u8]) -> Result<()> {
     if let Some(dir) = std::env::var_os("XIV_OPTICS_IMAGES") {
         let path = std::path::Path::new(&dir).join(name);
         image::save_buffer(
@@ -101,7 +101,7 @@ fn retail_dry_references() -> Result<()> {
     Ok(())
 }
 
-fn delta(label: &str, a: &[u8], b: &[u8]) -> usize {
+pub(super) fn delta(label: &str, a: &[u8], b: &[u8]) -> usize {
     let mut count = 0;
     let mut peak = 0;
     let mut sum = 0u64;

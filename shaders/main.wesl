@@ -6,9 +6,9 @@ import package::color_table::{sample_color_table_base};
 import package::dissolve::dissolve_at;
 import package::debug::{debug_fragment_output};
 import package::refraction::apply_screen_refraction;
-import package::shading::{resolve_lightshaft_color, resolve_surface_output};
+import package::shading::{SurfaceShadingResult, resolve_lightshaft_color, resolve_surface_output};
 import package::skinning::{joint_data, plate_position, skin_vertex, scene_normal};
-import package::surface::{SurfacePassFlags, resolve_color_table_blend, resolve_extra_properties, resolve_surface_pass_flags, resolve_surface_samples, resolve_surface_state, resolve_texture_mip_bias, resolve_uv};
+import package::surface::{ExtraProperties, SurfacePassFlags, shader_type_index, resolve_color_table_blend, resolve_extra_properties, resolve_surface_pass_flags, resolve_surface_samples, resolve_surface_state, resolve_texture_mip_bias, resolve_uv};
 
 // Character VS48 uses COLOR1.r squared for the weight and COLOR1.g to the fifth
 // power for the spatial frequency. Preview wind uses a smooth procedural noise phase.
@@ -349,18 +349,81 @@ fn clip_final_alpha(alpha: f32, pass_flags: SurfacePassFlags) {
     }
 }
 
-struct SkinBuffers {
-    @location(0) residual: vec4<f32>,
-    @location(1) irradiance: vec4<f32>,
-    @location(2) albedo: vec4<f32>,
+// Scene and glare are the real HDR attachments. Only the last two layers
+// are temporary, and their payloads are disjoint by the selected SPM row.
+struct ScatterBuffers {
+    @location(0) color: vec4<f32>,
+    @location(1) glare_delta: vec4<f32>,
+    @location(2) light_depth: vec4<f32>,
+    @location(3) guide: vec4<f32>,
 };
 
-@if(organic)
-@fragment
-fn fs_skin(input: VertexOutput) -> SkinBuffers {
-    var split: SkinBuffers;
-    _ = shade_layers(input, PASS_SOLID, vec4<f32>(0., 0., 0., -1.), &split, true);
+@if(organic || pbr)
+fn write_scatter_guide(input: VertexOutput, extra: ExtraProperties, layers: SurfaceShadingResult,
+                       transmission_mask: f32, split: ptr<function, ScatterBuffers>) -> f32 {
+    @if(organic) let params = material.organic_type[2];
+    @if(organic) let controls = material.organic_type[0];
+    @if(organic) let row = params.z;
+    @if(organic) let amount = camera.material_optics.x;
+    @if(pbr) let offset = shader_type_index(extra.tile_a.z, extra.tile_b.z, extra.tile_blend);
+    @if(pbr) let params = material.shader_types[offset + 2u];
+    @if(pbr) let controls = material.shader_types[offset];
+    @if(pbr) let row = f32(offset / 3u);
+    @if(pbr) let amount = camera.wave_params.w;
+    let depth = min(1. / max(input.clip_position.w, 1e-6), 65504.);
+    if params.x > 0. {
+        let q = saturate(1. - transmission_mask);
+        // Positive q is a legal neighbor. The center requires q >= 0.1.
+        if q > 0. {
+            // G4.xyz is the geometric normal before perturbation. Project
+            // the displaced point, including the perspective divide.
+            let distance = 0.01 * params.x * (joint_data.camera_offset_scale.w + 0.05);
+            let n = input.normal / max(length(input.normal), 1e-6);
+            let tip = camera.view_proj * vec4<f32>(input.world_position - distance * n, 1.);
+            if tip.w > 1e-5 {
+                let uv = tip.xy / tip.w * vec2<f32>(0.5, -0.5) + 0.5;
+                let shift = uv * camera.viewport.xy - input.clip_position.xy;
+                let g2_alpha = f32((joint_data.optics_flags.z >> 8u) & 255u) / 255.;
+                // Store the tap limit as an exact half. A small positive q
+                // permits neighbor reads only, even if q rounds up to 0.1.
+                let steps = max(0.5, floor(q * 10.));
+                (*split).light_depth = vec4<f32>(steps, g2_alpha, 0., depth);
+                (*split).guide = vec4<f32>(clamp(shift, vec2<f32>(-65504.), vec2<f32>(65504.)), distance, -1. - row);
+            }
+        }
+    } else if params.w > 0. && params.y > 0. && amount > 0. && controls.x != 1. {
+        let rate = select(1., transmission_mask, controls.w > 0.);
+        // The RGB glare delta is untouched. Its unused alpha carries
+        // projected width. Scatter unweighted light, then multiply the
+        // correction by this pixel's albedo, power and mask.
+        let width = params.w * length(transpose(camera.view_proj)[0].xyz);
+        (*split).light_depth = vec4<f32>(layers.light_diffuse * input.modulation.rgb, depth);
+        let tag = 1. + (row + clamp(controls.y, 0., 6.) * 32.) / 1024.;
+        (*split).guide = vec4<f32>(layers.surface_base * (params.y * rate * amount), tag);
+        return width;
+    }
+    return layers.output.glare_delta.a;
+}
+
+@if(organic || pbr)
+fn scatter_surface(input: VertexOutput, projected: vec4<f32>) -> ScatterBuffers {
+    var split: ScatterBuffers;
+    let lit = shade_layers(input, PASS_SOLID, projected, &split, true);
+    split.color = lit.color;
+    split.glare_delta = lit.glare_delta;
     return split;
+}
+
+@if(organic || pbr)
+@fragment
+fn fs_scatter(input: VertexOutput) -> ScatterBuffers {
+    return scatter_surface(input, vec4<f32>(0., 0., 0., -1.));
+}
+
+@if(organic || pbr)
+@fragment
+fn fs_scatter_decal(input: VertexOutput, @builtin(sample_index) sample: u32) -> ScatterBuffers {
+    return scatter_surface(input, textureLoad(projected_material, vec2<i32>(input.clip_position.xy), i32(sample)));
 }
 
 @if(full)
@@ -454,12 +517,12 @@ const PASS_BLEND = 1u;
 const PASS_DECAL_SEED = 2u;
 
 fn shade_material(input: VertexOutput, pass_kind: u32, projected: vec4<f32>) -> FragmentOutput {
-    var unused: SkinBuffers;
+    var unused: ScatterBuffers;
     return shade_layers(input, pass_kind, projected, &unused, false);
 }
 
 fn shade_layers(input: VertexOutput, pass_kind: u32, projected: vec4<f32>,
-                split: ptr<function, SkinBuffers>, skin: bool) -> FragmentOutput {
+                split: ptr<function, ScatterBuffers>, scatter: bool) -> FragmentOutput {
     let seed_decal = pass_kind == PASS_DECAL_SEED;
     apply_actor_coverage(input);
     let dissolve_state = dissolve_at(input);
@@ -530,29 +593,14 @@ fn shade_layers(input: VertexOutput, pass_kind: u32, projected: vec4<f32>,
     }
     let layers = resolve_surface_output(surface, input, dissolve_state, extra);
     let lit = layers.output;
-    @if(organic) if skin {
-        let params = material.organic_type[2];
-        let rate = select(1., surface.transmission_mask, material.organic_type[0].w > 0.);
-        let strength = select(0., saturate(params.y * rate * camera.material_optics.x), params.w > 0.);
-        let light = layers.light_diffuse * strength;
-        let modulate = input.modulation.rgb;
-        let peak = max(lit.color.r, max(lit.color.g, lit.color.b));
-        let glare = lit.color.rgb + lit.glare_delta.rgb;
-        let ratio = max(glare.r, max(glare.g, glare.b)) / max(peak, 0.001);
-        let projection = length(transpose(camera.view_proj)[0].xyz);
-        let depth = 1. / max(input.clip_position.w * projection * params.w, 1e-5);
-        (*split).residual = vec4<f32>((lit.color.rgb - light * layers.surface_base) * modulate, ratio);
-        (*split).irradiance = vec4<f32>(light * modulate, min(depth, 65504.));
-        // One covered sample contributes [1, 1.219) to the guide. After
-        // 1x/4x resolve the integer quarter identifies coverage exactly.
-        let profile = clamp(material.organic_type[0].y, 0., 6.);
-        let guide = 1. + (profile + layers.normal_view * 0.875) / 32.;
-        (*split).albedo = vec4<f32>(sqrt(max(layers.surface_base, vec3<f32>(0.))), guide);
-    }
-    return FragmentOutput(
+    var result = FragmentOutput(
         vec4<f32>(lit.color.rgb * input.modulation.rgb, lit.color.a),
         vec4<f32>(lit.glare_delta.rgb * input.modulation.rgb, lit.glare_delta.a),
     );
+    @if(organic || pbr) if scatter {
+        result.glare_delta.a = write_scatter_guide(input, extra, layers, surface.transmission_mask, split);
+    }
+    return result;
 }
 
 @if(shaft)

@@ -72,7 +72,7 @@ test("instance optics survive compilation without changing default entities", ()
     raceId: 3, waterlineEnabled: true, waterlineHeight: -0.25,
     waterWetness: 1, overrideWetness: true, wetnessScale: 2, modelScale: 0.5,
     cameraLight: [0.25, 0.5, 0.75, 1], cameraLightOffset: [0, 0.125, 0],
-    irisSphereGain: 0.25, irisSphereInverseRotation: true,
+    irisSphereGain: 0.25, irisSphereInverseRotation: true, furCompositeAlpha: 0.5,
   };
   const [actor, weapon] = compile({entities: [{...rider, optics}, sword]}, {}).instances;
   for (const [key, value] of Object.entries(optics)) {

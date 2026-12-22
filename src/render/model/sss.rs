@@ -1,15 +1,64 @@
-//! Shade skin once against opaque depth, then diffuse its irradiance before transparency.
+//! A single depth-writing MRT shades all eligible rows. Its scene/glare outputs
+//! are final for ordinary pixels. Fur and diffusion share the other two slots.
 use super::*;
 
-pub(super) fn skin(b: &DrawBatch) -> bool {
-    b.prepared_material.shader_family == MaterialShaderFamily::Skin
-        && b.draw_role.renders_in_main_pass()
-        && b.index_count > 0
-        && matches!(
-            b.pass(),
-            PreparedRenderPass::Opaque | PreparedRenderPass::Cutout
-        )
+impl Scattering {
+    pub(super) fn any(self) -> bool {
+        self.fur || self.diffuse
+    }
 }
+
+pub(super) fn active(batch: &DrawBatch, options: ModelRenderOptions) -> Scattering {
+    if options.debug_mode != ModelDebugMode::Final
+        || !batch.scattering.any()
+        || !batch.draw_role.renders_in_main_pass()
+        || batch.index_count == 0
+        || batch.solid_pass().is_none()
+    {
+        return Scattering::default();
+    }
+    let enabled = if batch.prepared_material.shader_family == MaterialShaderFamily::Skin {
+        options.skin_screen_diffusion && options.skin_diffusion_strength > 0.
+    } else {
+        options.material_diffusion
+    };
+    Scattering {
+        diffuse: batch.scattering.diffuse && enabled,
+        fur: batch.scattering.fur && options.fur_blur != FurBlurMode::Off,
+    }
+}
+
+fn texture(
+    device: &wgpu::Device,
+    label: &str,
+    [width, height]: [u32; 2],
+    samples: u32,
+    usage: wgpu::TextureUsages,
+) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: samples,
+            dimension: wgpu::TextureDimension::D2,
+            format: POST_FORMAT,
+            usage: usage
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | if cfg!(test) && samples == 1 {
+                    wgpu::TextureUsages::COPY_SRC
+                } else {
+                    wgpu::TextureUsages::empty()
+                },
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}
+
 struct Layer {
     resolved: wgpu::TextureView,
     msaa: Option<wgpu::TextureView>,
@@ -28,193 +77,264 @@ impl Layer {
         })
     }
 }
-struct Targets {
-    viewport: [u32; 2],
-    residual: Layer,
-    light: Layer,
-    albedo: Layer,
-    intermediate: wgpu::TextureView,
-    groups: [wgpu::BindGroup; 2],
+
+struct Filters {
+    scratch: wgpu::TextureView,
+    pipelines: [wgpu::RenderPipeline; 2],
+    layout: wgpu::BindGroupLayout,
 }
-impl Targets {
-    fn new(
-        ctx: &ModelRenderContext,
-        viewport: [u32; 2],
-        filters: &[wgpu::RenderPipeline; 2],
-    ) -> Self {
-        let [width, height] = viewport;
+
+pub(super) fn entries(fur: bool, samples: u32) -> Vec<wgpu::BindGroupLayoutEntry> {
+    (0..=5)
+        .filter(|&binding| match binding {
+            3 | 4 => samples == 4,
+            5 => !fur,
+            _ => true,
+        })
+        .map(|binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: matches!(binding, 3 | 4),
+            },
+            count: None,
+        })
+        .collect()
+}
+
+impl Filters {
+    fn new(ctx: &ModelRenderContext, size: [u32; 2], fur: bool) -> Self {
         let device = &ctx.gpu.device;
         let samples = ctx.gpu.msaa_samples;
-        let make = |label, sample_count| {
-            device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size: wgpu::Extent3d {
-                        width,
-                        height,
-                        depth_or_array_layers: 1,
+        let code = match (fur, samples == 4) {
+            (true, false) => include_str!(concat!(env!("OUT_DIR"), "/fur_1x.wgsl")),
+            (true, true) => include_str!(concat!(env!("OUT_DIR"), "/fur_4x.wgsl")),
+            (false, false) => include_str!(concat!(env!("OUT_DIR"), "/sss_1x.wgsl")),
+            (false, true) => include_str!(concat!(env!("OUT_DIR"), "/sss_4x.wgsl")),
+        };
+        let label = if fur {
+            "fur scene snapshot"
+        } else {
+            "horizontal diffusion"
+        };
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(label),
+            source: wgpu::ShaderSource::Wgsl(code.into()),
+        });
+        let scratch = texture(
+            device,
+            label,
+            size,
+            1,
+            if fur {
+                wgpu::TextureUsages::COPY_DST
+            } else {
+                wgpu::TextureUsages::RENDER_ATTACHMENT
+            },
+        );
+        let entries = if fur {
+            ["fs_directional", "fs_finish"]
+        } else {
+            ["fs_x", "fs_y"]
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some(label),
+            entries: &self::entries(fur, samples),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(label),
+            immediate_size: 0,
+            bind_group_layouts: &[Some(&layout)],
+        });
+        let pipelines = entries.map(|entry| {
+            let mut target: wgpu::ColorTargetState = POST_FORMAT.into();
+            if entry == "fs_y" {
+                target.blend = Some(wgpu::BlendState {
+                    color: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::One,
+                        dst_factor: wgpu::BlendFactor::One,
+                        operation: wgpu::BlendOperation::Add,
                     },
-                    mip_level_count: 1,
-                    sample_count,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: POST_FORMAT,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING
-                        | if cfg!(test) && sample_count == 1 {
-                            wgpu::TextureUsages::COPY_SRC
-                        } else {
-                            wgpu::TextureUsages::empty()
-                        },
-                    view_formats: &[],
-                })
-                .create_view(&Default::default())
-        };
-        let layer = |label| Layer {
-            resolved: make(label, 1),
-            msaa: (samples > 1).then(|| make(label, samples)),
-        };
-        let residual = layer("skin specular and emission");
-        let light = layer("skin irradiance and projected depth");
-        let albedo = layer("skin sqrt albedo and coverage");
-        let intermediate = make("horizontal diffusion", 1);
-        let groups = std::array::from_fn(|i| {
-            let mut views = vec![
-                if i == 0 {
-                    &light.resolved
-                } else {
-                    &intermediate
-                },
-                &albedo.resolved,
-            ];
-            if i == 1 {
-                views.push(&residual.resolved);
-                views.extend(albedo.msaa.iter());
+                    alpha: wgpu::BlendComponent::REPLACE,
+                });
+                target.write_mask = wgpu::ColorWrites::COLOR;
             }
-            let entries = views
-                .into_iter()
-                .enumerate()
-                .map(|(binding, v)| wgpu::BindGroupEntry {
-                    binding: binding as u32,
-                    resource: wgpu::BindingResource::TextureView(v),
-                })
-                .collect::<Vec<_>>();
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("diffusion inputs"),
-                layout: &filters[i].get_bind_group_layout(0),
-                entries: &entries,
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs_filter"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(entry),
+                    targets: &[Some(target)],
+                    compilation_options: Default::default(),
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState {
+                    count: if entry == "fs_x" { 1 } else { samples },
+                    ..Default::default()
+                },
+                multiview_mask: None,
+                cache: None,
             })
         });
         Self {
-            viewport,
-            residual,
-            light,
-            albedo,
-            intermediate,
-            groups,
+            scratch,
+            pipelines,
+            layout,
         }
     }
 }
-pub(super) struct Diffusion {
-    targets: Targets,
-    filters: [wgpu::RenderPipeline; 2],
-    skin_pipelines: HashMap<(MaterialLayoutKind, bool), SurfacePipeline>,
+
+pub(super) struct ScatterPass {
+    viewport: [u32; 2],
+    guide: Layer,
+    light: Layer,
+    fur: Option<Filters>,
+    diffusion: Option<Filters>,
+    surfaces: HashMap<(MaterialLayoutKind, bool, bool), SurfacePipeline>,
 }
-impl Diffusion {
+
+impl ScatterPass {
+    pub(super) fn release_inactive(&mut self, plan: &FramePlan) {
+        if !plan.active(Phase::Diffusion) {
+            self.diffusion = None;
+        }
+        if !plan.active(Phase::FurSnapshot) {
+            self.fur = None;
+        }
+    }
+
     pub(super) fn prepare(
         ctx: &ModelRenderContext,
         old: Option<Self>,
         viewport: [u32; 2],
-        culls: Vec<(MaterialLayoutKind, bool)>,
+        plan: &FramePlan,
+        keys: Vec<(MaterialLayoutKind, bool, bool)>,
     ) -> Self {
         let device = &ctx.gpu.device;
-        let mut result = old.unwrap_or_else(|| {
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("skin diffusion"),
-                source: wgpu::ShaderSource::Wgsl(
-                    include_str!(concat!(env!("OUT_DIR"), "/sss.wgsl")).into(),
-                ),
-            });
-            let filters = std::array::from_fn(|i| {
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some("skin diffusion"),
-                    layout: None,
-                    vertex: wgpu::VertexState {
-                        module: &shader,
-                        entry_point: Some("vs_sss"),
-                        buffers: &[],
-                        compilation_options: Default::default(),
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &shader,
-                        entry_point: Some(if i == 0 {
-                            "fs_x"
-                        } else if ctx.gpu.msaa_samples == 1 {
-                            "fs_y"
-                        } else {
-                            "fs_y_msaa"
-                        }),
-                        targets: &[Some(POST_FORMAT.into()), Some(POST_FORMAT.into())][..i + 1],
-                        compilation_options: Default::default(),
-                    }),
-                    primitive: Default::default(),
-                    depth_stencil: None,
-                    multisample: wgpu::MultisampleState {
-                        count: if i == 0 { 1 } else { ctx.gpu.msaa_samples },
-                        ..Default::default()
-                    },
-                    multiview_mask: None,
-                    cache: None,
-                })
-            });
-            Self {
-                targets: Targets::new(ctx, viewport, &filters),
-                filters,
-                skin_pipelines: HashMap::new(),
+        let samples = ctx.gpu.msaa_samples;
+        let layer = |name| {
+            let make = |n| {
+                texture(
+                    device,
+                    name,
+                    viewport,
+                    n,
+                    wgpu::TextureUsages::RENDER_ATTACHMENT,
+                )
+            };
+            Layer {
+                resolved: make(1),
+                msaa: (samples > 1).then(|| make(samples)),
             }
-        });
-        if result.targets.viewport != viewport {
-            result.targets = Targets::new(ctx, viewport, &result.filters);
-        }
-        for (layout, cull) in culls {
+        };
+        let mut result = old
+            .filter(|p| p.viewport == viewport)
+            .unwrap_or_else(|| Self {
+                viewport,
+                guide: layer("scatter guide"),
+                light: layer("scatter light and depth"),
+                fur: None,
+                diffusion: None,
+                surfaces: HashMap::new(),
+            });
+        if plan.active(Phase::FurSnapshot) {
             result
-                .skin_pipelines
-                .entry((layout, cull))
+                .fur
+                .get_or_insert_with(|| Filters::new(ctx, viewport, true));
+        }
+        if plan.active(Phase::Diffusion) {
+            result
+                .diffusion
+                .get_or_insert_with(|| Filters::new(ctx, viewport, false));
+        }
+        for (layout, cull, receiver) in keys {
+            let decal = receiver && plan.active(Phase::DecalSeed);
+            result
+                .surfaces
+                .entry((layout, cull, decal))
                 .or_insert_with(|| {
+                    let projected;
+                    let pipeline_layout = if decal {
+                        projected =
+                            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                                label: Some("projected scattering surface"),
+                                immediate_size: 0,
+                                bind_group_layouts: &[
+                                    Some(
+                                        &ctx.targets
+                                            .material_decals
+                                            .as_ref()
+                                            .unwrap()
+                                            .camera_layout,
+                                    ),
+                                    Some(&ctx.gpu.material_bind_group_layout[&layout]),
+                                    Some(&ctx.gpu.joint_bind_group_layout),
+                                    Some(&ctx.gpu.surface_overlay_bind_group_layout),
+                                ],
+                            });
+                        &projected
+                    } else {
+                        &ctx.gpu.model_pipeline_layout[&layout]
+                    };
                     create_model_pipeline_with_fragment_entry(
                         device,
                         ctx.model_shader(layout, false),
-                        &ctx.gpu.model_pipeline_layout[&layout],
-                        "skin MRT",
+                        pipeline_layout,
+                        "scattering MRT",
                         ModelPipelineBlend::Opaque,
-                        "fs_skin",
+                        if decal {
+                            "fs_scatter_decal"
+                        } else {
+                            "fs_scatter"
+                        },
                         cull,
-                        ctx.gpu.msaa_samples,
+                        samples,
                     )
                 });
         }
         result
     }
-    pub(super) fn draw_skin(
+
+    pub(super) fn draw(
         &self,
         encoder: &mut FrameEncoder,
         ctx: &ModelRenderContext,
-        depth: &wgpu::TextureView,
-        instances: &[&ModelInstance],
-        lods: &[FrameLod],
-        auras: &[&ModelVfxAuraResource],
-        dissolves: &[&VfxDissolveResource],
+        target: &FrameTarget,
+        view: &SceneView,
+        resolve: bool,
         capture: &mut Option<Vec<SurfaceDraw>>,
     ) {
-        let t = &self.targets;
+        let (color, resolved) = target.post.scene_color_target();
+        let resolve_target = resolved.filter(|_| resolve);
+        encoder.stats.scene_resolves += usize::from(resolve_target.is_some());
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("skin MRT"),
+            label: Some("scattering MRT"),
             color_attachments: &[
-                t.residual.attachment(),
-                t.light.attachment(),
-                t.albedo.attachment(),
+                Some(wgpu::RenderPassColorAttachment {
+                    view: color,
+                    resolve_target,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                }),
+                Some(target.post.glare_attachment(wgpu::LoadOp::Load)),
+                self.light.attachment(),
+                self.guide.attachment(),
             ],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: depth,
+                view: target.depth,
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Load,
                     store: wgpu::StoreOp::Store,
@@ -223,42 +343,123 @@ impl Diffusion {
             }),
             ..Default::default()
         });
-        pass.set_bind_group(0, &ctx.frame.camera_bind_group, &[]);
-        for (i, m) in instances
+        for (i, &m) in view
+            .instances
             .iter()
             .enumerate()
             .filter(|(_, m)| m.surfaces_visible)
         {
-            for b in m.batches_for_lod(&lods[i]).filter(|b| skin(b)) {
+            for b in super::view::solid_batches(m, &view.lods[i])
+                .filter(|b| active(b, view.options).any())
+            {
+                let decal = ctx
+                    .targets
+                    .material_decals
+                    .as_ref()
+                    .filter(|_| receives_material_decals(b));
+                pass.set_bind_group(
+                    0,
+                    decal.map_or(&ctx.frame.camera_bind_group, |p| &p.camera),
+                    &[],
+                );
                 pass.set_vertex_buffer(0, m.asset.vertex_buffer.slice(..));
                 pass.set_index_buffer(m.asset.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                self.skin_pipelines[&(b.layout, !b.render_backfaces())].draw(
+                self.surfaces[&(b.layout, !b.render_backfaces(), decal.is_some())].draw(
                     &mut pass,
                     (i, m),
                     b,
                     None,
-                    auras,
-                    dissolves,
+                    view.auras,
+                    view.dissolves,
                     capture,
                 );
             }
         }
     }
 
-    pub(super) fn diffuse(&self, encoder: &mut FrameEncoder, target: &FrameTarget, resolve: bool) {
-        for i in 0..2 {
-            let mut pass = if i == 0 {
+    pub(super) fn filter(
+        &self,
+        encoder: &mut FrameEncoder,
+        ctx: &ModelRenderContext,
+        target: &FrameTarget,
+        phase: Phase,
+        resolve: bool,
+    ) {
+        if phase == Phase::FurSnapshot {
+            target.snapshot_scene(encoder, self.fur.as_ref().unwrap().scratch.texture());
+            encoder.stats.fur_copy_bytes +=
+                u64::from(self.viewport[0]) * u64::from(self.viewport[1]) * 8;
+            return;
+        }
+        let diffuse = phase == Phase::Diffusion;
+        let filters = if diffuse {
+            self.diffusion.as_ref()
+        } else {
+            self.fur.as_ref()
+        }
+        .unwrap();
+        for (i, pipeline) in filters.pipelines.iter().enumerate() {
+            if !diffuse && (i == 1) != (phase == Phase::FurFinish) {
+                continue;
+            }
+            let horizontal = diffuse && i == 0;
+            let source = if horizontal {
+                &self.light.resolved
+            } else {
+                &filters.scratch
+            };
+            let mut views = vec![&self.guide.resolved, &self.light.resolved, source];
+            views.extend(self.guide.msaa.iter());
+            views.extend(self.light.msaa.iter());
+            let mut entries: Vec<_> = views
+                .iter()
+                .enumerate()
+                .map(|(i, v)| wgpu::BindGroupEntry {
+                    binding: i as u32,
+                    resource: wgpu::BindingResource::TextureView(v),
+                })
+                .collect();
+            if diffuse {
+                entries.push(wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&target.post.glare_delta),
+                });
+            }
+            let group = encoder.cache.bind(
+                &ctx.gpu.device,
+                &wgpu::BindGroupDescriptor {
+                    label: Some("scatter filter inputs"),
+                    layout: &filters.layout,
+                    entries: &entries,
+                },
+            );
+            let mut pass = if horizontal {
                 target.post_process_write(
                     encoder,
-                    "horizontal skin diffusion",
-                    &self.targets.intermediate,
+                    "horizontal diffusion",
+                    &filters.scratch,
                     wgpu::Color::TRANSPARENT,
                 )
             } else {
-                target.begin_scene_pass(encoder, Phase::Diffusion, resolve)
+                let (view, resolved) = target.post.scene_color_target();
+                let resolve_target = resolved.filter(|_| resolve);
+                encoder.stats.scene_resolves += usize::from(resolve_target.is_some());
+                encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some(phase.label()),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        resolve_target,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                })
             };
-            pass.set_pipeline(&self.filters[i]);
-            pass.set_bind_group(0, &self.targets.groups[i], &[]);
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &group, &[]);
             pass.draw(0..3, 0..1);
         }
     }
@@ -266,13 +467,20 @@ impl Diffusion {
 
 #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
 impl ModelRenderContext {
-    pub(crate) fn skin_attachments(&self) -> [(&'static str, &wgpu::Texture); 4] {
-        let targets = &self.targets.diffusion.as_ref().unwrap().targets;
-        [
-            ("light", targets.light.resolved.texture()),
-            ("albedo", targets.albedo.resolved.texture()),
-            ("residual", targets.residual.resolved.texture()),
-            ("horizontal", targets.intermediate.texture()),
-        ]
+    pub(crate) fn scattering_attachments(&self) -> Vec<(&'static str, &wgpu::Texture)> {
+        let Some(p) = &self.targets.scattering else {
+            return vec![];
+        };
+        let mut out = vec![
+            ("light", p.light.resolved.texture()),
+            ("guide", p.guide.resolved.texture()),
+        ];
+        if let Some(d) = &p.diffusion {
+            out.push(("horizontal", d.scratch.texture()));
+        }
+        if let Some(f) = &p.fur {
+            out.push(("fur", f.scratch.texture()));
+        }
+        out
     }
 }

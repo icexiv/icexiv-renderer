@@ -411,6 +411,8 @@ export class IcexivViewport extends HTMLElement {
     wetness?: number;
     specularGlareGain?: number;
     subsurfaceAo?: number;
+    materialDiffusion?: boolean;
+    furBlur?: "off" | "directional" | "twoPass";
     starBlur?: "auto" | "off" | "preview" | "chromatic";
     starBlurRounds?: 2 | 3;
     starAngleDegrees?: number;

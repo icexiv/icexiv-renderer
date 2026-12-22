@@ -222,7 +222,7 @@ impl ModelRenderContext {
         lods: &[FrameLod],
         sorted_transparent: &SortedSceneTransparentDraws,
         options: ModelRenderOptions,
-        diffuse: bool,
+        scatter: bool,
         has_material_decals: bool,
         has_refraction: bool,
         has_filters: bool,
@@ -250,7 +250,7 @@ impl ModelRenderContext {
                 }
                 match batch.pass() {
                     _ if batch.solid_pass().is_some() => {
-                        if !(diffuse && sss::skin(batch)
+                        if !(scatter && sss::active(batch, options).any()
                             || has_material_decals && receives_material_decals(batch))
                         {
                             self.ensure_model_pipeline(ModelPipelineKey::Surface {

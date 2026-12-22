@@ -668,7 +668,13 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         uv_scroll_masks3: uv_scroll_masks.3,
         feature_params: material_feature_params(prepared_material),
         shader_types: std::array::from_fn(|i| packed_type(types[i / 3])[i % 3]),
-        organic_type: packed_type(types[organic_index]),
+        organic_type: {
+            let mut row = packed_type(types[organic_index]);
+            if prepared_material.shader_family == MaterialShaderFamily::Skin {
+                row[2][2] = organic_index as f32; // P56 is only used for hair.
+            }
+            row
+        },
         family_params: material_family_params(material),
         secondary_map_params: material_secondary_map_params(material, model, prepared_material),
         draw_role_params: role_params,

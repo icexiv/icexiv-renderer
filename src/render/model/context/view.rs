@@ -33,10 +33,8 @@ impl ModelRenderContext {
         let SceneView {
             instances,
             lods,
-            auras,
-            dissolves,
-            options: _,
             sorted: sorted_transparent,
+            ..
         } = *view;
         let depth_view = target.depth;
         let fog_depth = self
@@ -54,16 +52,24 @@ impl ModelRenderContext {
         while let Some((node, tail)) = nodes.split_first() {
             nodes = tail;
             match node.phase {
-                Phase::SkinMrt => self.targets.diffusion.as_ref().unwrap().draw_skin(
-                    encoder, self, depth_view, instances, lods, auras, dissolves, capture,
+                Phase::ScatterMrt => self.targets.scattering.as_ref().unwrap().draw(
+                    encoder,
+                    self,
+                    target,
+                    view,
+                    node.resolve,
+                    capture,
                 ),
-                Phase::Diffusion => {
-                    self.targets
-                        .diffusion
-                        .as_ref()
-                        .unwrap()
-                        .diffuse(encoder, target, node.resolve)
-                }
+                Phase::FurSnapshot
+                | Phase::FurDirectional
+                | Phase::FurFinish
+                | Phase::Diffusion => self.targets.scattering.as_ref().unwrap().filter(
+                    encoder,
+                    self,
+                    target,
+                    node.phase,
+                    node.resolve,
+                ),
                 Phase::Refraction => {
                     let refraction = refraction_pass.unwrap();
                     let caustics = sorted_transparent.draws.iter().find_map(|draw| {
@@ -195,7 +201,7 @@ impl ModelRenderContext {
             .material_decals
             .as_ref()
             .filter(|_| plan.active(Phase::DecalSeed));
-        let diffuse = plan.active(Phase::Diffusion);
+        let scatter = plan.active(Phase::ScatterMrt);
         let has_refraction = plan.active(Phase::Refraction);
         if options.weather.is_some() && options.background_color.is_none() {
             let layers = self.sky_layers(options);
@@ -245,7 +251,7 @@ impl ModelRenderContext {
             }
 
             for batch in solid_batches(instance, &lods[index]) {
-                if diffuse && sss::skin(batch) {
+                if scatter && sss::active(batch, options).any() {
                     continue;
                 }
                 let pass = material_pass.filter(|_| receives_material_decals(batch));
@@ -277,7 +283,7 @@ impl ModelRenderContext {
                     capture,
                 );
             }
-            if !has_refraction && !diffuse {
+            if !has_refraction && !scatter {
                 self.draw_dither_depth(render_pass, view, index, capture);
             }
         }

@@ -77,7 +77,7 @@ pub(super) struct MaterialDecalPass {
     parameter: wgpu::TextureView,
     albedo: wgpu::TextureView,
     layers: Vec<wgpu::TextureView>,
-    camera_layout: wgpu::BindGroupLayout,
+    pub(super) camera_layout: wgpu::BindGroupLayout,
     read_view: wgpu::TextureView,
     seed: HashMap<MaterialLayoutKind, [SurfacePipeline; 2]>,
     pub(super) lighting: HashMap<(MaterialLayoutKind, bool), [SurfacePipeline; 2]>,

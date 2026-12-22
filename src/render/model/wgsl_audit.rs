@@ -43,8 +43,20 @@ const COMPILED_WGSL_SHADERS: &[(&str, &str)] = &[
         include_str!(concat!(env!("OUT_DIR"), "/ssao.wgsl")),
     ),
     (
-        "sss.wgsl",
-        include_str!(concat!(env!("OUT_DIR"), "/sss.wgsl")),
+        "sss_1x.wgsl",
+        include_str!(concat!(env!("OUT_DIR"), "/sss_1x.wgsl")),
+    ),
+    (
+        "sss_4x.wgsl",
+        include_str!(concat!(env!("OUT_DIR"), "/sss_4x.wgsl")),
+    ),
+    (
+        "fur_1x.wgsl",
+        include_str!(concat!(env!("OUT_DIR"), "/fur_1x.wgsl")),
+    ),
+    (
+        "fur_4x.wgsl",
+        include_str!(concat!(env!("OUT_DIR"), "/fur_4x.wgsl")),
     ),
     (
         "vertical_fog.wgsl",
@@ -245,6 +257,7 @@ fn compiled_shader_inventory_matches_build_rs() {
         .expect("build.rs must be readable");
     let mut expected = extract_build_rs_artifacts(&build_rs);
     expected.insert("vertical_fog.wgsl".into());
+    expected.extend(["fur_1x.wgsl".into(), "fur_4x.wgsl".into()]);
     expected.extend(
         include_str!(concat!(env!("OUT_DIR"), "/materials.txt"))
             .lines()
@@ -484,22 +497,21 @@ fn static_noise_is_separate_from_camera_uploads() {
 }
 
 #[test]
-fn skin_mrt_budget() {
-    for (_, source) in
-        shaders().filter(|(n, _)| n.starts_with("model_organic") || n.starts_with("model_skinaura"))
-    {
+fn scattering_mrt_budget() {
+    for (_, source) in shaders().filter(|(_, source)| source.contains("fn fs_scatter(")) {
         let module = wgpu::naga::front::wgsl::parse_str(source).unwrap();
-        let entry = module
-            .entry_points
-            .iter()
-            .find(|e| e.name == "fs_skin")
-            .unwrap();
-        let result = entry.function.result.as_ref().unwrap();
-        let wgpu::naga::TypeInner::Struct { members, .. } = &module.types[result.ty].inner else {
-            panic!()
-        };
-        assert_eq!(members.len(), 3);
-        assert!(members.len() * super::POST_FORMAT.block_copy_size(None).unwrap() as usize <= 32);
+        for name in ["fs_scatter", "fs_scatter_decal"] {
+            let entry = module.entry_points.iter().find(|e| e.name == name).unwrap();
+            let result = entry.function.result.as_ref().unwrap();
+            let wgpu::naga::TypeInner::Struct { members, .. } = &module.types[result.ty].inner
+            else {
+                panic!()
+            };
+            assert_eq!(members.len(), 4);
+            assert!(
+                members.len() * super::POST_FORMAT.block_copy_size(None).unwrap() as usize <= 32
+            );
+        }
     }
 }
 
@@ -610,6 +622,8 @@ fn material_layout_budgets_and_semantic_varyings() {
             "sky" => "sky.wgsl",
             "refraction depth" => "refraction_depth.wgsl",
             "lens" => "lens_1x.wgsl",
+            "fur" => "fur_1x.wgsl",
+            "sss" => "sss_1x.wgsl",
             _ => unreachable!(),
         };
         let (_, source) = shaders().find(|(n, _)| *n == shader).unwrap();

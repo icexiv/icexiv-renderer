@@ -4488,6 +4488,7 @@ fn test_batch(material_slot: usize, pass: PreparedRenderPass, center: [f32; 3]) 
         center,
     });
     DrawBatch {
+        scattering: Default::default(),
         lod: 0,
         lod_group: 0,
         model_path: "test.mdl".to_string(),

@@ -16,7 +16,11 @@ fn main() {
     }
     material_shaders();
     compiler.build_artifact(&"package::decal_material_resolve".parse().unwrap(), "decal_material_resolve");
-    compiler.build_artifact(&"package::sss".parse().unwrap(), "sss");
+    for (msaa, sss, fur) in [(false, "sss_1x", "fur_1x"), (true, "sss_4x", "fur_4x")] {
+        compiler.set_feature("scatter_msaa", msaa);
+        compiler.build_artifact(&"package::sss".parse().unwrap(), sss);
+        compiler.build_artifact(&"package::fur".parse().unwrap(), fur);
+    }
     compiler.build_artifact(&"package::ssao".parse().unwrap(), "ssao");
     compiler.build_artifact(&"package::postprocess".parse().unwrap(), "postprocess");
     compiler.build_artifact(&"package::refraction_depth".parse().unwrap(), "refraction_depth");

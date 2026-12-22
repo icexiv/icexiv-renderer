@@ -11,6 +11,7 @@ fn test_draw_batch(
     draw_role: ModelMeshDrawRole,
 ) -> DrawBatch {
     DrawBatch {
+        scattering: Default::default(),
         lod: 0,
         lod_group: 0,
         model_path: "test.mdl".to_string(),

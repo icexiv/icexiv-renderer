@@ -45,8 +45,8 @@ pub use context::{
     BatchInspection, FrameAttachments, ModelInstance, ModelRenderContext, ModelRenderer, SurfaceDraw, VfxDissolveResource,
 };
 pub use options::{
-    ColorVisionFilter, DepthOfField, InstanceOptics, ModelDebugMode, ModelGlassBlendMode,
-    ModelRenderOptions, OutputColorMode, ProbeMode, QualityTier, StarBlurMode,
+    ColorVisionFilter, DepthOfField, FurBlurMode, InstanceOptics, ModelDebugMode,
+    ModelGlassBlendMode, ModelRenderOptions, OutputColorMode, ProbeMode, QualityTier, StarBlurMode,
 };
 pub use pipelines::PipelineInspection;
 pub use vfx::{

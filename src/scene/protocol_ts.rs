@@ -267,6 +267,7 @@ export interface InstanceOptics {
   overrideWetness?: boolean;
   wetnessScale?: number;
   modelScale?: number;
+  furCompositeAlpha?: number;
   probeMode?: "scene" | "studio" | "world";
 }
 

@@ -10,6 +10,7 @@ pub(crate) struct FrameExecutionStats {
     pub history_copy_bytes: u64,
     pub temporal_copy_bytes: u64,
     pub scene_resolves: usize,
+    pub fur_copy_bytes: u64,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
