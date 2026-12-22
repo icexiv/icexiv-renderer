@@ -170,10 +170,10 @@ impl FramePlan {
             match p {
                 PointShadow => l.pass(p, "point depth", point, 1, &[]),
                 Shadow => l.pass(p, "cascade depth", shadow, 1, &[]),
-                Ssao => {
+                AmbientOcclusion => {
                     let ao = ao_size.unwrap();
                     l.pass(p, "AO depth", ao, 1, &[]);
-                    l.pass(p, "AO raw", ao, 1, &[F::Rg32Float]);
+                    l.pass(p, "AO raw", ao, 1, &[visibility::raw_format(o.ao_mode)]);
                     l.pass(p, "AO bilateral", ao, 1, &[F::Rg16Float]);
                 }
                 DecalSeed => {
@@ -236,11 +236,17 @@ impl FramePlan {
             );
         }
         if self.active(PointShadow) {
-            l.target("point shadows", F::Depth32Float, point, 1, 4);
+            l.target(
+                "point shadows",
+                F::Depth32Float,
+                point,
+                1,
+                self.point_layers,
+            );
         }
         if let Some(ao) = ao_size {
             l.target("AO depth", F::Depth32Float, ao, 1, 1);
-            l.target("AO raw", F::Rg32Float, ao, 1, 1);
+            l.target("AO raw", visibility::raw_format(o.ao_mode), ao, 1, 1);
             l.target("AO bilateral", F::Rg16Float, ao, 1, 1);
         }
         if self.active(DecalSeed) {
@@ -433,6 +439,38 @@ mod tests {
     }
 
     #[test]
+    fn ambient_and_local_shadow_allocations() {
+        let mut plan = FramePlan {
+            point_layers: 8,
+            ..Default::default()
+        };
+        plan.add(Phase::PointShadow, &[], &[]);
+        plan.add(Phase::AmbientOcclusion, &[], &[]);
+        for (ao_mode, quality_tier, bytes) in [
+            (AoMode::Ssao, QualityTier::High, 8_294_400),
+            (AoMode::Gtao, QualityTier::High, 6_220_800),
+            (AoMode::Gtao, QualityTier::Medium, 1_555_200),
+        ] {
+            let o = ModelRenderOptions {
+                ao_mode,
+                quality_tier,
+                ..Default::default()
+            };
+            let ledger = plan.ledger(o, HD, F::Rgba8UnormSrgb, false);
+            let cost = |prefix: &str| {
+                ledger
+                    .targets
+                    .iter()
+                    .filter(|t| t.name.starts_with(prefix))
+                    .map(|t| t.bytes)
+                    .sum::<u64>()
+            };
+            assert_eq!(cost("AO "), bytes);
+            assert_eq!(cost("point shadows"), 2_097_152);
+        }
+    }
+
+    #[test]
     fn tiers_taa_and_mandatory_floor() {
         use QualityTier::*;
         let caps = caps();
@@ -450,8 +488,8 @@ mod tests {
         );
         let evaluate = |o: ModelRenderOptions| {
             let mut p = FramePlan::default();
-            if o.ssao_enabled {
-                p.add(Phase::Ssao, &[], &[]);
+            if o.ao_mode != AoMode::Off {
+                p.add(Phase::AmbientOcclusion, &[], &[]);
             }
             p.add(Phase::Opaque, &[], &[]);
             if o.skin_screen_diffusion {
@@ -469,7 +507,7 @@ mod tests {
         };
         let o = ModelRenderOptions {
             msaa_samples: 4,
-            ssao_enabled: true,
+            ao_mode: AoMode::Ssao,
             ..Default::default()
         };
         let mut order = vec![];
@@ -571,7 +609,7 @@ mod tests {
             (i.race_id, i.camera_fill, i.probe_mode),
             (None, None, ProbeMode::Scene)
         );
-        assert_eq!(std::mem::size_of::<CameraUniform>(), 1696);
+        assert_eq!(std::mem::size_of::<CameraUniform>(), 3232);
         assert_eq!(std::mem::size_of::<PostUniform>(), 48);
     }
 }

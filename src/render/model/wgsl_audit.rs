@@ -473,7 +473,7 @@ fn check_webgpu_limits(
 #[test]
 fn static_noise_is_separate_from_camera_uploads() {
     use super::{CLIENT_BG_NOISE, CameraUniform};
-    assert_eq!(std::mem::size_of::<CameraUniform>(), 1696);
+    assert_eq!(std::mem::size_of::<CameraUniform>(), 3232);
     assert_eq!(std::mem::size_of_val(&CLIENT_BG_NOISE), 2048);
     let module = wgpu::naga::front::wgsl::parse_str(include_str!(concat!(
         env!("OUT_DIR"),

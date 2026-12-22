@@ -178,7 +178,7 @@ fn frame_plan_freckles_and_dissolve() -> Result<()> {
         let options = ModelRenderOptions {
             light_yaw: 1.6,
             shadows_enabled: true,
-            ssao_enabled: true,
+            ao_mode: AoMode::Ssao,
             skin_screen_diffusion: true,
             bloom: false,
             ..Default::default()
@@ -197,7 +197,12 @@ fn frame_plan_freckles_and_dissolve() -> Result<()> {
         assert!(face != clipped);
         let clipped_depth = c.ctx.caster_coverage()?;
         eprintln!("dissolve coverage [cascade, view] {full_depth:?} -> {clipped_depth:?}");
-        assert!(clipped_depth.into_iter().zip(full_depth).all(|(after,before)|after < before));
+        assert!(
+            clipped_depth
+                .into_iter()
+                .zip(full_depth)
+                .all(|(after, before)| after < before)
+        );
         let mapped = textured_dissolve(&c, &model, path, &mut rows)?;
         let noisy = capture_frame(
             &mut c,
@@ -486,10 +491,15 @@ fn shadow_ssao_transparent_receiver() -> Result<()> {
         options.shadows_enabled = true;
         let shadow = c.draw(&model, camera, options)?;
         assert!(lit != shadow);
-        options.ssao_enabled = true;
+        options.ao_mode = AoMode::Ssao;
         let ao = c.draw(&model, camera, options)?;
         assert!(shadow != ao);
         save_family_frame("shadow-ssao", samples, &ao)?;
+        options.ao_mode = AoMode::Gtao;
+        let gtao = c.draw(&model, camera, options)?;
+        assert_ne!(gtao, shadow);
+        assert_ne!(gtao, ao);
+        save_family_frame("shadow-gtao", samples, &gtao)?;
         save_family_frame("shadow", samples, &shadow)?;
         save_family_frame("lit", samples, &lit)?;
     }
@@ -540,10 +550,9 @@ fn stockings_index_and_two_dissolve_maps_share_the_main_pipeline() -> Result<()>
     let mut scene = crate::scene::Scene::new();
     let mut env = crate::scene::SceneEnvironment::default();
     env.probe.mode = crate::scene::EnvProbeMode::RetailStudio;
-    pollster::block_on(scene.set_environment_async(
-        env,
-        &crate::assets::SyncResource::new(&mut game()?),
-    ));
+    pollster::block_on(
+        scene.set_environment_async(env, &crate::assets::SyncResource::new(&mut game()?)),
+    );
     assert!(scene.probes.maps.is_some());
     c.ctx.set_environment_probes(&scene);
     let model = c.ctx.create_model(&actor.model, actor.options);
@@ -584,5 +593,92 @@ fn stockings_index_and_two_dissolve_maps_share_the_main_pipeline() -> Result<()>
         &[&mapped],
     )?;
     assert!(noisy != plain && noisy != undistorted && undistorted != plain);
+    Ok(())
+}
+
+#[test]
+fn sparse_shadow_slots_and_sixteenth_spot_are_independent() -> Result<()> {
+    use crate::scene::{LocalLight, LocalLightKind};
+    let mut scene = layers();
+    scene.meshes.truncate(1);
+    scene.materials = vec![fallback_material()];
+    let plane = &mut scene.meshes[0];
+    plane.path = "bgcommon/test/spot.mdl#mesh0".into();
+    let mut corner = plane.vertices[0].clone();
+    plane.vertices.clear();
+    for [x, y] in [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]] {
+        corner.position = [x, y, 0.];
+        plane.vertices.push(corner.clone());
+    }
+    plane.indices = vec![0, 1, 2, 0, 2, 3];
+    let mut c = Capture::new(1)?;
+    let model = c.ctx.create_model(&scene, Default::default());
+    let (center, radius) = crate::render::model::context::scene_bounds(&[&model]);
+    let point = LocalLight {
+        kind: LocalLightKind::Point,
+        position: [center[0], center[1], radius],
+        color: [0., 0., 0.],
+        radius: radius * 3.,
+        shadow_slot: None,
+    };
+    let mut lights = vec![point; 16];
+    lights[4].shadow_slot = Some(1);
+    lights[15] = LocalLight {
+        kind: LocalLightKind::Spot {
+            direction: [0., 0., -1.],
+            inner_cone: 0.09,
+            outer_cone: 0.18,
+        },
+        color: [1., 0., 0.],
+        shadow_slot: Some(3),
+        ..point
+    };
+    let camera = [0., 0., 2., 0.];
+    let mut draw = |lights: Vec<LocalLight>, quality_tier| -> Result<_> {
+        let o = ModelRenderOptions {
+            quality_tier,
+            local_lights: Some(lights.try_into().unwrap()),
+            bloom: false,
+            key_light_intensity: 0.,
+            ambient_intensity: 0.,
+            ..Default::default()
+        };
+        let rgba = c.draw(&model, camera, o)?;
+        let layers = c
+            .ctx
+            .frame_ledger()
+            .targets
+            .iter()
+            .find(|t| t.name == "point shadows")
+            .map_or(0, |t| t.layers);
+        Ok((rgba, layers))
+    };
+    let (spot, layers) = draw(lights.clone(), QualityTier::High)?;
+    assert_eq!(layers, 4);
+    let (dark, layers) = draw(lights[..15].to_vec(), QualityTier::High)?;
+    assert_eq!(layers, 2);
+    lights[4].shadow_slot = Some(3);
+    lights[15].shadow_slot = Some(1);
+    assert_eq!(draw(lights.clone(), QualityTier::High)?.0, spot);
+    assert_eq!(draw(lights.clone(), QualityTier::Low)?.1, 0);
+    lights[15].kind = LocalLightKind::Point;
+    let (omni, _) = draw(lights, QualityTier::High)?;
+    // The lamp is one radius in front of the receiver, the camera two radii away.
+    for angle in [0.04_f32, 0.135, 0.21] {
+        let x = (SIDE as f32 * 0.25 * angle.tan() / (22.5_f32.to_radians()).tan()) as usize;
+        let p = 4 * ((SIDE * SIDE / 2 + SIDE / 2) as usize + x);
+        eprintln!(
+            "angle {angle}: spot {}, point {}, baseline {}",
+            spot[p], omni[p], dark[p]
+        );
+        assert!(omni[p] > dark[p]);
+        if angle < 0.09 {
+            assert_eq!(spot[p], omni[p]);
+        } else if angle > 0.18 {
+            assert_eq!(spot[p], dark[p]);
+        } else {
+            assert!(dark[p] < spot[p] && spot[p] < omni[p]);
+        }
+    }
     Ok(())
 }

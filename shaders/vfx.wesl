@@ -1233,7 +1233,7 @@ fn particle_base_color(input: VfxVertexOutput) -> vec4<f32> {
     let light_world_h = camera.inverse_view_proj * vec4<f32>(light_ndc, 1.0);
     let light_world = light_world_h.xyz / max(light_world_h.w, 1.0e-8);
     if camera.material_optics.w > 0. && input.normal_uv_height.z < 0. { discard; }
-    let incident = effector_irradiance(camera, lighting_normal, light_world, vec2<f32>(1.));
+    let incident = effector_irradiance(camera, lighting_normal, light_world);
     color = vec4<f32>(color.rgb * (vec3<f32>(1.0) + incident), color.a);
     color *= vfx_params.document_color;
     if (scene_flags & 1u) != 0u {

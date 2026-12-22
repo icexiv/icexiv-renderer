@@ -97,7 +97,21 @@ export interface SceneBackground {
   color: string;
 }
 
+/** Up to 16 lights. Directions point away from the lamp, cone half-angles in radians. */
+export type LocalLight = {
+  position: [number, number, number];
+  color: [number, number, number];
+  radius: number;
+  shadowSlot?: 0 | 1 | 2 | 3;
+} & ({ type: "point" } | {
+  type: "spot";
+  direction: [number, number, number];
+  innerCone: number;
+  outerCone: number;
+});
+
 export interface SceneLighting {
+  localLights?: LocalLight[];
   yaw: number;
   key: number;
   ambient: number;

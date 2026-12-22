@@ -1,6 +1,5 @@
-//! Four perspective depth views used by the game-affecting Apricot point light.
+//! Packed map/character depth layers for omnidirectional and spot lights.
 use super::*;
-use crate::assets::VfxPointShadow;
 
 const FACE_SIZE: u32 = 128;
 pub(super) const WIDTH: u32 = FACE_SIZE * 2;
@@ -10,6 +9,13 @@ pub(super) struct PointShadowPass {
     pipeline: HashMap<MaterialLayoutKind, wgpu::RenderPipeline>,
     layers: Vec<wgpu::TextureView>,
     faces: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
+}
+
+fn occupied(lights: &LocalShadows) -> impl Iterator<Item = (usize, &LocalShadow)> {
+    lights
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, s)| s.as_ref().map(|shadow| (slot, shadow)))
 }
 
 impl PointShadowPass {
@@ -62,12 +68,16 @@ impl PointShadowPass {
         });
         self.pipeline.insert(kind, pipeline);
     }
-    pub(super) fn new(context: &mut ModelRenderContext) -> Self {
+    pub(super) fn layer_count(&self) -> u32 {
+        self.layers.len() as u32
+    }
+
+    pub(super) fn new(context: &mut ModelRenderContext, layer_count: u32) -> Self {
         let device = &context.gpu.device;
-        let target = visibility::depth_texture(device, [WIDTH; 2], 4);
+        let target = visibility::depth_texture(device, [WIDTH; 2], layer_count);
         context.targets.maps.point = target.create_view(&Default::default());
         let layers = visibility::depth_layers(&target);
-        let faces = (0..8)
+        let faces = (0..16)
             .map(|_| {
                 let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("point-light shadow camera"),
@@ -105,32 +115,39 @@ impl PointShadowPass {
         &self,
         queue: &wgpu::Queue,
         camera: &mut CameraUniform,
-        lights: &[Option<VfxPointShadow>; 2],
+        lights: &LocalShadows,
     ) {
-        if std::env::var_os("ICEXIV_POINT_INSPECT").is_some() {
-            eprintln!(
-                "shadow prep {:?} {:?} {:?}",
-                lights, camera.point_position, camera.point_color
-            );
-        }
-        for (slot, light) in lights.iter().enumerate() {
-            let Some(light) = light else { continue };
-            let origin = glam::Vec3::from_slice(&camera.point_position[slot]);
-            let projection =
-                glam::Mat4::perspective_rh(140_f32.to_radians(), 1., light.near, light.far);
-            let roll = glam::Mat4::from_rotation_z(15_f32.to_radians());
-            camera.point_shadow_size[slot] = FACE_SIZE;
-            camera.point_shadow_size[slot + 2] =
-                u32::from(light.map) | (u32::from(light.character) << 1);
-            for (face, &direction) in DIRECTIONS.iter().enumerate() {
-                let view = glam::Mat4::look_to_rh(
-                    origin,
-                    glam::Vec3::from(direction).normalize(),
-                    glam::Vec3::Y,
-                );
-                let matrix = (projection * roll * view).to_cols_array_2d();
+        // Logical slots can be sparse. Pack only occupied slots in the depth array.
+        for (pair, (slot, light)) in occupied(lights).enumerate() {
+            let origin = glam::Vec3::from_slice(&camera.local_lights[light.light_index].position);
+            let s = light.settings;
+            let spot = matches!(light.projection, Projection::Spot { .. });
+            camera.shadow_info[slot] = [
+                light.light_index as u32,
+                u32::from(spot),
+                u32::from(s.map) | (u32::from(s.character) << 1),
+                pair as u32 * 2,
+            ];
+            for (face, &direction) in DIRECTIONS.iter().enumerate().take(if spot { 1 } else { 4 }) {
+                let (fov, dir, roll) = match light.projection {
+                    Projection::Omni => (
+                        140_f32.to_radians(),
+                        glam::Vec3::from(direction).normalize(),
+                        15_f32.to_radians(),
+                    ),
+                    Projection::Spot { direction, outer } => (2. * outer, direction, 0.),
+                };
+                let projection = glam::Mat4::perspective_rh(fov, 1., s.near, s.far);
+                let up = if dir.y.abs() > 0.99 {
+                    glam::Vec3::Z
+                } else {
+                    glam::Vec3::Y
+                };
+                let view = glam::Mat4::look_to_rh(origin, dir, up);
+                let matrix =
+                    (projection * glam::Mat4::from_rotation_z(roll) * view).to_cols_array_2d();
                 let i = slot * 4 + face;
-                camera.point_shadow_projection[i] = matrix;
+                camera.shadow_projection[i] = matrix;
                 let mut caster = *camera;
                 caster.view_proj = matrix;
                 queue.write_buffer(&self.faces[i].0, 0, bytemuck::bytes_of(&caster));
@@ -142,22 +159,12 @@ impl PointShadowPass {
         &self,
         encoder: &mut FrameEncoder,
         scene: visibility::Casters,
-        lights: &[Option<VfxPointShadow>; 2],
+        lights: &LocalShadows,
     ) {
-        if std::env::var_os("ICEXIV_POINT_INSPECT").is_some() {
-            for m in scene.models {
-                eprintln!(
-                    "casters {:?}",
-                    m.asset
-                        .draw_batches
-                        .iter()
-                        .map(|b| (&b.model_path, b.pass()))
-                        .collect::<Vec<_>>()
-                );
-            }
-        }
-        for (slot, light) in lights.iter().enumerate() {
-            let Some(light) = light else { continue };
+        for (pair, (slot, shadow)) in occupied(lights).enumerate() {
+            let light = shadow.settings;
+            let spot = matches!(shadow.projection, Projection::Spot { .. });
+            let side = if spot { WIDTH } else { FACE_SIZE };
             for (class, enabled) in [light.map, light.character].into_iter().enumerate() {
                 if !enabled {
                     continue;
@@ -166,7 +173,7 @@ impl PointShadowPass {
                     label: Some("point-light shadow depth"),
                     color_attachments: &[],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &self.layers[slot * 2 + class],
+                        view: &self.layers[pair * 2 + class],
                         stencil_ops: None,
                         depth_ops: Some(wgpu::Operations {
                             load: wgpu::LoadOp::Clear(1.),
@@ -178,12 +185,12 @@ impl PointShadowPass {
                     multiview_mask: None,
                 });
 
-                for face in 0..4 {
+                for face in 0..if spot { 1 } else { 4 } {
                     pass.set_viewport(
-                        ((face & 1) as u32 * FACE_SIZE) as f32,
-                        ((face >> 1) as u32 * FACE_SIZE) as f32,
-                        FACE_SIZE as f32,
-                        FACE_SIZE as f32,
+                        ((face & 1) as u32 * side) as f32,
+                        ((face >> 1) as u32 * side) as f32,
+                        side as f32,
+                        side as f32,
                         0.,
                         1.,
                     );

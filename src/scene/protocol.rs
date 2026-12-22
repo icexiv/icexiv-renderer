@@ -65,9 +65,107 @@ impl Default for SceneBackground {
     }
 }
 
+/// World-space local lights. Cone angles are half-angles in radians.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum LocalLightKind {
+    Point,
+    Spot {
+        direction: [f32; 3],
+        inner_cone: f32,
+        outer_cone: f32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalLight {
+    #[serde(flatten)]
+    pub kind: LocalLightKind,
+    pub position: [f32; 3],
+    /// Linear RGB intensity.
+    pub color: [f32; 3],
+    pub radius: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow_slot: Option<u32>,
+}
+
+/// A bounded, validated list that serializes as an ordinary JSON array.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "Vec<LocalLight>", into = "Vec<LocalLight>")]
+pub struct LocalLights([Option<LocalLight>; 16]);
+
+impl LocalLights {
+    pub fn iter(&self) -> impl Iterator<Item = &LocalLight> {
+        self.0.iter().flatten()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0[0].is_none()
+    }
+}
+
+impl From<LocalLights> for Vec<LocalLight> {
+    fn from(value: LocalLights) -> Self {
+        value.iter().copied().collect()
+    }
+}
+
+impl TryFrom<Vec<LocalLight>> for LocalLights {
+    type Error = &'static str;
+    fn try_from(values: Vec<LocalLight>) -> Result<Self, Self::Error> {
+        let mut lights = Self::default();
+        if values.len() > lights.0.len() {
+            return Err("expected at most 16 local lights");
+        }
+        let mut used = [false; 4];
+        for (out, light) in lights.0.iter_mut().zip(values) {
+            if !light.position.iter().all(|v| v.is_finite())
+                || !light.color.iter().all(|v| v.is_finite() && *v >= 0.)
+                || !light.radius.is_finite()
+                || light.radius <= 0.
+            {
+                return Err("expected finite position, non-negative RGB and positive radius");
+            }
+            if let LocalLightKind::Spot {
+                direction,
+                inner_cone,
+                outer_cone,
+            } = light.kind
+                && (glam::Vec3::from(direction).try_normalize().is_none()
+                    || !(0. <= inner_cone
+                        && inner_cone < outer_cone
+                        && outer_cone < std::f32::consts::FRAC_PI_2)
+                    || inner_cone.cos() <= outer_cone.cos())
+            {
+                return Err(
+                    "expected a nonzero spot direction and 0 <= innerCone < outerCone < pi/2",
+                );
+            }
+            if let Some(slot) = light.shadow_slot {
+                let Some(taken) = used.get_mut(slot as usize) else {
+                    return Err("shadowSlot must be 0..3");
+                };
+                if *taken {
+                    return Err("duplicate local light shadowSlot");
+                }
+                *taken = true;
+            }
+            *out = Some(light);
+        }
+        Ok(lights)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneLighting {
+    #[serde(default, skip_serializing_if = "LocalLights::is_empty")]
+    pub local_lights: LocalLights,
     pub yaw: f32,
     pub key: f32,
     pub ambient: f32,
@@ -76,6 +174,7 @@ pub struct SceneLighting {
 impl Default for SceneLighting {
     fn default() -> Self {
         Self {
+            local_lights: LocalLights::default(),
             yaw: 0.0,
             key: 1.0,
             ambient: 1.0,

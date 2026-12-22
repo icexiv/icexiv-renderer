@@ -412,6 +412,8 @@ export class IcexivViewport extends HTMLElement {
     specularGlareGain?: number;
     subsurfaceAo?: number;
     materialDiffusion?: boolean;
+    localLights?: SceneLighting["localLights"];
+    aoMode?: "off" | "ssao" | "gtao";
     shadowCascades?: "two" | "three" | "four" | { focus: { center: [number, number, number]; radius: number } };
     shadowFilter?: "pcf" | "rotated20" | "pcss";
     furBlur?: "off" | "directional" | "twoPass";

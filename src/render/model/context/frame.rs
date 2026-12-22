@@ -8,7 +8,7 @@ struct PreparedFrame {
     material_draws: Vec<(usize, VfxDrawItem)>,
     parallel_writer: Option<(usize, VfxDrawRange)>,
     mask_target: Option<wgpu::TextureView>,
-    shadows: [Option<crate::assets::VfxPointShadow>; 2],
+    shadows: LocalShadows,
     stable_inverse_vp: [[f32; 4]; 4],
     previous: Option<(glam::Mat4, f32)>,
     focus: f32,
@@ -229,7 +229,7 @@ impl ModelRenderContext {
                 &frame.shadows,
             );
         }
-        if plan.active(Phase::Shadow) || plan.active(Phase::Ssao) {
+        if plan.active(Phase::Shadow) || plan.active(Phase::AmbientOcclusion) {
             self.targets.visibility.as_ref().unwrap().draw(
                 encoder,
                 visibility::Casters {
@@ -549,7 +549,7 @@ impl ModelRenderContext {
             }
         }
         let features = frame_plan::Features {
-            point: shadows.iter().any(Option::is_some),
+            point_layers: 2 * shadows.iter().flatten().count() as u32,
             material: !material_draws.is_empty(),
             water: has_water_decals,
             mirror: plane.is_some() && has_refraction,
@@ -572,6 +572,11 @@ impl ModelRenderContext {
             let plan = FramePlan::build(
                 o,
                 frame_plan::Features {
+                    point_layers: if o.quality_tier == QualityTier::Low {
+                        0
+                    } else {
+                        features.point_layers
+                    },
                     diffuse: features.diffuse && (o.skin_screen_diffusion || o.material_diffusion),
                     fur: features.fur && o.fur_blur != FurBlurMode::Off,
                     mirror: features.mirror && o.water_planar_reflections,
@@ -625,9 +630,15 @@ impl ModelRenderContext {
             &mut uniform,
             batches,
         );
-        if shadows.iter().any(Option::is_some) {
-            if self.targets.point_shadow_pass.is_none() {
-                self.targets.point_shadow_pass = Some(point_shadow::PointShadowPass::new(self));
+        if plan.active(Phase::PointShadow) {
+            if self
+                .targets
+                .point_shadow_pass
+                .as_ref()
+                .is_none_or(|p| p.layer_count() != plan.point_layers)
+            {
+                self.targets.point_shadow_pass =
+                    Some(point_shadow::PointShadowPass::new(self, plan.point_layers));
                 visibility::refresh(self);
             }
             self.targets.point_shadow_pass.as_ref().unwrap().prepare(
@@ -735,7 +746,7 @@ impl ModelRenderContext {
                 .filter(|(m, _)| m.surfaces_visible)
                 .flat_map(|(m, lod)| m.batches_for_lod(lod))
         };
-        if (plan.active(Phase::Shadow) || plan.active(Phase::Ssao))
+        if (plan.active(Phase::Shadow) || plan.active(Phase::AmbientOcclusion))
             && let Some(mut pass) = self.targets.visibility.take()
         {
             for b in casters().filter(|b| {

@@ -118,6 +118,9 @@ impl RenderFrame {
             };
         }
         let defaults = ModelRenderOptions::default();
+        if options.local_lights.is_none() && !environment.lighting.local_lights.is_empty() {
+            options.local_lights = Some(environment.lighting.local_lights);
+        }
         if options.light_yaw == defaults.light_yaw {
             options.light_yaw = environment.lighting.yaw;
         }
@@ -621,7 +624,9 @@ impl Renderer {
         let mut options = frame.options_for_scene(scene)?;
         options.lod_override = options.lod_override.or(self.lod_override);
         options.shadows_enabled |= self.shadows_enabled;
-        options.ssao_enabled |= self.ssao_enabled;
+        if self.ssao_enabled && options.ao_mode == super::AoMode::Off {
+            options.ao_mode = super::AoMode::Ssao;
+        }
         if self.dof_enabled { options.depth_of_field.get_or_insert(self.lens); }
         options.taa_enabled |= self.taa_enabled;
         if options.color_grade_strength == 0. { options.color_grade_strength = self.color_grade_strength; }
@@ -792,7 +797,7 @@ mod tests {
 
         let mut environment = SceneEnvironment {
             background: SceneBackground { mode: BackgroundMode::Solid, color: "#89a".into() },
-            lighting: SceneLighting { yaw: 0.5, key: 1.5, ambient: 0.25 },
+            lighting: SceneLighting { yaw: 0.5, key: 1.5, ambient: 0.25, ..Default::default() },
             probe: Default::default(),
         };
         let mut frame = RenderFrame::default();

@@ -1,6 +1,4 @@
-// Projected depths for the two scene point-light slots. Apricot's document
-// lighting constants do not carry an omni shadow map.
-import package::camera::Camera;
+import package::bindings::camera;
 import package::visibility::{point_shadows, shadow_sampler};
 
 // The 128-square faces of -omni_shadow_index_table.tex each contain two flat
@@ -34,27 +32,32 @@ fn point_shadow_face(direction: vec3<f32>) -> u32 {
     return select(first, second, (bit != 0u) != (face == 2u));
 }
 
-fn model_point_visibility(camera: Camera, world: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
-    var visibility = vec2<f32>(1.);
-    for (var i = 0u; i < 2u; i++) {
-        let face_size = camera.point_shadow_size[i];
-        if face_size == 0u { continue; }
-        let direction = world - camera.point_position[i].xyz;
-        let face = point_shadow_face(direction);
-        let clip = camera.point_shadow_projection[i * 4u + face] * vec4<f32>(world, 1.);
-        if clip.w <= 0. { continue; }
-        let ndc = clip.xyz / clip.w;
-        let tile = vec2<u32>(face & 1u, face >> 1u) * face_size;
-        let uv = ndc.xy * vec2<f32>(0.5, -0.5) + 0.5;
-        let position = vec2<f32>(tile) + clamp(uv * f32(face_size), vec2<f32>(1.), vec2<f32>(f32(face_size) - 1.));
-        let z = clamp(ndc.z, 0., 1.);
-        let width = 2u * face_size;
-        for (var caster_kind = 0u; caster_kind < 2u; caster_kind++) {
-            if (camera.point_shadow_size[i + 2u] & (1u << caster_kind)) == 0u { continue; }
-            let atlas = i * 2u + caster_kind;
-            let fraction = textureSampleCompareLevel(point_shadows, shadow_sampler, position / f32(width), atlas, z);
-            visibility[i] = min(visibility[i], fraction);
-        }
+fn local_visibility(index: u32, world: vec3<f32>) -> f32 {
+    let light = camera.local_lights[index];
+    let slot = light.shadow_slot;
+    if slot >= 4u { return 1.; }
+    let info = camera.shadow_info[slot];
+    if info.x != index || info.z == 0u { return 1.; }
+    var face = 0u;
+    let width = textureDimensions(point_shadows).x;
+    var side = width;
+    if info.y == 0u {
+        side = width/2u;
+        face = point_shadow_face(world-light.position.xyz);
+    }
+    let clip = camera.shadow_projection[slot*4u+face] * vec4<f32>(world,1.);
+    if clip.w <= 0. { return 1.; }
+    let ndc = clip.xyz / clip.w;
+    if info.y != 0u && (any(abs(ndc.xy)>vec2<f32>(1.)) || ndc.z<0. || ndc.z>1.) { return 1.; }
+    let tile = vec2<u32>(face & 1u, face >> 1u) * side;
+    let uv = ndc.xy * vec2<f32>(0.5, -0.5) + 0.5;
+    let position = vec2<f32>(tile) + clamp(uv * f32(side), vec2<f32>(1.), vec2<f32>(f32(side)-1.));
+    var visibility = 1.;
+    for (var kind = 0u; kind < 2u; kind++) {
+        if (info.z & (1u << kind)) == 0u { continue; }
+        let fraction = textureSampleCompareLevel(point_shadows,shadow_sampler,position/f32(width),
+            info.w+kind,clamp(ndc.z,0.,1.));
+        visibility = min(visibility, fraction);
     }
     return visibility;
 }

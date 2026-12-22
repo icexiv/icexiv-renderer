@@ -18,6 +18,46 @@ fn position_at(coord: vec2<i32>) -> vec3<f32> {
     return world.xyz/world.w;
 }
 
+// Integral of the projected cosine over one visible arc in a view-aligned slice.
+fn arc(h: f32, n: f32) -> f32 {
+    return 0.25 * (-cos(2.*h-n) + cos(n) + 2.*h*sin(n));
+}
+
+// Two azimuth slices, two samples on each side. No temporal or velocity inputs.
+fn gtao(p: vec2<i32>, center: vec3<f32>, view: vec3<f32>, normal: vec3<f32>, pixels: f32, radius: f32) -> f32 {
+    let phase = f32((p.x & 1) + 2 * (p.y & 1)) * 0.39269908;
+    var visible = 0.;
+    var total = 0.;
+    for (var i = 0; i < 2; i++) {
+        let a = phase + f32(i)*1.57079633;
+        let dir = vec2<f32>(cos(a),sin(a));
+        let axis = camera.view_right.xyz*dir.x - camera.view_up.xyz*dir.y;
+        let tangent = normalize(axis-view*dot(axis,view));
+        let projected = vec2<f32>(dot(normal,view),dot(normal,tangent));
+        let weight = length(projected);
+        if weight < 1e-5 { continue; }
+        let angle = atan2(projected.y, max(projected.x,1e-6));
+        for (var side = -1; side <= 1; side += 2) {
+            let n = f32(side)*angle;
+            let limit = 1.57079633 + n;
+            var horizon = limit;
+            for (var j = 0; j < 2; j++) {
+                let step_px = max(1.,pixels * select(0.16,0.66,j==1));
+                let q = p + vec2<i32>(round(dir * f32(side)*step_px));
+                if any(q<vec2<i32>(0)) || any(q>=vec2<i32>(textureDimensions(scene_depth))) { continue; }
+                let delta = position_at(q)-center;
+                let d = length(delta);
+                if d < 1e-6 || d >= radius { continue; }
+                let h = acos(clamp(dot(view,delta)/d,-1.,1.)) + 0.045;
+                horizon = min(horizon,mix(h,limit,smoothstep(0.25,1.,d/radius)));
+            }
+            visible += weight * arc(horizon,n);
+            total += weight * arc(limit,n);
+        }
+    }
+    return clamp((visible+1e-5)/(total+1e-5),0.12,1.);
+}
+
 @fragment
 fn fs_occlusion(@builtin(position) pixel: vec4<f32>) -> @location(0) vec2<f32> {
     let p = vec2<i32>(pixel.xy);
@@ -35,6 +75,9 @@ fn fs_occlusion(@builtin(position) pixel: vec4<f32>) -> @location(0) vec2<f32> {
     let normal = n * sign(dot(n,eye)) * inverseSqrt(max(dot(n,n),1e-18));
     let radius = camera.occlusion_params.z;
     let pixels = clamp(radius * camera.occlusion_params.y * 1.2071 / max(z,0.001),2.,64.);
+    if camera.occlusion_params.w > 0.5 {
+        return vec2<f32>(gtao(p,center,normalize(eye),normal,pixels,radius),min(z,65504.));
+    }
     let phase = f32((p.x & 1) + 2 * (p.y & 1)) * 0.19635;
     var sum = 0.;
     for (var i = 0; i < 8; i++) {

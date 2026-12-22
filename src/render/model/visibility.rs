@@ -212,18 +212,29 @@ pub(super) fn cascade_size(o: ModelRenderOptions) -> CascadeSize {
 struct Targets {
     shadows: Option<CascadeSize>,
     ao: Option<[u32; 2]>,
+    ao_mode: AoMode,
 }
 
 pub(super) fn ao_size(viewport: [u32; 2], options: ModelRenderOptions) -> Option<[u32; 2]> {
-    let base = viewport.into_iter().max().unwrap().div_ceil(1536).max(1);
+    let base = match options.ao_mode {
+        AoMode::Off => return None,
+        AoMode::Ssao => viewport.into_iter().max().unwrap().div_ceil(1536).max(1),
+        AoMode::Gtao => 2,
+    };
     let divisor = if options.quality_tier == QualityTier::Medium {
         base * 2
     } else {
         base
     };
-    options
-        .ssao_enabled
-        .then(|| viewport.map(|v| v.div_ceil(divisor).max(1)))
+    Some(viewport.map(|v| v.div_ceil(divisor).max(1)))
+}
+
+pub(super) fn raw_format(mode: AoMode) -> Format {
+    if mode == AoMode::Gtao {
+        Format::Rg16Float
+    } else {
+        Format::Rg32Float
+    }
 }
 
 impl Targets {
@@ -231,6 +242,7 @@ impl Targets {
         Self {
             shadows: options.shadows_enabled.then(|| cascade_size(options)),
             ao: ao_size(viewport, options),
+            ao_mode: options.ao_mode,
         }
     }
 }
@@ -479,7 +491,7 @@ pub(super) fn camera_group(
     })
 }
 
-fn ao_pipelines(device: &wgpu::Device) -> [wgpu::RenderPipeline; 2] {
+fn ao_pipelines(device: &wgpu::Device, mode: AoMode) -> [wgpu::RenderPipeline; 2] {
     let ao_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("screen space ambient occlusion"),
         source: wgpu::ShaderSource::Wgsl(
@@ -510,7 +522,7 @@ fn ao_pipelines(device: &wgpu::Device) -> [wgpu::RenderPipeline; 2] {
         })
     };
     [
-        fullscreen("fs_occlusion", Format::Rg32Float),
+        fullscreen("fs_occlusion", raw_format(mode)),
         fullscreen("fs_bilateral", Format::Rg16Float),
     ]
 }
@@ -625,6 +637,7 @@ impl VisibilityPass {
             targets: Targets {
                 shadows: None,
                 ao: None,
+                ao_mode: AoMode::Off,
             },
         }
     }
@@ -645,15 +658,18 @@ impl VisibilityPass {
             maps.directional = depth.create_view(&Default::default());
             changed = true;
         }
-        if targets.ao != self.targets.ao {
+        if targets.ao_mode != self.targets.ao_mode {
+            self.ao_pipelines = None;
+        }
+        if targets.ao != self.targets.ao || targets.ao_mode != self.targets.ao_mode {
             self.ambient = targets.ao.map(|size| {
                 let depth = depth_texture(device, size, 1).create_view(&Default::default());
                 let raw = texture(
                     device,
                     size,
-                    Format::Rg32Float,
+                    raw_format(targets.ao_mode),
                     Usage::TEXTURE_BINDING,
-                    "raw SSAO",
+                    "raw AO",
                 )
                 .create_view(&Default::default());
                 let filtered = texture(
@@ -661,14 +677,14 @@ impl VisibilityPass {
                     size,
                     Format::Rg16Float,
                     Usage::TEXTURE_BINDING,
-                    "bilateral SSAO",
+                    "bilateral AO",
                 );
                 let output = filtered.create_view(&Default::default());
                 maps.ao = output.clone();
                 changed = true;
                 let group = |binding, pipeline: &wgpu::RenderPipeline, view: &wgpu::TextureView| {
                     device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("SSAO inputs"),
+                        label: Some("AO inputs"),
                         layout: &pipeline.get_bind_group_layout(0),
                         entries: &[
                             wgpu::BindGroupEntry {
@@ -684,7 +700,7 @@ impl VisibilityPass {
                 };
                 let [occlusion, bilateral] = self
                     .ao_pipelines
-                    .get_or_insert_with(|| ao_pipelines(device));
+                    .get_or_insert_with(|| ao_pipelines(device, targets.ao_mode));
                 let sample = group(1, occlusion, &depth);
                 let blur = group(2, bilateral, &raw);
                 AmbientTargets {
@@ -848,7 +864,7 @@ pub(super) fn release_inactive(ctx: &mut ModelRenderContext, o: ModelRenderOptio
             pass.targets.shadows = None;
             changed = true;
         }
-        if !o.ssao_enabled && pass.ambient.take().is_some() {
+        if o.ao_mode == AoMode::Off && pass.ambient.take().is_some() {
             t.maps.ao = t.maps.empty_ao.clone();
             pass.targets.ao = None;
             changed = true;
@@ -898,7 +914,12 @@ pub(super) fn prepare(
         }
     }
     if let Some([w, h]) = targets.ao {
-        camera.occlusion_params = [w as f32, h as f32, (radius * 0.095).clamp(0.035, 1.0), 0.];
+        camera.occlusion_params = [
+            w as f32,
+            h as f32,
+            (radius * 0.095).clamp(0.035, 1.0),
+            f32::from(options.ao_mode == AoMode::Gtao),
+        ];
     }
 }
 

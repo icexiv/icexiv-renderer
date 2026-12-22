@@ -904,7 +904,7 @@ fn retail_stockings_body_maps_uv2() -> Result<()> {
                     ModelRenderOptions {
                         light_yaw: 0.9,
                         shadows_enabled: enabled,
-                        ssao_enabled: enabled,
+                        ao_mode: if enabled { AoMode::Ssao } else { AoMode::Off },
                         ..options
                     },
                 )?;
@@ -1825,7 +1825,7 @@ fn uniform_skin_energy_survives_partial_msaa_coverage() -> Result<()> {
             ModelRenderOptions {
                 background_color: Some([0.; 4]),
                 skin_screen_diffusion: enabled,
-                ssao_enabled: false,
+                ao_mode: AoMode::Off,
                 shadows_enabled: false,
                 bloom: false,
                 ..Default::default()

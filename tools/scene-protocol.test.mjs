@@ -88,5 +88,15 @@ test("scene environment retains independent probe calibration through WASM", () 
       probeMipBias: 1.25, probeBlend: null, position: [1,2,3], lvb:null, paths:["a.tex", "b.tex"]};
     const environment = {probe, background:{mode:"studio", color:"#252c31"}, lighting:{yaw:0,key:1,ambient:1}};
     assert.deepEqual(compile({entities:[horse], environment}, {}).environment, environment);
+    const point = {type:"point", position:[1,2,3], color:[4,1,0], radius:6};
+    const spot = {...point, type:"spot", direction:[0,-1,0], innerCone:0.25, outerCone:0.5, shadowSlot:3};
+    const scene = {entities:[horse], environment};
+    environment.lighting.localLights = [...Array(15).fill(point),spot];
+    assert.deepEqual(compile(scene, {}).environment, environment);
+    for (const invalid of [Array(17).fill(point), [spot,spot], [{...spot,outerCone:0.125}],
+                            [{...spot,direction:[0,0,0]}], [{...point,shadowSlot:4}]]) {
+      environment.lighting.localLights = invalid;
+      assert.throws(() => compile(scene, {}));
+    }
   }
 });

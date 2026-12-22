@@ -1,4 +1,4 @@
-use super::{CameraUniform, PostUniform};
+use super::{CameraUniform, GpuLight, PostUniform};
 use crate::assets::{VfxSceneEffect, VfxSceneEffectKind as Effect, VfxScreenMask};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 
@@ -258,7 +258,7 @@ impl SceneLightCameras {
         layout: &wgpu::BindGroupLayout,
         camera: &mut CameraUniform,
         batches: &[&super::VfxParticles],
-    ) -> [Option<crate::assets::VfxPointShadow>; 2] {
+    ) -> LocalShadows {
         self.local_slots.clear();
         let lights: Vec<_> = batches
             .iter()
@@ -277,7 +277,7 @@ impl SceneLightCameras {
             .collect();
         self.active = !lights.is_empty();
         if !self.active {
-            return [None; 2];
+            return scene_shadows(camera);
         }
         let base = *camera;
         let shadows = apply_lights(
@@ -362,9 +362,57 @@ impl SceneLightCameras {
     }
 }
 
-pub(super) fn apply_lights<'a>(camera: &mut CameraUniform, effects: impl Iterator<Item = &'a VfxSceneEffect>) -> [Option<crate::assets::VfxPointShadow>; 2] {
-    let mut shadows = [None; 2];
-    let mut point = 0;
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Projection {
+    Omni,
+    Spot { direction: Vec3, outer: f32 },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct LocalShadow {
+    pub light_index: usize,
+    pub projection: Projection,
+    pub settings: crate::assets::VfxPointShadow,
+}
+
+pub(super) type LocalShadows = [Option<LocalShadow>; 4];
+
+fn scene_shadows(camera: &CameraUniform) -> LocalShadows {
+    let mut slots = [None; 4];
+    for (light_index, l) in camera.local_lights[..camera.local_counts[0] as usize]
+        .iter()
+        .enumerate()
+    {
+        let Some(slot) = slots.get_mut(l.shadow_slot as usize) else {
+            continue;
+        };
+        *slot = Some(LocalShadow {
+            light_index,
+            projection: if l.cone[3] < 0. {
+                Projection::Omni
+            } else {
+                Projection::Spot {
+                    direction: Vec3::from_slice(&l.cone),
+                    outer: l.cone[3].acos(),
+                }
+            },
+            settings: crate::assets::VfxPointShadow {
+                character: true,
+                map: true,
+                moving: true,
+                near: l.radius * 0.001,
+                far: l.radius,
+            },
+        });
+    }
+    slots
+}
+
+pub(super) fn apply_lights<'a>(
+    camera: &mut CameraUniform,
+    effects: impl Iterator<Item = &'a VfxSceneEffect>,
+) -> LocalShadows {
+    let mut shadows = scene_shadows(camera);
     let mut directional = 0;
     for e in effects {
         match e.kind {
@@ -374,20 +422,31 @@ pub(super) fn apply_lights<'a>(camera: &mut CameraUniform, effects: impl Iterato
                 decay,
                 shadow,
             } => {
-                while point < camera.point_color.len() && camera.point_color[point][3] > 0. {
-                    point += 1;
-                }
-                if point == camera.point_color.len()
-                    || !finite_rgb(intensity)
+                if !finite_rgb(intensity)
                     || !Vec3::from(e.origin).is_finite()
                     || !reach.is_finite()
+                    || reach <= 0.
+                    || !decay.is_finite()
                 {
                     continue;
                 }
-                camera.point_position[point] = Vec3::from(e.origin).extend(decay).into();
-                camera.point_color[point] = Vec3::from(intensity).extend(reach).into();
-                shadows[point] = shadow;
-                point += 1;
+                let gpu = GpuLight::point(
+                    Vec3::from(e.origin).extend(decay).into(),
+                    Vec3::from(intensity).extend(reach).into(),
+                );
+                let Some(light_index) = camera.push_light(gpu) else {
+                    continue;
+                };
+                if let Some(settings) = shadow
+                    && let Some(slot) = shadows.iter().position(Option::is_none)
+                {
+                    camera.local_lights[light_index].shadow_slot = slot as u32;
+                    shadows[slot] = Some(LocalShadow {
+                        light_index,
+                        projection: Projection::Omni,
+                        settings,
+                    });
+                }
             }
             Effect::DirectionalLight {
                 direction,

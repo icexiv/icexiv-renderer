@@ -236,6 +236,15 @@ impl Default for DepthOfField {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AoMode {
+    #[default]
+    Off,
+    Ssao,
+    Gtao,
+}
+
 /// Focus is a preview policy. Supply a world-space bounding sphere for the subject.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -294,7 +303,7 @@ pub struct ModelRenderOptions {
     pub shadow_cascades: ShadowCascades,
     pub shadow_filter: ShadowFilter,
     /// Apply screen-space occlusion to ambient diffuse and environment reflections.
-    pub ssao_enabled: bool,
+    pub ao_mode: AoMode,
     pub normal_y_sign: f32,
     pub bloom: bool,
     pub bloom_strength: f32,
@@ -364,7 +373,9 @@ pub struct ModelRenderOptions {
     /// Runtime `InstanceParameter.m_EnvParameter.w` for the Aura emissive gate.
     /// SqPack does not contain this per-instance value, so the default is off.
     pub instance_env_parameter_w: f32,
-    /// Up to two AVFX `Efct` point lights. xyz is world position and w is the
+    /// Frame override. None inherits scene lights, Some(empty) clears them.
+    pub local_lights: Option<crate::scene::LocalLights>,
+    /// Legacy input for up to two AVFX `Efct` point lights. xyz is world position and w is the
     /// attenuation exponent; color.w is the reach distance.
     pub vfx_point_position: [[f32; 4]; 2],
     pub vfx_point_color: [[f32; 4]; 2],
@@ -404,7 +415,7 @@ impl Default for ModelRenderOptions {
             shadows_enabled: false,
             shadow_cascades: Default::default(),
             shadow_filter: Default::default(),
-            ssao_enabled: false,
+            ao_mode: AoMode::Off,
             normal_y_sign: 1.0,
             bloom: true,
             bloom_strength: DEFAULT_BLOOM_STRENGTH,
@@ -440,6 +451,7 @@ impl Default for ModelRenderOptions {
             particle_tone: [0., 1., 1.],
             dynamic_emissive_color: [1.0; 3],
             instance_env_parameter_w: 0.0,
+            local_lights: None,
             vfx_point_position: [[0.0; 4]; 2],
             vfx_point_color: [[0.0; 4]; 2],
             debug_mode: ModelDebugMode::Final,
@@ -460,7 +472,6 @@ impl ModelRenderOptions {
             taa_enabled: self.taa_enabled,
             normal_mapping: self.normal_mapping,
             shadows_enabled: self.shadows_enabled,
-            ssao_enabled: self.ssao_enabled,
             weather: self.weather,
             normal_y_sign: if self.normal_y_sign < 0.0 { -1.0 } else { 1.0 },
             bloom: self.bloom,

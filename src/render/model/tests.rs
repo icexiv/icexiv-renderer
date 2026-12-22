@@ -6110,7 +6110,8 @@ fn point_specular_uses_shadowed_attenuation_and_material_lobes() {
         "marschner(",
         "legacy_reflection_lobe(",
         "ggx_dg(normal, half_vector, normal_view, nl, direct_roughness, dual",
-        "attenuation * point_visibility[i]",
+        "attenuation * visibility",
+        "local_visibility(i, input.world_position)",
     ] {
         assert!(points.contains(term), "{term}");
     }

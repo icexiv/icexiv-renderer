@@ -1,6 +1,6 @@
 import package::visibility::{directional_visibility, screen_visibility};
-import package::camera::effector_irradiance;
-import package::point_shadow::model_point_visibility;
+import package::camera::{directional_effects, local_attenuation};
+import package::point_shadow::local_visibility;
 import package::reflection::probe_radiance;
 // Model shader module, part of the `package` WESL package
 // Compiled for each selected material profile by build.rs.
@@ -361,17 +361,19 @@ fn resolve_surface_output(
             * PREVIEW_LEGACY_KEY * key_color * strength;
     }
 
-    let point_visibility = model_point_visibility(camera, input.world_position, normal);
+    var local_diffuse = vec3<f32>(0.);
     var point_specular = vec3<f32>(0.);
-    for (var i=0u; i<2u; i++) {
-        let color = camera.point_color[i];
-        if color.w <= 0. { continue; }
-        let delta = camera.point_position[i].xyz-input.world_position;
+    for (var i=0u; i<camera.local_counts.x; i++) {
+        let lamp = camera.local_lights[i];
+        let delta = lamp.position.xyz-input.world_position;
         let distance_to_light = max(length(delta),1e-3);
         let l = delta/distance_to_light;
         let nl = saturate(dot(normal,l));
         if nl <= 0. { continue; }
-        let attenuation = min(1.,color.w/pow(distance_to_light,camera.point_position[i].w));
+        let attenuation = local_attenuation(lamp,distance_to_light,l);
+        if attenuation <= 0. { continue; }
+        let visibility = local_visibility(i,input.world_position);
+        local_diffuse += lamp.color.rgb * nl * attenuation * visibility;
         var response = vec3<f32>(0.);
         if hair {
             response = nl*marschner(strand,view,l,direct_roughness,dry.base,absorption,shifts,fur.yz);
@@ -383,7 +385,7 @@ fn resolve_surface_output(
                 surface.anisotropy, anisotropy_frame);
             response = fresnel_schlick(dot(view,half_vector),f0)*point_dg*nl/(4.*normal_view*nl+1e-8);
         }
-        point_specular += color.rgb*attenuation*point_visibility[i]*strength*min(response,vec3<f32>(100./3.14159265));
+        point_specular += lamp.color.rgb*attenuation*visibility*strength*min(response,vec3<f32>(100./3.14159265));
     }
 
     let reflection = reflect(-view, normal);
@@ -400,7 +402,7 @@ fn resolve_surface_output(
         * surface.base
         * ambient
         * ambient_scale;
-    let effector_irrad = effector_irradiance(camera, normal, input.world_position, point_visibility) / 3.14159265;
+    let effector_irrad = (local_diffuse + directional_effects(camera, normal)) / 3.14159265;
     let key_visibility = directional_visibility(input.world_position, input.normal);
     let direct_light = key_irradiance * camera.viewport.z * key_visibility + effector_irrad;
     let screen_ao = screen_visibility(input.clip_position);

@@ -117,7 +117,7 @@ pub(crate) fn camera_uniform_and_vfx_view(
         view.inverse().to_cols_array(),
         viewport[1].max(1),
     );
-    let uniform = CameraUniform {
+    let mut uniform = CameraUniform {
         view_proj: view_proj.to_cols_array_2d(),
         inverse_view_proj: view_proj.inverse().to_cols_array_2d(),
         // Client RVA 278db2..278e83, MAIN common parameter upload at 2799fa.
@@ -152,9 +152,10 @@ pub(crate) fn camera_uniform_and_vfx_view(
             options.particle_tone[2],
             options.ambient_visibility,
         ],
-        point_position: options.vfx_point_position,
-        point_shadow_projection: [[[0.; 4]; 4]; 8],
-        point_shadow_size: [0; 4],
+        local_lights: [GpuLight::zeroed_light();16],
+        local_counts: [0;4],
+        shadow_projection: [[[0.; 4]; 4]; 16],
+        shadow_info: [[0;4];4],
         cascade_projection: [[[0.; 4]; 4]; 4],
         cascade_texels: [0.; 4],
         cascade_splits: [0.; 4],
@@ -204,7 +205,6 @@ pub(crate) fn camera_uniform_and_vfx_view(
         weather_fog_second: fog.map(|f| [f.density * f.second_density_percent,
             f.height + f.second_height_delta, f.second_height_falloff, f.directional_start_distance]).unwrap_or_default(),
         weather_fog_scatter: fog.map(|f| f.directional_color.extend(f.directional_exponent).to_array()).unwrap_or_default(),
-        point_color: options.vfx_point_color,
         directional_vector: [[0.;4];2],
         directional_color: [[0.;4];2],
         directional_ambient: [[0.;4];2],
@@ -215,6 +215,38 @@ pub(crate) fn camera_uniform_and_vfx_view(
             options.ambient_intensity,
         ],
     };
+    if let Some(lights) = options.local_lights {
+        for light in lights.iter() {
+            let mut gpu = GpuLight::point(
+                glam::Vec3::from(light.position).extend(2.).to_array(),
+                glam::Vec3::from(light.color).extend(1.).to_array(),
+            );
+            gpu.radius = light.radius;
+            gpu.shadow_slot = light.shadow_slot.unwrap_or(u32::MAX);
+            if let crate::scene::LocalLightKind::Spot {
+                direction,
+                inner_cone,
+                outer_cone,
+            } = light.kind
+            {
+                gpu.cone = glam::Vec3::from(direction)
+                    .normalize()
+                    .extend(outer_cone.cos())
+                    .to_array();
+                gpu.inner_cos = inner_cone.cos();
+            }
+            uniform.push_light(gpu);
+        }
+    }
+    for (position, color) in options
+        .vfx_point_position
+        .into_iter()
+        .zip(options.vfx_point_color)
+    {
+        if color[3] > 0. {
+            uniform.push_light(GpuLight::point(position, color));
+        }
+    }
     (uniform, binder)
 }
 
@@ -233,13 +265,13 @@ pub(crate) struct CameraUniform {
     pub(crate) view_right: [f32; 4],
     pub(crate) view_up: [f32; 4],
     pub(crate) particle_tone: [f32; 4],
-    pub(crate) point_position: [[f32; 4]; 2],
-    pub(crate) point_color: [[f32; 4]; 2],
+    pub(crate) local_lights: [GpuLight;16],
+    pub(crate) local_counts: [u32;4],
     pub(crate) directional_vector: [[f32;4];2],
     pub(crate) directional_color: [[f32;4];2],
     pub(crate) directional_ambient: [[f32;4];2],
-    pub(crate) point_shadow_projection: [[[f32; 4]; 4]; 8],
-    pub(crate) point_shadow_size: [u32; 4],
+    pub(crate) shadow_projection: [[[f32;4];4];16],
+    pub(crate) shadow_info: [[u32;4];4],
     pub(crate) weather_key: [f32; 4],
     pub(crate) weather_fill: [f32; 4],
     pub(crate) weather_sh: [[f32; 4]; 9],
@@ -412,7 +444,42 @@ fn client_noise_table_matches_upload() {
     assert_eq!(hash, 0x94534b0f0b779ead);
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct GpuLight {
+    pub position: [f32; 4],
+    pub color: [f32; 4],
+    pub cone: [f32; 4],
+    pub inner_cos: f32,
+    pub radius: f32,
+    pub shadow_slot: u32,
+    pub padding: u32,
+}
+
+impl GpuLight {
+    fn zeroed_light() -> Self {
+        bytemuck::Zeroable::zeroed()
+    }
+
+    pub(crate) fn point(position: [f32; 4], color: [f32; 4]) -> Self {
+        Self {
+            position,
+            color,
+            cone: [0., 0., 0., -1.],
+            shadow_slot: u32::MAX,
+            ..Self::zeroed_light()
+        }
+    }
+}
+
 impl CameraUniform {
+    pub(crate) fn push_light(&mut self, light: GpuLight) -> Option<usize> {
+        let i = self.local_counts[0] as usize;
+        *self.local_lights.get_mut(i)? = light;
+        self.local_counts[0] += 1;
+        Some(i)
+    }
+
     pub(crate) fn up(&self) -> [f32; 3] {
         [self.view_up[0], self.view_up[1], self.view_up[2]]
     }
@@ -738,6 +805,38 @@ mod tests {
     fn compiled_shader_camera_layouts_match_cpu_uniform() {
         let offsets = [
             (
+                "local_lights",
+                std::mem::offset_of!(CameraUniform, local_lights) as u32,
+            ),
+            (
+                "local_counts",
+                std::mem::offset_of!(CameraUniform, local_counts) as u32,
+            ),
+            (
+                "shadow_projection",
+                std::mem::offset_of!(CameraUniform, shadow_projection) as u32,
+            ),
+            (
+                "shadow_info",
+                std::mem::offset_of!(CameraUniform, shadow_info) as u32,
+            ),
+            (
+                "cascade_projection",
+                std::mem::offset_of!(CameraUniform, cascade_projection) as u32,
+            ),
+            (
+                "cascade_params",
+                std::mem::offset_of!(CameraUniform, cascade_params) as u32,
+            ),
+            (
+                "occlusion_params",
+                std::mem::offset_of!(CameraUniform, occlusion_params) as u32,
+            ),
+            (
+                "env_probe",
+                std::mem::offset_of!(CameraUniform, env_probe) as u32,
+            ),
+            (
                 "particle_tone",
                 std::mem::offset_of!(CameraUniform, particle_tone) as u32,
             ),
@@ -802,6 +901,18 @@ mod tests {
             ),
         ] {
             let module = wgpu::naga::front::wgsl::parse_str(shader).unwrap();
+            let light = module
+                .types
+                .iter()
+                .find_map(|(_, ty)| (ty.name.as_deref() == Some("GpuLight")).then_some(&ty.inner))
+                .expect("shared local light ABI");
+            let wgpu::naga::TypeInner::Struct { members, span } = light else {
+                panic!("GpuLight must be a struct");
+            };
+            assert_eq!(*span as usize, std::mem::size_of::<GpuLight>());
+            let offsets_gpu: Vec<_> = members.iter().map(|m| m.offset).collect();
+            assert_eq!(offsets_gpu, [0, 16, 32, 48, 52, 56, 60]);
+            assert_eq!(std::mem::offset_of!(GpuLight, shadow_slot), 56);
             let camera = module
                 .types
                 .iter()
@@ -815,6 +926,7 @@ mod tests {
                 std::mem::size_of::<CameraUniform>(),
                 "{name}"
             );
+            eprintln!("Naga {name} Camera span={span} offsets={offsets:?}");
             for (field, offset) in offsets {
                 let member = members
                     .iter()

@@ -224,6 +224,9 @@ struct FrameInput {
     shadow_cascades: crate::render::ShadowCascades,
     #[serde(default)]
     shadow_filter: crate::render::ShadowFilter,
+    local_lights: Option<crate::scene::LocalLights>,
+    #[serde(default)]
+    ao_mode: crate::render::AoMode,
     #[serde(default)]
     star_blur: crate::render::StarBlurMode,
     star_blur_rounds: Option<u8>,
@@ -410,6 +413,8 @@ impl SceneViewportEngine {
         frame.options.fur_blur = input.fur_blur;
         frame.options.shadow_cascades = input.shadow_cascades;
         frame.options.shadow_filter = input.shadow_filter;
+        frame.options.local_lights = input.local_lights;
+        frame.options.ao_mode = input.ao_mode;
         frame.options.star_blur = input.star_blur;
         frame.options.star_blur_rounds = input.star_blur_rounds.unwrap_or(3);
         if let Some(angle) = input.star_angle_degrees {

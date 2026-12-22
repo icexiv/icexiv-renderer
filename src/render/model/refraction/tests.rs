@@ -1007,7 +1007,7 @@ mod gpu_tests {
             // Resize and rebind the visibility textures (enabling shadows + SSAO mid-session).
             let opts_vis = ModelRenderOptions {
                 shadows_enabled: true,
-                ssao_enabled: true,
+                ao_mode: AoMode::Ssao,
                 uv_scroll_time: 1.5,
                 ..Default::default()
             };

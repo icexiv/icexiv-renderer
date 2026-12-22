@@ -88,6 +88,22 @@ fn directional_visibility(world: vec3<f32>, normal: vec3<f32>) -> f32 {
 
 fn screen_visibility(pixel: vec4<f32>) -> f32 {
     if camera.occlusion_params.x == 0. { return 1.; }
+    if camera.occlusion_params.w > 0.5 {
+        let coord = pixel.xy / camera.viewport.xy * camera.occlusion_params.xy - 0.5;
+        let depth = 1. / max(pixel.w,1e-8);
+        var sum = 0.;
+        var weight = 0.;
+        for (var i=0; i<4; i++) {
+            let corner = vec2<i32>(i&1,i>>1);
+            let q = clamp(vec2<i32>(floor(coord))+corner,vec2<i32>(0),vec2<i32>(camera.occlusion_params.xy)-1);
+            let sample = textureLoad(ssao_tex,q,0).rg;
+            let s = 1. - abs(fract(coord)-vec2<f32>(corner));
+            let w = s.x*s.y*(1.-smoothstep(0.025,0.25,abs(sample.y-depth)/camera.occlusion_params.z));
+            sum += w * sample.x;
+            weight += w;
+        }
+        return (sum+0.01)/(weight+0.01);
+    }
     let p = vec2<u32>(min(pixel.xy / camera.viewport.xy * camera.occlusion_params.xy, camera.occlusion_params.xy - 1.));
     let ao = textureLoad(ssao_tex, p, 0).rg;
     // Alpha-blended foreground layers should not inherit an opaque surface's AO.

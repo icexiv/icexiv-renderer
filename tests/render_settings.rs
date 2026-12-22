@@ -147,7 +147,7 @@ fn offscreen_budget_selects_real_attachments_before_submission() -> Result<()> {
     let scene = Scene::new();
     let assets = Assets::new();
     let mut frame = RenderFrame { viewport: [1920, 1080], ..Default::default() };
-    frame.options.ssao_enabled = true;
+    frame.options.ao_mode = icexiv_renderer::render::AoMode::Ssao;
     let pixels = 1920 * 1080;
     eprintln!("adapter {:?} device {:?}", adapter.get_info(), renderer.device_capabilities());
     // At 1080p the default SSAO footprint is half-size (4 B/full pixel).

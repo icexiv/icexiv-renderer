@@ -4,7 +4,7 @@ use std::ops::Range;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Resource {
     Shadow,
-    Ssao,
+    AmbientOcclusion,
     PointShadow,
     WaterDepth,
     DecalSeed,
@@ -29,7 +29,7 @@ pub(super) enum Resource {
 pub(super) enum Phase {
     PointShadow,
     Shadow,
-    Ssao,
+    AmbientOcclusion,
     DecalSeed,
     WaterDepth,
     Mirror,
@@ -65,7 +65,7 @@ impl Phase {
         match self {
             Self::PointShadow => "PointShadow",
             Self::Shadow => "Shadow",
-            Self::Ssao => "Ssao",
+            Self::AmbientOcclusion => "AmbientOcclusion",
             Self::DecalSeed => "DecalSeed",
             Self::WaterDepth => "WaterDepth",
             Self::Mirror => "Mirror",
@@ -119,7 +119,7 @@ impl From<&[Resource]> for Resources {
 
 #[derive(Clone, Copy)]
 pub(super) struct Features {
-    pub point: bool,
+    pub point_layers: u32,
     pub material: bool,
     pub water: bool,
     pub mirror: bool,
@@ -147,6 +147,7 @@ pub(super) struct Node {
 #[derive(Default, Debug)]
 pub(super) struct FramePlan {
     pub nodes: Vec<Node>,
+    pub point_layers: u32,
 }
 
 impl FramePlan {
@@ -190,7 +191,7 @@ impl FramePlan {
         batches: &[&VfxParticles],
     ) -> Self {
         let Features {
-            point,
+            point_layers,
             material,
             water,
             mirror,
@@ -207,12 +208,19 @@ impl FramePlan {
         } = features;
         use Phase as P;
         use Resource::*;
-        let mut plan = Self::default();
+        let mut plan = Self {
+            point_layers,
+            ..Default::default()
+        };
         let mut inputs = Vec::new();
         for (enabled, phase, output) in [
-            (point, P::PointShadow, PointShadow),
+            (point_layers > 0, P::PointShadow, PointShadow),
             (options.shadows_enabled, P::Shadow, Shadow),
-            (options.ssao_enabled, P::Ssao, Ssao),
+            (
+                options.ao_mode != AoMode::Off,
+                P::AmbientOcclusion,
+                AmbientOcclusion,
+            ),
             (material, P::DecalSeed, DecalSeed),
             (water, P::WaterDepth, WaterDepth),
             (mirror, P::Mirror, Mirror),
@@ -483,7 +491,7 @@ pub(super) fn solve<T>(
             o.material_diffusion = false;
             o.fur_blur = FurBlurMode::Off;
             o.bloom = false;
-            o.ssao_enabled = false;
+            o.ao_mode = AoMode::Off;
             o.shadows_enabled = false;
             o.water_planar_reflections = false;
             o.weighted_oit = false;

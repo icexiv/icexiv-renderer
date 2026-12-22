@@ -685,7 +685,7 @@ export class IcexivViewport extends HTMLElement {
   getSceneEnvironment() {
     return {
       background: { mode: this.#bgMode, color: this.#bgColor },
-      lighting: { ...this.#lighting },
+      lighting: structuredClone(this.#lighting),
       probe: structuredClone(this.#probe),
     };
   }
@@ -708,6 +708,10 @@ export class IcexivViewport extends HTMLElement {
       if (Number.isFinite(lighting.ambient)) this.#lighting.ambient = Math.max(0, Math.min(4, lighting.ambient));
     }
     const environment = this.getSceneEnvironment();
+    if (lighting?.localLights !== undefined) {
+      if (Array.isArray(lighting.localLights) && !lighting.localLights.length) delete environment.lighting.localLights;
+      else environment.lighting.localLights = structuredClone(lighting.localLights);
+    }
     if (probe === null) environment.probe = {mode: "procedural"};
     else if (probe) Object.assign(environment.probe, structuredClone(probe));
     if (this.#worker) {
@@ -718,6 +722,7 @@ export class IcexivViewport extends HTMLElement {
         await this.#send("sceneEnvironment", {environment});
       }
     }
+    this.#lighting = environment.lighting;
     this.#probe = environment.probe;
     this.dispatchEvent(new CustomEvent("environmentchange", { bubbles: true, detail: this.getSceneEnvironment() }));
     this.frame();
@@ -726,7 +731,7 @@ export class IcexivViewport extends HTMLElement {
   async resetSceneEnvironment() {
     return this.setSceneEnvironment({
       background: { mode: "studio", color: STUDIO_HEX },
-      lighting: { ...DEFAULT_LIGHTING },
+      lighting: { ...DEFAULT_LIGHTING, localLights: [] },
       probe: null,
     });
   }
@@ -1029,7 +1034,7 @@ export class IcexivViewport extends HTMLElement {
         if (scene.environment) {
           this.#bgMode = environment.background.mode;
           this.#bgColor = environment.background.color;
-          this.#lighting = {...environment.lighting};
+          this.#lighting = structuredClone(environment.lighting);
           this.#probe = structuredClone(environment.probe ?? {mode:"procedural"});
           this.#applyHostBackgroundStyle();
         }

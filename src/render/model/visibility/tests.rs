@@ -37,14 +37,25 @@ fn cascades_cover_both_sides_of_the_split_even_for_vertical_sun() {
 #[test]
 fn visibility_targets_preserve_aspect_ratio_and_bound_resolution() {
     let off = ModelRenderOptions::default().normalized();
-    assert!(!off.shadows_enabled && !off.ssao_enabled);
+    assert!(!off.shadows_enabled && off.ao_mode == AoMode::Off);
     assert_eq!(Targets::new([64; 2], off).ao, None);
     let on = ModelRenderOptions {
         shadows_enabled: true,
-        ssao_enabled: true,
+        ao_mode: AoMode::Ssao,
         ..off
     }
     .normalized();
+    for (quality_tier, expected) in [
+        (QualityTier::High, [66, 50]),
+        (QualityTier::Medium, [33, 25]),
+    ] {
+        let o = ModelRenderOptions {
+            quality_tier,
+            ao_mode: AoMode::Gtao,
+            ..on
+        };
+        assert_eq!(ao_size([131, 99], o), Some(expected));
+    }
     for (size, expected) in [
         ([0, 0], [1, 1]),
         ([131, 99], [131, 99]),
@@ -92,7 +103,7 @@ fn resize_visibility_targets_at_webgpu_binding_limits() -> anyhow::Result<()> {
     ] {
         let options = ModelRenderOptions {
             shadows_enabled: shadows,
-            ssao_enabled: ao,
+            ao_mode: if ao { AoMode::Ssao } else { AoMode::Off },
             ..Default::default()
         };
         prepare(&mut ctx, &mut c, view, [0.; 3], 1., options);
@@ -159,7 +170,7 @@ fn resize_visibility_targets_at_webgpu_binding_limits() -> anyhow::Result<()> {
         let model = ctx.create_model(&data, Default::default());
         let options = ModelRenderOptions {
             shadows_enabled: true,
-            ssao_enabled: true,
+            ao_mode: AoMode::Ssao,
             ..Default::default()
         };
         ctx.render_scene(
