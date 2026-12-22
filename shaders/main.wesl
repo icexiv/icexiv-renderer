@@ -67,6 +67,7 @@ fn surface_vertex(input: VertexInput) -> VertexOutput {
         normal = skinned.normal;
         bitangent = skinned.bitangent;
     }
+    @if(full) let model_y = position.y;
     var shaft_alignment = 1.;
     let sun_ray = select(camera.light_dir.xyz, -camera.light_dir.xyz, camera.light_dir.y >= 0.);
     @if(shaft) let ray = material.lightshaft_ray.xyz;
@@ -188,7 +189,12 @@ fn surface_vertex(input: VertexInput) -> VertexOutput {
         out.color.a *= angle * clamp(distance_to_instance * material.movement_shaft.w - 1.0, 0.0, 1.0);
     }
     @if(full) out.world_position = position.xyz;
-    @if(full) out.model_position = input.position;
+    @if(full) {
+        let i = joint_data.waterline;
+        let local = clamp((model_y * joint_data.camera_offset_scale.w + i.y) * i.x, i.z, i.w);
+        let wetness = select(camera.material_optics.z, local, joint_data.optics_flags.y != 0u);
+        out.model_position = vec4<f32>(input.position, wetness);
+    }
     return out;
 }
 
@@ -497,7 +503,7 @@ fn shade_layers(input: VertexOutput, pass_kind: u32, projected: vec4<f32>,
         }
     }
     if pass_flags.is_mask { clip_mask(surface.alpha, input.clip_position.xy); }
-    @if(debug_view) if !seed_decal && camera.options.w > 0.5 {
+    @if(debug_view) if !seed_decal && camera.options.w > 0.5 && camera.options.w < 29.5 {
         return debug_fragment_output(
             input,
             camera.options.w,
@@ -535,13 +541,13 @@ fn shade_layers(input: VertexOutput, pass_kind: u32, projected: vec4<f32>,
         let ratio = max(glare.r, max(glare.g, glare.b)) / max(peak, 0.001);
         let projection = length(transpose(camera.view_proj)[0].xyz);
         let depth = 1. / max(input.clip_position.w * projection * params.w, 1e-5);
-        (*split).residual = vec4<f32>((lit.color.rgb - light * surface.base) * modulate, ratio);
+        (*split).residual = vec4<f32>((lit.color.rgb - light * layers.surface_base) * modulate, ratio);
         (*split).irradiance = vec4<f32>(light * modulate, min(depth, 65504.));
         // One covered sample contributes [1, 1.219) to the guide. After
         // 1x/4x resolve the integer quarter identifies coverage exactly.
         let profile = clamp(material.organic_type[0].y, 0., 6.);
         let guide = 1. + (profile + layers.normal_view * 0.875) / 32.;
-        (*split).albedo = vec4<f32>(sqrt(max(surface.base, vec3<f32>(0.))), guide);
+        (*split).albedo = vec4<f32>(sqrt(max(layers.surface_base, vec3<f32>(0.))), guide);
     }
     return FragmentOutput(
         vec4<f32>(lit.color.rgb * input.modulation.rgb, lit.color.a),

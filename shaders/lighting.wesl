@@ -56,6 +56,7 @@ fn legacy_camera_reflection_lobe(
     normal: vec3<f32>,
     world_position: vec3<f32>,
     gloss_strength: f32,
+    offset: vec3<f32>,
 ) -> f32 {
     // Installed characterlegacy DXBC proves the auxiliary lobe:
     // V = normalize(-camera-relative position), L = normalize(-position +
@@ -63,7 +64,7 @@ fn legacy_camera_reflection_lobe(
     // min(3 - 3 * (1 - saturate(N.L))^2, 1) * saturate(R.L)^Gloss.
     let view = resolve_view_direction(world_position);
     let to_camera_light = camera.camera_position.xyz - world_position
-        + vec3<f32>(0.0, 0.2, 0.0);
+        + offset;
     let has_light_direction = dot(to_camera_light, to_camera_light) > 0.000001;
     let safe_light_direction = to_camera_light
         + select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0), has_light_direction);
@@ -140,6 +141,39 @@ fn ggx_geometry_schlick(normal_dot: f32, roughness: f32) -> f32 {
     let radius = roughness + 1.0;
     let k = radius * radius * 0.125;
     return normal_dot / max(normal_dot * (1.0 - k) + k, 0.0001);
+}
+
+// Both lights select the second isotropic lobe with P8. P28 never enters DG.
+fn ggx_dg(n: vec3<f32>, h: vec3<f32>, nv: f32, nl: f32, r: f32, dual: bool,
+          anisotropy: f32, frame: AnisotropyFrame) -> f32 {
+    let nh = saturate(dot(n, h));
+    let g = ggx_geometry_schlick(nv, r) * ggx_geometry_schlick(nl, r);
+    if !dual {
+        return ggx_anisotropic_distribution(n, h, r, anisotropy, frame) * g;
+    }
+    let narrow = max(r * r, 0.001);
+    let g2 = ggx_geometry_schlick(nv, narrow) * ggx_geometry_schlick(nl, narrow);
+    return mix(ggx_distribution(nh, r) * g, ggx_distribution(nh, narrow) * g2, 0.15);
+}
+
+fn race_ambient_gain(race: u32) -> f32 {
+    return select(0.75, 0.85, race == 3u);
+}
+
+fn coverage_visibility(coverage: f32, visibility: f32) -> f32 {
+    return saturate(2. + coverage * (visibility - 1.));
+}
+
+fn wet_roughness(r: f32, m: f32, b: f32) -> f32 {
+    let adjusted = select(max(0.1, r - 0.08), 0.4 - 0.1 * m, r > 0.48 - 0.1 * m);
+    return mix(r, adjusted, b);
+}
+
+fn wet_reflectance(s: vec3<f32>, m: f32, b: f32, legacy: bool) -> vec3<f32> {
+    let power = select(0.3, 0.2, legacy);
+    let gain = select(1. - m, 0.3, legacy);
+    let cap = max(1., max(s.r, max(s.g, s.b)));
+    return min(vec3<f32>(cap), s + gain * b * pow(max(s, vec3<f32>(0.)), vec3<f32>(power)));
 }
 
 fn studio_environment(direction: vec3<f32>, roughness: f32) -> vec3<f32> {

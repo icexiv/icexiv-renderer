@@ -704,6 +704,7 @@ impl GpuModelAsset {
 /// instance-local because they change every frame.
 pub struct ModelInstance {
     pub optics: InstanceOptics,
+    uploaded_optics: std::sync::Mutex<GpuInstanceOptics>,
     asset: Arc<GpuModelAsset>,
     world: glam::Mat4,
     surfaces_visible: bool,
@@ -1253,6 +1254,7 @@ impl ModelRenderContext {
                 crystal_gain: [1., 0., 0., 0.],
                 face_paint_uv: [1., 1., 0., 0.],
                 wrinkle_weights: [[0.; 4]; 3],
+                optics: InstanceOptics::default().pack(),
             }),
         );
         let palette = if let Some(skeleton) = skeleton.filter(|_| joint_count > 0) {
@@ -1530,6 +1532,7 @@ impl ModelInstance {
             asset,
             world: glam::Mat4::IDENTITY,
             optics: Default::default(),
+            uploaded_optics: std::sync::Mutex::new(InstanceOptics::default().pack()),
             surfaces_visible: true,
             vertical_fog_gain: 1.,
             appearance: Default::default(),
@@ -1625,6 +1628,19 @@ impl ModelInstance {
             std::mem::offset_of!(JointStorageHeader, plate_edge) as u64,
             bytemuck::bytes_of(&[edges.x, edges.z, [edges.normal_bias, 0., 0., 0.]]),
         );
+    }
+
+    fn upload_optics(&self, ctx: &ModelRenderContext) {
+        let packed = self.optics.pack();
+        let mut uploaded = self.uploaded_optics.lock().unwrap();
+        if packed != *uploaded {
+            ctx.gpu.queue.write_buffer(
+                &self.joint_buffer,
+                std::mem::offset_of!(JointStorageHeader, optics) as u64,
+                bytemuck::bytes_of(&packed),
+            );
+            *uploaded = packed;
+        }
     }
 
     pub(crate) fn set_appearance(

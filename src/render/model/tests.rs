@@ -1105,9 +1105,9 @@ fn aura_first_plane_uses_zy_model_position() {
 #[test]
 fn model_aura_uses_unskinned_position_in_projection() {
     let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
-    assert!(shader.contains("out.model_position = input.position;"));
+    assert!(shader.contains("out.model_position = vec4<f32>(input.position, wetness);"));
     let aura = shader_fn_body(shader, "resolve_aura_surface_color");
-    assert!(aura.contains("let position = input.model_position;"));
+    assert!(aura.contains("let position = input.model_position.xyz;"));
     assert!(aura.contains("bitcast<u32>(p[14].x)"));
     assert!(aura.contains("bitcast<u32>(p[14].z)"));
 }
@@ -1214,7 +1214,7 @@ fn model_shader_applies_normal_light_once_per_direct_term() {
         "direct diffuse must consume the resolved diffuse term exactly once"
     );
     assert_eq!(
-        direct_specular.matches("normal_light").count(),
+        direct_specular.matches("spec_nl").count(),
         1,
         "direct specular must multiply the GGX BRDF by NdotL exactly once"
     );
@@ -1382,7 +1382,7 @@ fn model_shader_composes_colortable_lighting_fields_independently() {
         "let legacy_gloss_roughness = exp2(-max(surface.properties.z, 0.0) / 15.0);",
         "let roughness_source = select(surface.properties.y, legacy_gloss_roughness, material.properties.x > 0.5 && material.family_params.x > 0.5)",
         "let uses_legacy_colortable = material.properties.x > 0.5 && material.family_params.x > 0.5;",
-        "let roughness = clamp(roughness_source, 0.06, 1.0);",
+        "let dry_roughness = clamp(roughness_source, 0.06, 1.0);",
         "let specular_strength = max(surface.properties.w, 0.0);",
         "let colortable_specular_mask = select(1.0, clamp(surface.mask.r, 0.0, 1.0), uses_colortable_specular_mask) * surface.tile_specular_scale;",
         "let specular_weight = specular_strength * colortable_specular_mask;",
@@ -1441,7 +1441,7 @@ fn model_shader_uses_proven_legacy_camera_reflection_lobe() {
         output.contains("legacy_reflection_lobe(normal, view, light, legacy_directional_gloss(")
     );
     assert!(output.contains(
-        "legacy_camera_reflection_lobe(normal, input.world_position, surface.properties.z)"
+        "legacy_camera_reflection_lobe(normal, input.world_position, surface.properties.z, joint_data.camera_offset_scale.xyz)"
     ));
     assert!(shader.contains("mix(-15.0 * log2(clamp(g, 0.002, 0.99)), 10.0, wetness * wetness)"));
     let lobe = shader
@@ -1450,7 +1450,7 @@ fn model_shader_uses_proven_legacy_camera_reflection_lobe() {
         .map(|(section, _)| section)
         .expect("Legacy camera-reflection lobe section");
     for required in [
-        "+ vec3<f32>(0.0, 0.2, 0.0);",
+        "+ offset;",
         "let reflected_view = reflect(-view, normal);",
         "let normal_light = clamp(dot(normal, light), 0.0, 1.0);",
         "let visibility = min(3.0 - 3.0 * one_minus_light * one_minus_light, 1.0);",
@@ -2341,7 +2341,7 @@ fn camera_uniform_carries_dynamic_emissive_with_identity_and_finite_fallbacks() 
             ..ModelRenderOptions::default()
         },
     );
-    assert_eq!(uniform.dynamic_emissive_color, [2.0, 0.5, 3.0, 0.0]);
+    assert_eq!(uniform.dynamic_emissive_color, [2.0, 0.5, 3.0, 1.0]);
 
     let uniform = camera_uniform(
         [0.0; 3],
@@ -2356,7 +2356,7 @@ fn camera_uniform_carries_dynamic_emissive_with_identity_and_finite_fallbacks() 
             ..ModelRenderOptions::default()
         },
     );
-    assert_eq!(uniform.dynamic_emissive_color, [1.0, 1.0, 0.25, 0.0]);
+    assert_eq!(uniform.dynamic_emissive_color, [1.0, 1.0, 0.25, 1.0]);
 }
 
 #[test]
@@ -2499,6 +2499,7 @@ fn model_debug_modes_have_stable_shader_values() {
     assert_eq!(ModelDebugMode::Flow1.shader_value(), 27.0);
     assert_eq!(ModelDebugMode::UnsupportedInputs.shader_value(), 28.0);
     assert_eq!(ModelDebugMode::ViewDirection.shader_value(), 29.0);
+    assert_eq!(ModelDebugMode::LitSpecular.shader_value(), 30.0);
 }
 
 #[test]
@@ -6094,7 +6095,7 @@ fn point_specular_uses_shadowed_attenuation_and_material_lobes() {
     for term in [
         "marschner(",
         "legacy_reflection_lobe(",
-        "ggx_anisotropic_distribution(",
+        "ggx_dg(normal, half_vector, normal_view, nl, direct_roughness, dual",
         "attenuation * point_visibility[i]",
     ] {
         assert!(points.contains(term), "{term}");

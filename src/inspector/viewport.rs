@@ -93,6 +93,7 @@ pub const CHANNELS: &[ModelDebugMode] = &{
         Flow1,
         UnsupportedInputs,
         ViewDirection,
+        LitSpecular,
     ]
 };
 

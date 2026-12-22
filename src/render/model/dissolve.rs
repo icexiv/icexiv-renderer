@@ -34,7 +34,7 @@ pub(super) fn layout_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
         multisampled: false,
     };
     vec![
-        entry(0, wgpu::ShaderStages::VERTEX, storage),
+        entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT, storage),
         entry(1, fragment, buffer(wgpu::BufferBindingType::Uniform)),
         entry(2, fragment, texture),
         entry(3, fragment, texture),

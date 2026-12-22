@@ -49,6 +49,18 @@ pub struct InstanceOptics {
     pub water_wetness: f32,
     pub waterline_height: f32,
     pub waterline_enabled: bool,
+    /// Override the frame wetness even when the instance is completely dry.
+    pub override_wetness: bool,
+    /// Client instance scale product k and the independent model-space Y scale.
+    pub wetness_scale: f32,
+    pub model_scale: f32,
+    /// Instance[2] xy = character diffuse/specular, zw = skin diffuse/specular.
+    /// None retains the old studio fill. The client construction seed is [0.1; 4].
+    pub camera_light: Option<[f32; 4]>,
+    /// Camera-relative light displacement in world axes.
+    pub camera_light_offset: [f32; 3],
+    pub iris_sphere_gain: Option<f32>,
+    pub iris_sphere_inverse_rotation: bool,
     pub visor_enabled: bool,
     pub dynamic_emissive_multiplier: [f32; 4],
     /// Linear RGB and intensity. None follows the scene.
@@ -64,6 +76,13 @@ impl Default for InstanceOptics {
             water_wetness: 0.,
             waterline_height: 0.,
             waterline_enabled: false,
+            override_wetness: false,
+            wetness_scale: 1.,
+            model_scale: 1.,
+            camera_light: None,
+            camera_light_offset: [0., 0.2, 0.],
+            iris_sphere_gain: None,
+            iris_sphere_inverse_rotation: false,
             visor_enabled: false,
             dynamic_emissive_multiplier: [1.; 4],
             camera_fill: None,
@@ -112,6 +131,8 @@ pub enum ModelDebugMode {
     /// Encodes the per-fragment world-space direction to the camera as
     /// `view * 0.5 + 0.5`, useful for auditing perspective Fresnel/normals.
     ViewDirection,
+    /// Isolate lit specular contributions, including the environment and camera light.
+    LitSpecular,
 }
 
 impl ModelDebugMode {
@@ -147,6 +168,7 @@ impl ModelDebugMode {
             ModelDebugMode::Flow1 => 27.0,
             ModelDebugMode::UnsupportedInputs => 28.0,
             ModelDebugMode::ViewDirection => 29.0,
+            ModelDebugMode::LitSpecular => 30.0,
         }
     }
 }
@@ -198,7 +220,12 @@ pub struct ModelRenderOptions {
     pub gamma_slider: u8,
     pub color_vision_filter: Option<ColorVisionFilter>,
     pub auto_exposure: bool,
+    /// Uniform wetness before material-specific attenuation.
     pub wetness: f32,
+    /// Common[2].x gain applied only to specular glare. Client seed is 0.5.
+    pub specular_glare_gain: f32,
+    /// PbrParameterCommon[0].z limits occlusion for positive-P8 types.
+    pub subsurface_ao: f32,
     /// Explicit cut/seek signal for hosts that own their own timeline.
     pub history_cut: bool,
     /// Force a mesh detail level (0–2). By default each MDL uses its distance ranges.
@@ -296,6 +323,8 @@ impl Default for ModelRenderOptions {
             color_vision_filter: None,
             auto_exposure: false,
             wetness: 0.,
+            specular_glare_gain: 1.,
+            subsurface_ao: 1.,
             history_cut: false,
             lod_override: None,
             weather: None,
@@ -432,6 +461,8 @@ impl ModelRenderOptions {
             msaa_samples: self.msaa_samples,
             weighted_oit: self.weighted_oit,
             wetness: if self.wetness.is_finite() { self.wetness.clamp(0., 1.) } else { 0. },
+            specular_glare_gain: if self.specular_glare_gain.is_finite() { self.specular_glare_gain.max(0.) } else { 1. },
+            subsurface_ao: if self.subsurface_ao.is_finite() { self.subsurface_ao.clamp(0.,1.) } else { 1. },
             gamma_slider: self.gamma_slider.min(100),
             ..self
         }

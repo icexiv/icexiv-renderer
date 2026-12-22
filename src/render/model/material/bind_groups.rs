@@ -205,6 +205,35 @@ pub(crate) fn create_material_bind_groups<M: ModelRenderData + ?Sized>(
     (materials, overlays, texture_cache.finish(), caustics)
 }
 
+// Both material layouts must interpret all three vectors identically.
+fn packed_type(p: [f32; 16]) -> [[f32; 4]; 3] {
+    [
+        [p[0], p[1], p[3], p[7]],
+        [p[8], p[9], p[10], p[11]],
+        // P52 is a Hair offset. Other types need P60. P8 never aliases P28.
+        [p[12], if p[0] == 1. { p[13] } else { p[15] }, p[14], p[2]],
+    ]
+}
+
+#[test]
+fn retail_type_width_is_independent_of_metal_and_hair_offsets() {
+    let table = crate::assets::formats::spm::retail();
+    for (i, row) in table.into_iter().enumerate() {
+        let [controls, shifts, params] = packed_type(row);
+        assert_eq!(controls, [row[0], row[1], row[3], row[7]]);
+        assert_eq!(shifts, row[8..12]);
+        assert_eq!(params[1], if i == 3 { row[13] } else { row[15] });
+        assert_eq!(
+            params[3] > 0.,
+            matches!(i + 32, 33 | 39 | 41 | 42 | 43 | 47 | 48)
+        );
+    }
+    let mut only = table[0];
+    only[7] = 1.;
+    let [controls, _, params] = packed_type(only);
+    assert_eq!((controls[3], params[3]), (1., 0.));
+}
+
 fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -407,14 +436,6 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         material_specular_and_vertex_params(material, prepared_material.shader_family);
     const TYPES: crate::assets::formats::spm::ShaderTypes = crate::assets::formats::spm::retail();
     let types = material.shader_types.as_deref().unwrap_or(&TYPES);
-    let pack_type = |index: usize| {
-        let p = types[index];
-        [
-            [p[0], p[1], p[3], p[7]],
-            [p[8], p[9], p[10], p[11]],
-            [p[12], p[13], p[14], 0.],
-        ]
-    };
     let organic_index = match prepared_material.shader_family {
         MaterialShaderFamily::Hair => material.shader_type.unwrap_or(3),
         MaterialShaderFamily::Skin => material.shader_type.unwrap_or(1),
@@ -644,17 +665,8 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         uv_scroll_masks2: uv_scroll_masks.2,
         uv_scroll_masks3: uv_scroll_masks.3,
         feature_params: material_feature_params(prepared_material),
-        shader_types: std::array::from_fn(|i| pack_type(i / 3)[i % 3]),
-        organic_type: {
-            let mut packed = pack_type(organic_index);
-            let row = types[organic_index];
-            // Skin has no hair lobe. Reuse P52 and padding for P60 and P8.
-            packed[2][3] = row[2];
-            if prepared_material.shader_family == MaterialShaderFamily::Skin {
-                packed[2][1] = row[15];
-            }
-            packed
-        },
+        shader_types: std::array::from_fn(|i| packed_type(types[i / 3])[i % 3]),
+        organic_type: packed_type(types[organic_index]),
         family_params: material_family_params(material),
         secondary_map_params: material_secondary_map_params(material, model, prepared_material),
         draw_role_params: role_params,

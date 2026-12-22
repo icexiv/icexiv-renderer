@@ -803,7 +803,7 @@ pub(super) fn prepare(
     let targets = Targets::new(viewport, options);
     if let Some([area, params]) = ctx.frame.wave_field {
         camera.wave_area = area;
-        camera.wave_params = params;
+        camera.wave_params[..2].copy_from_slice(&params[..2]);
     }
     if !targets.shadows && targets.ao.is_none() {
         return;

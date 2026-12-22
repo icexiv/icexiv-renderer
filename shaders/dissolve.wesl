@@ -49,9 +49,9 @@ fn dissolve_at(input: VertexOutput) -> vec2<f32> {
     )));
     var offset = vec2<f32>(0.);
     if bitcast<i32>(dissolve.rows[5].y) > 0 {
-        offset = dissolve_triplanar(1u, input.model_position, weights, 19u, vec2<f32>(0.)) * dissolve.rows[4].w;
+        offset = dissolve_triplanar(1u, input.model_position.xyz, weights, 19u, vec2<f32>(0.)) * dissolve.rows[4].w;
     }
-    let noise = clamp(dissolve_triplanar(0u, input.model_position, weights, 17u, offset).x, 0., 1.);
+    let noise = clamp(dissolve_triplanar(0u, input.model_position.xyz, weights, 17u, offset).x, 0., 1.);
     if shape != 0u {
         let point = vec4<f32>(input.world_position, 1.);
         let local = vec3<f32>(

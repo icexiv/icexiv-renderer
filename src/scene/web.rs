@@ -215,6 +215,8 @@ struct FrameInput {
     auto_exposure: bool,
     #[serde(default)]
     wetness: f32,
+    specular_glare_gain: Option<f32>,
+    subsurface_ao: Option<f32>,
     w: u32,
     h: u32,
     yaw: f32,
@@ -386,6 +388,8 @@ impl SceneViewportEngine {
         frame.options.auto_exposure = input.auto_exposure;
         frame.options.color_vision_filter = input.color_vision_filter;
         frame.options.wetness = input.wetness;
+        frame.options.specular_glare_gain = input.specular_glare_gain.unwrap_or(1.);
+        frame.options.subsurface_ao = input.subsurface_ao.unwrap_or(1.);
         frame.options.history_cut = input.playing != self.playing;
         let mut saved_environment = None;
         match input.background {

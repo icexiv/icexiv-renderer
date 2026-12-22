@@ -52,7 +52,7 @@ fn resolve_aura_surface_color(
     let source_weights = select(abs(normal), p[7].xyz, p[7].w > 0.0);
     let weight_length = length(source_weights);
     let weights = select(vec3<f32>(1.0 / 3.0), source_weights / max(weight_length, 1e-6), weight_length > 1e-6);
-    let position = input.model_position;
+    let position = input.model_position.xyz;
     var distortion = vec2<f32>(0.0);
     if p[3].w > 0.0 {
         let td = aura_triplanar(position, weights, array<vec4<f32>, 2>(p[12], p[13]), vec2<f32>(0.0), 2);

@@ -241,7 +241,13 @@ fn resolve_surface_samples(input: VertexOutput, pair: ColorTableBlend) -> Surfac
     return out;
 }
 
+// character.1 uses A at an exact tie. Share the row decision with lighting.
+fn shader_type_index(a: f32, b: f32, weight: f32) -> u32 {
+    return u32(clamp(select(a, b, weight > 0.5), 0., 31.)) * 3u;
+}
+
 struct SurfaceState {
+    hair_coverage: f32,
     transmission_mask: f32,
     base: vec3<f32>,
     normal: vec3<f32>,
@@ -351,12 +357,14 @@ fn resolve_surface_state(
         detail_array,
     );
     out.mask = samples.mask;
+    // hair.3 coverage uses the biased secondary UV alpha even for opaque output.
+    out.hair_coverage = samples.normal.a * mix(input.color.a, 1., material.alpha_composition_params.x);
     out.transmission_mask = samples.mask.b;
     var fur_length = 0.;
     @if(organic) fur_length = material.organic_type[2].x;
     @if(pbr) if material.family_params.y > 0.5 && material.family_params.x < 0.5 {
-        let id = select(extra.tile_a.z, extra.tile_b.z, extra.tile_blend > 0.5);
-        fur_length = material.shader_types[3u*u32(clamp(id, 0., 31.))+2u].x;
+        let id = shader_type_index(extra.tile_a.z, extra.tile_b.z, extra.tile_blend);
+        fur_length = material.shader_types[id + 2u].x;
     }
     if fur_length > 0. && material.array_params.z > 0.5 {
         out.transmission_mask = 1. - (1. - samples.mask.b) * tile_array.orb.r;

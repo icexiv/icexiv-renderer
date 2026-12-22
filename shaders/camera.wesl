@@ -6,7 +6,7 @@ struct Camera {
     view_dir: vec4<f32>,
     camera_position: vec4<f32>,
     options: vec4<f32>, // x: normal mapping, y: normal y sign, z: uv scroll time, w: debug mode
-    dynamic_emissive_color: vec4<f32>, // runtime material dynamic emissive multiplier
+    dynamic_emissive_color: vec4<f32>, // xyz dynamic emissive, w Common[2].x specular glare
     instance_env_parameter: vec4<f32>, // x: runtime InstanceParameter.m_EnvParameter.w
     viewport: vec4<f32>, // x/y framebuffer dimensions in pixels, z: key light scale, w: ambient scale
     view_right: vec4<f32>, // view rotation axes, before projection
@@ -30,12 +30,12 @@ struct Camera {
     cascade_projection: array<mat4x4<f32>, 2>,
     cascade_params: vec4<f32>, // split distance, blend half-width, world units per texel
     wave_area: vec4<f32>, // world XZ center, inverse radius, saturation
-    wave_params: vec4<f32>, // sample scale, bend amplitude
+    wave_params: vec4<f32>, // sample scale, bend amplitude, PbrParameterCommon[0].z
     occlusion_params: vec4<f32>, // AO width, height, world sampling radius, shadow caster pass
     bg_wind: vec4<f32>, // secondary displacement xyz, phase rate w
     vertical_fog_instance: array<vec4<f32>, 2>, // near/far RGB, base/additional opacity
     env_rotation: vec4<f32>, // normalized world-to-cube quaternion XYZW
-    material_optics: vec4<f32>, // broad skin diffusion weight, screen-space water reflection gate
+    material_optics: vec4<f32>, // skin diffusion, water reflection, uniform wetness, mirror
     water_plane: vec4<f32>,
 
 };

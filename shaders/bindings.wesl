@@ -139,7 +139,7 @@ struct VertexOutput {
     @if(full) @location(5) uv23: vec4<f32>,
     @location(6) @interpolate(flat) modulation: vec4<f32>,
     @if(full) @location(7) world_position: vec3<f32>,
-    @if(full) @location(8) model_position: vec3<f32>,
+    @if(full) @location(8) model_position: vec4<f32>, // xyz unposed object coordinates, w interpolated wetness
     @if(stockings) @location(9) underlay_frame: vec4<f32>,
     @if(stockings) @location(10) underlay_color: vec4<f32>,
     @if(organic) @location(9) wrinkle_weights: vec4<f32>,

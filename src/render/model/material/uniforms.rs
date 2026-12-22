@@ -137,7 +137,7 @@ pub(crate) fn camera_uniform_and_vfx_view(
             options.dynamic_emissive_color[0],
             options.dynamic_emissive_color[1],
             options.dynamic_emissive_color[2],
-            0.0,
+            options.specular_glare_gain,
         ],
         // The unused lanes carry model-only inputs without changing the shared camera ABI.
         instance_env_parameter: [
@@ -158,12 +158,12 @@ pub(crate) fn camera_uniform_and_vfx_view(
         cascade_projection: [[[0.; 4]; 4]; 2],
         cascade_params: [0.; 4],
         wave_area: [0.; 4],
-        wave_params: [0.; 4],
+        wave_params: [0., 0., options.subsurface_ao, 0.],
         occlusion_params: [0.; 4],
         bg_wind: [options.bg_wind_secondary[0], options.bg_wind_secondary[1], options.bg_wind_secondary[2], options.bg_wind_speed],
         env_rotation: options.env_rotation.to_array(),
         water_plane: [0.; 4],
-        material_optics: [options.skin_diffusion_strength, f32::from(options.water_screen_reflections), 0., 0.],
+        material_optics: [options.skin_diffusion_strength, f32::from(options.water_screen_reflections), options.wetness, 0.],
         vertical_fog_instance: std::array::from_fn(|i| {
             let [r, g, b] = options.vertical_fog_tints[i];
             [r, g, b, options.vertical_fog_opacity[i]]
@@ -428,10 +428,64 @@ pub(crate) struct JointStorageHeader {
     pub(crate) crystal_gain: [f32; 4],
     pub(crate) face_paint_uv: [f32; 4],
     pub(crate) wrinkle_weights: [[f32; 4]; 3],
+    pub(crate) optics: GpuInstanceOptics,
 }
 
-// OutputColorMode, gamma, exposure adaptation and InstanceOptics are host
-// contracts only. Keep PostUniform and camera.wesl byte-identical in W0.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct GpuInstanceOptics {
+    pub waterline: [f32; 4],
+    pub light: [f32; 4],
+    pub tint: [f32; 4],
+    pub offset_scale: [f32; 4],
+    pub controls: [f32; 4],
+    pub flags: [u32; 4],
+}
+
+impl InstanceOptics {
+    pub(crate) fn pack(self) -> GpuInstanceOptics {
+        fn saturating_wetness(x: f32) -> f32 {
+            let dry = 1. - finite_or(x, 0.).clamp(0., 1.);
+            1. - dry * dry
+        }
+        let lo = 0.8 * saturating_wetness(self.rain_wetness);
+        let hi = if self.waterline_enabled {
+            lo.max(saturating_wetness(self.water_wetness))
+        } else {
+            lo
+        };
+        let k = finite_or(self.wetness_scale, 1.).max(0.1);
+        let h = finite_or(self.waterline_height, 0.);
+        let [x, y, z] = self.camera_light_offset.map(|x| finite_or(x, 0.));
+        GpuInstanceOptics {
+            waterline: [-5. * k, -(h + 0.2) / k, lo, hi],
+            light: self
+                .camera_light
+                .unwrap_or_default()
+                .map(|x| finite_or(x, 0.).max(0.)),
+            tint: self
+                .camera_fill
+                .unwrap_or([1.; 4])
+                .map(|x| finite_or(x, 1.).max(0.)),
+            offset_scale: [x, y, z, finite_or(self.model_scale, 1.).max(0.)],
+            controls: [
+                self.iris_sphere_gain
+                    .map_or(-1., |x| finite_or(x, 0.).max(0.)),
+                0.,
+                0.,
+                0.,
+            ],
+            flags: [
+                u32::from(self.race_id.unwrap_or(0)),
+                u32::from(self.override_wetness || self.waterline_enabled || lo > 0.),
+                u32::from(self.camera_light.is_some()),
+                u32::from(self.iris_sphere_inverse_rotation),
+            ],
+        }
+    }
+}
+
+// Output color, gamma and exposure adaptation remain host contracts.
 /// Compose uniform: bloom strength, exposure, and whether the shader must
 /// encode sRGB itself because the target surface is not an sRGB format.
 /// sRGB targets encode on write, so the shader must skip its own encode to
@@ -451,6 +505,86 @@ pub(crate) fn compose_post_params(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn instance_waterline_and_integer_race_match_the_storage_header() {
+        let input = InstanceOptics {
+            race_id: Some(3),
+            rain_wetness: 0.5,
+            water_wetness: 1.,
+            waterline_height: 0.8,
+            waterline_enabled: true,
+            wetness_scale: 2.,
+            model_scale: 0.5,
+            ..Default::default()
+        };
+        let p = input.pack();
+        assert_eq!(p.flags, [3, 1, 0, 0]);
+        assert_eq!(p.waterline, [-10., -0.5, 0.6, 1.]);
+        let [x, y, lo, hi] = p.waterline;
+        let sample = |height: f32| ((height * p.offset_scale[3] + y) * x).clamp(lo, hi);
+        assert_eq!(sample(0.), 1.);
+        assert!((sample(0.84) - 0.8).abs() < 1e-6);
+        assert_eq!(sample(1.), 0.6);
+        assert_eq!(
+            InstanceOptics {
+                waterline_enabled: false,
+                ..input
+            }
+            .pack()
+            .waterline[3],
+            lo
+        );
+        let invalid = InstanceOptics {
+            wetness_scale: 0.,
+            rain_wetness: 2.,
+            water_wetness: f32::NAN,
+            ..input
+        }
+        .pack();
+        assert_eq!(invalid.waterline, [-0.5, -10., 0.8, 0.8]);
+        let opts = ModelRenderOptions {
+            wetness: f32::NAN,
+            ..Default::default()
+        };
+        assert_eq!(opts.normalized().wetness, 0.);
+        let module = wgpu::naga::front::wgsl::parse_str(include_str!(concat!(
+            env!("OUT_DIR"),
+            "/model_iris.wgsl"
+        )))
+        .unwrap();
+        let ty = module
+            .global_variables
+            .iter()
+            .find(|(_, g)| g.name.as_deref() == Some("joint_data"))
+            .unwrap()
+            .1
+            .ty;
+        let wgpu::naga::TypeInner::Struct { members, .. } = &module.types[ty].inner else {
+            panic!()
+        };
+        for (name, offset) in [
+            (
+                "waterline",
+                std::mem::offset_of!(JointStorageHeader, optics),
+            ),
+            (
+                "optics_flags",
+                std::mem::offset_of!(JointStorageHeader, optics)
+                    + std::mem::offset_of!(GpuInstanceOptics, flags),
+            ),
+            ("matrices", std::mem::size_of::<JointStorageHeader>()),
+        ] {
+            assert_eq!(
+                members
+                    .iter()
+                    .find(|m| m.name.as_deref() == Some(name))
+                    .unwrap()
+                    .offset as usize,
+                offset
+            );
+        }
+    }
 
     #[test]
     fn binder_camera_uses_view_rows_horizontal_direction_and_inverse_translation() {

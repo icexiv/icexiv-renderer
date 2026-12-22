@@ -235,6 +235,13 @@ export interface InstanceOptics {
   visorEnabled?: boolean;
   dynamicEmissiveMultiplier?: [number, number, number, number];
   cameraFill?: [number, number, number, number] | null;
+  cameraLight?: [number, number, number, number] | null;
+  cameraLightOffset?: [number, number, number];
+  irisSphereGain?: number | null;
+  irisSphereInverseRotation?: boolean;
+  overrideWetness?: boolean;
+  wetnessScale?: number;
+  modelScale?: number;
   probeMode?: "scene" | "studio" | "world";
 }
 

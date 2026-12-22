@@ -462,6 +462,7 @@ impl ModelRenderContext {
                         .any(|batch| batch.pass() == PreparedRenderPass::VerticalFog)
             });
         for (instance, indices) in instances.iter().zip(&sorted_transparent.indices) {
+            instance.upload_optics(self);
             if !indices.is_empty() {
                 self.gpu.queue.write_buffer(
                     &instance.transparent_index_buffer,

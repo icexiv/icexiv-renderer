@@ -18,6 +18,12 @@ struct JointData {
     crystal_gain: vec4<f32>,
     face_paint_uv: vec4<f32>,
     wrinkle_weights: array<vec4<f32>, 3>,
+    waterline: vec4<f32>,
+    camera_light: vec4<f32>,
+    camera_tint: vec4<f32>,
+    camera_offset_scale: vec4<f32>,
+    optics: vec4<f32>, // iris sphere intensity, reserved
+    optics_flags: vec4<u32>, // Customize race, local wetness, custom light, inverse sphere
     matrices: array<mat4x4<f32>>,
 };
 

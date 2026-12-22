@@ -407,6 +407,8 @@ export class IcexivViewport extends HTMLElement {
     colorVisionFilter?: "protanopia" | "deuteranopia" | "tritanopia";
     autoExposure?: boolean;
     wetness?: number;
+    specularGlareGain?: number;
+    subsurfaceAo?: number;
   };
   setMsaaSamples(samples: 1 | 4): Promise<void>;
 }

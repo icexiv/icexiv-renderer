@@ -1850,3 +1850,6 @@ fn uniform_skin_energy_survives_partial_msaa_coverage() -> Result<()> {
     assert!(edges > 0);
     Ok(())
 }
+
+#[path = "instance_optics_tests.rs"]
+mod instance_optics_tests;
