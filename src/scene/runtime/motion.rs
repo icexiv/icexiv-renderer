@@ -1040,6 +1040,8 @@ mod tests {
                     ..Default::default()
                 },
                 crate::scene::actor::ActorAssets {
+                    visor: None,
+                    race_id: None,
                     physics: Default::default(),
                     model: crate::scene::empty_model_data(),
                     skeleton: test_actor_skeleton(),
