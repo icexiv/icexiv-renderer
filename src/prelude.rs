@@ -22,7 +22,7 @@ pub use crate::scene::{
     ActionPoseMode, AnimationBinding, AnimationState, AttachmentKind, CompiledSceneGraph, Entity,
     EntityAssetSpec, EntityBundle, EntityPiece, EntitySpec, InstanceId, Scene, SceneAttachmentDoc,
     SceneClock, SceneDocument, SceneEntityDoc, SceneEnvironment, SceneError, SceneId,
-    SceneSelection, compile_scene_document,
+    SceneSelection, VisorState, compile_scene_document,
 };
 
 #[cfg(test)]

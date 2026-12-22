@@ -69,6 +69,7 @@ pub const MAX_FILE_BYTES: usize = 64 << 20;
 pub const MAX_BUNDLE_BYTES: usize = 128 << 20;
 
 pub struct ActorAssets {
+    pub(super) visor: Option<crate::assets::formats::gmp::Gimmick>,
     pub race_id: Option<u8>,
     pub model: LoadedModel,
     pub skeleton: ModelSkeleton,
@@ -250,6 +251,7 @@ impl ActorAssets {
             }
         }
         Ok(Self {
+            visor: super::visor::load(source, &data.model).await?,
             model: data.model,
             physics: super::physics::Physics::load(
                 source, crate::assets::character_skeleton_path(request.customize.race_code()),
@@ -275,7 +277,7 @@ impl ActorAssets {
 
 /// Qualify partial bone names by source SKLB. Base-only mesh names remain
 /// unchanged, even when a face or hair contains an identically named joint.
-async fn bind_partial_rigs<R: crate::assets::AsyncResource>(
+pub(super) async fn bind_partial_rigs<R: crate::assets::AsyncResource>(
     source: &R,
     model: &mut LoadedModel,
     base: &ModelSkeleton,

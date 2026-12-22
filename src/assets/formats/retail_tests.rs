@@ -290,3 +290,77 @@ fn retail_tmlb_census_and_six_extended_layouts() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn retail_visor_gmp() -> Result<()> {
+    use crate::assets::{Resource, SqPackResource, formats::gmp::*};
+    let Ok(dir) = std::env::var("XIV_GAME_DIR") else {
+        return Ok(());
+    };
+    let mut game = SqPackResource::from_existing(dir);
+    let bytes = game.read(PATH)?;
+    assert_eq!(bytes.len(), 19200);
+    assert_eq!(&bytes[..8], &0x630000e08000007fu64.to_le_bytes());
+    let table = Gmp::parse(&bytes).map_err(anyhow::Error::msg)?;
+    let entries: Vec<_> = (1..10240).filter_map(|i| table.entry(i)).collect();
+    assert_eq!(entries.len(), 2399);
+    let enabled: Vec<_> = entries.into_iter().filter(|g| g.enabled()).collect();
+    let smooth = enabled.iter().filter(|g| g.smooth()).count();
+    let neutral = enabled.iter().filter(|g| g.scalar_byte() == 0xaa).count();
+    let counts = (
+        enabled.len(),
+        smooth,
+        enabled.len() - smooth,
+        neutral,
+        enabled.len() - neutral,
+    );
+    assert_eq!(counts, (267, 123, 144, 218, 49));
+    eprintln!("GMP counts {counts:?}");
+    for (set, raw, deg, smooth, byte) in [
+        (2, 0xaa12c4b16b, [90, 75, 75], true, 0xaa),
+        (36, 0xaa0000704b, [18, 7, 0], true, 0xaa),
+        (836, 0xaa00000169, [90, 0, 0], false, 0xaa),
+        (110, 0x3a00000003, [0; 3], true, 0x3a),
+    ] {
+        let g = table.entry(set).unwrap();
+        assert_eq!(g.0, raw);
+        assert!(g.enabled());
+        assert_eq!(
+            (g.degrees(), g.smooth(), g.scalar_byte()),
+            (deg, smooth, byte)
+        );
+        assert_eq!(g.scalar(false), 1.);
+        assert_eq!(g.scalar(true), if set == 110 { 0.3 } else { 1. });
+        assert!(
+            (g.angular_speed()
+                - if smooth {
+                    f32::from(deg[0]).to_radians() * 7.2
+                } else {
+                    -1.
+                })
+            .abs()
+                < 1e-5
+        );
+        assert!(
+            (g.scalar_speed()
+                - if !smooth {
+                    -1.
+                } else if set == 110 {
+                    5.
+                } else {
+                    0.
+                })
+            .abs()
+                < 1e-5
+        );
+        eprintln!(
+            "GMP {set} {raw:x} {deg:?} {smooth} {} {} {} {}",
+            g.scalar(false),
+            g.scalar(true),
+            g.angular_speed(),
+            g.scalar_speed()
+        );
+    }
+    assert_eq!(table.entry(30).unwrap().degrees(), [380, 0, 0]);
+    Ok(())
+}

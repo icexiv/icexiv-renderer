@@ -234,6 +234,8 @@ struct FrameInput {
     #[serde(default)]
     pan: [f32; 2],
     dt: f64,
+    #[serde(default)]
+    visor_dt: f32,
     enabled: bool,
     #[serde(default)]
     playing: bool,
@@ -416,6 +418,9 @@ impl SceneViewportEngine {
             }
             Some(Some(color)) => frame.options.background_color = Some(color),
             None => {}
+        }
+        if input.dt == 0. && input.visor_dt > 0. {
+            self.world.scene.advance_visors(&self.world.assets, input.visor_dt).map_err(err)?;
         }
         let result = self.draw(frame, input.dt);
         if let Some(env) = saved_environment {

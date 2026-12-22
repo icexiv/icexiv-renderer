@@ -43,6 +43,7 @@ pub struct EntityPiece {
 /// assemble game files into an `EntityBundle`, and `Scene` installs its components
 /// uniformly.
 pub struct EntityBundle {
+    pub(super) visor: Option<crate::assets::formats::gmp::Gimmick>,
     pub race_id: Option<u8>,
     pub model: LoadedModel,
     pub options: PreparedModelOptions,
@@ -75,6 +76,7 @@ impl From<ActorAssets> for EntityBundle {
             damage_bounds: Some(data.damage_bounds),
             collision: None,
             center_on_target_ring: true,
+            visor: data.visor,
             race_id: data.race_id,
             action_pose_mode: ActionPoseMode::SkeletonLocals,
             hidden_attributes: Default::default(),
@@ -97,6 +99,7 @@ impl From<PropAssets> for EntityBundle {
             damage_bounds: data.bounds,
             collision: None,
             center_on_target_ring: false,
+            visor: None,
             race_id: None,
             action_pose_mode: ActionPoseMode::RootTransform,
             hidden_attributes: Default::default(),
@@ -332,7 +335,25 @@ impl EntityBundle {
         })
         .await?;
         let mut pieces = prepared.instances.into_iter();
-        let root = pieces.next().context("standalone loader produced no model")?;
+        let mut root = pieces.next().context("standalone loader produced no model")?;
+        let visor = super::visor::load(source, &root.model).await?;
+        let mut partials = Vec::new();
+        if let StandaloneSpec::Equipment { race_id, .. } = spec
+            && visor.is_some_and(|entry| entry.degrees() != [0; 3])
+        {
+            let path = crate::assets::character_skeleton_path(*race_id);
+            match source.read(&path).await {
+                Ok(bytes) => {
+                    let skeleton = crate::assets::load_skeleton_from_sklb_bytes(&bytes)?;
+                    partials = super::actor::bind_partial_rigs(
+                        source, &mut root.model, &skeleton, *race_id,
+                    ).await?.0;
+                    root.skeleton = Some(skeleton);
+                }
+                Err(crate::assets::resource::ResourceError::FileNotFound { .. }) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
         let center_on_target_ring =
             matches!(spec, StandaloneSpec::Chara { .. } | StandaloneSpec::Chocobo { .. });
         let (bind_points, damage_bounds) = match prepared.damage_circle {
@@ -352,12 +373,13 @@ impl EntityBundle {
             sub_pieces: pieces.collect(),
             default_motion: prepared.motion,
             physics: Default::default(),
-            partials: Vec::new(),
+            partials,
             mounts: prepared.mounts,
             bind_points,
             damage_bounds,
             collision: prepared.collision,
             center_on_target_ring,
+            visor,
             race_id: None,
             action_pose_mode: ActionPoseMode::RootTransform,
             hidden_attributes,

@@ -87,6 +87,7 @@ fn retail_additive_windows_match_raw_pap_joint_matrices() -> Result<()> {
         &mut assets,
         EntitySpec::default(),
         ActorAssets {
+            visor: None,
             race_id: None,
             model: crate::scene::empty_model_data(),
             skeleton: base,

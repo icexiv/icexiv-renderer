@@ -244,6 +244,7 @@ export class IcexivViewport extends HTMLElement {
   #lightingEffects = {shadowsEnabled: false, ssaoEnabled: false, dofEnabled: false, taaEnabled: false, colorGradeStrength: 0};
   #msaaTail = Promise.resolve();
   #renderCapabilities = null;
+  #visorAnimating = false;
   #paused = true; #lastTime; #currentTime = 0; #duration = 0; #loopRange = null;
   #timeline = null; #actionActive = false; #actorPlaying = false; #residentPlaying = false; #reported = false;
   #pendingSeek = null;
@@ -1087,6 +1088,12 @@ export class IcexivViewport extends HTMLElement {
     this.#emit("scenechange", this.sceneControls);
   }
 
+  async setVisor(entity, enabled, immediate = false) {
+    await this.#loadTail;
+    await this.#send("setVisor", {entity: this.#entityId(entity), enabled: Boolean(enabled), immediate: Boolean(immediate)});
+    this.frame();
+  }
+
   async setAttributeVisible(entity, attribute, visible) {
     if (typeof attribute !== "string" || !attribute) throw Error("Expected a non-empty attribute name");
     await this.#loadTail;
@@ -1445,7 +1452,7 @@ export class IcexivViewport extends HTMLElement {
 
   #wake = () => { this.#lastTime = undefined; this.frame(); };
 
-  async #renderFrame(dt) {
+  async #renderFrame(dt, visorDt = 0) {
     const epoch = this.#epoch;
     if (this.#pendingSeek !== null) {
       const seconds = this.#pendingSeek;
@@ -1455,12 +1462,13 @@ export class IcexivViewport extends HTMLElement {
     const [w, h] = this.#resize();
     const result = await this.#send("frame", {
       w, h, yaw: this.#yaw, pitch: this.#pitch, roll: this.#roll,
-      distance: orbitDistance(this.#zoom, w, h), pan: this.#pan, dt,
+      distance: orbitDistance(this.#zoom, w, h), pan: this.#pan, dt, visorDt,
       frameOptions: this.#frameOptions,
       entity: this.#focus, transport: this.#transport, playing: !this.#paused,
       enabled: this.#actionActive || this.#residentPlaying, report: this.#actionActive && !this.#reported,
     });
     if (epoch !== this.#epoch) return;
+    this.#visorAnimating = Boolean(result.visorAnimating);
     const time = this.#actionActive ? result.age : result.standaloneTime;
     if (Array.isArray(result.transitions) && result.transitions.length) {
       let transportChanged = false;
@@ -1512,9 +1520,9 @@ export class IcexivViewport extends HTMLElement {
       this.#busy = true;
       this.#dirty = false;
       try {
-        const dt = this.#paused || this.#lastTime === undefined ? 0 : (now - this.#lastTime) / 1000;
-        await this.#renderFrame(dt);
-        this.#lastTime = this.#paused ? undefined : now;
+        const elapsed = this.#lastTime === undefined ? 0 : (now - this.#lastTime) / 1000;
+        await this.#renderFrame(this.#paused ? 0 : elapsed, this.#paused && this.#visorAnimating ? elapsed : 0);
+        this.#lastTime = this.#paused && !this.#visorAnimating ? undefined : now;
       } catch (error) {
         if (epoch === this.#epoch) this.#emit("error", error);
       } finally {
@@ -1523,7 +1531,7 @@ export class IcexivViewport extends HTMLElement {
           if (this.#accumulationFrames > 0) {
             this.#accumulationFrames--;
             this.#scheduleFrame();
-          } else if (this.#dirty || this.#pendingSeek !== null || (!this.#paused && (this.#actionActive || this.#actorPlaying || this.#residentPlaying || this.#playback))) {
+          } else if (this.#dirty || this.#visorAnimating || this.#pendingSeek !== null || (!this.#paused && (this.#actionActive || this.#actorPlaying || this.#residentPlaying || this.#playback))) {
             this.frame();
           }
         }

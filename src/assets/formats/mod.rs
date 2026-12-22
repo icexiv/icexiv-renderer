@@ -1,4 +1,5 @@
 pub mod eqp;
+pub mod gmp;
 pub mod havok;
 pub mod imc;
 pub mod lvb;

@@ -74,7 +74,7 @@ const ACTION_COMMANDS = new Set([
   "setActionOccurrenceEnabled", "actionElements", "directionalGoal", "actionTarget",
 ]);
 const DIRECT_COMMANDS = new Set([
-  "setResidentEnabled", "replayResident", "reparent", "setEntityVisible", "setAttributeVisible", "setTerrainPlateEdges", "entityWorld",
+  "setResidentEnabled", "replayResident", "reparent", "setEntityVisible", "setVisor", "setAttributeVisible", "setTerrainPlateEdges", "entityWorld",
   "randomState", "actorClothState", "setActorCloth", "actorPartialRigs", "actorPartialSkeleton", "setActorPartialPose",
   "clearActorPartial", "selectAnimation", "seekMotion", "setRenderSetting", "sceneEnvironment", "setColorLut", "setDepthOfField", "resetTemporalHistory",
 ]);
@@ -278,7 +278,7 @@ function draw(m, background) {
   const entity = m.entity ?? focus;
   const sequence = sequences.get(entity);
   const result = JSON.parse(viewer.step_and_render(metadata({
-    ...m.frameOptions,
+    ...m.frameOptions, visorDt: m.visorDt ?? 0,
     w, h, yaw, pitch, roll, distance, pan, dt, enabled, background, entity, transport: m.transport ?? transport, since: sequence?.warned, playing: m.playing ?? false,
   })));
   if (sequence?.timing?.loopRange && Number.isFinite(result.age)) {

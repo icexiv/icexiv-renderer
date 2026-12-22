@@ -21,9 +21,18 @@ pub(in crate::scene) struct PartialRig {
     inverse: Vec<Mat4>,
     delta: Vec<Mat4>,
     local_pose: Option<SkeletonPose>,
-    action_delta: Option<(Vec<Mat4>, [[f32; 2]; 6])>,
+    action: Option<ActionPose>,
+    visor_angles: [f32; 3],
     playback: Option<(Arc<PartialClip>, u64, bool)>,
 }
+#[derive(Debug, Clone)]
+struct ActionPose {
+    // Keep unmodified locals so an immediate toggle can be evaluated between samples.
+    pose: SkeletonPose,
+    delta: Vec<Mat4>,
+    wrinkles: [[f32; 2]; 6],
+}
+
 impl PartialRig {
     pub(in crate::scene) fn new(
         path: String,
@@ -102,7 +111,8 @@ impl PartialRig {
             inverse,
             delta: vec![Mat4::IDENTITY; n],
             local_pose: None,
-            action_delta: None,
+            action: None,
+            visor_angles: [0.; 3],
             playback: None,
         })
     }
@@ -127,21 +137,21 @@ impl PartialRig {
     }
 
     pub(in crate::scene) fn wrinkle_weights(&self) -> [[f32; 2]; 6] {
-        self.action_delta.as_ref().map_or_else(
+        self.action.as_ref().map_or_else(
             || self.wrinkle_channels(self.local_pose.as_ref()),
-            |(_, weights)| *weights,
+            |action| action.wrinkles,
         )
     }
 
     pub(in crate::scene) fn skin_delta(&self, bone: usize) -> Mat4 {
-        self.action_delta.as_ref().map_or(&self.delta, |(delta, _)| delta)[bone]
+        self.action.as_ref().map_or(&self.delta, |action| &action.delta)[bone]
     }
 
     pub(in crate::scene) fn set_locals(&mut self, trs: &[f32]) -> Result<()> {
         let rest = self.skeleton.rest_pose.iter()
             .flat_map(|b| b.translation.into_iter().chain(b.rotation).chain(b.scale));
         if rest.eq(trs.iter().copied()) {
-            self.clear();
+            self.clear()?;
         } else {
             self.pose(super::decode_actor_locals(&self.skeleton, trs)?)?;
             self.playback = None;
@@ -153,10 +163,11 @@ impl PartialRig {
         if let Some((_, start, _)) = &mut self.playback { *start = 0; }
     }
 
-    pub(in crate::scene) fn clear(&mut self) {
+    pub(in crate::scene) fn clear(&mut self) -> Result<()> {
+        self.delta = self.rest_delta()?;
         self.local_pose = None;
-        self.delta.fill(Mat4::IDENTITY);
         self.playback = None;
+        Ok(())
     }
 
     pub(in crate::scene) fn play(&mut self, pap: &[u8], name: &str, looping: bool, tick: u64) -> Result<f32> {
@@ -177,16 +188,26 @@ impl PartialRig {
         Ok(true)
     }
 
-    pub(in crate::scene) fn sample_action<'a>(&mut self, samples: impl Iterator<Item = (&'a PartialClip, f32, f32)>) -> Result<bool> {
+    pub(in crate::scene) fn sample_action<'a>(
+        &mut self,
+        samples: impl Iterator<Item = (&'a PartialClip, f32, f32)>,
+    ) -> Result<bool> {
         let mut samples = samples.peekable();
         if samples.peek().is_none() {
-            return Ok(self.action_delta.take().is_some());
+            return Ok(self.action.take().is_some());
         }
-        let mut pose = self.local_pose.clone().unwrap_or_else(|| SkeletonPose::rest_pose(&self.skeleton));
+        let mut pose = self
+            .local_pose
+            .clone()
+            .unwrap_or_else(|| SkeletonPose::rest_pose(&self.skeleton));
         for (clip, time, weight) in samples {
             pose = clip.sample_over(pose, time, weight)?;
         }
-        self.action_delta = Some((self.pose_delta(&pose)?, self.wrinkle_channels(Some(&pose))));
+        self.action = Some(ActionPose {
+            delta: self.pose_delta(&pose)?,
+            wrinkles: self.wrinkle_channels(Some(&pose)),
+            pose,
+        });
         Ok(true)
     }
 
@@ -196,16 +217,55 @@ impl PartialRig {
         Ok(())
     }
 
+    fn rest_delta(&self) -> Result<Vec<Mat4>> {
+        if self.visor_angles == [0.; 3] {
+            return Ok(vec![Mat4::IDENTITY; self.bind.len()]);
+        }
+        self.pose_delta(&SkeletonPose::rest_pose(&self.skeleton))
+    }
+
+    pub(in crate::scene) fn set_visor_angles(&mut self, angles: [f32; 3]) -> Result<()> {
+        if self.visor_angles == angles
+            || !crate::scene::visor::JOINTS
+                .iter()
+                .any(|name| self.skeleton.bone_index(name).is_some())
+        {
+            return Ok(());
+        }
+        self.visor_angles = angles;
+        self.delta = if let Some(pose) = &self.local_pose {
+            self.pose_delta(pose)?
+        } else {
+            self.rest_delta()?
+        };
+        if let Some(mut action) = self.action.take() {
+            action.delta = self.pose_delta(&action.pose)?;
+            self.action = Some(action);
+        }
+        Ok(())
+    }
+
     fn pose_delta(&self, pose: &SkeletonPose) -> Result<Vec<Mat4>> {
-        let d = crate::assets::world_matrices(&self.skeleton, pose)
+        let posed = crate::scene::visor::posed(&self.skeleton, pose, self.visor_angles);
+        let d = crate::assets::world_matrices(&self.skeleton, &posed)
             .iter()
-            .zip(&self.model_to_actor)
-            .zip(&self.inverse)
-            .map(|((m, transform), inv)| *transform * Mat4::from_cols_array(m) * *inv)
+            .enumerate()
+            .map(|(i, m)| {
+                let world = self.model_to_actor[i] * Mat4::from_cols_array(m);
+                // Preserve exact identity on untouched branches. Some IMC
+                // variants omit the entire articulated part.
+                if self.visor_angles != [0.; 3] && world == self.bind[i] {
+                    Mat4::IDENTITY
+                } else {
+                    world * self.inverse[i]
+                }
+            })
             .collect::<Vec<_>>();
         ensure!(d.iter().all(|m| m.is_finite()), "partial joint overflow");
         Ok(d)
     }
+
+
 }
 
 struct DecodedPartialClip<'a> {

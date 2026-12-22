@@ -14,6 +14,7 @@ fn test_draw_batch(
         lod: 0,
         lod_group: 0,
         model_path: "test.mdl".to_string(),
+        visor_part: false,
         material_slot: 0,
         layout: MaterialLayoutKind::CharacterPbr(PbrMap::Multi),
         material_bind_group_index: 0,

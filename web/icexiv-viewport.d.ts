@@ -320,6 +320,7 @@ export class IcexivViewport extends HTMLElement {
   /** Hot-swap an actor's PAP clip (with optional retargeting `poseSklb` and one-shot `intro` clip) in place without rebuilding GPU resources. */
   setActorClip(entity: string, options: ActorClipOptions): Promise<ActorClipResult>;
   /** Show or hide submeshes matching an MDL attribute name (e.g. `"atr_arrow"`), preserving unrelated hidden mesh indices. */
+  setVisor(entity: string, enabled: boolean, immediate?: boolean): Promise<void>;
   setAttributeVisible(entity: string, attribute: string, visible: boolean): Promise<void>;
   setTransportEntity(entity: string): Promise<void>;
   entityWorld(entity: string, bone?: string): Promise<Float32Array>;

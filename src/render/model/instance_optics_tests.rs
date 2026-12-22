@@ -772,3 +772,6 @@ fn retail_output_comparison() -> Result<()> {
     }
     Ok(())
 }
+
+#[path = "visor_tests.rs"]
+mod visor_tests;

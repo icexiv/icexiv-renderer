@@ -15,6 +15,7 @@ pub(super) struct ActorRig {
     partials: Vec<PartialRig>,
     base_inverse: Vec<Mat4>,
     base_skin: Vec<Mat4>,
+    visor_angles: [f32; 3],
     // Each qualified partial joint carries its own anchor in the base skeleton.
     joints: HashMap<String, (usize, usize, Option<(usize, usize)>)>,
     wrinkle_override: Option<[[f32; 2]; 6]>,
@@ -53,6 +54,7 @@ impl ActorRig {
             physics,
             base_inverse,
             base_skin: Vec::new(),
+            visor_angles: [0.; 3],
             joints,
             wrinkle_override: None,
             pose_override: None,
@@ -69,7 +71,8 @@ impl ActorRig {
     }
 
     fn pose(&mut self, skeleton: &ModelSkeleton, pose: &SkeletonPose) -> Result<(), SceneError> {
-        let skin: Vec<_> = world_matrices(skeleton, pose)
+        let posed = crate::scene::visor::posed(skeleton, pose, self.visor_angles);
+        let skin: Vec<_> = world_matrices(skeleton, &posed)
             .iter()
             .zip(&self.base_inverse)
             .map(|(world, inverse)| Mat4::from_cols_array(world) * *inverse)
@@ -128,6 +131,39 @@ fn actor_error(reason: impl std::fmt::Display) -> SceneError {
 }
 
 impl Entity {
+    /// None when the head has no enabled GMP record.
+    pub fn visor_state(&self) -> Option<crate::scene::VisorState> {
+        self.visor.map(|v| v.state(self.optics.visor_enabled))
+    }
+
+    pub(super) fn update_visor(
+        &mut self,
+        assets: &Assets,
+        tick: u64,
+        immediate: bool,
+    ) -> Result<(), SceneError> {
+        let Some(visor) = &mut self.visor else {
+            return Ok(());
+        };
+        if visor.step(tick, self.optics.visor_enabled, immediate) {
+            let angles = visor.angles;
+            self.pose_visor(assets, angles)?;
+        }
+        Ok(())
+    }
+
+    fn pose_visor(&mut self, assets: &Assets, angles: [f32; 3]) -> Result<(), SceneError> {
+        if let (Some(actor), Some(sk), Some(pose)) = (&mut self.actor, self.skeleton, &self.pose) {
+            actor.visor_angles = angles;
+            actor.pose(assets.skeleton(sk)?, pose)?;
+            for rig in &mut actor.partials {
+                rig.set_visor_angles(angles).map_err(actor_error)?;
+            }
+        }
+        self.pose_revision += 1;
+        Ok(())
+    }
+
     pub(crate) fn actor_wrinkle_weights(&self) -> Option<[[f32; 2]; 6]> {
         let actor = self.actor.as_ref()?;
         actor.wrinkle_override.or_else(|| {
@@ -240,6 +276,7 @@ impl Scene {
         bundle: impl Into<EntityBundle>,
     ) -> Result<InstanceId, SceneError> {
         let bundle = bundle.into();
+        let tick = self.clock.host_tick;
         if let (Some(parent), Some(anchor)) = (spec.parent, &spec.anchor_bone) {
             self.entity(parent)
                 .ok_or(SceneError::InvalidParentOrder)?
@@ -248,7 +285,7 @@ impl Scene {
         let mut initial_pose = None;
         let mut actor = None;
         if let Some(skeleton) = bundle.skeleton {
-            if !bundle.partials.is_empty()
+            if bundle.visor.is_some() || !bundle.partials.is_empty()
                 || bundle.action_pose_mode == ActionPoseMode::SkeletonLocals
             {
                 let pose = skeleton.scaled_rest_pose();
@@ -271,6 +308,7 @@ impl Scene {
         {
             let entity = self.entity_mut(root).unwrap();
             entity.actor = actor;
+            entity.visor = bundle.visor.map(|entry| crate::scene::visor::Visor::new(entry, tick));
             entity.action_pose_mode = bundle.action_pose_mode;
             entity.center_on_target_ring = bundle.center_on_target_ring;
             if let Some(pose) = initial_pose {
@@ -280,6 +318,7 @@ impl Scene {
             entity.bind_points = bundle.bind_points.into();
             entity.damage_bounds = bundle.damage_bounds.map(std::sync::Arc::new);
             entity.hidden_attributes = bundle.hidden_attributes;
+            entity.update_visor(assets, tick, true)?;
         }
         for piece in bundle.sub_pieces {
             let (piece_model, notes) = assets.insert_loaded_model(piece.model);
@@ -312,6 +351,7 @@ impl Scene {
         bundle: impl Into<EntityBundle>,
     ) -> Result<(), SceneError> {
         let bundle = bundle.into();
+        let tick = self.clock.host_tick;
         let entity = self.entity(id).ok_or_else(|| SceneError::UnknownEntity {
             id: id.0.to_string(),
         })?;
@@ -342,7 +382,7 @@ impl Scene {
         let mut next_pose = None;
         let mut next_actor = None;
         if let Some(skeleton) = &bundle.skeleton
-            && (!bundle.partials.is_empty()
+            && (bundle.visor.is_some() || !bundle.partials.is_empty()
                 || bundle.action_pose_mode == ActionPoseMode::SkeletonLocals)
         {
             let pose = entity
@@ -367,6 +407,7 @@ impl Scene {
                         .find(|r| r.path == rig.path && r.skeleton == rig.skeleton)
                     {
                         *rig = prev.clone();
+                        rig.set_visor_angles([0.; 3]).map_err(actor_error)?;
                     }
                 }
             }
@@ -405,6 +446,8 @@ impl Scene {
                 entity.pose_revision += 1;
             }
             entity.actor = next_actor;
+            entity.optics.visor_enabled = false;
+            entity.visor = bundle.visor.map(|entry| crate::scene::visor::Visor::new(entry, tick));
             entity.action_pose_mode = bundle.action_pose_mode;
             entity.center_on_target_ring = bundle.center_on_target_ring;
             if let Some(anim) = default_animation {
@@ -417,6 +460,7 @@ impl Scene {
             entity.bind_points = bundle.bind_points.into();
             entity.damage_bounds = bundle.damage_bounds.map(std::sync::Arc::new);
             entity.hidden_attributes = bundle.hidden_attributes;
+            entity.update_visor(assets, tick, true)?;
         }
         for piece in bundle.sub_pieces {
             let (piece_model, notes) = assets.insert_loaded_model(piece.model);
@@ -436,6 +480,50 @@ impl Scene {
         self.diagnostics.extend(diagnostics);
         self.set_collision(id, bundle.collision)?;
         self.set_resident_mounts(id, bundle.mounts)
+    }
+
+    /// Set a loaded helmet in place. Smooth GMP records advance on the
+    /// simulation clock unless immediate is requested. Unsupported hats are inert.
+    pub fn set_visor(
+        &mut self,
+        assets: &Assets,
+        id: InstanceId,
+        enabled: bool,
+        immediate: bool,
+    ) -> Result<(), SceneError> {
+        let tick = self.clock.host_tick;
+        let &index = self
+            .indices
+            .get(&id)
+            .ok_or_else(|| SceneError::UnknownEntity {
+                id: id.0.to_string(),
+            })?;
+        let entity = &mut self.entities[index];
+        if entity.visor.is_none() {
+            return Ok(());
+        }
+        self.revision += 1;
+        entity.optics.visor_enabled = enabled;
+        entity.update_visor(assets, tick, immediate)
+    }
+
+    /// Advance only helmet mechanisms while transport is paused. During
+    /// playback Scene::advance already advances them on the host clock.
+    pub fn advance_visors(&mut self, assets: &Assets, dt: f32) -> Result<(), SceneError> {
+        if !dt.is_finite() || dt < 0. {
+            return Err(SceneError::InvalidDelta);
+        }
+        for entity in &mut self.entities {
+            let Some(visor) = &mut entity.visor else {
+                continue;
+            };
+            if visor.advance(dt, entity.optics.visor_enabled, false) {
+                let angles = visor.angles;
+                entity.pose_visor(assets, angles)?;
+            }
+        }
+        self.revision += 1;
+        Ok(())
     }
 
     fn actor_entity_mut(&mut self, id: InstanceId) -> Result<&mut Entity, SceneError> {
@@ -548,7 +636,7 @@ impl Scene {
 
     pub fn clear_actor_partial(&mut self, id: InstanceId, path: &str) -> Result<(), SceneError> {
         let entity = self.actor_entity_mut(id)?;
-        entity.actor.as_mut().unwrap().partial_mut(path)?.clear();
+        entity.actor.as_mut().unwrap().partial_mut(path)?.clear().map_err(actor_error)?;
         entity.pose_revision += 1;
         Ok(())
     }
@@ -646,6 +734,7 @@ mod tests {
                 &mut assets,
                 EntitySpec::default(),
                 crate::scene::actor::ActorAssets {
+                    visor: None,
                     race_id: None,
                     physics: Default::default(),
                     model: crate::scene::empty_model_data(),
@@ -685,6 +774,7 @@ mod tests {
             let partial =
                 PartialRig::new("hair".into(), bones(&["root", "strand"]), &base, None, false).unwrap();
             ActorAssets {
+                visor: None,
                 race_id: None,
                 model: crate::scene::empty_model_data(),
                 options: Default::default(),
@@ -779,6 +869,7 @@ mod tests {
     fn replace_swaps_assembly_sub_pieces_while_preserving_user_children() {
         use crate::scene::bundle::{ActionPoseMode, EntityBundle, EntityPiece};
         let make_bundle = |skeleton: ModelSkeleton, sub_count: usize| EntityBundle {
+            visor: None,
             race_id: None,
             model: crate::scene::empty_model_data(),
             options: Default::default(),

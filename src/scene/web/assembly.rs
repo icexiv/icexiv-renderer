@@ -568,6 +568,9 @@ impl ViewportScene {
         } else {
             json!({})
         };
+        if self.scene.entities().iter().any(|e| e.visor_state().is_some_and(|v| v.transitioning)) {
+            out["visorAnimating"] = json!(true);
+        }
         if !transitions.is_empty() {
             out["transitions"] = json!(transitions);
         }

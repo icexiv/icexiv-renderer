@@ -2438,6 +2438,7 @@ fn flat_material_json_roundtrips_with_one_active_kind() {
 
 fn test_material() -> ModelMaterial {
     ModelMaterial {
+        dynamic_material_selector: 0,
         package: crate::assets::model::MaterialPackageFields {
             specular_type: MaterialSpecularType::Default,
             specular_type_raw: None,

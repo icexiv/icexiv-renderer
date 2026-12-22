@@ -17,6 +17,7 @@ pub mod protocol_ts;
 pub mod runtime;
 pub mod standalone;
 mod territory;
+mod visor;
 pub mod timeline;
 pub mod world_environment;
 #[cfg(target_arch = "wasm32")]
@@ -35,6 +36,7 @@ pub use protocol::{
     SceneEntityDoc, SceneEnvironment, SceneLighting, SceneSelection, StandaloneAnimationSpec,
     compile_scene_document,
 };
+pub use visor::VisorState;
 pub use runtime::{
     AnimationBinding, AnimationState, Entity, EntitySpec, InstanceId, Scene, SceneId,
 };

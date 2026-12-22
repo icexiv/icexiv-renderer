@@ -22,8 +22,9 @@ struct JointData {
     camera_light: vec4<f32>,
     camera_tint: vec4<f32>,
     camera_offset_scale: vec4<f32>,
-    optics: vec4<f32>, // iris sphere intensity, reserved
-    optics_flags: vec4<u32>, // Customize race, local wetness, custom light, inverse sphere
+    dynamic_emissive: vec4<f32>, // (RGB * visorScalar)^2 * A, A
+    optics_flags: vec3<u32>, // Customize race, local wetness, custom light | inverse sphere << 1
+    iris_gain: f32,
     matrices: array<mat4x4<f32>>,
 };
 

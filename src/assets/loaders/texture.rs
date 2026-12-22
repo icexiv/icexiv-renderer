@@ -465,6 +465,7 @@ pub(super) fn fallback_model_material(
     fallback: [f32; 3],
 ) -> ModelMaterial {
     ModelMaterial {
+        dynamic_material_selector: 0,
         package: crate::assets::model::MaterialPackageFields {
             flow_mode: MaterialFlowMode::Standard,
             specular_type: MaterialSpecularType::Default,

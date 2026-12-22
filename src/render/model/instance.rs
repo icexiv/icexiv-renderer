@@ -130,6 +130,8 @@ pub(crate) fn flatten_model_with_options_and_skeleton<M: ModelRenderData + ?Size
             lod: mesh.lod.level,
             lod_group,
             model_path: path.to_owned(),
+            visor_part: crate::assets::model::helmet_set(path).is_some()
+                && mesh.submesh.as_ref().is_some_and(|s| s.attribute_names.iter().any(|a| a == "atr_vsr")),
             material_slot: prepared_mesh.material_slot,
             material_bind_group_index: draw_batches.len(),
             aura_parts: mesh.submesh.as_ref().map_or(0, |submesh| {
@@ -585,6 +587,7 @@ pub(crate) struct DrawBatch {
     pub(crate) lod: u8,
     pub(crate) lod_group: usize,
     pub(crate) model_path: String,
+    pub(crate) visor_part: bool,
     pub(crate) material_slot: usize,
     pub(crate) material_bind_group_index: usize,
     pub(crate) character_alpha_split: bool,

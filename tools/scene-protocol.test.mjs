@@ -58,6 +58,14 @@ test("the WASM wire format preserves flattened asset recipes, actor rigs, and de
   assert.equal(result.instances[2].asset.resident, true);
 });
 
+test("visor targets and raw emissive channels round trip per entity", () => {
+  const optics = {visorEnabled: true, dynamicEmissiveMultiplier: [0.5, 1, 2, 0.25]};
+  const [head, other] = compile({entities: [{...rider, optics}, sword]}, {}).instances;
+  assert.equal(head.optics.visorEnabled, true);
+  assert.deepEqual(head.optics.dynamicEmissiveMultiplier, optics.dynamicEmissiveMultiplier);
+  assert.equal(other.optics, undefined);
+});
+
 test("instance optics survive compilation without changing default entities", () => {
   const optics = {
     rainWetness: 0.5, visorEnabled: true, probeMode: "world",

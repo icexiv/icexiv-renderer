@@ -422,7 +422,7 @@ fn resolve_surface_output(
     }
 
     // Camera fill uses the unmodified composite light direction, even on iris.
-    let custom = joint_data.optics_flags.z != 0u;
+    let custom = (joint_data.optics_flags.z & 1u) != 0u;
     let pair = select(joint_data.camera_light.xy, joint_data.camera_light.zw, skin);
     let preview = vec2<f32>(0., select(0., PREVIEW_LEGACY_FILL, hair || uses_legacy_colortable));
     let gains = select(preview, pair, custom);
@@ -466,13 +466,13 @@ fn resolve_surface_output(
         if available {
             let q = camera.env_rotation;
             let inv = normal + 2. * cross(q.xyz, cross(q.xyz, normal) - q.w * normal);
-            let axis = select(normal, inv, joint_data.optics_flags.w != 0u);
+            let axis = select(normal, inv, (joint_data.optics_flags.z & 2u) != 0u);
             let xy = vec2<f32>(dot(axis, camera.view_right.xyz), dot(axis, camera.view_up.xyz));
             let uv = vec2<f32>(0.5) + vec2<f32>(0.5, -0.5) * xy;
             let eye = sample_sphere(uv, layer);
             map = eye * eye;
         }
-        let gain = select(joint_data.optics.x, select(0., 1., available), joint_data.optics.x < 0.);
+        let gain = select(joint_data.iris_gain, select(0., 1., available), joint_data.iris_gain < 0.);
         let light_scale = 0.7 + 1.1 * saturate(dot(direct_light + fill_light * camera.viewport.w, y601));
         cloth.added += map * gain * light_scale * (0.4 + 0.6 * surface.mask.b);
     }
@@ -552,11 +552,16 @@ fn resolve_surface_output(
         uses_character_colortable_emissive_scale,
     );
     let unscaled_emissive = surface.emissive - surface.emissive_texture_term;
-    let source_emissive = select(
+    var source_emissive = select(
         surface.emissive_texture_term,
         surface.color_table_emissive,
         uses_character_colortable_emissive_scale,
     );
+    // Apply MaterialParameterDynamic to the selected source term, including
+    // characterinc, whose toon path bypasses the legacy luminance adjustment.
+    if material.draw_role_params.z >= 2. {
+        source_emissive *= joint_data.dynamic_emissive.rgb;
+    }
     let color = lit + unscaled_emissive + surface.ring_emission;
 
     var out: FragmentOutput;

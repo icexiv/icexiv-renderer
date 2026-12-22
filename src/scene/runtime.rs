@@ -135,6 +135,7 @@ pub struct Entity {
     damage_bounds: Option<Arc<super::damage_circle::DamageCircleRig>>,
     collision: Option<crate::assets::furniture::collision::CollisionMesh>,
     actor: Option<actor::ActorRig>,
+    visor: Option<super::visor::Visor>,
 }
 
 enum SceneWeather {
@@ -433,6 +434,7 @@ impl Scene {
             damage_bounds: None,
             collision: None,
             actor: None,
+            visor: None,
         });
         self.surface_revision += 1;
         self.revision += 1;
@@ -710,6 +712,7 @@ impl Scene {
 
     fn sample_animations(&mut self, assets: &Assets) -> Result<(), SceneError> {
         for index in 0..self.entities.len() {
+            self.entities[index].update_visor(assets, self.clock.host_tick, false)?;
             let id = self.entities[index].id;
             let action_time = self.action_age(id);
             let action_pose = self.actions.get_mut(&id)

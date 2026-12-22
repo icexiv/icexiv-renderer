@@ -1484,11 +1484,15 @@ impl ModelRenderContext {
 pub(crate) struct FrameLod {
     levels: Vec<Option<u8>>,
     hidden_parts: u32,
+    visor_enabled: bool,
 }
 
 impl FrameLod {
     fn includes(&self, batch: &DrawBatch) -> bool {
-        self.levels[batch.lod_group] == Some(batch.lod) && batch.aura_parts & self.hidden_parts == 0
+        self.levels[batch.lod_group] == Some(batch.lod)
+            && batch.aura_parts & self.hidden_parts == 0
+            // 445805..445847 enables atr_vsr when state bit 6 is clear.
+            && !(self.visor_enabled && batch.visor_part)
     }
 }
 
@@ -1501,7 +1505,11 @@ impl ModelInstance {
             let center = world.transform_point3((group.min + group.max) * 0.5);
             group.lod.selected_level(eye.distance_squared(center) / (scale * scale), forced)
         }).collect();
-        FrameLod { levels, hidden_parts: self.appearance.hidden_parts }
+        FrameLod {
+            levels,
+            hidden_parts: self.appearance.hidden_parts,
+            visor_enabled: self.optics.visor_enabled,
+        }
     }
 
     fn batches_for_lod(&self, lod: &FrameLod) -> impl Iterator<Item = &DrawBatch> {
@@ -1633,6 +1641,11 @@ impl ModelInstance {
             std::mem::offset_of!(JointStorageHeader, plate_edge) as u64,
             bytemuck::bytes_of(&[edges.x, edges.z, [edges.normal_bias, 0., 0., 0.]]),
         );
+    }
+
+    #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+    pub(crate) fn joint_handle(&self) -> wgpu::Buffer {
+        self.joint_buffer.clone()
     }
 
     fn upload_optics(&self, ctx: &ModelRenderContext) {

@@ -648,6 +648,7 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
     };
 
     ModelMaterial {
+        dynamic_material_selector: 0,
         package: crate::assets::model::MaterialPackageFields {
             toon_bands: 0,
             toon_ramp_texture,

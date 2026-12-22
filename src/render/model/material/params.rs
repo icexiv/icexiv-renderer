@@ -56,6 +56,7 @@ pub(crate) fn material_tile_lod_params<M: ModelRenderData + ?Sized>(
 
 pub(crate) fn fallback_material() -> ModelMaterial {
     ModelMaterial {
+        dynamic_material_selector: 0,
         package: crate::assets::model::MaterialPackageFields {
             specular_type: MaterialSpecularType::Default,
             specular_type_raw: None,

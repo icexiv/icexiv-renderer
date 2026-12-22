@@ -199,6 +199,7 @@ pub(crate) fn create_material_bind_groups<M: ModelRenderData + ?Sized>(
                 &neutral_storage,
                 &samplers,
                 batch.material_slot,
+                crate::assets::model::helmet_set(&batch.model_path).is_some(),
             )
         })
         .unzip();
@@ -250,6 +251,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     neutral_storage: &wgpu::Buffer,
     samplers: &[wgpu::Sampler; 3],
     material_slot: usize,
+    head_slot: bool,
 ) -> (MaterialBindings, wgpu::BindGroup) {
     use crate::assets::model::{
         CharacterShader as C, MaterialKind as K, OpticalParams as T, OrganicParams as O,
@@ -353,6 +355,11 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
             && crest_storage_size(t) <= device.limits().max_storage_buffer_binding_size
     });
     let mut role_params = draw_role_params(draw_role);
+    // Keep the material-change bit. Slot zero is the head equipment slot,
+    // independent of this batch's index in the assembled material array.
+    if head_slot && material.dynamic_material_selector == 0 {
+        role_params[2] += 2.;
+    }
     if housing_crest.is_some() || equipment_crest.is_some() {
         role_params[1] = 0.;
         role_params[3] = if housing_crest.is_some() { 2. } else { 1. };

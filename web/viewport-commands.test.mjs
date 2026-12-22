@@ -178,6 +178,19 @@ test("effect-worker routes setAttributeVisible and setActorClip commands", () =>
   assert.match(workerSource, /remoteResources\(m\.id,\s*"actorClip"\)/);
 });
 
+test("setVisor routes smooth and immediate toggles to the same actor", async () => {
+  const {sent} = createMockWorker();
+  const viewport = new IcexivViewport();
+  const source = { read: async () => new Uint8Array([1]) };
+  await viewport.loadScene({entities: [{id: "wearer", asset: {kind: "actor", customize: [], equipment: [], sklb: "skl"}}]}, {source});
+  await viewport.setVisor("chest", true);
+  await viewport.setVisor("wearer", false, true);
+  assert.deepEqual(sent.filter(m => m.type === "setVisor").map(m => [m.entity,m.enabled,m.immediate]),
+    [["wearer",true,false],["wearer",false,true]]);
+  assert.match(readFileSync(new URL("./effect-worker.js", import.meta.url), "utf8"), /"setVisor"/);
+  viewport.dispose();
+});
+
 test("setAttributeVisible validates input, resolves aliases, and dispatches command", async () => {
   const received = [];
   createMockWorker({

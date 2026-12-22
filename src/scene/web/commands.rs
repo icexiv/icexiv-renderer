@@ -38,6 +38,12 @@ pub(super) enum Command {
         entity: String,
         enabled: bool,
     },
+    SetVisor {
+        entity: String,
+        enabled: bool,
+        #[serde(default)]
+        immediate: bool,
+    },
     SetAttributeVisible {
         entity: String,
         attribute: String,
@@ -318,6 +324,10 @@ impl SceneViewportEngine {
             }
             Command::SetEntityVisible { entity, enabled } => {
                 world.scene.set_visible(world.id(&entity)?, enabled)?
+            }
+            Command::SetVisor { entity, enabled, immediate } => {
+                let id = world.id(&entity)?;
+                world.scene.set_visor(&world.assets, id, enabled, immediate)?;
             }
             Command::SetAttributeVisible {
                 entity,

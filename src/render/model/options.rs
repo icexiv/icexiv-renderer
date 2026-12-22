@@ -74,6 +74,8 @@ pub struct InstanceOptics {
     pub iris_sphere_gain: Option<f32>,
     pub iris_sphere_inverse_rotation: bool,
     pub visor_enabled: bool,
+    /// Head slot, selector 0. RGB is multiplied by the GMP scalar before
+    /// squaring and applying A. A does not affect geometry opacity.
     pub dynamic_emissive_multiplier: [f32; 4],
     /// Linear RGB and intensity. None follows the scene.
     pub camera_fill: Option<[f32; 4]>,

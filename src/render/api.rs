@@ -651,6 +651,11 @@ impl Renderer {
         Ok(())
     }
 
+    #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+    pub(crate) fn instance_handle(&self, scene: &Scene, id: InstanceId) -> wgpu::Buffer {
+        self.instances[&(scene.id(), id)].instance.joint_handle()
+    }
+
     fn sync_scene(&mut self, scene: &Scene, assets: &Assets) -> Result<(), RenderError> {
         let live_ids: HashSet<InstanceId> = scene.entities().iter().map(|e| e.id).collect();
         self.instances
@@ -701,6 +706,12 @@ impl Renderer {
             }
             let state = self.instances.get_mut(&state_key).unwrap();
             state.instance.optics = entity.optics;
+            let visor = entity.visor_state();
+            let scalar = visor.map_or(1., |v| v.scalar);
+            for lane in &mut state.instance.optics.dynamic_emissive_multiplier[..3] {
+                *lane *= scalar;
+            }
+            state.instance.optics.visor_enabled &= visor.is_some();
             state.instance.set_surfaces_visible(entity.visible);
             state.instance.set_appearance(&self.context, scene.action_appearance(entity));
             if state.terrain_plate_edges != entity.terrain_plate_edges {

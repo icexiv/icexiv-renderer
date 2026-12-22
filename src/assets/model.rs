@@ -375,6 +375,14 @@ pub struct ModelSubmeshInfo {
     pub bone_count: u16,
 }
 
+/// Resolve the actual head MDL after equipment and race fallback.
+pub(crate) fn helmet_set(path: &str) -> Option<u16> {
+    let path = path.split('#').next()?;
+    let (set, file) = path.strip_prefix("chara/equipment/e")?.split_once("/model/")?;
+    if !file.ends_with("_met.mdl") { return None; }
+    set.parse().ok()
+}
+
 impl ModelSubmeshInfo {
     /// MDL names are stored only for the set bits, in ascending bit order.
     pub fn attribute_entries(&self) -> impl Iterator<Item = (u32, &str)> {
@@ -744,6 +752,10 @@ impl Default for VerticalFogMaterial {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelMaterial {
+    /// Runtime g_MaterialParameterDynamic selector. Offline MTRL data has no
+    /// actor-side selector, so use the primary channel unless supplied.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub dynamic_material_selector: u8,
     pub slot: usize,
     pub material_index: u16,
     pub name: String,

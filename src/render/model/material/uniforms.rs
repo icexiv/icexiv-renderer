@@ -438,8 +438,9 @@ pub(crate) struct GpuInstanceOptics {
     pub light: [f32; 4],
     pub tint: [f32; 4],
     pub offset_scale: [f32; 4],
-    pub controls: [f32; 4],
-    pub flags: [u32; 4],
+    pub dynamic_emissive: [f32; 4],
+    pub flags: [u32; 3],
+    pub iris_gain: f32,
 }
 
 impl InstanceOptics {
@@ -457,6 +458,7 @@ impl InstanceOptics {
         let k = finite_or(self.wetness_scale, 1.).max(0.1);
         let h = finite_or(self.waterline_height, 0.);
         let [x, y, z] = self.camera_light_offset.map(|x| finite_or(x, 0.));
+        let [r, g, b, a] = self.dynamic_emissive_multiplier.map(|v| finite_or(v, 1.));
         GpuInstanceOptics {
             waterline: [-5. * k, -(h + 0.2) / k, lo, hi],
             light: self
@@ -468,18 +470,15 @@ impl InstanceOptics {
                 .unwrap_or([1.; 4])
                 .map(|x| finite_or(x, 1.).max(0.)),
             offset_scale: [x, y, z, finite_or(self.model_scale, 1.).max(0.)],
-            controls: [
-                self.iris_sphere_gain
-                    .map_or(-1., |x| finite_or(x, 0.).max(0.)),
-                0.,
-                0.,
-                0.,
-            ],
+            dynamic_emissive: [r * r * a, g * g * a, b * b * a, a],
+            iris_gain: self
+                .iris_sphere_gain
+                .map_or(-1., |x| finite_or(x, 0.).max(0.)),
             flags: [
                 u32::from(self.race_id.unwrap_or(0)),
                 u32::from(self.override_wetness || self.waterline_enabled || lo > 0.),
-                u32::from(self.camera_light.is_some()),
-                u32::from(self.iris_sphere_inverse_rotation),
+                u32::from(self.camera_light.is_some())
+                    | (u32::from(self.iris_sphere_inverse_rotation) << 1),
             ],
         }
     }
@@ -518,7 +517,15 @@ mod tests {
             ..Default::default()
         };
         let p = input.pack();
-        assert_eq!(p.flags, [3, 1, 0, 0]);
+        assert_eq!(p.flags, [3, 1, 0]);
+        assert_eq!(p.dynamic_emissive, [1.; 4]);
+        let dynamic = InstanceOptics {
+            dynamic_emissive_multiplier: [0.5, 1., 2., 0.5],
+            ..input
+        }
+        .pack();
+        assert_eq!(dynamic.dynamic_emissive, [0.125, 0.5, 2., 0.5]);
+        assert_eq!(std::mem::size_of::<JointStorageHeader>(), 352);
         assert_eq!(p.waterline, [-10., -0.5, 0.6, 1.]);
         let [x, y, lo, hi] = p.waterline;
         let sample = |height: f32| ((height * p.offset_scale[3] + y) * x).clamp(lo, hi);
@@ -571,6 +578,16 @@ mod tests {
                 "optics_flags",
                 std::mem::offset_of!(JointStorageHeader, optics)
                     + std::mem::offset_of!(GpuInstanceOptics, flags),
+            ),
+            (
+                "dynamic_emissive",
+                std::mem::offset_of!(JointStorageHeader, optics)
+                    + std::mem::offset_of!(GpuInstanceOptics, dynamic_emissive),
+            ),
+            (
+                "iris_gain",
+                std::mem::offset_of!(JointStorageHeader, optics)
+                    + std::mem::offset_of!(GpuInstanceOptics, iris_gain),
             ),
             ("matrices", std::mem::size_of::<JointStorageHeader>()),
         ] {
