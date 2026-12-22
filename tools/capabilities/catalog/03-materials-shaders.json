@@ -219,7 +219,7 @@
             "shaders/shading.wesl"
           ],
           "tests": [
-            "composed_iris_ring_constants_use_meddle_defaults_and_overrides"
+            "composed_iris_ring_constants_use_dxbc_defaults_and_overrides"
           ]
         },
         {
