@@ -156,8 +156,8 @@ fn refraction_shaders_stay_within_webgpu_resource_and_interstage_limits() {
         );
         // Refract uses one packed storage texture and decal lighting uses a separate one.
         assert!(
-            storage_textures <= 4,
-            "model.wgsl storage texture count {storage_textures} exceeds WebGPU limit 4"
+            storage_textures <= 2,
+            "model.wgsl storage texture count {storage_textures} exceeds requested limit 2"
         );
 
         let fs_refract = module
@@ -180,8 +180,8 @@ fn refraction_shaders_stay_within_webgpu_resource_and_interstage_limits() {
                 .filter(|m| matches!(m.binding, Some(wgpu::naga::Binding::Location { .. })))
                 .count();
             assert!(
-                location_count <= 15,
-                "inter-stage location count {location_count} exceeds WebGPU limit 15"
+                location_count <= 14,
+                "inter-stage location count {location_count} exceeds renderer limit 14"
             );
         }
     }
@@ -214,7 +214,7 @@ mod gpu_tests {
         let mut limits = ModelRenderContext::required_limits(adapter.limits());
         limits.max_sampled_textures_per_shader_stage = 16;
         limits.max_samplers_per_shader_stage = 16;
-        assert!(limits.max_storage_textures_per_shader_stage <= 4);
+        assert!(limits.max_storage_textures_per_shader_stage <= 2);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             required_limits: limits,
             ..Default::default()
@@ -668,6 +668,29 @@ mod gpu_tests {
                     assert!(empty == cloth && cloth == both, "submerged mirror leak");
                 }
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mirror_never_advances_main_view_history() -> anyhow::Result<()> {
+        let mut ctx = strict_webgpu_context(4)?;
+        let model = ctx.create_model(&build_water_scene(1.), Default::default());
+        let o = ModelRenderOptions {
+            taa_enabled: true,
+            auto_exposure: true,
+            ..Default::default()
+        };
+        for i in 1..=2 {
+            render_rgba(&mut ctx, &[&model], [96, 96], 0., 0.65, 1.6, o)?;
+            assert!(
+                ctx.frame_ledger()
+                    .passes
+                    .iter()
+                    .any(|p| p.phase == "Mirror")
+            );
+            assert_eq!(ctx.frame_ledger().effective_samples, 1);
+            assert_eq!(ctx.targets.temporal.samples(), i);
         }
         Ok(())
     }

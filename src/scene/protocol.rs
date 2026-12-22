@@ -305,6 +305,8 @@ pub struct EntityVariantSpec {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneEntityDoc {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optics: Option<crate::render::InstanceOptics>,
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transform: Option<Matrix4>,
@@ -391,6 +393,8 @@ pub struct CompiledLink {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompiledInstance {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optics: Option<crate::render::InstanceOptics>,
     pub id: String,
     pub asset: EntityAssetSpec,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -434,6 +438,7 @@ pub fn compile_scene_document(
         .unwrap_or(&default_selection);
 
     struct ResolvedNode {
+        optics: Option<crate::render::InstanceOptics>,
         asset: EntityAssetSpec,
         motion: Option<EntityMotionSpec>,
         transform: Option<Matrix4>,
@@ -500,6 +505,7 @@ pub fn compile_scene_document(
         nodes.insert(
             entity.id.clone(),
             ResolvedNode {
+                optics: entity.optics,
                 asset: resolved_asset,
                 motion: entity.motion.clone(),
                 transform: entity.transform,
@@ -697,6 +703,7 @@ pub fn compile_scene_document(
                 == Some(MotionClockMode::Parent),
         };
         instances.push(CompiledInstance {
+            optics: node.optics,
             id: id.clone(),
             asset: node.asset.clone(),
             motion: node.motion.clone(),
@@ -728,6 +735,7 @@ mod tests {
 
     fn mesh_entity(id: &str) -> SceneEntityDoc {
         SceneEntityDoc {
+            optics: None,
             id: id.to_owned(),
             transform: None,
             motion: None,
@@ -794,6 +802,7 @@ mod tests {
         let doc = SceneDocument {
             entities: vec![
                 SceneEntityDoc {
+                    optics: None,
                     id: "actor".into(),
                     transform: None,
                     motion: None,
@@ -809,6 +818,7 @@ mod tests {
                     variants: None,
                 },
                 SceneEntityDoc {
+                    optics: None,
                     id: "chest".into(),
                     transform: None,
                     motion: None,

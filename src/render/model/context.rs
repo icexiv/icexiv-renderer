@@ -3,9 +3,11 @@ use std::sync::Arc;
 
 mod device;
 #[cfg(test)]
-pub(super) use device::pipeline_entries;
+pub(super) use device::{auxiliary_layouts, pipeline_entries};
 mod frame;
 mod frame_plan;
+mod ledger;
+pub use ledger::{DeviceCapabilities, FramePass, FrameResourceLedger, FrameTargetCost};
 mod frame_target;
 mod particles;
 mod pipeline_cache;
@@ -654,6 +656,10 @@ fn vfx_scene_sampler_layout_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 /// 应在同一渲染目标上跨模型复用；模型相关状态由 [`ModelRenderContext::create_model`]
 /// 生成 [`ModelInstance`]，切换模型时只重建 instance。
 pub struct ModelRenderContext {
+    capabilities: DeviceCapabilities,
+    requested_samples: u32,
+    ledger: FrameResourceLedger,
+    depth: Option<wgpu::TextureView>,
     pub(crate) gpu: SharedGpu,
     pipelines: PipelineCache,
     targets: RenderTargets,
@@ -697,6 +703,7 @@ impl GpuModelAsset {
 /// `asset`; transform, skinning, visibility and transparent sorting remain
 /// instance-local because they change every frame.
 pub struct ModelInstance {
+    pub optics: InstanceOptics,
     asset: Arc<GpuModelAsset>,
     world: glam::Mat4,
     surfaces_visible: bool,
@@ -1097,9 +1104,17 @@ impl ModelRenderContext {
         Self::new_with_msaa(device, queue, format, 1)
     }
 
-    /// 当前场景管线与 HDR 附件的采样数；宿主深度附件必须与之匹配。
+    /// Requested sample count. The frame ledger reports the effective count after fallback.
     pub fn msaa_samples(&self) -> u32 {
-        self.gpu.msaa_samples
+        self.requested_samples
+    }
+
+    pub fn device_capabilities(&self) -> &DeviceCapabilities {
+        &self.capabilities
+    }
+
+    pub fn frame_ledger(&self) -> &FrameResourceLedger {
+        &self.ledger
     }
 
     /// 为 `model` 同步创建 GPU 实例：展平几何、上传顶点/索引缓冲并构建全部
@@ -1514,6 +1529,7 @@ impl ModelInstance {
         Self {
             asset,
             world: glam::Mat4::IDENTITY,
+            optics: Default::default(),
             surfaces_visible: true,
             vertical_fog_gain: 1.,
             appearance: Default::default(),
@@ -2009,3 +2025,7 @@ pub(crate) fn sorted_scene_transparent_triangles(
 #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
 #[path = "pipeline_visual_tests.rs"]
 pub(super) mod pipeline_visual_tests;
+
+#[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+#[path = "context/output_cards.rs"]
+mod output_cards;

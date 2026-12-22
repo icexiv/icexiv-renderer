@@ -107,6 +107,7 @@ impl From<&[Resource]> for Resources {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Features {
     pub point: bool,
     pub material: bool,
@@ -377,6 +378,62 @@ mod tests {
             );
             assert_eq!(plan.active(Phase::HistoryCopy), history);
             assert!(plan.reads(Resource::TemporalHistory));
+        }
+    }
+}
+
+/// Solve before allocating any viewport-dependent attachments. Never promote
+/// an explicit preset or exceed the host cap, even for a mandatory-only frame.
+pub(super) fn solve<T>(
+    caps: &DeviceCapabilities,
+    mut o: ModelRenderOptions,
+    mut evaluate: impl FnMut(ModelRenderOptions) -> (T, FrameResourceLedger),
+) -> Result<(ModelRenderOptions, T, FrameResourceLedger), crate::render::RenderError> {
+    use QualityTier::*;
+    if o.quality_tier == Auto {
+        o.quality_tier = High;
+    }
+    o.msaa_samples = o.msaa_samples();
+    if !caps.sample_counts.contains(&o.msaa_samples) {
+        o.msaa_samples = 1;
+    }
+    loop {
+        if o.quality_tier == Low {
+            o.skin_screen_diffusion = false;
+            o.bloom = false;
+            o.ssao_enabled = false;
+            o.shadows_enabled = false;
+            o.water_planar_reflections = false;
+            o.weighted_oit = false;
+            o.depth_of_field = None;
+        }
+        let (plan, ledger) = evaluate(o);
+        let required = ledger
+            .passes
+            .iter()
+            .map(|p| p.color_bytes_per_sample)
+            .max()
+            .unwrap_or(0);
+        if ledger.peak_bytes <= o.offscreen_budget_bytes && required <= caps.color_bytes_per_sample
+        {
+            return Ok((o, plan, ledger));
+        }
+        if o.msaa_samples > 1 {
+            o.msaa_samples = 1;
+        } else if o.quality_tier == High {
+            o.quality_tier = Medium;
+        } else if o.quality_tier == Medium {
+            o.quality_tier = Low;
+        } else if o.taa_enabled {
+            // Preserve requested temporal AA until history itself prevents fit.
+            o.taa_enabled = false;
+        } else {
+            return Err(crate::render::RenderError::FrameBudget {
+                bytes: ledger.peak_bytes,
+                limit: o.offscreen_budget_bytes,
+                color: required,
+                color_limit: caps.color_bytes_per_sample,
+            });
         }
     }
 }

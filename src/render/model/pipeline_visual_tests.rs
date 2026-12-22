@@ -384,6 +384,7 @@ fn gpu_declarative_two_entity_updates_and_three_clocks() -> Result<()> {
     };
     for (name, x, asset) in [("scroll", -1., scroll), ("weapon", 1., weapon)] {
         doc.entities.push(SceneEntityDoc {
+            optics: None,
             id: name.into(),
             transform: Some(glam::Mat4::from_translation(glam::Vec3::X * x).to_cols_array()),
             asset: Some(asset),

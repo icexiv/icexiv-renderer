@@ -50,6 +50,21 @@ struct ScreenEffectPass {
 }
 
 impl PostProcessState {
+    pub(super) fn release_inactive(&mut self, soft: bool, mask: bool, screen: bool, history: bool) {
+        if !soft {
+            self.soft_depth_view = None;
+        }
+        if !history {
+            self.previous_scene = None;
+        }
+        if !screen {
+            self.screen_copy = None;
+            self.effect_passes.clear();
+        }
+        if !mask && self.parallel_mask_view.take().is_some() {
+            self.effect_passes.clear();
+        }
+    }
     pub(super) fn prepare_snapshots(&mut self, device: &wgpu::Device, screen: bool, history: bool) {
         let make = |label| {
             create_post_texture(

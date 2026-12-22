@@ -58,6 +58,7 @@ pub struct AnimationState {
 
 #[derive(Clone, Debug)]
 pub struct EntitySpec {
+    pub optics: crate::render::InstanceOptics,
     pub motion: EntityMotionSpec,
     pub name: Option<String>,
     pub model: AssetId,
@@ -78,6 +79,7 @@ pub struct EntitySpec {
 impl Default for EntitySpec {
     fn default() -> Self {
         Self {
+            optics: Default::default(),
             motion: EntityMotionSpec::default(),
             name: None,
             model: AssetId::from_key("invalid-default-model"),
@@ -96,6 +98,7 @@ impl Default for EntitySpec {
 
 #[derive(Clone, Debug)]
 pub struct Entity {
+    pub optics: crate::render::InstanceOptics,
     pub id: InstanceId,
     pub name: Option<String>,
     pub model: AssetId,
@@ -160,6 +163,8 @@ pub struct Scene {
     diagnostics: Vec<DiagnosticEvent>,
     actions: HashMap<InstanceId, action::SceneAction>,
     ground: Arc<super::timeline::ground::SceneGround>,
+    /// Explicit discontinuities, independent of ordinary per-frame scene revisions.
+    history_epoch: u64,
     surface_revision: u64,
     next_instance: u64,
     revision: u64,
@@ -192,6 +197,7 @@ impl Scene {
             diagnostics: Vec::new(),
             actions: HashMap::new(),
             ground: Arc::default(),
+            history_epoch: 0,
             surface_revision: 0,
             next_instance: 1,
             revision: 0,
@@ -206,6 +212,10 @@ impl Scene {
         &self.clock
     }
 
+    pub(crate) fn history_clock(&self) -> (u64, u64) {
+        (self.history_epoch, self.clock.host_tick)
+    }
+
     pub fn is_paused(&self) -> bool {
         self.paused
     }
@@ -214,6 +224,7 @@ impl Scene {
     /// overrides and attachment state survive replay.
     pub fn reset(&mut self) {
         self.particles.reset();
+        self.history_epoch += 1;
         self.clock.reset();
         self.motion_origin = 0.;
         self.reset_residents();
@@ -239,10 +250,12 @@ impl Scene {
     }
 
     pub fn play(&mut self) {
+        if self.paused { self.history_epoch += 1; }
         self.paused = false;
     }
 
     pub fn pause(&mut self) {
+        if !self.paused { self.history_epoch += 1; }
         self.paused = true;
     }
 
@@ -384,6 +397,7 @@ impl Scene {
             self.names.insert(name.clone(), id);
         }
         self.entities.push(Entity {
+            optics: spec.optics,
             id,
             name: spec.name,
             model: spec.model,
@@ -1044,5 +1058,19 @@ mod tests {
             scene.set_attribute_visible(&assets, InstanceId(9999), "atr_arrow", true),
             Err(SceneError::UnknownEntity { .. })
         ));
+    }
+
+    #[test]
+    fn history_clock_marks_pause_resume_reset_and_seek() {
+        let mut scene = Scene::new();
+        let assets = Assets::new();
+        let epoch = scene.history_clock().0;
+        scene.pause();
+        scene.pause();
+        assert_eq!(scene.history_clock().0, epoch + 1);
+        scene.play();
+        scene.reset();
+        scene.seek_motion(&assets, 1.).unwrap();
+        assert_eq!(scene.history_clock().0, epoch + 4);
     }
 }

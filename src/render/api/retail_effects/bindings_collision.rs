@@ -19,10 +19,10 @@ fn retail_directional_light_and_both_quakes_change_the_character_frame() -> Resu
     let document = streams.register();
     let mut batch = ctx.create_vfx_particles(&[], &[]);
     let mut render = |batches: &[&crate::render::VfxParticles]| -> Result<Vec<u8>> {
-        ctx.render_scene_with_vfx_batches(
+        ctx.render_frame(
             &instances,
             &view,
-            &scene.renderer.depth.as_ref().unwrap().1,
+            None,
             [96; 2],
             0.,
             0.2,
@@ -32,7 +32,7 @@ fn retail_directional_light_and_both_quakes_change_the_character_frame() -> Resu
             batches,
             &[],
             &[],
-        );
+        )?;
         Ok(test_support::read_texture_rgba(ctx, &texture, 96, 96)?)
     };
     let baseline = render(&[])?;

@@ -226,7 +226,20 @@ export interface EntityVariant {
   asset: EntityAsset;
 }
 
+export interface InstanceOptics {
+  raceId?: number | null;
+  rainWetness?: number;
+  waterWetness?: number;
+  waterlineHeight?: number;
+  waterlineEnabled?: boolean;
+  visorEnabled?: boolean;
+  dynamicEmissiveMultiplier?: [number, number, number, number];
+  cameraFill?: [number, number, number, number] | null;
+  probeMode?: "scene" | "studio" | "world";
+}
+
 export type SceneEntity = {
+  optics?: InstanceOptics;
   id: string;
   transform?: Matrix;
   motion?: EntityMotion;
@@ -269,6 +282,7 @@ export interface CompiledLink {
 }
 
 export interface CompiledInstance {
+  optics?: InstanceOptics;
   id: string;
   asset: EntityAsset;
   motion?: EntityMotion;

@@ -95,54 +95,7 @@ impl ModelRenderContext {
         let post_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("HDR postprocess bind group layout"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 2,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 3,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 4,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                ],
+                entries: &post_entries(),
             });
         let post_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("model-bloom-pass pipeline layout"),
@@ -158,164 +111,12 @@ impl ModelRenderContext {
         let vfx_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("model vfx particle bind group layout"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 2,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 3,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 4,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 5,
-                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 6,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 7,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 8,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 9,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 10,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 11,
-                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Storage { read_only: true },
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 12,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 13,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 14,
-                        visibility: wgpu::ShaderStages::VERTEX,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Storage { read_only: true },
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 15,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 16,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                    cube_texture_layout_entry(17),
-                    vfx_scene_sampler_layout_entry(18),
-                ],
+                entries: &vfx_entries(),
             });
         let vfx_scene_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("model vfx scene-copy bind group layout"),
-                entries: &[
-                    vfx_scene_texture_layout_entry(2),
-                    vfx_scene_texture_layout_entry(3),
-                    cube_texture_layout_entry(4),
-                    vfx_scene_sampler_layout_entry(5),
-                    vfx_scene_texture_layout_entry(6),
-                    vfx_scene_sampler_layout_entry(7),
-                ],
+                entries: &vfx_scene_entries(),
             });
         let vfx_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("model vfx particle pipeline layout"),
@@ -326,90 +127,17 @@ impl ModelRenderContext {
             ],
             immediate_size: 0,
         });
-        let vfx_soft_depth_bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("model vfx soft-particle depth bind group layout"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: if msaa_samples > 1 { 1 } else { 0 },
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Depth,
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: msaa_samples > 1,
-                        },
-                        count: None,
-                    },
-                    vfx_scene_texture_layout_entry(2),
-                    vfx_scene_texture_layout_entry(3),
-                    cube_texture_layout_entry(4),
-                    vfx_scene_sampler_layout_entry(5),
-                    vfx_scene_texture_layout_entry(6),
-                    vfx_scene_sampler_layout_entry(7),
-                ],
-            });
-        let vfx_soft_pipeline_layout =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("model vfx soft-particle pipeline layout"),
-                bind_group_layouts: &[
-                    Some(&vfx_camera_layout),
-                    Some(&vfx_bind_group_layout),
-                    Some(&vfx_soft_depth_bind_group_layout),
-                ],
-                immediate_size: 0,
-            });
-        let vfx_decal_bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("model vfx decal projection bind group layout"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Storage { read_only: true },
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Depth,
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: msaa_samples > 1,
-                        },
-                        count: None,
-                    },
-                    vfx_scene_texture_layout_entry(2),
-                    vfx_scene_texture_layout_entry(3),
-                    cube_texture_layout_entry(4),
-                    vfx_scene_sampler_layout_entry(5),
-                    vfx_scene_texture_layout_entry(6),
-                    vfx_scene_sampler_layout_entry(7),
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 8,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Depth,
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: msaa_samples > 1,
-                        },
-                        count: None,
-                    },
-                ],
-            });
-        let vfx_decal_pipeline_layout =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("model vfx decal pipeline layout"),
-                bind_group_layouts: &[
-                    Some(&vfx_camera_layout),
-                    Some(&vfx_bind_group_layout),
-                    Some(&vfx_decal_bind_group_layout),
-                ],
-                immediate_size: 0,
-            });
+        let (
+            vfx_soft_depth_bind_group_layout,
+            vfx_soft_pipeline_layout,
+            vfx_decal_bind_group_layout,
+            vfx_decal_pipeline_layout,
+        ) = sample_layouts(
+            &device,
+            &vfx_camera_layout,
+            &vfx_bind_group_layout,
+            msaa_samples,
+        );
         let vfx_decal_vertex_buffer =
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("model vfx decal cube vertices"),
@@ -551,6 +279,10 @@ impl ModelRenderContext {
         });
 
         Self {
+            capabilities: DeviceCapabilities::new(device.limits(), device.features()),
+            requested_samples: msaa_samples,
+            ledger: Default::default(),
+            depth: None,
             gpu: SharedGpu {
                 material_textures: Default::default(),
                 device,
@@ -746,4 +478,408 @@ pub(in crate::render::model) fn pipeline_entries(
         dissolve::layout_entries(),
         extra,
     ]
+}
+
+fn sample_layouts(
+    device: &wgpu::Device,
+    vfx_camera_layout: &wgpu::BindGroupLayout,
+    vfx_bind_group_layout: &wgpu::BindGroupLayout,
+    msaa_samples: u32,
+) -> (
+    wgpu::BindGroupLayout,
+    wgpu::PipelineLayout,
+    wgpu::BindGroupLayout,
+    wgpu::PipelineLayout,
+) {
+    let vfx_soft_depth_bind_group_layout =
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("model vfx soft-particle depth bind group layout"),
+            entries: &vfx_soft_depth_entries(msaa_samples),
+        });
+    let vfx_soft_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("model vfx soft-particle pipeline layout"),
+        bind_group_layouts: &[
+            Some(vfx_camera_layout),
+            Some(vfx_bind_group_layout),
+            Some(&vfx_soft_depth_bind_group_layout),
+        ],
+        immediate_size: 0,
+    });
+    let vfx_decal_bind_group_layout =
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("model vfx decal projection bind group layout"),
+            entries: &vfx_decal_entries(msaa_samples),
+        });
+    let vfx_decal_pipeline_layout =
+        device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("model vfx decal pipeline layout"),
+            bind_group_layouts: &[
+                Some(vfx_camera_layout),
+                Some(vfx_bind_group_layout),
+                Some(&vfx_decal_bind_group_layout),
+            ],
+            immediate_size: 0,
+        });
+
+    (
+        vfx_soft_depth_bind_group_layout,
+        vfx_soft_pipeline_layout,
+        vfx_decal_bind_group_layout,
+        vfx_decal_pipeline_layout,
+    )
+}
+
+impl ModelRenderContext {
+    // Keep assets, globals and user-provided textures. Only sample-dependent
+    // pipelines, bindings and attachments change between 1x and 4x.
+    pub(super) fn switch_samples(&mut self, samples: u32) {
+        let g = &mut self.gpu;
+        if g.msaa_samples == samples {
+            return;
+        }
+        g.msaa_samples = samples;
+        (
+            g.vfx_soft_depth_bind_group_layout,
+            g.vfx_soft_pipeline_layout,
+            g.vfx_decal_bind_group_layout,
+            g.vfx_decal_pipeline_layout,
+        ) = sample_layouts(
+            &g.device,
+            &g.vfx_camera_layout,
+            &g.vfx_bind_group_layout,
+            samples,
+        );
+        let p = &mut self.pipelines;
+        p.model_pipelines.clear();
+        p.sky_pipelines.clear();
+        p.vfx_pipelines.clear();
+        p.vfx_depth_copy_pipeline = None;
+        p.vfx_soft_pipelines.clear();
+        p.vfx_decal_shader = None;
+        p.vfx_decal_pipelines.clear();
+        let t = &mut self.targets;
+        t.bindings = Default::default();
+        t.oit = None;
+        t.vertical_fog = None;
+        t.diffusion = None;
+        t.refraction = None;
+        t.water_receiver = None;
+        t.material_decals = None;
+        t.post_process = None;
+        t.lens = None;
+        self.depth = None;
+        self.reset_temporal_history();
+    }
+}
+
+fn vfx_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
+    vec![
+        wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 3,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 4,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 5,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 6,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 7,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 8,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 9,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 10,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 11,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 12,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 13,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 14,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 15,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 16,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
+        cube_texture_layout_entry(17),
+        vfx_scene_sampler_layout_entry(18),
+    ]
+}
+
+fn vfx_scene_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
+    vec![
+        vfx_scene_texture_layout_entry(2),
+        vfx_scene_texture_layout_entry(3),
+        cube_texture_layout_entry(4),
+        vfx_scene_sampler_layout_entry(5),
+        vfx_scene_texture_layout_entry(6),
+        vfx_scene_sampler_layout_entry(7),
+    ]
+}
+
+fn vfx_soft_depth_entries(msaa_samples: u32) -> Vec<wgpu::BindGroupLayoutEntry> {
+    vec![
+        wgpu::BindGroupLayoutEntry {
+            binding: if msaa_samples > 1 { 1 } else { 0 },
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Depth,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: msaa_samples > 1,
+            },
+            count: None,
+        },
+        vfx_scene_texture_layout_entry(2),
+        vfx_scene_texture_layout_entry(3),
+        cube_texture_layout_entry(4),
+        vfx_scene_sampler_layout_entry(5),
+        vfx_scene_texture_layout_entry(6),
+        vfx_scene_sampler_layout_entry(7),
+    ]
+}
+
+fn vfx_decal_entries(msaa_samples: u32) -> Vec<wgpu::BindGroupLayoutEntry> {
+    vec![
+        wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Depth,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: msaa_samples > 1,
+            },
+            count: None,
+        },
+        vfx_scene_texture_layout_entry(2),
+        vfx_scene_texture_layout_entry(3),
+        cube_texture_layout_entry(4),
+        vfx_scene_sampler_layout_entry(5),
+        vfx_scene_texture_layout_entry(6),
+        vfx_scene_sampler_layout_entry(7),
+        wgpu::BindGroupLayoutEntry {
+            binding: 8,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Depth,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: msaa_samples > 1,
+            },
+            count: None,
+        },
+    ]
+}
+
+fn post_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
+    vec![
+        wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 2,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 3,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 4,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+    ]
+}
+
+#[cfg(test)]
+pub(in crate::render::model) fn auxiliary_layouts()
+-> Vec<(&'static str, [Vec<wgpu::BindGroupLayoutEntry>; 4])> {
+    let mut layouts = Vec::new();
+    let mut push = |name, a, b, c| layouts.push((name, [a, b, c, vec![]]));
+    let camera = || vec![visibility::uniform_layout()];
+    push("VFX", camera(), vfx_entries(), vfx_scene_entries());
+    for samples in [1, 4] {
+        push(
+            "VFX soft",
+            camera(),
+            vfx_entries(),
+            vfx_soft_depth_entries(samples),
+        );
+        push(
+            "VFX decal",
+            camera(),
+            vfx_entries(),
+            vfx_decal_entries(samples),
+        );
+        push("lens", lens::entries(samples > 1), vec![], vec![]);
+        push(
+            "refraction depth",
+            refraction::depth_entries(samples > 1),
+            vec![],
+            vec![],
+        );
+    }
+    push(
+        "sky",
+        visibility::camera_layout(),
+        environment::sky_entries(),
+        vec![],
+    );
+    push("post", post_entries(), vec![], vec![]);
+    push("graded compose", post_entries(), grading::entries(), vec![]);
+    layouts
 }

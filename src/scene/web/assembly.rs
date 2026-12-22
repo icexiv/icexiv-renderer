@@ -109,6 +109,7 @@ impl ViewportScene {
         let parent = n.link.parent.as_deref().map(|p| self.id(p)).transpose()?;
         let motion = n.motion.unwrap_or_default();
         let spec = EntitySpec {
+            optics: n.optics.unwrap_or_default(),
             name: Some(name.clone()),
             parent,
             anchor_bone: n.link.anchor,

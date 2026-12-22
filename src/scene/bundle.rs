@@ -43,6 +43,7 @@ pub struct EntityPiece {
 /// assemble game files into an `EntityBundle`, and `Scene` installs its components
 /// uniformly.
 pub struct EntityBundle {
+    pub race_id: Option<u8>,
     pub model: LoadedModel,
     pub options: PreparedModelOptions,
     pub skeleton: Option<ModelSkeleton>,
@@ -74,6 +75,7 @@ impl From<ActorAssets> for EntityBundle {
             damage_bounds: Some(data.damage_bounds),
             collision: None,
             center_on_target_ring: true,
+            race_id: data.race_id,
             action_pose_mode: ActionPoseMode::SkeletonLocals,
             hidden_attributes: Default::default(),
         }
@@ -95,6 +97,7 @@ impl From<PropAssets> for EntityBundle {
             damage_bounds: data.bounds,
             collision: None,
             center_on_target_ring: false,
+            race_id: None,
             action_pose_mode: ActionPoseMode::RootTransform,
             hidden_attributes: Default::default(),
         }
@@ -355,6 +358,7 @@ impl EntityBundle {
             damage_bounds,
             collision: prepared.collision,
             center_on_target_ring,
+            race_id: None,
             action_pose_mode: ActionPoseMode::RootTransform,
             hidden_attributes,
         })

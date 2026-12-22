@@ -80,7 +80,7 @@ pub(super) struct MaterialDecalPass {
     camera_layout: wgpu::BindGroupLayout,
     read_view: wgpu::TextureView,
     seed: HashMap<MaterialLayoutKind, [SurfacePipeline; 2]>,
-    pub(super) lighting: HashMap<MaterialLayoutKind, [SurfacePipeline; 2]>,
+    pub(super) lighting: HashMap<(MaterialLayoutKind, bool), [SurfacePipeline; 2]>,
     pub(super) camera: wgpu::BindGroup,
     project: HashMap<VfxBlendMode, wgpu::RenderPipeline>,
     resolve: wgpu::RenderPipeline,
@@ -135,14 +135,15 @@ impl MaterialDecalPass {
         &mut self,
         context: &ModelRenderContext,
         kind: MaterialLayoutKind,
+        debug: bool,
     ) {
-        if self.seed.contains_key(&kind) {
+        if self.lighting.contains_key(&(kind, debug)) {
             return;
         }
         let device = &context.gpu.device;
         let samples = context.gpu.msaa_samples;
-        let model = context.model_shader(kind, false);
-        let surface = |camera, entry| {
+        let surface = |camera, entry, debug| {
+            let model = context.model_shader(kind, debug);
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(entry),
                 immediate_size: 0,
@@ -166,10 +167,13 @@ impl MaterialDecalPass {
                 )
             })
         };
-        let seed = surface(&context.gpu.camera_layout, "fs_decal_material_seed");
-        let lighting = surface(&self.camera_layout, "fs_decal_material_lighting");
-        self.seed.insert(kind, seed);
-        self.lighting.insert(kind, lighting);
+        // The seed always stores encoded albedo. Only the lighting pass
+        // selects the same debug permutation as ordinary opaque surfaces.
+        self.seed.entry(kind).or_insert_with(|| {
+            surface(&context.gpu.camera_layout, "fs_decal_material_seed", false)
+        });
+        let lighting = surface(&self.camera_layout, "fs_decal_material_lighting", debug);
+        self.lighting.insert((kind, debug), lighting);
     }
     pub(super) fn new(context: &mut ModelRenderContext, viewport: [u32; 2]) -> Self {
         use wgpu::TextureUsages as Use;

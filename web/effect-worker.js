@@ -278,6 +278,7 @@ function draw(m, background) {
   const entity = m.entity ?? focus;
   const sequence = sequences.get(entity);
   const result = JSON.parse(viewer.step_and_render(metadata({
+    ...m.frameOptions,
     w, h, yaw, pitch, roll, distance, pan, dt, enabled, background, entity, transport: m.transport ?? transport, since: sequence?.warned, playing: m.playing ?? false,
   })));
   if (sequence?.timing?.loopRange && Number.isFinite(result.age)) {

@@ -190,6 +190,7 @@ pub struct SceneViewportEngine {
     renderer: Renderer,
     world: ViewportScene,
     frame: RenderFrame,
+    playing: bool,
 }
 
 fn deserialize_some<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -201,7 +202,19 @@ where
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct FrameInput {
+    #[serde(default)]
+    quality_tier: crate::render::QualityTier,
+    offscreen_budget_bytes: Option<u64>,
+    #[serde(default)]
+    output_color_mode: crate::render::OutputColorMode,
+    gamma_slider: Option<u8>,
+    color_vision_filter: Option<crate::render::ColorVisionFilter>,
+    #[serde(default)]
+    auto_exposure: bool,
+    #[serde(default)]
+    wetness: f32,
     w: u32,
     h: u32,
     yaw: f32,
@@ -251,6 +264,7 @@ impl SceneViewportEngine {
             renderer,
             world: Default::default(),
             frame: Default::default(),
+            playing: false,
             surface: gpu.surface,
             device: gpu.device,
             config: gpu.config,
@@ -363,6 +377,16 @@ impl SceneViewportEngine {
         };
         self.frame.options.vfx_enabled = input.enabled;
         let mut frame = self.frame;
+        frame.options.quality_tier = input.quality_tier;
+        if let Some(bytes) = input.offscreen_budget_bytes {
+            frame.options.offscreen_budget_bytes = bytes;
+        }
+        frame.options.output_color_mode = input.output_color_mode;
+        frame.options.gamma_slider = input.gamma_slider.unwrap_or(50);
+        frame.options.auto_exposure = input.auto_exposure;
+        frame.options.color_vision_filter = input.color_vision_filter;
+        frame.options.wetness = input.wetness;
+        frame.options.history_cut = input.playing != self.playing;
         let mut saved_environment = None;
         match input.background {
             Some(None) => {
@@ -379,6 +403,7 @@ impl SceneViewportEngine {
             self.world.scene.set_environment(env);
         }
         result?;
+        self.playing = input.playing;
         self.world
             .finish_frame(&input)
             .map(|status| status.to_string())
@@ -412,6 +437,10 @@ impl SceneViewportEngine {
             "surfaceFormat": format!("{:?}", self.config.format),
             "canvasSize": [self.config.width, self.config.height],
             "msaaSamples": self.renderer.msaa_samples(),
+            "deviceCapabilities": self.renderer.device_capabilities(),
+            "effectiveSamples": self.renderer.frame_ledger().effective_samples,
+            "effectiveTier": self.renderer.frame_ledger().tier,
+            "offscreenPeakBytes": self.renderer.frame_ledger().peak_bytes,
             "bcCompression": self.device.features().contains(w::Features::TEXTURE_COMPRESSION_BC),
             "enabledFeatures": format!("{:?}", self.device.features()),
             "adapterFeatures": format!("{:?}", self.adapter_features),

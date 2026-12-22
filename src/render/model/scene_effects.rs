@@ -362,7 +362,7 @@ impl SceneLightCameras {
     }
 }
 
-fn apply_lights<'a>(camera: &mut CameraUniform, effects: impl Iterator<Item = &'a VfxSceneEffect>) -> [Option<crate::assets::VfxPointShadow>; 2] {
+pub(super) fn apply_lights<'a>(camera: &mut CameraUniform, effects: impl Iterator<Item = &'a VfxSceneEffect>) -> [Option<crate::assets::VfxPointShadow>; 2] {
     let mut shadows = [None; 2];
     let mut point = 0;
     let mut directional = 0;

@@ -430,6 +430,8 @@ pub(crate) struct JointStorageHeader {
     pub(crate) wrinkle_weights: [[f32; 4]; 3],
 }
 
+// OutputColorMode, gamma, exposure adaptation and InstanceOptics are host
+// contracts only. Keep PostUniform and camera.wesl byte-identical in W0.
 /// Compose uniform: bloom strength, exposure, and whether the shader must
 /// encode sRGB itself because the target surface is not an sRGB format.
 /// sRGB targets encode on write, so the shader must skip its own encode to

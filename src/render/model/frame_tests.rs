@@ -65,7 +65,11 @@ fn capture_frame(
             }
         );
         assert!(stats.render_passes >= 4);
-        if samples == 1 {
+        assert_eq!(
+            c.ctx.frame_ledger().effective_samples,
+            if options.taa_enabled { 1 } else { samples }
+        );
+        if samples == 1 || options.taa_enabled {
             assert_eq!(stats.scene_resolves, 0);
         } else {
             assert!(stats.scene_resolves >= 1);

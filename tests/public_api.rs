@@ -20,6 +20,7 @@ fn new_host_can_load_compile_and_advance_scene_using_only_prelude() {
 
     let doc = SceneDocument {
         entities: vec![SceneEntityDoc {
+            optics: None,
             id: "hero".into(),
             transform: None,
             motion: None,

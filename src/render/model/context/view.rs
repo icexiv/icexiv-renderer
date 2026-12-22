@@ -255,7 +255,8 @@ impl ModelRenderContext {
                     &[],
                 );
                 let pipeline = if let Some(p) = pass {
-                    &p.lighting[&batch.layout][usize::from(!batch.render_backfaces())]
+                    let key = (batch.layout, options.debug_mode != ModelDebugMode::Final);
+                    &p.lighting[&key][usize::from(!batch.render_backfaces())]
                 } else {
                     &self.pipelines.model_pipelines[&ModelPipelineKey::Surface {
                         layout: batch.layout,

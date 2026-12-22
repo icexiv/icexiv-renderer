@@ -41,10 +41,12 @@ mod tests;
 mod wgsl_audit;
 
 pub use context::{
+    DeviceCapabilities, FramePass, FrameResourceLedger, FrameTargetCost,
     BatchInspection, FrameAttachments, ModelInstance, ModelRenderContext, ModelRenderer, SurfaceDraw, VfxDissolveResource,
 };
 pub use options::{
-    DepthOfField, ModelDebugMode, ModelGlassBlendMode, ModelRenderOptions,
+    ColorVisionFilter, DepthOfField, InstanceOptics, ModelDebugMode, ModelGlassBlendMode,
+    ModelRenderOptions, OutputColorMode, ProbeMode, QualityTier,
 };
 pub use pipelines::PipelineInspection;
 pub use vfx::{

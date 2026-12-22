@@ -120,3 +120,58 @@ fn retail_runtime_msaa_resolves_edges_and_lod_changes_submissions() -> Result<()
     assert!(gained > 30);
     Ok(())
 }
+
+#[test]
+fn offscreen_budget_selects_real_attachments_before_submission() -> Result<()> {
+    icexiv_renderer::render::test_support::require_gpu_test_opt_in().map_err(anyhow::Error::msg)?;
+    let adapter = pollster::block_on(w::Instance::default().request_adapter(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&w::DeviceDescriptor {
+        required_limits: Renderer::required_limits(adapter.limits()),
+        ..Default::default()
+    }))?;
+    let format = w::TextureFormat::Rgba8UnormSrgb;
+    let target = device.create_texture(&w::TextureDescriptor {
+        label: Some("budget guard"),
+        size: w::Extent3d { width: 1920, height: 1080, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: w::TextureDimension::D2,
+        format,
+        usage: w::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    }).create_view(&Default::default());
+    let mut renderer = Renderer::new(device, queue, format, RendererOptions {
+        msaa_samples: 4,
+        ..Default::default()
+    })?;
+    let scene = Scene::new();
+    let assets = Assets::new();
+    let mut frame = RenderFrame { viewport: [1920, 1080], ..Default::default() };
+    frame.options.ssao_enabled = true;
+    let pixels = 1920 * 1080;
+    eprintln!("adapter {:?} device {:?}", adapter.get_info(), renderer.device_capabilities());
+    // At 1080p the default SSAO footprint is half-size (4 B/full pixel).
+    // Medium halves both dimensions again. Low also retires bloom scratch.
+    use QualityTier::*;
+    for (budget, tier, samples, ao, bytes) in [
+        (256 << 20, High, 4, Some([960, 540]), 116),
+        (40 * pixels, High, 1, Some([960, 540]), 40),
+        (37 * pixels, Medium, 1, Some([480, 270]), 37),
+        (20 * pixels, Low, 1, None, 20),
+        (256 << 20, High, 4, Some([960, 540]), 116),
+    ] {
+        frame.options.offscreen_budget_bytes = budget;
+        renderer.render(&target, &scene, &assets, frame)?;
+        let ledger = renderer.frame_ledger();
+        assert_eq!((ledger.tier, ledger.effective_samples, ledger.ao_size), (tier, samples, ao));
+        assert_eq!(ledger.peak_bytes, bytes * pixels);
+        assert_eq!(renderer.msaa_samples(), 4);
+        eprintln!("1080p {tier:?} {samples}x {:.6} MiB {ledger:#?}", ledger.peak_mib());
+    }
+    frame.options.offscreen_budget_bytes = 20 * pixels - 1;
+    assert!(matches!(
+        renderer.render(&target, &scene, &assets, frame),
+        Err(RenderError::FrameBudget { .. })
+    ));
+    Ok(())
+}

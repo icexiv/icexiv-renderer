@@ -69,6 +69,7 @@ pub const MAX_FILE_BYTES: usize = 64 << 20;
 pub const MAX_BUNDLE_BYTES: usize = 128 << 20;
 
 pub struct ActorAssets {
+    pub race_id: Option<u8>,
     pub model: LoadedModel,
     pub skeleton: ModelSkeleton,
     pub options: PreparedModelOptions,
@@ -259,6 +260,7 @@ impl ActorAssets {
             damage_bounds,
             bind_points,
             vfx_mounts,
+            race_id: Some(request.customize.race),
             options: PreparedModelOptions::default()
                 .with_component_preview_layout(false)
                 .with_enabled_attribute_names(visible),

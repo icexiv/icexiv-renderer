@@ -264,6 +264,7 @@ impl Scene {
             }
         }
         let (model, mut diagnostics) = assets.insert_loaded_model(bundle.model);
+        spec.optics.race_id = spec.optics.race_id.or(bundle.race_id);
         spec.model = model;
         spec.prepared_options = bundle.options.with_component_preview_layout(false);
         let root = self.add_entity(spec)?;
@@ -391,6 +392,7 @@ impl Scene {
                 time: 0.,
             })
         });
+        self.history_epoch += 1;
         {
             let entity = self.entity_mut(id).unwrap();
             entity.model = model;
@@ -410,6 +412,7 @@ impl Scene {
             } else if !compatible_clip {
                 entity.animation = None;
             }
+            entity.optics.race_id = bundle.race_id;
             entity.prepared_options = bundle.options.with_component_preview_layout(false);
             entity.bind_points = bundle.bind_points.into();
             entity.damage_bounds = bundle.damage_bounds.map(std::sync::Arc::new);
@@ -643,6 +646,7 @@ mod tests {
                 &mut assets,
                 EntitySpec::default(),
                 crate::scene::actor::ActorAssets {
+                    race_id: None,
                     physics: Default::default(),
                     model: crate::scene::empty_model_data(),
                     skeleton: base,
@@ -681,6 +685,7 @@ mod tests {
             let partial =
                 PartialRig::new("hair".into(), bones(&["root", "strand"]), &base, None, false).unwrap();
             ActorAssets {
+                race_id: None,
                 model: crate::scene::empty_model_data(),
                 options: Default::default(),
                 skeleton: base,
@@ -774,6 +779,7 @@ mod tests {
     fn replace_swaps_assembly_sub_pieces_while_preserving_user_children() {
         use crate::scene::bundle::{ActionPoseMode, EntityBundle, EntityPiece};
         let make_bundle = |skeleton: ModelSkeleton, sub_count: usize| EntityBundle {
+            race_id: None,
             model: crate::scene::empty_model_data(),
             options: Default::default(),
             skeleton: Some(skeleton),

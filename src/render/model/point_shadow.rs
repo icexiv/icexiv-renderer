@@ -3,7 +3,7 @@ use super::*;
 use crate::assets::VfxPointShadow;
 
 const FACE_SIZE: u32 = 128;
-const WIDTH: u32 = FACE_SIZE * 2;
+pub(super) const WIDTH: u32 = FACE_SIZE * 2;
 const DIRECTIONS: [[f32; 3]; 4] = [[-1., 1., 1.], [1., 1., -1.], [1., -1., 1.], [-1., -1., -1.]];
 
 pub(super) struct PointShadowPass {

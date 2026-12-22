@@ -12,23 +12,76 @@ fn halton(mut i: u32, base: u32) -> f32 {
     result
 }
 
+/// One key for main-view TAA and future exposure history. Mirrors render
+/// through an immutable context, never through the main-view advance call.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct HistoryKey {
+    requested: QualityTier,
+    effective: QualityTier,
+    mode: OutputColorMode,
+    exposure: bool,
+    taa: bool,
+    models: u64,
+    cut: bool,
+}
+impl HistoryKey {
+    pub(super) fn main(
+        o: ModelRenderOptions,
+        requested: QualityTier,
+        instances: &[&ModelInstance],
+    ) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        if o.taa_enabled || o.auto_exposure {
+            for m in instances {
+                m.joint_buffer.hash(&mut hash);
+                m.asset.vertex_buffer.hash(&mut hash);
+                m.surfaces_visible.hash(&mut hash);
+                m.optics.visor_enabled.hash(&mut hash);
+            }
+        }
+        Self {
+            requested,
+            effective: o.quality_tier,
+            mode: o.output_color_mode,
+            exposure: o.auto_exposure,
+            taa: o.taa_enabled,
+            models: hash.finish(),
+            cut: o.history_cut,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct TemporalSequence {
+    key: Option<HistoryKey>,
+    /// Shared validity of the previous stable view, including exposure-only frames.
+    history_valid: bool,
     last: Option<(Mat4, [u32; 2], Vec3, Vec3, f32)>,
     samples: u32,
 }
 
 impl TemporalSequence {
+    #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+    pub(super) fn samples(&self) -> u32 {
+        self.samples
+    }
+
     pub(super) fn advance(
         &mut self,
         camera: &mut CameraUniform,
-        enabled: bool,
         size: [u32; 2],
         distance: f32,
+        mut key: HistoryKey,
     ) -> Option<(Mat4, f32)> {
-        if !enabled {
+        if !key.taa && !key.exposure {
             *self = Self::default();
             return None;
+        }
+        let cut = std::mem::take(&mut key.cut);
+        if cut || self.key != Some(key) {
+            self.key = Some(key);
+            self.last = None;
         }
         let eye = Vec3::from_slice(&camera.camera_position);
         let dir = Vec3::from_slice(&camera.view_dir);
@@ -40,8 +93,14 @@ impl TemporalSequence {
                     && eye.distance(*last_eye) < 0.35 * distance
                     && (0.75..1.33).contains(&(distance / last_distance))
             });
-        if previous.is_none() {
+        self.history_valid = previous.is_some();
+        if !self.history_valid {
             self.samples = 0;
+        }
+        let stable_vp = Mat4::from_cols_array_2d(&camera.view_proj);
+        self.last = Some((stable_vp, size, eye, dir, distance));
+        if !key.taa {
+            return None;
         }
         let i = self.samples % 16 + 1;
         let offset = Vec3::new(
@@ -51,11 +110,9 @@ impl TemporalSequence {
         );
         // History lives on the stable pixel grid. Only rasterization moves with
         // the jitter; a stationary scene accumulates distinct subpixel samples.
-        let stable_vp = Mat4::from_cols_array_2d(&camera.view_proj);
         let vp = Mat4::from_translation(offset) * stable_vp;
         camera.view_proj = vp.to_cols_array_2d();
         camera.inverse_view_proj = vp.inverse().to_cols_array_2d();
-        self.last = Some((stable_vp, size, eye, dir, distance));
         let weight = 1. - 1. / (1 + self.samples.min(9)) as f32;
         self.samples = self.samples.wrapping_add(1);
         previous.map(|(vp, ..)| (vp, weight))
@@ -98,35 +155,12 @@ pub(super) struct LensPass {
 }
 
 impl LensPass {
+    pub(super) fn release_history(&mut self) {
+        self.history = None;
+    }
     pub(super) fn new(device: &wgpu::Device, samples: u32) -> Self {
-        use wgpu::{BindingType as B, TextureSampleType as T};
         let multi = samples > 1;
-        let texture = |sample_type, multisampled| B::Texture {
-            sample_type,
-            multisampled,
-            view_dimension: wgpu::TextureViewDimension::D2,
-        };
-        let types = [
-            texture(T::Float { filterable: true }, false),
-            texture(T::Depth, multi),
-            texture(T::Float { filterable: true }, false),
-            B::Sampler(wgpu::SamplerBindingType::Filtering),
-            B::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-        ];
-        let entries: Vec<_> = types
-            .into_iter()
-            .enumerate()
-            .map(|(i, ty)| wgpu::BindGroupLayoutEntry {
-                binding: i as u32,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty,
-                count: None,
-            })
-            .collect();
+        let entries = entries(multi);
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("HDR lens"),
             entries: &entries,
@@ -285,13 +319,93 @@ mod tests {
     }
 
     #[test]
+    fn exposure_only_tracks_cuts_without_jitter() {
+        let mut history = TemporalSequence::default();
+        let options = ModelRenderOptions {
+            auto_exposure: true,
+            ..Default::default()
+        };
+        let camera = camera_uniform([0.; 3], 1., [64, 64], 0., 0., 2., [0.; 2], options);
+        for (cut, valid) in [(false, false), (false, true), (true, false), (false, true)] {
+            let mut c = camera;
+            let key = HistoryKey::main(
+                ModelRenderOptions {
+                    history_cut: cut,
+                    ..options
+                },
+                QualityTier::Auto,
+                &[],
+            );
+            assert!(history.advance(&mut c, [64, 64], 2., key).is_none());
+            assert_eq!(c.view_proj, camera.view_proj);
+            assert_eq!(history.history_valid, valid);
+        }
+    }
+
+    #[test]
+    fn history_invalidates_on_preset_output_model_and_host_cuts() {
+        let mut history = TemporalSequence::default();
+        let options = ModelRenderOptions {
+            taa_enabled: true,
+            ..Default::default()
+        };
+        let key = HistoryKey::main(options, QualityTier::Auto, &[]);
+        let mut advance = |key| {
+            let mut c = camera_uniform([0.; 3], 1., [64, 64], 0., 0., 2., [0.; 2], options);
+            history.advance(&mut c, [64, 64], 2., key).is_some()
+        };
+        assert!(!advance(key));
+        for changed in [
+            HistoryKey {
+                requested: QualityTier::Low,
+                ..key
+            },
+            HistoryKey {
+                effective: QualityTier::Medium,
+                ..key
+            },
+            HistoryKey {
+                mode: OutputColorMode::GameSqrtUnorm,
+                ..key
+            },
+            HistoryKey {
+                exposure: true,
+                ..key
+            },
+            HistoryKey {
+                models: key.models.wrapping_add(1),
+                ..key
+            },
+        ] {
+            assert!(advance(key));
+            assert!(!advance(changed));
+            assert!(advance(changed));
+            assert!(!advance(key));
+        }
+        assert!(!advance(HistoryKey { cut: true, ..key }));
+        assert!(advance(key));
+    }
+
+    #[test]
     fn jitter_history_and_cuts() {
         let mut state = TemporalSequence::default();
         let camera =
             |size, yaw| camera_uniform([0.; 3], 1., size, yaw, 0., 2., [0.; 2], Default::default());
         let mut frame = |size, yaw, on| {
             let mut c = camera(size, yaw);
-            let history = state.advance(&mut c, on, size, 2.);
+            let history = state.advance(
+                &mut c,
+                size,
+                2.,
+                HistoryKey::main(
+                    ModelRenderOptions {
+                        taa_enabled: on,
+                        ..Default::default()
+                    },
+                    QualityTier::Auto,
+                    &[],
+                ),
+            );
             (history, c.view_proj)
         };
         let (first, vp) = frame([100, 100], 0., true);
@@ -607,4 +721,34 @@ mod tests {
         }
         Ok(())
     }
+}
+
+pub(super) fn entries(multi: bool) -> Vec<wgpu::BindGroupLayoutEntry> {
+    use wgpu::{BindingType as B, TextureSampleType as T};
+    let texture = |sample_type, multisampled| B::Texture {
+        sample_type,
+        multisampled,
+        view_dimension: wgpu::TextureViewDimension::D2,
+    };
+    let types = [
+        texture(T::Float { filterable: true }, false),
+        texture(T::Depth, multi),
+        texture(T::Float { filterable: true }, false),
+        B::Sampler(wgpu::SamplerBindingType::Filtering),
+        B::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+    ];
+    types
+        .into_iter()
+        .enumerate()
+        .map(|(i, ty)| wgpu::BindGroupLayoutEntry {
+            binding: i as u32,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty,
+            count: None,
+        })
+        .collect()
 }

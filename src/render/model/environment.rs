@@ -29,7 +29,8 @@ impl ModelRenderContext {
         sample: WeatherLighting,
     ) -> bool {
         if self
-            .gpu.sky_textures
+            .gpu
+            .sky_textures
             .as_ref()
             .is_some_and(|s| s.ids == sample.cloud_ids)
         {
@@ -94,18 +95,10 @@ impl ModelRenderContext {
         });
         // Reuse the four 2D bindings in main.wesl with a sky-only layout.
         let slots = [1, 2, 3, 4];
-        let mut entries = slots
-            .into_iter()
-            .map(vfx_scene_texture_layout_entry)
-            .collect::<Vec<_>>();
-        entries.push(wgpu::BindGroupLayoutEntry {
-            binding: 18,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-            count: None,
-        });
+        let entries = sky_entries();
         let layout = self
-            .gpu.device
+            .gpu
+            .device
             .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("sky textures"),
                 entries: &entries,
@@ -124,18 +117,37 @@ impl ModelRenderContext {
             binding: 18,
             resource: wgpu::BindingResource::Sampler(&sampler),
         });
-        let group = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("sky textures"),
-            layout: &layout,
-            entries: &bindings,
-        });
+        let group = self
+            .gpu
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("sky textures"),
+                layout: &layout,
+                entries: &bindings,
+            });
         Some(SkyTextures { ids, layout, group })
     }
 
     pub(super) fn sky_layers(&self, options: ModelRenderOptions) -> Option<&SkyTextures> {
         let weather = options.weather?;
-        self.gpu.sky_textures
+        self.gpu
+            .sky_textures
             .as_ref()
             .filter(|s| s.ids == weather.cloud_ids)
     }
+}
+
+pub(super) fn sky_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
+    let slots = [1, 2, 3, 4];
+    let mut entries = slots
+        .into_iter()
+        .map(vfx_scene_texture_layout_entry)
+        .collect::<Vec<_>>();
+    entries.push(wgpu::BindGroupLayoutEntry {
+        binding: 18,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        count: None,
+    });
+    entries
 }

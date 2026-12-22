@@ -184,6 +184,7 @@ impl Scene {
             }
             if let Some(actor) = &mut entity.actor { actor.physics.reset(); }
         }
+        self.history_epoch += 1;
         self.motion_origin = self.clock.host_tick as f64 / 60. - seconds;
         self.evaluate_motion(assets)?;
         self.refresh_collision();
@@ -841,6 +842,7 @@ mod tests {
                     ..Default::default()
                 },
                 crate::scene::actor::ActorAssets {
+                    race_id: None,
                     physics: Default::default(),
                     model: crate::scene::empty_model_data(),
                     skeleton: test_actor_skeleton(),

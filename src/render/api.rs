@@ -19,6 +19,15 @@ pub use crate::scene::protocol::CameraState as Camera;
 /// Typed error returned by [`Renderer`].
 #[derive(Debug, thiserror::Error)]
 pub enum RenderError {
+    #[error("frame needs {bytes}/{limit} offscreen bytes and {color}/{color_limit} color bytes per sample after fallback")]
+    FrameBudget {
+        bytes: u64,
+        limit: u64,
+        color: u32,
+        color_limit: u32,
+    },
+    #[error("device limits below renderer requirements")]
+    InsufficientLimits,
     #[error("MSAA sample count must be 1 or 4 (got {0})")]
     UnsupportedMsaa(u32),
     #[error("asset cache budget must be non-zero")]
@@ -176,8 +185,8 @@ pub struct Renderer {
     lru: VecDeque<ModelCacheKey>,
     instances: HashMap<(SceneId, InstanceId), InstanceState>,
     action_batches: HashMap<InstanceId, (u64, Option<u64>, super::action::ActionGpuBatch)>,
+    history_clock: Option<(u64, u64)>,
     active_scene: Option<SceneId>,
-    depth: Option<([u32; 2], wgpu::TextureView)>,
     stats: RendererStats,
 }
 
@@ -212,6 +221,12 @@ impl Renderer {
         if options.asset_cache_budget_bytes == 0 {
             return Err(RenderError::InvalidCacheBudget);
         }
+        let limits = device.limits();
+        if limits.max_sampled_textures_per_shader_stage < 16 || limits.max_samplers_per_shader_stage < 16
+            || limits.max_storage_buffers_per_shader_stage < 4 || limits.max_storage_textures_per_shader_stage < 2
+            || limits.max_color_attachment_bytes_per_sample < 16 {
+            return Err(RenderError::InsufficientLimits);
+        }
         let context = ModelRenderContext::new_with_msaa(
             device.clone(),
             queue.clone(),
@@ -236,15 +251,23 @@ impl Renderer {
             cached_texture_references: HashMap::new(),
             lru: VecDeque::new(),
             instances: HashMap::new(),
+            history_clock: None,
             active_scene: None,
             action_batches: HashMap::new(),
-            depth: None,
             stats: RendererStats::default(),
         })
     }
 
     pub fn capabilities() -> RenderCapabilities {
         default_render_capabilities()
+    }
+
+    pub fn device_capabilities(&self) -> &super::DeviceCapabilities {
+        self.context.device_capabilities()
+    }
+
+    pub fn frame_ledger(&self) -> &super::FrameResourceLedger {
+        self.context.frame_ledger()
     }
 
     pub fn options(&self) -> RendererOptions {
@@ -274,7 +297,6 @@ impl Renderer {
         );
         self.context.capture_surface_draws(capture);
         self.context.set_color_lut(self.custom_lut.clone());
-        self.depth = None;
         self.clear_asset_cache();
         Ok(())
     }
@@ -500,7 +522,6 @@ impl Renderer {
         frame: RenderFrame,
     ) -> Result<(), RenderError> {
         self.prepare_scene(scene, assets, frame)?;
-        self.ensure_depth(frame.viewport);
 
         let mut resident_ids = HashSet::new();
         if frame.options.vfx_enabled {
@@ -583,10 +604,15 @@ impl Renderer {
         options.uv_scroll_time = scene.clock().material_seconds as f32;
         options.vfx_time = scene.clock().tick as f32 / 60.;
         options.msaa_samples = self.options.msaa_samples;
-        self.context.render_scene_with_vfx_batches(
+        let clock = scene.history_clock();
+        options.history_cut |= self.history_clock.is_some_and(|(epoch, tick)| {
+            // The simulation admits up to 0.1 seconds (six host ticks) per frame.
+            epoch != clock.0 || clock.1 < tick || clock.1 - tick > 6
+        });
+        self.context.render_frame(
             &instances,
             target,
-            &self.depth.as_ref().unwrap().1,
+            None,
             frame.viewport,
             frame.camera.yaw,
             frame.camera.pitch,
@@ -596,7 +622,8 @@ impl Renderer {
             &batches,
             &auras,
             &dissolves,
-        );
+        )?;
+        self.history_clock = Some(clock);
         Ok(())
     }
 
@@ -649,6 +676,7 @@ impl Renderer {
                 });
             }
             let state = self.instances.get_mut(&state_key).unwrap();
+            state.instance.optics = entity.optics;
             state.instance.set_surfaces_visible(entity.visible);
             state.instance.set_appearance(&self.context, scene.action_appearance(entity));
             if state.terrain_plate_edges != entity.terrain_plate_edges {
@@ -715,31 +743,6 @@ impl Renderer {
             }
             self.stats.asset_cache_evictions += 1;
         }
-    }
-
-    fn ensure_depth(&mut self, viewport: [u32; 2]) {
-        if self.depth.as_ref().map(|entry| entry.0) == Some(viewport) {
-            return;
-        }
-        let texture = self
-            .context
-            .device()
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("scene shared depth"),
-                size: wgpu::Extent3d {
-                    width: viewport[0],
-                    height: viewport[1],
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: self.options.msaa_samples,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Depth24Plus,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            });
-        self.depth = Some((viewport, texture.create_view(&Default::default())));
     }
 }
 

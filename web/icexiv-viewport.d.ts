@@ -188,6 +188,18 @@ export interface GpuDiagnostics {
   surfaceFormat?: string;
   canvasSize?: [number, number];
   msaaSamples?: 1 | 4;
+  deviceCapabilities?: {
+    sampledTextures: number;
+    samplers: number;
+    storageBuffers: number;
+    storageTextures: number;
+    colorBytesPerSample: number;
+    sampleCounts: number[];
+    compute: boolean;
+  };
+  effectiveSamples?: 0 | 1 | 4;
+  effectiveTier?: "auto" | "high" | "medium" | "low";
+  offscreenPeakBytes?: number;
   bcCompression?: boolean;
   enabledFeatures?: string;
   adapterFeatures?: string;
@@ -387,6 +399,15 @@ export class IcexivViewport extends HTMLElement {
 
   /** Convenience MSAA accessor backed by `getRenderCapabilities()` / `setRenderSetting("msaa", ...)`. */
   msaaSamples: 1 | 4 | null;
+  frameOptions: {
+    qualityTier?: "auto" | "high" | "medium" | "low";
+    offscreenBudgetBytes?: number;
+    outputColorMode?: "legacySrgb" | "gameSqrtUnorm";
+    gammaSlider?: number;
+    colorVisionFilter?: "protanopia" | "deuteranopia" | "tritanopia";
+    autoExposure?: boolean;
+    wetness?: number;
+  };
   setMsaaSamples(samples: 1 | 4): Promise<void>;
 }
 

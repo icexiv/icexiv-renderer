@@ -1,3 +1,77 @@
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum QualityTier {
+    /// Start with the requested settings and resolve against the device and budget.
+    #[default]
+    Auto,
+    /// Preserve requested features and MSAA when affordable.
+    High,
+    /// Single sampling and half the usual AO width and height.
+    Medium,
+    /// Single sampling without optional diffusion, bloom, AO, shadows, planar reflections, OIT or DOF.
+    Low,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OutputColorMode {
+    #[default]
+    LegacySrgb,
+    GameSqrtUnorm,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ColorVisionFilter {
+    Protanopia,
+    #[default]
+    Deuteranopia,
+    Tritanopia,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProbeMode {
+    #[default]
+    Scene,
+    Studio,
+    World,
+}
+
+/// Host-side instance state. It is deliberately separate from the immutable
+/// material cache and the v0.4 GPU uniform layout.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct InstanceOptics {
+    /// Raw Customize byte 0, not the combined race/gender model code.
+    pub race_id: Option<u8>,
+    pub rain_wetness: f32,
+    pub water_wetness: f32,
+    pub waterline_height: f32,
+    pub waterline_enabled: bool,
+    pub visor_enabled: bool,
+    pub dynamic_emissive_multiplier: [f32; 4],
+    /// Linear RGB and intensity. None follows the scene.
+    pub camera_fill: Option<[f32; 4]>,
+    pub probe_mode: ProbeMode,
+}
+
+impl Default for InstanceOptics {
+    fn default() -> Self {
+        Self {
+            race_id: None,
+            rain_wetness: 0.,
+            water_wetness: 0.,
+            waterline_height: 0.,
+            waterline_enabled: false,
+            visor_enabled: false,
+            dynamic_emissive_multiplier: [1.; 4],
+            camera_fill: None,
+            probe_mode: ProbeMode::Scene,
+        }
+    }
+}
+
 pub(crate) const DEFAULT_BLOOM_STRENGTH: f32 = 0.68;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -116,6 +190,17 @@ impl Default for DepthOfField {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ModelRenderOptions {
+    pub quality_tier: QualityTier,
+    /// Deterministic offscreen policy cap. WebGPU limits do not report VRAM.
+    pub offscreen_budget_bytes: u64,
+    /// Reserved host settings. W0 keeps the legacy output and uniform layout.
+    pub output_color_mode: OutputColorMode,
+    pub gamma_slider: u8,
+    pub color_vision_filter: Option<ColorVisionFilter>,
+    pub auto_exposure: bool,
+    pub wetness: f32,
+    /// Explicit cut/seek signal for hosts that own their own timeline.
+    pub history_cut: bool,
     /// Force a mesh detail level (0–2). By default each MDL uses its distance ranges.
     pub lod_override: Option<u8>,
     /// Optional frame override for the scene’s sampled world lighting.
@@ -204,6 +289,14 @@ pub struct ModelRenderOptions {
 impl Default for ModelRenderOptions {
     fn default() -> Self {
         Self {
+            quality_tier: QualityTier::Auto,
+            offscreen_budget_bytes: 256 * 1024 * 1024,
+            output_color_mode: OutputColorMode::LegacySrgb,
+            gamma_slider: 50,
+            color_vision_filter: None,
+            auto_exposure: false,
+            wetness: 0.,
+            history_cut: false,
             lod_override: None,
             weather: None,
             color_grade_strength: 0.,
@@ -338,13 +431,22 @@ impl ModelRenderOptions {
             glass_blend_mode: self.glass_blend_mode,
             msaa_samples: self.msaa_samples,
             weighted_oit: self.weighted_oit,
-            dither_depth_prepass: self.dither_depth_prepass,
+            wetness: if self.wetness.is_finite() { self.wetness.clamp(0., 1.) } else { 0. },
+            gamma_slider: self.gamma_slider.min(100),
+            ..self
         }
     }
 
     /// MSAA 采样数归一：仅支持 1（关闭）与 4（4x），其余值就近归入。
     pub fn msaa_samples(self) -> u32 {
-        if self.msaa_samples >= 3 { 4 } else { 1 }
+        if self.msaa_samples >= 3
+            && !self.taa_enabled
+            && matches!(self.quality_tier, QualityTier::Auto | QualityTier::High)
+        {
+            4
+        } else {
+            1
+        }
     }
 
     pub(crate) fn bloom_strength(self) -> f32 {

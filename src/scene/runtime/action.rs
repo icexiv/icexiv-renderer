@@ -410,6 +410,7 @@ impl Scene {
             .actions
             .get_mut(&owner)
             .ok_or_else(|| action_error(owner, "no active action"))?;
+        self.history_epoch += 1;
         let old = action.tick(self.clock.host_tick);
         let start = if end < old {
             action.player.reset();

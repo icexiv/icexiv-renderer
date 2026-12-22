@@ -236,6 +236,7 @@ export class IcexivViewport extends HTMLElement {
   #bgMode = "studio"; #bgColor = STUDIO_HEX;
   #lighting = { ...DEFAULT_LIGHTING };
   #msaaSamples = null;
+  #frameOptions = {};
   #modelLod = "auto";
   #colorLut = null;
   #lens = null;
@@ -375,6 +376,12 @@ export class IcexivViewport extends HTMLElement {
       await this.#send("setRenderSetting", {setting: "modelLod", value});
     }
     this.#modelLod = value;
+    this.frame();
+  }
+
+  get frameOptions() { return {...this.#frameOptions}; }
+  set frameOptions(options) {
+    this.#frameOptions = {...options};
     this.frame();
   }
 
@@ -1449,6 +1456,7 @@ export class IcexivViewport extends HTMLElement {
     const result = await this.#send("frame", {
       w, h, yaw: this.#yaw, pitch: this.#pitch, roll: this.#roll,
       distance: orbitDistance(this.#zoom, w, h), pan: this.#pan, dt,
+      frameOptions: this.#frameOptions,
       entity: this.#focus, transport: this.#transport, playing: !this.#paused,
       enabled: this.#actionActive || this.#residentPlaying, report: this.#actionActive && !this.#reported,
     });
@@ -1598,6 +1606,7 @@ export class IcexivViewport extends HTMLElement {
       distance: orbitDistance(this.#zoom, w, h),
       pan: this.#pan,
       enabled: this.#actionActive || this.#residentPlaying,
+      frameOptions: this.#frameOptions, playing: !this.#paused,
       mime: type,
       quality,
       ...(overrideBackground !== undefined ? { overrideBackground } : {}),

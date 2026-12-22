@@ -133,10 +133,10 @@ fn retail_screen_slots_resolve_overlapping_documents() -> Result<()> {
     let mut batch = ctx.create_vfx_particles(&[], &[]);
     let mut color_top = ctx.create_vfx_particles(&[], &[]);
     let mut render = |batches: &[&crate::render::VfxParticles]| -> Result<Vec<u8>> {
-        ctx.render_scene_with_vfx_batches(
+        ctx.render_frame(
             &instances,
             &view,
-            &scene.renderer.depth.as_ref().unwrap().1,
+            None,
             [96; 2],
             0.,
             0.2,
@@ -146,7 +146,7 @@ fn retail_screen_slots_resolve_overlapping_documents() -> Result<()> {
             batches,
             &[],
             &[],
-        );
+        )?;
         Ok(test_support::read_texture_rgba(ctx, &texture, 96, 96)?)
     };
     let baseline = render(&[])?;

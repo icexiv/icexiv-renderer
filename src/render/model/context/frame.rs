@@ -1,5 +1,6 @@
 use super::*;
 struct PreparedFrame {
+    options: ModelRenderOptions,
     plan: FramePlan,
     lods: Vec<FrameLod>,
     sorted_transparent: SortedSceneTransparentDraws,
@@ -19,6 +20,10 @@ impl ModelRenderContext {
     }
     /// Merge document draw ranges from independently uploaded resource tables.
     /// Screen copies and soft/decal pass boundaries follow global draw order.
+    ///
+    /// # Panics
+    /// If even the minimal frame cannot fit the policy cap. Use
+    /// [Self::render_frame] to handle budget errors explicitly.
     pub fn render_scene_with_vfx_batches(
         &mut self,
         instances: &[&ModelInstance],
@@ -34,10 +39,86 @@ impl ModelRenderContext {
         auras: &[&ModelVfxAuraResource],
         dissolves: &[&VfxDissolveResource],
     ) {
-        let options = options.normalized();
+        self.render_frame(
+            instances,
+            target_view,
+            Some(depth_view),
+            viewport,
+            yaw,
+            pitch,
+            zoom,
+            pan,
+            options,
+            batches,
+            auras,
+            dissolves,
+        )
+        .expect("low-level frame exceeds offscreen limits");
+    }
+
+    /// Fallible frame entry. Pass None to let the context own depth, or supply
+    /// the requested depth attachment. If policy changes the sample count the
+    /// context substitutes matching internal depth before issuing any draws.
+    pub fn render_frame(
+        &mut self,
+        instances: &[&ModelInstance],
+        target_view: &wgpu::TextureView,
+        depth_view: Option<&wgpu::TextureView>,
+        viewport: [u32; 2],
+        yaw: f32,
+        pitch: f32,
+        zoom: f32,
+        pan: [f32; 2],
+        options: ModelRenderOptions,
+        batches: &[&VfxParticles],
+        auras: &[&ModelVfxAuraResource],
+        dissolves: &[&VfxDissolveResource],
+    ) -> Result<(), crate::render::RenderError> {
+        let viewport = viewport.map(|v| v.max(1));
+        let options = ModelRenderOptions {
+            msaa_samples: self.requested_samples,
+            ..options.normalized()
+        };
         let frame = self.prepare_frame(
             instances, viewport, yaw, pitch, zoom, pan, options, batches, auras,
-        );
+        )?;
+        let options = frame.options;
+        let samples = options.msaa_samples;
+        let depth = depth_view
+            .filter(|v| v.texture().sample_count() == samples)
+            .cloned()
+            .unwrap_or_else(|| {
+                if self
+                    .depth
+                    .as_ref()
+                    .is_some_and(|v| [v.texture().width(), v.texture().height()] != viewport)
+                {
+                    self.depth = None;
+                }
+                self.depth
+                    .get_or_insert_with(|| {
+                        self.gpu
+                            .device
+                            .create_texture(&wgpu::TextureDescriptor {
+                                label: Some("scene shared depth"),
+                                size: wgpu::Extent3d {
+                                    width: viewport[0],
+                                    height: viewport[1],
+                                    depth_or_array_layers: 1,
+                                },
+                                mip_level_count: 1,
+                                sample_count: samples,
+                                dimension: wgpu::TextureDimension::D2,
+                                format: wgpu::TextureFormat::Depth24Plus,
+                                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                                view_formats: &[],
+                            })
+                            .create_view(&Default::default())
+                    })
+                    .clone()
+            });
+        let depth_view = &depth;
         let plan = &frame.plan;
         let view = SceneView {
             instances,
@@ -105,6 +186,7 @@ impl ModelRenderContext {
         self.targets.bindings = encoder.cache;
         self.frame.stats = encoder.stats;
         self.gpu.queue.submit([encoder.raw.finish()]);
+        Ok(())
     }
 }
 
@@ -303,7 +385,7 @@ impl ModelRenderContext {
         options: ModelRenderOptions,
         batches: &[&VfxParticles],
         auras: &[&ModelVfxAuraResource],
-    ) -> PreparedFrame {
+    ) -> Result<PreparedFrame, crate::render::RenderError> {
         let (bounds_center, bounds_radius) = scene_bounds(instances);
         let mut uniform = camera_uniform(
             bounds_center,
@@ -323,39 +405,10 @@ impl ModelRenderContext {
         apply_quake(&mut uniform, effects());
         let focus = bounds_radius.max(0.1) * zoom.max(1.15);
         let stable_inverse_vp = uniform.inverse_view_proj;
-        let previous =
-            self.targets
-                .temporal
-                .advance(&mut uniform, options.taa_enabled, viewport, focus);
         let (filters, selected_parallel_document) = screen_filters(batches, &uniform);
-        visibility::prepare(
-            self,
-            &mut uniform,
-            viewport,
-            bounds_center,
-            bounds_radius,
-            options,
-        );
-        let shadows = self.frame.light_cameras.prepare(
-            &self.gpu.device,
-            &self.gpu.queue,
-            &self.gpu.vfx_camera_layout,
-            &mut uniform,
-            batches,
-        );
-        if shadows.iter().any(Option::is_some) {
-            if self.targets.point_shadow_pass.is_none() {
-                self.targets.point_shadow_pass = Some(point_shadow::PointShadowPass::new(self));
-                visibility::refresh(self);
-            }
-            self.targets.point_shadow_pass.as_ref().unwrap().prepare(
-                &self.gpu.queue,
-                &mut uniform,
-                &shadows,
-            );
-        }
+        let mut light_preview = uniform;
+        let shadows = apply_lights(&mut light_preview, effects().filter(|e| e.affect_game));
         let camera_depth_row = preview_camera_depth_row(&uniform);
-        self.frame.view_projection = uniform.view_proj;
         if let Some(draws) = &mut self.frame.surface_draws {
             draws.clear();
         }
@@ -365,9 +418,6 @@ impl ModelRenderContext {
             .map(|instance| instance.select_lods(eye, options.lod_override))
             .collect();
         let plane = planar_reflection::dominant(instances, &lods, options);
-        if let Some(p) = plane {
-            uniform.water_plane = p.to_array();
-        }
         let mut skin_culls = Vec::new();
         if options.debug_mode == ModelDebugMode::Final
             && options.skin_screen_diffusion
@@ -392,7 +442,6 @@ impl ModelRenderContext {
             m.surfaces_visible && m.batches_for_lod(lod).any(receives_water_decals)
         });
         let draws = ordered_vfx_batches(batches, camera_depth_row, has_water_decals);
-        self.upload_frame(&uniform, auras, options);
         let sorted_transparent = sorted_scene_transparent_triangles(
             instances,
             &lods,
@@ -421,9 +470,6 @@ impl ModelRenderContext {
                 );
             }
         }
-        let viewport = [viewport[0].max(1), viewport[1].max(1)];
-        let bloom = options.bloom_strength() > 0.;
-        self.ensure_post_process_targets(viewport, bloom, bloom || !filters.is_empty());
         let has_refraction = options.debug_mode == ModelDebugMode::Final
             && sorted_transparent.draws.iter().any(|draw| {
                 instances
@@ -482,14 +528,78 @@ impl ModelRenderContext {
             additive,
             dither,
         };
-        let plan = FramePlan::build(
+        let requested_tier = options.quality_tier;
+        let parallel = filters.iter().any(|f| f.params[0] == 3.);
+        let (options, plan, ledger) = frame_plan::solve(&self.capabilities, options, |o| {
+            let plan = FramePlan::build(
+                o,
+                frame_plan::Features {
+                    diffuse: features.diffuse && o.skin_screen_diffusion,
+                    mirror: features.mirror && o.water_planar_reflections,
+                    ..features
+                },
+                &sorted_transparent.draws,
+                |d| o.weighted_oit && has_oit && weighted(d),
+                &draws,
+                batches,
+            );
+            let ledger = plan.ledger(o, viewport, self.gpu.format, parallel);
+            (plan, ledger)
+        })?;
+        self.switch_samples(options.msaa_samples);
+        // GenerationCache owns views. Evict the prior set before allocating
+        // a different footprint, even if the current passes never bind them.
+        let footprint = |t: &FrameTargetCost| (t.name, t.format, t.size, t.samples, t.layers);
+        if !self
+            .ledger
+            .targets
+            .iter()
+            .map(footprint)
+            .eq(ledger.targets.iter().map(footprint))
+        {
+            self.targets.bindings = Default::default();
+        }
+        self.release_inactive(&plan, options, parallel);
+        self.ledger = ledger;
+        if let Some(p) = plane.filter(|_| options.water_planar_reflections) {
+            uniform.water_plane = p.to_array();
+        }
+        let previous = self.targets.temporal.advance(
+            &mut uniform,
+            viewport,
+            focus,
+            lens::HistoryKey::main(options, requested_tier, instances),
+        );
+        self.frame.view_projection = uniform.view_proj;
+        visibility::prepare(
+            self,
+            &mut uniform,
+            viewport,
+            bounds_center,
+            bounds_radius,
             options,
-            features,
-            &sorted_transparent.draws,
-            |d| has_oit && weighted(d),
-            &draws,
+        );
+        let shadows = self.frame.light_cameras.prepare(
+            &self.gpu.device,
+            &self.gpu.queue,
+            &self.gpu.vfx_camera_layout,
+            &mut uniform,
             batches,
         );
+        if shadows.iter().any(Option::is_some) {
+            if self.targets.point_shadow_pass.is_none() {
+                self.targets.point_shadow_pass = Some(point_shadow::PointShadowPass::new(self));
+                visibility::refresh(self);
+            }
+            self.targets.point_shadow_pass.as_ref().unwrap().prepare(
+                &self.gpu.queue,
+                &mut uniform,
+                &shadows,
+            );
+        }
+        self.upload_frame(&uniform, auras, options);
+        let bloom = options.bloom_strength() > 0.;
+        self.ensure_post_process_targets(viewport, bloom, bloom || !filters.is_empty());
         let mask_target = self.prepare_targets(
             &plan,
             instances,
@@ -504,7 +614,8 @@ impl ModelRenderContext {
             &uniform,
             skin_culls,
         );
-        PreparedFrame {
+        Ok(PreparedFrame {
+            options,
             plan,
             lods,
             sorted_transparent,
@@ -516,7 +627,48 @@ impl ModelRenderContext {
             stable_inverse_vp,
             previous,
             focus,
+        })
+    }
+
+    fn release_inactive(&mut self, plan: &FramePlan, o: ModelRenderOptions, parallel: bool) {
+        let t = &mut self.targets;
+        if !plan.active(Phase::Accumulate) {
+            t.oit = None;
         }
+        if !plan.active(Phase::Diffusion) {
+            t.diffusion = None;
+        }
+        if !plan.active(Phase::Refraction) {
+            t.refraction = None;
+        }
+        if !plan.active(Phase::Mirror) {
+            t.mirror = None;
+        }
+        if !plan.active(Phase::WaterDepth) {
+            t.water_receiver = None;
+        }
+        if !plan.active(Phase::DecalSeed) {
+            t.material_decals = None;
+        }
+        if !plan.active(Phase::Lens) {
+            t.lens = None;
+        }
+        if !o.taa_enabled
+            && let Some(l) = &mut t.lens
+        {
+            l.release_history();
+        }
+        if let Some(post) = &mut t.post_process {
+            post.release_inactive(
+                plan.active(Phase::SoftDepth),
+                parallel || plan.active(Phase::Mask),
+                plan.active(Phase::Snapshot)
+                    || plan.active(Phase::Effects)
+                    || plan.active(Phase::Lens),
+                plan.active(Phase::HistoryCopy),
+            );
+        }
+        visibility::release_inactive(self, o, plan.active(Phase::PointShadow));
     }
 
     fn prepare_targets(
@@ -637,7 +789,7 @@ impl ModelRenderContext {
             }
             let mut pass = self.targets.material_decals.take().unwrap();
             for b in casters().filter(|b| receives_material_decals(b)) {
-                pass.prepare_layout(self, b.layout);
+                pass.prepare_layout(self, b.layout, options.debug_mode != ModelDebugMode::Final);
             }
             self.targets.material_decals = Some(pass);
             let pass = self.targets.material_decals.as_mut().unwrap();

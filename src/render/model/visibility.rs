@@ -72,6 +72,8 @@ pub(super) fn camera_layout() -> Vec<LayoutEntry> {
 }
 
 pub(super) struct Maps {
+    empty_depth: wgpu::TextureView,
+    empty_ao: wgpu::TextureView,
     directional: wgpu::TextureView,
     pub(super) point: wgpu::TextureView,
     ao: wgpu::TextureView,
@@ -100,6 +102,8 @@ impl Maps {
             })
         };
         Self {
+            empty_depth: depth.clone(),
+            empty_ao: neutral.clone(),
             directional: depth.clone(),
             point: depth,
             ao: neutral.clone(),
@@ -171,8 +175,8 @@ impl Maps {
     }
 }
 
-const CASCADE_SIDE: u32 = 1024;
-const CASCADES: usize = 2;
+pub(super) const CASCADE_SIDE: u32 = 1024;
+pub(super) const CASCADES: usize = 2;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Targets {
@@ -180,15 +184,23 @@ struct Targets {
     ao: Option<[u32; 2]>,
 }
 
+pub(super) fn ao_size(viewport: [u32; 2], options: ModelRenderOptions) -> Option<[u32; 2]> {
+    let base = viewport.into_iter().max().unwrap().div_ceil(1536).max(1);
+    let divisor = if options.quality_tier == QualityTier::Medium {
+        base * 2
+    } else {
+        base
+    };
+    options
+        .ssao_enabled
+        .then(|| viewport.map(|v| v.div_ceil(divisor).max(1)))
+}
+
 impl Targets {
     fn new(viewport: [u32; 2], options: ModelRenderOptions) -> Self {
-        // Preserve aspect ratio and bound memory on very large export targets.
-        let divisor = viewport.into_iter().max().unwrap().div_ceil(1536).max(1);
         Self {
             shadows: options.shadows_enabled,
-            ao: options
-                .ssao_enabled
-                .then(|| viewport.map(|v| v.div_ceil(divisor).max(1))),
+            ao: ao_size(viewport, options),
         }
     }
 }
@@ -753,6 +765,30 @@ pub(super) fn refresh(ctx: &mut ModelRenderContext) {
     }
     if let Some(pass) = &mut ctx.targets.mirror {
         pass.rebind(&ctx.gpu, &ctx.targets.maps);
+    }
+}
+
+pub(super) fn release_inactive(ctx: &mut ModelRenderContext, o: ModelRenderOptions, point: bool) {
+    let t = &mut ctx.targets;
+    let mut changed = false;
+    if !point && t.point_shadow_pass.take().is_some() {
+        t.maps.point = t.maps.empty_depth.clone();
+        changed = true;
+    }
+    if let Some(pass) = &mut t.visibility {
+        if !o.shadows_enabled && pass.shadow.take().is_some() {
+            t.maps.directional = t.maps.empty_depth.clone();
+            pass.targets.shadows = false;
+            changed = true;
+        }
+        if !o.ssao_enabled && pass.ambient.take().is_some() {
+            t.maps.ao = t.maps.empty_ao.clone();
+            pass.targets.ao = None;
+            changed = true;
+        }
+    }
+    if changed {
+        refresh(ctx);
     }
 }
 
