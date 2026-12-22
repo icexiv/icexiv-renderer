@@ -56,3 +56,113 @@ export function actionClipLayers(program) {
   }
   return {bodyClips, faceClips};
 }
+
+const POSE_LOOP_SNAP_EPS = 1e-4;
+
+/** Align C010 pose windows with PAP loop durations and guard actor boundary gaps. */
+export function createActionPoseSampler({
+  windows,
+  decoded,
+  loopRange = null,
+  authoredWindows = false,
+  actor = true,
+  gap,
+  readPose,
+}) {
+  const resolvedWindows = windows.map(w => ({...w}));
+  const loopIndex = loopRange
+    ? resolvedWindows.findIndex(w => w.end > loopRange[0] && w.start < loopRange[1])
+    : -1;
+  const loopWindow = loopIndex >= 0 ? resolvedWindows[loopIndex] : null;
+  const loopDuration = loopWindow ? decoded.get(loopWindow.name).durationSeconds() : 0;
+  let poseLoopRange = loopRange ?? null;
+  if (!authoredWindows && loopRange && loopWindow && loopDuration > 0) {
+    const rawEnd = loopRange[0] + loopDuration;
+    if (Math.abs(rawEnd - loopWindow.end) <= POSE_LOOP_SNAP_EPS) {
+      poseLoopRange = [loopRange[0], loopWindow.end];
+    } else if (rawEnd > loopWindow.end) {
+      const nextWindow = resolvedWindows[loopIndex + 1];
+      if (!nextWindow || rawEnd <= nextWindow.start) {
+        loopWindow.end = rawEnd;
+        poseLoopRange = [loopRange[0], rawEnd];
+      } else {
+        poseLoopRange = [loopRange[0], Math.min(rawEnd, loopWindow.end)];
+      }
+    } else {
+      poseLoopRange = [loopRange[0], rawEnd];
+    }
+  }
+
+  const wrapTime = time => {
+    if (poseLoopRange && poseLoopRange[1] > poseLoopRange[0] && time >= poseLoopRange[1]) {
+      const [start, end] = poseLoopRange;
+      time = start + (time - start) % (end - start);
+      if (time >= end) time = start;
+    }
+    return time;
+  };
+  const clipTime = (clip, window, time) => {
+    const duration = clip.durationSeconds();
+    const age = Math.max(0, time - window.start);
+    const looping = Boolean(poseLoopRange && window.end > poseLoopRange[0] && window.start < poseLoopRange[1]);
+    return looping && duration > 0 ? age % duration : Math.min(age, duration);
+  };
+  const firstWindow = resolvedWindows[0];
+  const lastWindow = resolvedWindows.at(-1);
+
+  function sample(time) {
+    time = wrapTime(time);
+    const i = resolvedWindows.findIndex(w => w.start <= time && time < w.end);
+    if (i < 0) {
+      if (!actor) return gap;
+      if (time < firstWindow.start) {
+        const clip = decoded.get(firstWindow.name);
+        clip.sample(0);
+        return readPose(clip);
+      }
+      if (time >= lastWindow.end) {
+        const clip = decoded.get(lastWindow.name);
+        clip.sample(Math.min(Math.max(0, lastWindow.end - lastWindow.start), clip.durationSeconds()));
+        return readPose(clip);
+      }
+      return gap;
+    }
+    const window = resolvedWindows[i], next = resolvedWindows[i + 1];
+    const clip = decoded.get(window.name);
+    clip.sample(clipTime(clip, window, time));
+    if (next && time >= next.start) {
+      const incoming = decoded.get(next.name === window.name ? next.occurrence : next.name);
+      incoming.sample(clipTime(incoming, next, time));
+      clip.blendCurrent(incoming, (time - next.start) / (window.end - next.start));
+    }
+    return readPose(clip);
+  }
+
+  const end = lastWindow.end;
+  return {
+    sample,
+    end,
+    windows: resolvedWindows,
+    windowAt: time => {
+      const wrapped = wrapTime(time);
+      return resolvedWindows.find(w => w.start <= wrapped && wrapped < w.end) ?? null;
+    },
+    timing: {loopRange: poseLoopRange, actionEnd: end, authoredWindows},
+  };
+}
+
+/** Sync resolved C010 pose loop timing onto the Rust playAction payload. */
+export function applyActionSequenceTiming(payload, timing) {
+  if (!timing || timing.authoredWindows || !timing.loopRange) return payload;
+  const [start, end] = timing.loopRange;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) return payload;
+  payload.loopRange = timing.loopRange;
+  payload.preview = {...payload.preview, loopRange: timing.loopRange};
+  const resolvedEnd = start === 0 ? end : timing.actionEnd;
+  if (Number.isFinite(resolvedEnd) && resolvedEnd > 0) {
+    payload.preview.actionEnd = Number.isFinite(payload.preview.actionEnd)
+      ? Math.max(payload.preview.actionEnd, resolvedEnd)
+      : resolvedEnd;
+  }
+  return payload;
+}

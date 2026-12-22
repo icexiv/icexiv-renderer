@@ -519,26 +519,32 @@ impl ViewportScene {
         Ok(out)
     }
 
-    pub(super) fn finish_frame(&mut self, frame: &FrameInput) -> Result<Value> {
-        if frame.dt > 0. {
-            for (&id, meta) in &self.actions {
-                // Persistent Documents keep a monotonic age across skeletal
-                // wraps. Rewinding the Scene here would reset their particles.
+    pub(super) fn wrap_actions(&mut self, frame: &FrameInput) -> Result<()> {
+        if frame.dt <= 0. {
+            return Ok(());
+        }
+        let wraps: Vec<_> = self
+            .actions
+            .iter()
+            .filter_map(|(&id, meta)| {
                 if meta.persistent_loop {
-                    continue;
+                    return None;
                 }
                 let range = meta.loop_range.or_else(|| {
                     meta.end
                         .filter(|end| frame.playing && *end > 0.)
                         .map(|end| [0., end])
-                });
-                if let Some([start, end]) = range
-                    && self.scene.action_age(id).is_some_and(|age| age >= end)
-                {
-                    self.scene.seek_action(&self.assets, id, start)?;
-                }
-            }
+                })?;
+                Some((id, range))
+            })
+            .collect();
+        for (id, range) in wraps {
+            self.scene.wrap_action(&self.assets, id, range)?;
         }
+        Ok(())
+    }
+
+    pub(super) fn finish_frame(&mut self, frame: &FrameInput) -> Result<Value> {
         let stopped: Vec<_> = self
             .stopping_actions
             .keys()

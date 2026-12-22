@@ -276,7 +276,7 @@ impl SceneViewportEngine {
         let old_frame = self.frame;
         let old_world = std::mem::replace(&mut self.world, next);
         let result = async {
-            for action in actions {
+            for mut action in actions {
                 let sample = if let Some(prepare) = &prepare_sampler {
                     let rig = self.world.rig(&action.entity).ok();
                     let result = prepare
@@ -293,12 +293,19 @@ impl SceneViewportEngine {
                             .map_err(js_error)?;
                     if result.is_undefined() || result.is_null() {
                         None
+                    } else if let Ok(sample) = result.clone().dyn_into::<js_sys::Function>() {
+                        Some(sample)
                     } else {
-                        Some(
-                            result
-                                .dyn_into::<js_sys::Function>()
-                                .map_err(|_| err("expected C010 sampler function"))?,
-                        )
+                        let sample = js_sys::Reflect::get(&result, &"sample".into())
+                            .map_err(js_error)?
+                            .dyn_into::<js_sys::Function>()
+                            .map_err(|_| err("expected C010 sampler function"))?;
+                        let timing = js_sys::Reflect::get(&result, &"timing".into())
+                            .map_err(js_error)?;
+                        if let Some(timing_json) = timing.as_string() {
+                            action.apply_timing(parse(&timing_json)?);
+                        }
+                        Some(sample)
                     }
                 } else {
                     None
@@ -374,7 +381,7 @@ impl SceneViewportEngine {
             Some(Some(color)) => frame.options.background_color = Some(color),
             None => {}
         }
-        let result = self.draw(frame, input.dt);
+        let result = self.draw(frame, &input);
         if let Some(env) = saved_environment {
             self.world.scene.set_environment(env);
         }
@@ -466,7 +473,11 @@ impl SceneViewportEngine {
 }
 
 impl SceneViewportEngine {
-    fn draw(&mut self, frame: RenderFrame, dt: f64) -> Result<(), JsError> {
+    fn draw(&mut self, frame: RenderFrame, input: &FrameInput) -> Result<(), JsError> {
+        self.renderer
+            .step_scene(&mut self.world.scene, &self.world.assets, frame, input.dt)
+            .map_err(err)?;
+        self.world.wrap_actions(input).map_err(err)?;
         let surface = match self.surface.get_current_texture() {
             w::CurrentSurfaceTexture::Success(v) | w::CurrentSurfaceTexture::Suboptimal(v) => v,
             other => return Err(err(format!("scene surface: {other:?}"))),
@@ -476,13 +487,7 @@ impl SceneViewportEngine {
             ..Default::default()
         });
         self.renderer
-            .step_and_render(
-                &target,
-                &mut self.world.scene,
-                &self.world.assets,
-                frame,
-                dt,
-            )
+            .render(&target, &self.world.scene, &self.world.assets, frame)
             .map_err(err)?;
         surface.present();
         Ok(())

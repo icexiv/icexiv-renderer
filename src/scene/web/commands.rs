@@ -167,6 +167,15 @@ pub(super) enum Command {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub(super) struct ActionTimingOverride {
+    pub(super) loop_range: Option<[f64; 2]>,
+    pub(super) action_end: Option<f64>,
+    #[serde(default)]
+    pub(super) authored_windows: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct PlayAction {
     pub(super) entity: String,
     action_id: Option<String>,
@@ -180,6 +189,35 @@ pub(super) struct PlayAction {
     face_clips: Vec<crate::scene::actor::face::FaceClip>,
     loop_range: Option<[f64; 2]>,
     camera: Option<ActionCamera>,
+}
+
+impl PlayAction {
+    pub(super) fn apply_timing(&mut self, timing: ActionTimingOverride) {
+        if timing.authored_windows {
+            return;
+        }
+        if let Some([start, end]) = timing.loop_range
+            && start.is_finite()
+            && end.is_finite()
+            && start >= 0.
+            && end > start
+        {
+            self.loop_range = Some([start, end]);
+            self.preview.loop_range = Some([start, end]);
+            let resolved_end = if start == 0. {
+                Some(end)
+            } else {
+                timing.action_end.filter(|v| v.is_finite() && *v > 0.)
+            };
+            if let Some(resolved_end) = resolved_end {
+                self.preview.action_end = Some(
+                    self.preview
+                        .action_end
+                        .map_or(resolved_end, |prev| prev.max(resolved_end)),
+                );
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]

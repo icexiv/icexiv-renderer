@@ -2,6 +2,7 @@ import init, {
   SceneViewportEngine, SkeletonClip,
   c010_windows, c198_windows, compile_scene_document, render_capabilities, wasm_panics,
 } from "./icexiv_renderer.js";
+import {applyActionSequenceTiming, createActionPoseSampler} from "./scene-recipes.js";
 
 const MAX_WORKER_LOGS = 250;
 const workerLogs = [];
@@ -177,40 +178,18 @@ async function prepareSequence(action, preview, read, rig) {
     }
     const gap = actor ? Float32Array.from(gapLocals) : gapHand === undefined
       ? decoded.values().next().value.restBoneWorld(bone) : Float32Array.from(gapHand);
-    const loopWindow = loopRange && windows.find(window =>
-      window.end > loopRange[0] && window.start < loopRange[1]);
-    const loopDuration = loopWindow && decoded.get(loopWindow.name).durationSeconds();
     // A mixed action repeats its authored windows on the face layer's action clock.
     const authoredWindows = Boolean(action.faceClips?.length);
-    const poseLoopRange = !authoredWindows && loopRange && loopDuration > 0
-      ? [loopRange[0], loopRange[0] + loopDuration]
-      : loopRange;
-    const clipTime = (clip, window, time) => {
-      const duration = clip.durationSeconds();
-      const age = time - window.start;
-      const looping = poseLoopRange && window.end > poseLoopRange[0] && window.start < poseLoopRange[1];
-      return looping && duration > 0 ? age % duration : Math.min(age, duration);
-    };
-    function sample(time) {
-      if (poseLoopRange && time >= poseLoopRange[1]) {
-        const [start, end] = poseLoopRange;
-        time = start + (time - start) % (end - start);
-      }
-      const i = windows.findIndex(window => window.start <= time && time < window.end);
-      if (i < 0) return gap;
-      const window = windows[i], next = windows[i + 1];
-      const clip = decoded.get(window.name);
-      clip.sample(clipTime(clip, window, time));
-      if (next && time >= next.start) {
-        const incoming = decoded.get(next.name === window.name ? next.occurrence : next.name);
-        incoming.sample(clipTime(incoming, next, time));
-        clip.blendCurrent(incoming, (time - next.start) / (window.end - next.start));
-      }
-      return actor ? clip.currentRetargetedLocalPose(names, restLocals) : clip.currentBoneWorld(bone);
-    }
-    return {warnings, sample, free, end: windows.at(-1).end,
-      windowAt: time => windows.find(w => w.start <= time && time < w.end) ?? null,
-      timing: {loopRange: poseLoopRange, actionEnd: windows.at(-1).end, authoredWindows}};
+    const sampler = createActionPoseSampler({
+      windows,
+      decoded,
+      loopRange,
+      authoredWindows,
+      actor,
+      gap,
+      readPose: clip => actor ? clip.currentRetargetedLocalPose(names, restLocals) : clip.currentBoneWorld(bone),
+    });
+    return {warnings, free, ...sampler};
   } catch (error) {
     free();
     throw error;
@@ -234,7 +213,10 @@ async function applyScene(m) {
     const a = requests.get(entity);
     const sequence = await prepareSequence(a, actionCommand(a).preview, actionRead, rig === null ? null : JSON.parse(rig));
     candidate.set(entity, sequence);
-    return sequence.sample;
+    if (!sequence.sample) return null;
+    return sequence.timing && !sequence.timing.authoredWindows && sequence.timing.loopRange
+      ? {sample: sequence.sample, timing: metadata(sequence.timing)}
+      : sequence.sample;
   };
   try {
     const snapshot = JSON.parse(await viewer.apply_scene(metadata({instances:m.instances,territory:m.territory,
@@ -260,6 +242,7 @@ async function playAction(m) {
   const read = remoteResources(m.id, "action");
   const payload = actionCommand(m);
   const sequence = await prepareSequence(m, payload.preview, read);
+  applyActionSequenceTiming(payload, sequence.timing);
   try {
     await command(payload, read, sequence.sample);
   } catch (error) {

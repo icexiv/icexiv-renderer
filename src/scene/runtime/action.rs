@@ -393,6 +393,42 @@ impl Scene {
             .filter_map(|e| Some((e.id, self.actions.get(&e.id)?)))
     }
 
+    /// Wrap an active non-persistent action back into `[start, end)` when its age
+    /// reaches or passes `end`. Returns `true` if a wrap occurred.
+    pub fn wrap_action(
+        &mut self,
+        assets: &Assets,
+        owner: InstanceId,
+        range: [f64; 2],
+    ) -> Result<bool, SceneError> {
+        let [start, end] = range;
+        if !start.is_finite() || !end.is_finite() || start < 0. || end <= start {
+            return Ok(false);
+        }
+        let Some(action) = self.actions.get(&owner) else {
+            return Ok(false);
+        };
+        // Persistent Documents keep a monotonic age across skeletal wraps.
+        // Rewinding the Scene here would reset their particles.
+        if action.stopping || action.player.has_persistent_loop() {
+            return Ok(false);
+        }
+        let Some(age) = self.action_age(owner) else {
+            return Ok(false);
+        };
+        if age < end {
+            return Ok(false);
+        }
+        let wrapped = start + (age - start).rem_euclid(end - start);
+        let target = if wrapped >= end || (wrapped * 60.).round() / 60. >= end {
+            start
+        } else {
+            wrapped
+        };
+        self.seek_action(assets, owner, target)?;
+        Ok(true)
+    }
+
     pub fn seek_action(
         &mut self,
         assets: &Assets,
