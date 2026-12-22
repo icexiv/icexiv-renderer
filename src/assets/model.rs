@@ -959,7 +959,7 @@ pub struct MaterialPackageFields {
     /// iris.shpk 眼白 g_WhiteEyeColor(iris 家族消费;缺省恒等白)。
     #[serde(default = "default_material_white_eye_color")]
     pub white_eye_color: [f32; 4],
-    /// iris.shpk 角膜环:g_IrisRingColor(rgb;a 为渲染侧启用标记)。
+    /// iris.shpk 材质覆写角膜环色（`0x58DE06E2` / `cb0[5].xyz`，全零表示无覆写，走 OptionColor）。
     #[serde(default = "default_material_iris_ring_color")]
     pub iris_ring_color: [f32; 4],
     /// g_IrisRingEmissiveIntensity(缺省 0.25,同 MeddleTools)。
@@ -3590,7 +3590,7 @@ fn default_material_white_eye_color() -> [f32; 4] {
 }
 
 fn default_material_iris_ring_color() -> [f32; 4] {
-    [1.0, 1.0, 1.0, 1.0]
+    [0.0, 0.0, 0.0, 0.0]
 }
 
 fn default_material_iris_ring_emissive_intensity() -> f32 {

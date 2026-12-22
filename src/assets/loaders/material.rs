@@ -244,7 +244,9 @@ const G_SPECULAR_UV_SCALE: u32 = 0x8D03_A782;
 
 const G_WHITE_EYE_COLOR: u32 = 0x11C9_0091;
 
-pub(super) const G_IRIS_RING_COLOR: u32 = 0x50E3_6D56;
+// iris.shpk cb0[5].xyz 材质级固定角膜环色覆写（如夕雾金环、高地男暗边；缺省全零，
+// 无覆写时回退 g_CustomizeParameter.OptionColor）。原包 PS1/PS3/PS6 不读 0x50E36D56。
+pub(super) const G_IRIS_RING_OVERRIDE_COLOR: u32 = 0x58DE_06E2;
 
 pub(super) const G_IRIS_RING_EMISSIVE_INTENSITY: u32 = 0x7DAB_A471;
 
@@ -1878,7 +1880,11 @@ pub(super) fn composed_material_white_eye_color(semantics: &ComposedMaterialSema
 }
 
 pub(super) fn composed_material_iris_ring_color(semantics: &ComposedMaterialSemantics) -> [f32; 4] {
-    composed_material_finite_vec4_constant(semantics, G_IRIS_RING_COLOR, [1.0, 1.0, 1.0, 1.0])
+    composed_material_finite_vec4_constant(
+        semantics,
+        G_IRIS_RING_OVERRIDE_COLOR,
+        [0.0, 0.0, 0.0, 0.0],
+    )
 }
 
 pub(super) fn composed_material_iris_ring_emissive_intensity(

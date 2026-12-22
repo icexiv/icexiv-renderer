@@ -88,32 +88,9 @@ async fn appearance_from_resource<R: crate::assets::AsyncResource>(
         return Ok(None);
     };
     let Ok(cmp) = icexiv_data::cmp::Cmp::parse(&bytes) else { return Ok(None) };
-    let palette = crate::assets::character_palette_from_cmp(&cmp);
-    let mut appearance = crate::assets::appearance_colors_from_palette(customize, &palette);
-    // Use the shader parameter palettes (`skin`, `hair.main`) rather than the
-    // darker UI color-picker swatches (`skin_interface`, `hair_interface`).
-    let group = customize.palette_group_index();
-    if group < 32 {
-        let group_base = 18 + group * 5;
-        if let Ok(skin) = cmp.palette_color(group_base, usize::from(customize.skintone)) {
-            appearance.skin = [
-                f32::from(skin[0]) / 255.0,
-                f32::from(skin[1]) / 255.0,
-                f32::from(skin[2]) / 255.0,
-                f32::from(skin[3]) / 255.0,
-            ];
-        }
-        let hair_color_index = (group_base + 1) * 256 + usize::from(customize.hair_tone) * 2;
-        if let Ok(hair) = cmp.color(hair_color_index) {
-            appearance.main = [
-                f32::from(hair[0]) / 255.0,
-                f32::from(hair[1]) / 255.0,
-                f32::from(hair[2]) / 255.0,
-                f32::from(hair[3]) / 255.0,
-            ];
-        }
-    }
-    Ok(Some(appearance))
+    Ok(Some(crate::assets::appearance_colors_from_cmp(
+        customize, &cmp,
+    )))
 }
 
 impl ActorAssets {

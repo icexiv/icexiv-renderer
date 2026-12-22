@@ -60,14 +60,12 @@ fn resolve_character_family_base(
             color = tint * diffuse * diffuse;
             if material.multi_specular_vertex_mode.w == 0. { color *= input.color.rgb; }
         }
-        // iris family（MeddleTools iris.shpk 节点组）：单眼材质双眼共享，顶点色
+        // iris family（iris.shpk PS6 / PS3 DXBC）：单眼材质双眼共享，顶点色
         // G>0.5 选右眼色；diffuse × mix(眼白 g_WhiteEyeColor, 虹膜色, mask.B)。
-        // 角膜环：d = |uv0 - (0.5,0.5)|，环带在 radius.xy ± fade.xy 内软过渡
-        // （内缘 ramp 上、外缘 ramp 下），发射 = 环色 × factor × 每侧 limbal
-        // 强度（虹膜色 alpha）× g_IrisRingEmissiveIntensity。
-        var is_right = false;
+        // 角膜环：d = |uv0 - (0.5,0.5)|，中心-半宽软边衰减（敖龙 band^4，材质覆写
+        // band^2），同时写入 albedo 混合与 emissive（emissive=0 时仅混暗边不发光）。
+        let is_right = input.color.g > 0.5;
         if material.character_left_iris.a > 0.5 {
-            is_right = input.color.g > 0.5;
             let iris_color = select(
                 material.character_left_iris.rgb,
                 material.character_right_iris.rgb,
@@ -84,16 +82,20 @@ fn resolve_character_family_base(
             let d = length(input.uv0 - vec2<f32>(0.5, 0.5));
             let radius = material.iris_ring_a.yz;
             let fade = material.iris_ring_b.xy;
-            let inner = max(radius.x - fade.x, 0.0);
-            let outer = radius.y + fade.y;
-            let ramp_in = clamp((d - inner) / max(radius.x - inner, 1e-5), 0.0, 1.0);
-            let ramp_out = clamp((outer - d) / max(outer - radius.y, 1e-5), 0.0, 1.0);
-            let gate_in = select(0.0, 1.0, d < radius.y);
-            let gate_out = select(0.0, 1.0, d > radius.x);
-            let factor = clamp(ramp_in * gate_in + ramp_out * gate_out, 0.0, 1.0);
+            let mid = 0.5 * (radius.x + radius.y);
+            let half_w = 0.5 * (radius.y - radius.x);
+            let sd = d - mid;
+            let t_in = clamp((sd + half_w + fade.x) / (fade.x + 1e-6), 0.0, 1.0);
+            let t_out = clamp((-sd + half_w + fade.y) / (fade.y + 1e-6), 0.0, 1.0);
+            let band = select(t_out, t_in, sd < 0.0);
+            let band2 = band * band;
+            let has_override = material.iris_ring_b.w > 0.5;
             let limbal = select(material.iris_ring_a.w, material.iris_ring_b.z, is_right);
+            let ring_enable = max(limbal, select(0.0, 1.0, has_override));
+            let ring_weight = band2 * select(band2, 1.0, has_override) * ring_enable;
+            color = mix(color, material.iris_ring_color.rgb, ring_weight);
             *ring_emission += material.iris_ring_color.rgb
-                * (factor * limbal * max(material.iris_ring_a.x, 0.0));
+                * (ring_weight * max(material.iris_ring_a.x, 0.0));
         }
     }
     // 非 charactertattoo 子着色器路径保留 OptionColor 回退（charactertattoo.shpk

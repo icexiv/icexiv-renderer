@@ -1485,35 +1485,40 @@ fn model_shader_applies_bg_uv_scales_only_to_bg_textures() {
 }
 
 #[test]
-fn model_shader_irise_ring_follows_meddletools_node_semantics() {
+fn model_shader_irise_ring_follows_dxbc_ps6_ps3_semantics() {
     let shader = include_str!(concat!(env!("OUT_DIR"), "/model_organic.wgsl"));
     let family = shader_fn_body(shader, "resolve_character_family_base");
     // 分侧：顶点色 G>0.5 选右眼色（单眼材质双眼共享）。
     for required in [
-        "is_right = input.color.g > 0.5;",
+        "let is_right = input.color.g > 0.5;",
         "select(material.character_left_iris.rgb, material.character_right_iris.rgb, is_right)",
         "mix(material.iris_white_eye.rgb, iris_color, clamp(samples.mask.b, 0.0, 1.0))",
     ] {
         assert!(
             family.contains(required),
-            "iris eye tint must match MeddleTools nodes: {required}"
+            "iris eye tint must match iris.shpk DXBC: {required}"
         );
     }
-    // 角膜环：中心距 + radius ± fade 软环带 + 每侧 limbal 强度 × 发射强度。
+    // 角膜环：中心-半宽软环带 + 敖龙 band^4 / 材质覆写 band^2 + 同时混合 albedo 与 emissive。
     for required in [
         "let d = length(input.uv0 - vec2<f32>(0.5, 0.5));",
-        "let inner = max(radius.x - fade.x, 0.0);",
-        "let outer = radius.y + fade.y;",
-        "let factor = clamp(ramp_in * gate_in + ramp_out * gate_out, 0.0, 1.0);",
+        "let mid = 0.5 * (radius.x + radius.y);",
+        "let half_w = 0.5 * (radius.y - radius.x);",
+        "let sd = d - mid;",
+        "let band = select(t_out, t_in, sd < 0.0);",
+        "let band2 = band * band;",
+        "let has_override = material.iris_ring_b.w > 0.5;",
         "select(material.iris_ring_a.w, material.iris_ring_b.z, is_right)",
-        "*ring_emission += material.iris_ring_color.rgb * (factor * limbal * max(material.iris_ring_a.x, 0.0))",
+        "let ring_weight = band2 * select(band2, 1.0, has_override) * ring_enable;",
+        "color = mix(color, material.iris_ring_color.rgb, ring_weight);",
+        "*ring_emission += material.iris_ring_color.rgb * (ring_weight * max(material.iris_ring_a.x, 0.0));",
     ] {
         assert!(
             family.contains(required),
-            "iris ring must implement the soft band: {required}"
+            "iris ring must implement PS6/PS3 soft band: {required}"
         );
     }
-    // 环发射只进最终颜色（非光照路径），非 Iris 家族 uniform 全零不激活。
+    // 环发射进最终颜色（emissive=0 时仅混暗边不发光），非 Iris 家族 uniform 全零不激活。
     assert!(
         shader.contains("+ surface.ring_emission;"),
         "ring emission must be additive in Final"
@@ -4394,20 +4399,108 @@ fn material_character_color_channels_follow_shader_family() {
     });
     assert_eq!(material_character_color_channels(&material).mesh, [0.0; 4]);
 
-    // iris family：左右眼色，激活标记取角膜环强度。
+    // iris family：左右眼色激活标记恒为 1.0，与 limbal 强度解耦；不写 character_option 避免触发回退覆写。
     material.shader_package_name = Some("iris.shpk".to_string());
     material.character_colors = Some(crate::render::ModelMaterialCharacterColors {
-        colors: appearance,
+        colors: crate::render::CharacterAppearanceColors {
+            left_iris: [0.10, 0.50, 0.20, 0.0],
+            right_iris: [0.50, 0.20, 0.60, 0.0],
+            ..appearance
+        },
         decal_texture: None,
     });
     let channels = material_character_color_channels(&material);
     assert_eq!(channels.left_iris, [0.10, 0.50, 0.20, 1.0]);
     assert_eq!(channels.right_iris, [0.50, 0.20, 0.60, 1.0]);
+    assert_eq!(channels.option, [0.0; 4]);
 
     // charactertattoo family：收特征色。
     material.shader_package_name = Some("charactertattoo.shpk".to_string());
     let channels = material_character_color_channels(&material);
     assert_eq!(channels.option, [0.40, 0.60, 0.80, 1.0]);
+}
+
+#[test]
+fn material_iris_params_gate_limbal_option_color_and_material_override() {
+    let mut material = fallback_material();
+    let non_iris = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
+    assert_eq!(
+        material_iris_params(&material, non_iris),
+        ([0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4])
+    );
+
+    material.shader_package_name = Some("iris.shpk".to_string());
+    let prepared = prepare_material_for_draw_role(Some(&material), ModelMeshDrawRole::Normal);
+    assert_eq!(prepared.shader_family, MaterialShaderFamily::Iris);
+
+    // 1. 无 character_colors 且无材质覆写：左右 limbal 默认 0.0，关闭环带。
+    let (_, ring_color, ring_a, ring_b) = material_iris_params(&material, prepared);
+    assert_eq!(ring_color, [0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(ring_a[3], 0.0, "left limbal defaults to 0.0");
+    assert_eq!(ring_b[2], 0.0, "right limbal defaults to 0.0");
+    assert_eq!(ring_b[3], 0.0, "no material override");
+
+    // 2. 非敖龙族（limbal 均为 0.0）：关闭环带，但虹膜染色通道仍保持激活。
+    let non_aura = crate::render::CharacterAppearanceColors {
+        left_iris: [0.82, 0.0, 0.12, 0.0],
+        right_iris: [0.82, 0.0, 0.12, 0.0],
+        option: [0.9, 0.8, 0.7, 1.0],
+        ..Default::default()
+    };
+    material.character_colors = Some(crate::render::ModelMaterialCharacterColors {
+        colors: non_aura,
+        decal_texture: None,
+    });
+    let channels = material_character_color_channels(&material);
+    assert_eq!(channels.left_iris, [0.82, 0.0, 0.12, 1.0]);
+    assert_eq!(channels.right_iris, [0.82, 0.0, 0.12, 1.0]);
+    let (_, ring_color, ring_a, ring_b) = material_iris_params(&material, prepared);
+    assert_eq!(ring_color[3], 0.0, "non-Au Ra must disable ring");
+    assert_eq!((ring_a[3], ring_b[2], ring_b[3]), (0.0, 0.0, 0.0));
+
+    // 3. 敖龙族四态（0x00 / 0x40 / 0x20 / 0x60）：环色取 OptionColor（Palette 3）。
+    let option_rgb = [0.70, 0.15, 0.45];
+    for (left, right, expect_active) in [
+        (0.0f32, 0.0f32, 0.0f32),
+        (1.0, 0.0, 1.0),
+        (0.0, 1.0, 1.0),
+        (1.0, 1.0, 1.0),
+    ] {
+        material.character_colors = Some(crate::render::ModelMaterialCharacterColors {
+            colors: crate::render::CharacterAppearanceColors {
+                left_iris: [0.2, 0.4, 0.6, left],
+                right_iris: [0.2, 0.4, 0.6, right],
+                option: [option_rgb[0], option_rgb[1], option_rgb[2], 1.0],
+                ..Default::default()
+            },
+            decal_texture: None,
+        });
+        let (_, ring_color, ring_a, ring_b) = material_iris_params(&material, prepared);
+        assert_eq!(ring_color, [option_rgb[0], option_rgb[1], option_rgb[2], expect_active]);
+        assert_eq!(ring_a[3], left);
+        assert_eq!(ring_b[2], right);
+        assert_eq!(ring_b[3], 0.0, "Au Ra ring uses band^4, not override");
+    }
+
+    // 4. 材质覆写 0x58DE06E2：夕雾金环（emissive=0.25）即使 limbal==0 也启用覆写环带。
+    material.iris_ring_color = [0.45, 0.3046, 0.18, 0.0];
+    material.iris_ring_emissive_intensity = 0.25;
+    material.character_colors = Some(crate::render::ModelMaterialCharacterColors {
+        colors: non_aura,
+        decal_texture: None,
+    });
+    let (_, ring_color, ring_a, ring_b) = material_iris_params(&material, prepared);
+    assert_eq!(ring_color, [0.45, 0.3046, 0.18, 1.0]);
+    assert_eq!(ring_a[0], 0.25);
+    assert_eq!(ring_b[3], 1.0, "material override flag set for band^2");
+
+    // 5. 材质覆写 0x58DE06E2：高地男暗边（emissive=0.0），仅混 albedo 不发光。
+    material.iris_ring_color = [0.12, 0.10, 0.08, 0.0];
+    material.iris_ring_emissive_intensity = 0.0;
+    let (_, ring_color, ring_a, ring_b) = material_iris_params(&material, prepared);
+    assert_eq!(ring_color, [0.12, 0.10, 0.08, 1.0]);
+    assert_eq!(ring_a[0], 0.0);
+    assert_eq!(ring_b[3], 1.0);
 }
 
 #[test]

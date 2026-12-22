@@ -530,7 +530,7 @@ pub(super) fn fallback_model_material(
             normal_uv_scale: [1.0; 4],
             specular_uv_scale: [1.0; 4],
             white_eye_color: [1.0, 1.0, 1.0, 0.0],
-            iris_ring_color: [1.0, 1.0, 1.0, 1.0],
+            iris_ring_color: [0.0, 0.0, 0.0, 0.0],
             iris_ring_emissive_intensity: 0.25,
             iris_ring_uv_radius: [0.158, 0.174],
             iris_ring_uv_fade_width: [0.04, 0.02],

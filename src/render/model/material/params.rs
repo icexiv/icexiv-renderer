@@ -119,7 +119,7 @@ pub(crate) fn fallback_material() -> ModelMaterial {
             normal_uv_scale: [1.0; 4],
             specular_uv_scale: [1.0; 4],
             white_eye_color: [1.0, 1.0, 1.0, 0.0],
-            iris_ring_color: [1.0, 1.0, 1.0, 1.0],
+            iris_ring_color: [0.0, 0.0, 0.0, 0.0],
             iris_ring_emissive_intensity: 0.25,
             iris_ring_uv_radius: [0.158, 0.174],
             iris_ring_uv_fade_width: [0.04, 0.02],
@@ -576,6 +576,13 @@ pub(crate) fn material_uv_scales(
     )
 }
 
+/// iris.shpk 专用 uniform：眼白、环色与环带参数（严格对齐原包 PS6 / PS3 DXBC）。
+/// 仅 Iris 家族材质激活（其余家族全零）。
+/// - 材质覆写常量 `0x58DE06E2`（`material.iris_ring_color.rgb`）和 > 0 时，环色取覆写色，
+///   `iris_ring_b.w = 1.0` 并在着色器内启用 `band^2` 环带；
+/// - 否则环色取角色 `OptionColor`（Palette 3 `FacialFeatureColor`），仅在左右眼 limbal
+///   （敖龙族 `0x40`/`0x20`）激活时渲染 `band^4` 环带；无 `character_colors` 时左右 limbal
+///   默认 0.0。
 pub(crate) fn material_iris_params(
     material: &ModelMaterial,
     prepared_material: PreparedMaterial,
@@ -584,31 +591,52 @@ pub(crate) fn material_iris_params(
         return ([0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4]);
     }
     let white_eye = finite_vec4_or(material.white_eye_color, [1.0, 1.0, 1.0, 0.0]);
-    let ring_color = finite_vec4_or(material.iris_ring_color, [1.0, 1.0, 1.0, 1.0]);
+    let override_color = finite_vec4_or(material.iris_ring_color, [0.0, 0.0, 0.0, 0.0]);
+    let has_override = (override_color[0] + override_color[1] + override_color[2]) > 0.0;
+    let left_limbal = material
+        .character_colors
+        .as_ref()
+        .map(|colors| finite_or(colors.colors.left_iris[3], 0.0))
+        .unwrap_or(0.0);
+    let right_limbal = material
+        .character_colors
+        .as_ref()
+        .map(|colors| finite_or(colors.colors.right_iris[3], 0.0))
+        .unwrap_or(0.0);
+    let ring_rgb = if has_override {
+        [override_color[0], override_color[1], override_color[2]]
+    } else {
+        material
+            .character_colors
+            .as_ref()
+            .map(|colors| {
+                let opt = finite_vec4_or(colors.colors.option, [0.0; 4]);
+                [opt[0], opt[1], opt[2]]
+            })
+            .unwrap_or([0.0, 0.0, 0.0])
+    };
+    let ring_active = has_override || left_limbal > 0.0 || right_limbal > 0.0;
     let radius = material.iris_ring_uv_radius;
     let fade = material.iris_ring_uv_fade_width;
     (
         [white_eye[0], white_eye[1], white_eye[2], 1.0],
-        [ring_color[0], ring_color[1], ring_color[2], 1.0],
+        [
+            ring_rgb[0],
+            ring_rgb[1],
+            ring_rgb[2],
+            if ring_active { 1.0 } else { 0.0 },
+        ],
         [
             finite_or(material.iris_ring_emissive_intensity, 0.25),
             finite_or(radius[0], 0.158),
             finite_or(radius[1], 0.174),
-            material
-                .character_colors
-                .as_ref()
-                .map(|colors| colors.colors.left_iris[3])
-                .unwrap_or(1.0),
+            left_limbal,
         ],
         [
             finite_or(fade[0], 0.04),
             finite_or(fade[1], 0.02),
-            material
-                .character_colors
-                .as_ref()
-                .map(|colors| colors.colors.right_iris[3])
-                .unwrap_or(1.0),
-            0.0,
+            right_limbal,
+            if has_override { 1.0 } else { 0.0 },
         ],
     )
 }
@@ -901,8 +929,10 @@ pub(crate) fn material_character_color_channels(
             channels.params = [1.0, 0.0, 0.0, 0.0];
         }
         MaterialShaderFamily::Iris => {
-            channels.left_iris = colors.left_iris;
-            channels.right_iris = colors.right_iris;
+            // `left_iris.a` / `right_iris.a` 仅表示「角色虹膜染色激活」，与角膜环
+            // limbal 强度（已单独打包到 `iris_ring_a.w` / `iris_ring_b.z`）彻底解耦。
+            channels.left_iris = with_flag(colors.left_iris, 1.0);
+            channels.right_iris = with_flag(colors.right_iris, 1.0);
         }
         MaterialShaderFamily::CharacterTattoo => {
             channels.option = with_flag(colors.option, 1.0);

@@ -83,11 +83,11 @@ struct Material {
     @if(!fog) uv_scale_a: vec4<f32>, // g_ColorUVScale
     @if(!fog) uv_scale_b: vec4<f32>, // g_NormalUVScale
     @if(!fog) uv_scale_c: vec4<f32>, // g_SpecularUVScale
-    // iris.shpk 专用（仅 Iris 家族材质非零）：按 MeddleTools iris.shpk 节点组。
+    // iris.shpk 专用（仅 Iris 家族材质非零）：对齐原包 PS6 / PS3 DXBC。
     @if(organic) iris_white_eye: vec4<f32>,  // rgb: g_WhiteEyeColor（眼白乘色）
-    @if(organic) iris_ring_color: vec4<f32>, // rgb: g_IrisRingColor, a: 启用
+    @if(organic) iris_ring_color: vec4<f32>, // rgb: 覆写环色(0x58DE06E2)或 OptionColor, a: 启用
     @if(organic) iris_ring_a: vec4<f32>,     // x: g_IrisRingEmissiveIntensity, yz: g_IrisRingUvRadius.xy, w: 左眼 limbal 强度
-    @if(organic) iris_ring_b: vec4<f32>,     // xy: g_IrisRingUvFadeWidth.xy, z: 右眼 limbal 强度
+    @if(organic) iris_ring_b: vec4<f32>,     // xy: g_IrisRingUvFadeWidth.xy, z: 右眼 limbal 强度, w: 材质覆写环色标记
     @if(fog) fog_color: vec4<f32>,
     @if(bg) bg_noise_range: vec4<f32>,
     bg_env_modes: vec4<f32>,
