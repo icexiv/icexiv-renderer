@@ -3,7 +3,7 @@ struct PostUniform {
     // compose: x: bloom strength, y: exposure, z: encode sRGB in shader (non-sRGB target), w: custom background active (mask = linear rgb + alpha)
     params: vec4<f32>,
     mask: vec4<f32>,
-    filter_params: vec4<f32>, // compose: LUT strength, game exponent (0 = Legacy), straight alpha, reserved
+    filter_params: vec4<f32>, // compose: LUT strength, game exponent (0 = Legacy), flags (1 straight, 2 stars), soft focus
 };
 
 struct VertexOutput {
@@ -51,13 +51,14 @@ fn bloom_tap(uv: vec2<f32>) -> vec3<f32> {
     let peak = max(color.r, max(color.g, color.b));
     let weight = max(glare.r, max(glare.g, glare.b)) / max(0.001, peak);
     // BrightPassFilterUpdate, far unoccluded limit of its packed depth input.
-    let bright = sqrt(color) * weight;
+    // mask.x = (1 - 1/(viewDepth+2)) * (1 - geometryAlpha²).
+    let bright = sqrt(color) * weight * post.mask.x;
     let mean = dot(bright, vec3<f32>(1. / 3.));
     // Restrict the preview glow to scene highlights, even for unweighted VFX.
     return select(vec3<f32>(0.), bright * smoothstep(0., 1., peak - 1.), mean >= post.params.z);
 }
 
-fn starblur(uv: vec2<f32>) -> vec3<f32> {
+fn preview_starblur(uv: vec2<f32>) -> vec3<f32> {
     let step = 3.230769 / vec2<f32>(textureDimensions(source_texture));
     let axes = array<vec2<f32>, 4>(vec2<f32>(1.,0.), vec2<f32>(0.,1.),
         vec2<f32>(1.,1.), vec2<f32>(1.,-1.));
@@ -77,10 +78,46 @@ fn blur_fs(input: VertexOutput) -> @location(0) vec4<f32> {
     color += bloom_tap(input.uv - offset * 1.384615) * 0.316216;
     color += bloom_tap(input.uv + offset * 3.230769) * 0.070270;
     color += bloom_tap(input.uv - offset * 3.230769) * 0.070270;
-    if post.params.w > 0.5 {
-        color = mix(color, starblur(input.uv), 2. * 0.070270);
+    if post.params.w == 1. {
+        color = mix(color, preview_starblur(input.uv), 2. * 0.070270);
     }
     return vec4<f32>(color, 1.0);
+}
+
+// Reuse the top-left region of the horizontal blur scratch. Sixteen
+// bilinear samples average a complete 8x8 footprint at aligned sizes.
+@fragment
+fn star_source_fs(input: VertexOutput) -> @location(0) vec4<f32> {
+    var sum = vec3<f32>(0.);
+    for (var y = 0; y < 4; y++) {
+        for (var x = 0; x < 4; x++) {
+            let offset = (vec2<f32>(f32(x), f32(y)) - 1.5) * 0.25 / post.params.xy;
+            sum += textureSampleLevel(source_texture, source_sampler, input.uv + offset, 0.).rgb;
+        }
+    }
+    return vec4<f32>(sum / 16., 0.);
+}
+
+@fragment
+fn star_fs(input: VertexOutput) -> @location(0) vec4<f32> {
+    let palette = array<vec3<f32>, 8>(
+        vec3<f32>(0.5), vec3<f32>(0.5,0.2,0.6), vec3<f32>(0.2,0.2,1.), vec3<f32>(0.2,0.3,0.7),
+        vec3<f32>(0.2,0.6,0.2), vec3<f32>(0.6,0.6,0.2), vec3<f32>(0.7,0.5,0.2), vec3<f32>(1.,0.2,0.2));
+    let size = post.mask.yz;
+    let physical = vec2<f32>(textureDimensions(source_texture));
+    var sum = vec3<f32>(0.);
+    for (var i = 0; i < 8; i++) {
+        let offset = f32(i) * post.params.xy;
+        if any(abs(offset) >= 0.9 * size) { continue; }
+        let pixel = input.clip_position.xy + offset;
+        if any(pixel < vec2<f32>(0.)) || any(pixel >= size) { continue; }
+        let uv = clamp(pixel, vec2<f32>(0.5), size - 0.5) / physical;
+        // (G + mix(P, G, (3-p)/3)) / 2 = mix(G, P, p/6).
+        let tint = mix(vec3<f32>(0.63), palette[i], post.mask.x);
+        let weight = tint * post.params.w * pow(post.params.z, f32(i));
+        sum += textureSampleLevel(source_texture, source_sampler, uv, 0.).rgb * weight;
+    }
+    return vec4<f32>(sum, 0.);
 }
 
 @group(1) @binding(0) var grade_lut: texture_3d<f32>;
@@ -131,9 +168,15 @@ fn game_output(fg: vec4<f32>, bg: vec3<f32>) -> vec4<f32> {
     let back = (1. - fg.a) * saturate(post.mask.a);
     let alpha = fg.a + back;
     var signal = saturate(fg.rgb) * fg.a + bg * back;
-    if post.filter_params.z > 0.5 && alpha > 0. { signal /= alpha; }
+    if (u32(post.filter_params.z) & 1u) != 0u && alpha > 0. { signal /= alpha; }
     if post.params.z < 0.5 { signal = srgb_to_linear(signal); }
     return vec4<f32>(signal, alpha);
+}
+
+// Fused GlareComposite. ONE / INV_SRC_ALPHA / ADD with RGB write mask.
+// The original destination coverage remains available for PNG and canvas.
+fn glare_composite(dst: vec4<f32>, glare: vec3<f32>, weight: f32) -> vec4<f32> {
+    return vec4<f32>(glare + dst.rgb * (1. - weight), dst.a);
 }
 
 fn tone_mapped(input: VertexOutput) -> vec4<f32> {
@@ -141,9 +184,13 @@ fn tone_mapped(input: VertexOutput) -> vec4<f32> {
     var bloom = vec3<f32>(0.);
     if post.params.x > 0. && (post.params.w < 0.5 || sampled.a > 0.) {
         bloom = textureSampleLevel(bloom_texture, source_sampler, input.uv, 0.).rgb;
+        if (u32(post.filter_params.z) & 2u) != 0u {
+            bloom += textureSampleLevel(parallel_mask_texture, source_sampler, input.uv, 0.).rgb;
+        }
     }
     let exposure = post.params.y;
-    let color = (sampled.rgb + bloom * post.params.x) * exposure;
+    let merged = glare_composite(sampled, bloom * post.params.x, post.filter_params.w);
+    let color = merged.rgb * exposure;
     if post.filter_params.y > 0. {
         // Scene blending stores associated radiance. Undo coverage before any
         // nonlinear transform, then associate in the canvas signal domain.

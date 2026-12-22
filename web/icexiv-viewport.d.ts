@@ -409,6 +409,12 @@ export class IcexivViewport extends HTMLElement {
     wetness?: number;
     specularGlareGain?: number;
     subsurfaceAo?: number;
+    starBlur?: "auto" | "off" | "preview" | "chromatic";
+    starBlurRounds?: 2 | 3;
+    starAngleDegrees?: number;
+    softFocusWeight?: number;
+    glareDepth?: number;
+    glareOcclusion?: number;
   };
   setMsaaSamples(samples: 1 | 4): Promise<void>;
 }

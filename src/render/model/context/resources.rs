@@ -43,6 +43,7 @@ pub(super) struct PipelineCache {
     pub(super) sky_pipelines: HashMap<(u32, bool), wgpu::RenderPipeline>,
     pub(super) post_shader: Option<wgpu::ShaderModule>,
     pub(super) blur_pipeline: Option<SurfacePipeline>,
+    pub(super) stars: Option<star::Pipelines>,
     pub(super) compose_pipelines: HashMap<wgpu::TextureFormat, SurfacePipeline>,
     pub(super) scene_effect_pipeline: Option<SurfacePipeline>,
     pub(super) vfx_shader: Option<wgpu::ShaderModule>,

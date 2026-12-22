@@ -9,6 +9,7 @@ mod frame_plan;
 mod ledger;
 pub use ledger::{DeviceCapabilities, FramePass, FrameResourceLedger, FrameTargetCost};
 mod frame_target;
+pub(super) mod star;
 mod particles;
 mod pipeline_cache;
 mod resources;

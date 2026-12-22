@@ -217,6 +217,13 @@ struct FrameInput {
     wetness: f32,
     specular_glare_gain: Option<f32>,
     subsurface_ao: Option<f32>,
+    #[serde(default)]
+    star_blur: crate::render::StarBlurMode,
+    star_blur_rounds: Option<u8>,
+    star_angle_degrees: Option<f32>,
+    soft_focus_weight: Option<f32>,
+    glare_depth: Option<f32>,
+    glare_occlusion: Option<f32>,
     w: u32,
     h: u32,
     yaw: f32,
@@ -390,6 +397,14 @@ impl SceneViewportEngine {
         frame.options.wetness = input.wetness;
         frame.options.specular_glare_gain = input.specular_glare_gain.unwrap_or(1.);
         frame.options.subsurface_ao = input.subsurface_ao.unwrap_or(1.);
+        frame.options.star_blur = input.star_blur;
+        frame.options.star_blur_rounds = input.star_blur_rounds.unwrap_or(3);
+        if let Some(angle) = input.star_angle_degrees {
+            frame.options.star_angle_degrees = angle;
+        }
+        frame.options.soft_focus_weight = input.soft_focus_weight.unwrap_or(0.);
+        frame.options.glare_depth = input.glare_depth;
+        frame.options.glare_occlusion = input.glare_occlusion.unwrap_or(0.);
         frame.options.history_cut = input.playing != self.playing;
         let mut saved_environment = None;
         match input.background {

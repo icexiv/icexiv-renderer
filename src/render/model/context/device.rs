@@ -329,6 +329,7 @@ impl ModelRenderContext {
                 sky_pipelines: HashMap::new(),
                 post_shader: None,
                 blur_pipeline: None,
+                stars: None,
                 compose_pipelines: HashMap::new(),
                 scene_effect_pipeline: None,
                 vfx_shader: None,

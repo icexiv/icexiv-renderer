@@ -20,6 +20,7 @@ pub(super) enum Resource {
     TemporalHistory,
     Mask,
     PostPingPong,
+    StarAccumulation,
     Output,
 }
 
@@ -50,6 +51,7 @@ pub(super) enum Phase {
     Effects,
     Lens,
     Bloom,
+    StarBlur,
     Grade,
     Compose,
 }
@@ -82,6 +84,7 @@ impl Phase {
             Self::Effects => "Effects",
             Self::Lens => "Lens",
             Self::Bloom => "Bloom",
+            Self::StarBlur => "StarBlur",
             Self::Grade => "Grade",
             Self::Compose => "Compose",
         }
@@ -320,9 +323,14 @@ impl FramePlan {
         if bloom {
             self.add(P::Bloom, &[SceneColor], &[PostPingPong]);
         }
+        if options.chromatic_stars() {
+            self.add(P::StarBlur, &[PostPingPong], &[StarAccumulation]);
+        }
         self.add(
             if grade { P::Grade } else { P::Compose },
-            if bloom {
+            if options.chromatic_stars() {
+                &[SceneColor, PostPingPong, StarAccumulation]
+            } else if bloom {
                 &[SceneColor, PostPingPong]
             } else {
                 &[SceneColor]
@@ -361,6 +369,55 @@ mod tests {
             [Phase::Transparent, Phase::Vfx(VfxDrawSegment::Soft)]
         );
     }
+    #[test]
+    fn star_ledger_1080p() {
+        let bill = |tier, bloom, mode, rounds| {
+            let o = ModelRenderOptions {
+                quality_tier: tier,
+                bloom,
+                star_blur: mode,
+                star_blur_rounds: rounds,
+                ..Default::default()
+            };
+            let mut plan = FramePlan::default();
+            plan.finish(o, false, false);
+            let ledger = plan.ledger(o, [1920, 1080], wgpu::TextureFormat::Rgba8Unorm, false);
+            let targets: Vec<_> = ledger
+                .targets
+                .iter()
+                .filter(|t| t.name.starts_with("star "))
+                .collect();
+            assert!(
+                targets
+                    .iter()
+                    .all(|t| t.bytes == 259_200 && t.size == [240, 135])
+            );
+            let bytes = targets.iter().map(|t| t.bytes).sum::<u64>();
+            let passes = ledger
+                .passes
+                .iter()
+                .filter(|p| p.phase == "StarBlur")
+                .count();
+            eprintln!("LEDGER {tier:?} {bloom} {mode:?} {rounds} {bytes} {passes}");
+            (bytes, passes, ledger.peak_bytes)
+        };
+        use QualityTier::*;
+        use StarBlurMode::*;
+        let off = bill(High, true, Off, 3);
+        assert_eq!((off.0, off.1), (0, 0));
+        for tier in [High, Medium] {
+            for rounds in [2, 3] {
+                let (bytes, passes, total) = bill(tier, true, Chromatic, rounds);
+                assert_eq!(bytes, 777_600);
+                assert_eq!(passes, 1 + 4 * rounds as usize);
+                assert_eq!(total - off.2, bytes);
+            }
+        }
+        assert_eq!(bill(High, false, Chromatic, 3).0, 0);
+        assert_eq!(bill(Low, true, Chromatic, 3).0, 0);
+        assert_eq!(bill(High, true, StarBlurMode::Auto, 3).0, 0);
+    }
+
     #[test]
     fn only_previous_scene_consumers_schedule_history_copy() {
         for history in [false, true] {

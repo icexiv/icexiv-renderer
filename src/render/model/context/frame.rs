@@ -330,14 +330,17 @@ impl ModelRenderContext {
         if o.output_color_mode == OutputColorMode::GameSqrtUnorm
             && let Some(filter) = o.color_vision_filter
         {
-            return self.gpu.vision_luts[filter as usize].as_ref().or(self.gpu.custom_lut.as_ref());
+            return self.gpu.vision_luts[filter as usize]
+                .as_ref()
+                .or(self.gpu.custom_lut.as_ref());
         }
         self.gpu.custom_lut.as_ref()
     }
 
     fn grade_enabled(&self, o: ModelRenderOptions) -> bool {
-        o.color_grade_strength > 0. && (self.output_lut(o).is_some()
-            || (o.output_color_mode == OutputColorMode::LegacySrgb && o.weather.is_some()))
+        o.color_grade_strength > 0.
+            && (self.output_lut(o).is_some()
+                || (o.output_color_mode == OutputColorMode::LegacySrgb && o.weather.is_some()))
     }
 
     fn upload_frame(
@@ -384,10 +387,19 @@ impl ModelRenderContext {
                 params: compose_params,
                 mask: compose_bg,
                 filter: [
-                    if self.grade_enabled(options) { options.color_grade_strength } else { 0. },
+                    if self.grade_enabled(options) {
+                        options.color_grade_strength
+                    } else {
+                        0.
+                    },
                     options.output_gamma(),
-                    f32::from(options.straight_alpha),
-                    0.,
+                    (u8::from(options.straight_alpha) | (u8::from(options.chromatic_stars()) << 1))
+                        as f32,
+                    if options.bloom_strength() > 0. {
+                        options.soft_focus_weight
+                    } else {
+                        0.
+                    },
                 ],
             }),
         );
@@ -619,6 +631,7 @@ impl ModelRenderContext {
         self.upload_frame(&uniform, auras, options);
         let bloom = options.bloom_strength() > 0.;
         self.ensure_post_process_targets(viewport, bloom, bloom || !filters.is_empty());
+        self.prepare_glare(options);
         let mask_target = self.prepare_targets(
             &plan,
             instances,

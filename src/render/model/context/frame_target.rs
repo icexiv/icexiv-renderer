@@ -251,7 +251,12 @@ impl FrameTarget<'_> {
             }
         }
         {
-            let group = &p.compose_bind_group;
+            let group = if let Some(stars) = &p.stars {
+                stars.draw(self, encoder);
+                &stars.compose
+            } else {
+                &p.compose_bind_group
+            };
             let mut pass =
                 self.post_process_write(encoder, "compose", self.output, wgpu::Color::BLACK);
             if let Some(grade) = grade {

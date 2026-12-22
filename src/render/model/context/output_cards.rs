@@ -233,6 +233,36 @@ fn linear_and_translucent_output_cards() -> anyhow::Result<()> {
                 assert!(pixel(img, 256)[0] > pixel(img, 128)[0]);
             }
             if name == "game" {
+                for weight in [0.5, 1.] {
+                    for (kind, reference, bg) in [
+                        ("png", &png, [0.; 4]),
+                        ("solid", &solid, [0.08, 0.18, 0.32, 1.]),
+                    ] {
+                        let focus = draw(
+                            &format!("focus_{}_{}", (weight * 100.) as u32, kind),
+                            "bright",
+                            ModelRenderOptions {
+                                straight_alpha: true,
+                                soft_focus_weight: weight,
+                                background_color: Some(bg),
+                                ..transparent
+                            },
+                        )?;
+                        eprintln!(
+                            "FOCUS {suffix} {weight} {kind} {:?} {:?} {:?}",
+                            pixel(&focus, 0),
+                            pixel(&focus, 128),
+                            pixel(&focus, 256)
+                        );
+                        assert!(
+                            reference
+                                .chunks_exact(4)
+                                .zip(focus.chunks_exact(4))
+                                .all(|(a, b)| a[3] == b[3])
+                        );
+                        assert!(pixel(&focus, 128)[1] < pixel(reference, 128)[1]);
+                    }
+                }
                 let bg = pixel(&solid, 0);
                 let mut max = [0i32; 2];
                 for ((a, b), c) in png

@@ -14,6 +14,18 @@ pub enum QualityTier {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub enum StarBlurMode {
+    /// Original preview in LegacySrgb, chromatic rays in GameSqrtUnorm.
+    #[default]
+    Auto,
+    /// Keep Gaussian bloom only.
+    Off,
+    Preview,
+    Chromatic,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum OutputColorMode {
     #[default]
     LegacySrgb,
@@ -250,6 +262,17 @@ pub struct ModelRenderOptions {
     pub normal_y_sign: f32,
     pub bloom: bool,
     pub bloom_strength: f32,
+    pub star_blur: StarBlurMode,
+    /// Two passes for the light preset, three for the full client kernel.
+    pub star_blur_rounds: u8,
+    /// Clockwise from vertical in texture coordinates, in degrees.
+    pub star_angle_degrees: f32,
+    /// Destination attenuation in the RGB-only GlareComposite blend.
+    pub soft_focus_weight: f32,
+    /// Constant view-space distance for bright-pass tests. None is the far limit.
+    pub glare_depth: Option<f32>,
+    /// Constant packed geometry A approximation. Independent of scene coverage.
+    pub glare_occlusion: f32,
     pub uv_scroll_time: f32,
     /// World-space character wind vector. Zero selects the default no-movement permutation.
     pub material_wind: [f32; 3],
@@ -343,6 +366,12 @@ impl Default for ModelRenderOptions {
             normal_y_sign: 1.0,
             bloom: true,
             bloom_strength: DEFAULT_BLOOM_STRENGTH,
+            star_blur: StarBlurMode::Auto,
+            star_blur_rounds: 3,
+            star_angle_degrees: f32::from_bits(0x3edf66f3).to_degrees(),
+            soft_focus_weight: 0.,
+            glare_depth: None,
+            glare_occlusion: 0.,
             uv_scroll_time: 0.0,
             material_wind: [0.; 3],
             bg_wind_speed: 1.,
@@ -392,6 +421,15 @@ impl ModelRenderOptions {
             normal_y_sign: if self.normal_y_sign < 0.0 { -1.0 } else { 1.0 },
             bloom: self.bloom,
             bloom_strength: self.bloom_strength.clamp(0.0, 2.0),
+            star_blur_rounds: self.star_blur_rounds.clamp(2, 3),
+            star_angle_degrees: if self.star_angle_degrees.is_finite() {
+                self.star_angle_degrees.rem_euclid(360.)
+            } else {
+                f32::from_bits(0x3edf66f3).to_degrees()
+            },
+            soft_focus_weight: super::finite_or(self.soft_focus_weight, 0.).clamp(0., 1.),
+            glare_depth: self.glare_depth.filter(|d| d.is_finite()).map(|d| d.max(0.)),
+            glare_occlusion: super::finite_or(self.glare_occlusion, 0.).clamp(0., 1.),
             bg_wind_secondary: self.bg_wind_secondary.map(|v| if v.is_finite() { v } else { 0. }),
             bg_wind_speed: if self.bg_wind_speed.is_finite() { self.bg_wind_speed } else { 1. },
             adapted_luminance: self.adapted_luminance.filter(|x| x.is_finite() && *x >= 0.),
@@ -484,6 +522,27 @@ impl ModelRenderOptions {
         } else {
             1
         }
+    }
+
+    pub(crate) fn star_mode(self) -> StarBlurMode {
+        use StarBlurMode::*;
+        if !self.bloom || self.bloom_strength <= 0. || self.quality_tier == QualityTier::Low {
+            return Off;
+        }
+        match (self.star_blur, self.output_color_mode) {
+            (Auto, OutputColorMode::GameSqrtUnorm) => Chromatic,
+            (Auto, OutputColorMode::LegacySrgb) => Preview,
+            (mode, _) => mode,
+        }
+    }
+
+    pub(crate) fn chromatic_stars(self) -> bool {
+        self.star_mode() == StarBlurMode::Chromatic
+    }
+
+    pub(crate) fn bright_pass_weight(self) -> f32 {
+        self.glare_depth.map_or(1., |d| 1. - 1. / (d + 2.))
+            * (1. - self.glare_occlusion * self.glare_occlusion)
     }
 
     pub(crate) fn output_gamma(self) -> f32 {

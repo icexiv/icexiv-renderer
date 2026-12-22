@@ -27,6 +27,8 @@ pub(crate) struct PostProcessState {
     pub(crate) blur_a_view: wgpu::TextureView,
     pub(crate) blur_b_view: wgpu::TextureView,
     pub(crate) blur_groups: Option<[wgpu::BindGroup; 2]>,
+    pub(super) extraction: Option<(wgpu::Buffer, (bool, f32))>,
+    pub(super) stars: Option<context::star::Targets>,
     pub(crate) scratch: bool,
     pub(crate) compose_bind_group: wgpu::BindGroup,
     effect_passes: Vec<ScreenEffectPass>,
@@ -156,16 +158,17 @@ impl PostProcessState {
         };
         let blur_a_view = ping("model post ping");
         let blur_b_view = ping("model post pong");
+        let mut extraction = None;
         let blur_groups = bloom.then(|| {
             let blur_horizontal_buffer =
                 device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("model-bloom-pass horizontal uniform"),
                     contents: bytemuck::bytes_of(&PostUniform {
                         params: [1.0 / width as f32, 0.0, BLOOM_THRESHOLD, 1.0],
-                        mask: [0.; 4],
+                        mask: [1., 0., 0., 0.],
                         filter: [0.; 4],
                     }),
-                    usage: wgpu::BufferUsages::UNIFORM,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 });
             let blur_vertical_buffer =
                 device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -198,6 +201,7 @@ impl PostProcessState {
                 &blur_a_view,
                 "model-bloom-pass a bind group",
             );
+            extraction = Some((blur_horizontal_buffer, (true, 1.)));
             [blur_scene_bind_group, blur_a_bind_group]
         });
         let compose_bind_group = create_post_bind_group(
@@ -226,6 +230,8 @@ impl PostProcessState {
             blur_a_view,
             blur_b_view,
             blur_groups,
+            extraction,
+            stars: None,
             scratch,
             compose_bind_group,
             effect_passes: Vec::new(),
@@ -409,6 +415,28 @@ pub(crate) fn create_post_pipeline(
     fragment_entry: &str,
     format: wgpu::TextureFormat,
 ) -> SurfacePipeline {
+    create_post_pipeline_with_color(
+        device,
+        shader,
+        layout,
+        label,
+        fragment_entry,
+        wgpu::ColorTargetState {
+            format,
+            blend: Some(wgpu::BlendState::REPLACE),
+            write_mask: wgpu::ColorWrites::ALL,
+        },
+    )
+}
+
+pub(super) fn create_post_pipeline_with_color(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    label: &str,
+    fragment_entry: &str,
+    target: wgpu::ColorTargetState,
+) -> SurfacePipeline {
     let descriptor = wgpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(layout),
@@ -421,11 +449,7 @@ pub(crate) fn create_post_pipeline(
         fragment: Some(wgpu::FragmentState {
             module: shader,
             entry_point: Some(fragment_entry),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: Some(wgpu::BlendState::REPLACE),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
+            targets: &[Some(target)],
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         }),
         primitive: wgpu::PrimitiveState {

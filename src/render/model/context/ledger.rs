@@ -194,6 +194,16 @@ impl FramePlan {
                 Mask => l.pass(p, "parallel mask", half, 1, &[hdr]),
                 Vfx(_) => l.pass(p, "scene", size, n, &[hdr]),
                 HistoryCopy | Snapshot => l.pass(p, "copy", size, 1, &[]),
+                StarBlur => {
+                    let reduced = star::size(size);
+                    l.pass(p, "star source in ping", reduced, 1, &[hdr]);
+                    for _ in 0..4 {
+                        for _ in 1..o.star_blur_rounds {
+                            l.pass(p, "star filter", reduced, 1, &[hdr]);
+                        }
+                        l.pass(p, "star accumulate", reduced, 1, &[hdr]);
+                    }
+                }
                 Effects | Bloom | Lens => l.pass(p, "post", size, 1, &[hdr]),
                 Grade | Compose => l.pass(p, "output", size, 1, &[output]),
                 Opaque | DitherDepth | Fog | FogBlend | Transparent | Additive | Composite => {
@@ -269,6 +279,11 @@ impl FramePlan {
         if o.taa_enabled {
             l.target("TAA history", hdr, size, 1, 1);
         }
+        if self.active(StarBlur) {
+            for name in ["star ping", "star pong", "star accumulation"] {
+                l.target(name, hdr, star::size(size), 1, 1);
+            }
+        }
         if self.active(Bloom) || self.active(Effects) {
             l.target("ping", hdr, size, 1, 1);
             l.target("pong", hdr, size, 1, 1);
@@ -319,16 +334,25 @@ mod tests {
         let mut plan = FramePlan::default();
         plan.add(Phase::DecalSeed, &[], &[]);
         plan.add(Phase::Opaque, &[], &[]);
-        let options = ModelRenderOptions { msaa_samples: 4, ..Default::default() };
+        let options = ModelRenderOptions {
+            msaa_samples: 4,
+            ..Default::default()
+        };
         let ledger = plan.ledger(options, HD, F::Rgba8UnormSrgb, false);
         assert_eq!(ledger.passes[2].samples, 1);
         assert_eq!(ledger.passes[2].color_bytes_per_sample, 32);
         assert_eq!(ledger.peak_bytes, PIXELS * (96 + 4 * (8 + 8 + 4 + 8)));
         let mut limits = caps();
         limits.color_bytes_per_sample = 24;
-        let (effective, _, _) = frame_plan::solve(&limits, ModelRenderOptions {
-            offscreen_budget_bytes: u64::MAX, ..options
-        }, |o| ((), plan.ledger(o, HD, F::Rgba8UnormSrgb, false))).unwrap();
+        let (effective, _, _) = frame_plan::solve(
+            &limits,
+            ModelRenderOptions {
+                offscreen_budget_bytes: u64::MAX,
+                ..options
+            },
+            |o| ((), plan.ledger(o, HD, F::Rgba8UnormSrgb, false)),
+        )
+        .unwrap();
         assert_eq!(effective.msaa_samples, 1);
     }
 

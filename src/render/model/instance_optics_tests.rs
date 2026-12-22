@@ -661,7 +661,7 @@ fn retail_output_comparison() -> Result<()> {
     frame.camera.zoom = 2.05;
     frame.camera.pan = [0., 0.16];
     let mut game = game()?;
-    let gear = c
+    let mut gear = c
         .ctx
         .create_model(&family(&mut game, "legacy")?, Default::default());
     let weapon = StandaloneSpec::Weapon {
@@ -702,6 +702,53 @@ fn retail_output_comparison() -> Result<()> {
             }
         }
         previous = Some(images);
+        // Include the hair and face as well as the armor crop. Keep the
+        // previous bloom kernel fixed here to isolate output encoding.
+        for (view, zoom, y) in [("full", 4.6, 0.1), ("portrait", 1.6, 0.95)] {
+            let mut shot = frame;
+            shot.camera.zoom = zoom;
+            shot.camera.pan = [0., y];
+            shot.options.star_blur = StarBlurMode::Preview;
+            renderer.render(&target, &scene, &assets, shot)?;
+            let rgba = gpu::read_texture_rgba(renderer.context(), &c.target, SIDE, SIDE)?;
+            save(&format!("{view}_{name}"), &rgba)?;
+        }
+    }
+    gear.optics.camera_light = Some([0., 8., 0., 8.]);
+    // Keep framing and lighting identical for both kernels. The studio
+    // default is below the extraction threshold on much of #30690.
+    for (mode, output) in [
+        ("legacy", OutputColorMode::LegacySrgb),
+        ("game", OutputColorMode::GameSqrtUnorm),
+    ] {
+        let mut reference = None;
+        for (variant, star_blur) in [
+            ("preview", StarBlurMode::Preview),
+            ("chromatic", StarBlurMode::Chromatic),
+        ] {
+            let options = ModelRenderOptions {
+                output_color_mode: output,
+                star_blur,
+                key_light_intensity: 4.,
+                ambient_intensity: 2.,
+                dynamic_emissive_color: [4.; 3],
+                background_color: Some([0.02, 0.03, 0.04, 1.]),
+                ..Default::default()
+            };
+            let images = [
+                c.draw(&gear, CAMERA, options)?,
+                c.draw(&weapon, [0.4, 0.15, 1.5, 0.], options)?,
+            ];
+            for (i, asset) in ["gear", "weapon"].into_iter().enumerate() {
+                let key = format!("{asset}_{mode}_{variant}");
+                save(&key, &images[i])?;
+                if let Some(before) = &reference {
+                    let pair: &[Vec<u8>; 2] = before;
+                    assert!(delta(&key, &pair[i], &images[i]) > 10);
+                }
+            }
+            reference = Some(images);
+        }
     }
     frame.options.gamma_slider = 50;
     frame.options.color_grade_strength = 1.;
