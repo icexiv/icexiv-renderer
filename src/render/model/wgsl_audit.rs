@@ -437,7 +437,20 @@ fn check_webgpu_limits(
                 || name.starts_with("model_iris")
                 || name.starts_with("model_skinaura");
             assert!(varyings <= 12 + usize::from(strand) + usize::from(name.contains("_debug")));
-            assert!(samplers <= 7 && storage <= 2 && buffers <= 4);
+            assert!(sampled <= 15 && samplers <= 6 && storage <= 2 && buffers <= 4);
+            if entry.name == "fs_main"
+                && matches!(
+                    name,
+                    "model_characterpbr_debug.wgsl" | "model_stockings.wgsl"
+                )
+            {
+                assert_eq!(by_group.map(|g| g[0]), [3, 9, 2, 1]);
+                assert_eq!(
+                    by_group[1][3],
+                    if name == "model_stockings.wgsl" { 1 } else { 2 }
+                );
+                assert_eq!(by_group[2][3], 1); // Instance optics and joint palette.
+            }
         }
         assert!(groups <= 4);
         peaks.record(name, [sampled, samplers, buffers, storage, varyings as u32]);
@@ -558,7 +571,6 @@ fn layout_counts(
     let limit = match kind {
         None => 16,
         Some(kind) => match kind {
-            L::CharacterPbr(_) | L::CharacterStockings => 16,
             L::OpticalWater => 11,
             L::OpticalCrystal => 12,
             L::SpecialLightShaft => 8,
@@ -627,6 +639,14 @@ fn material_layout_budgets_and_semantic_varyings() {
                 assert!(slots.contains(&id), "{kind:?} {id} {:?}", g.name);
                 let name = g.name.as_deref().unwrap();
                 assert_eq!(meanings.entry(id).or_insert_with(|| name.to_owned()), name);
+                if id == 13 {
+                    assert_eq!(
+                        g.space,
+                        wgpu::naga::AddressSpace::Storage {
+                            access: wgpu::naga::StorageAccess::LOAD
+                        }
+                    );
+                }
                 if id == 0
                     && let TypeInner::Struct { span, .. } = module.types[g.ty].inner
                 {
@@ -728,6 +748,11 @@ fn material_layout_budgets_and_semantic_varyings() {
             let vs = layout_counts(Some(kind), &groups, wgpu::ShaderStages::VERTEX);
             let fs = layout_counts(Some(kind), &groups, wgpu::ShaderStages::FRAGMENT);
             assert_eq!(vs[0], [1, 1, 0, 0]);
+            if matches!(kind, L::CharacterPbr(_) | L::CharacterStockings) {
+                assert_eq!(fs.map(|g| g[0]), [3, 9, 2, 1]);
+                let crest = usize::from(matches!(kind, L::CharacterPbr(_)));
+                assert_eq!(fs.map(|g| g[3]), [0, 1 + crest, 1, 0]);
+            }
             let textures = fs[1][0];
             let peak: usize = fs.iter().map(|g| g[0]).sum();
             eprintln!("LAYOUT {kind:?} VS {vs:?} FS {fs:?}");

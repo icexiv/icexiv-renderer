@@ -817,8 +817,7 @@ fn retail_cloud_stars_moon_and_probe_transition() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn retail_stockings_body_maps_uv2() -> Result<()> {
+fn stockings_actor() -> Result<(crate::scene::actor::ActorAssets, usize)> {
     use crate::assets::{
         CharacterCustomize,
         loaders::{DressedCharacterLoadRequest, DressedEquipmentPiece},
@@ -846,12 +845,18 @@ fn retail_stockings_body_maps_uv2() -> Result<()> {
         &mut game,
         &DressedCharacterLoadRequest::new(customize, "stockings").with_equipment(vec![legs]),
     )?;
-    let mut model = actor.model;
-    let slot = model
+    let slot = actor.model
         .materials
         .iter()
         .position(|m| m.shader_package_name.as_deref() == Some("characterstockings.shpk"))
         .unwrap();
+    Ok((actor, slot))
+}
+
+#[test]
+fn retail_stockings_body_maps_uv2() -> Result<()> {
+    let (actor, slot) = stockings_actor()?;
+    let mut model = actor.model;
     assert!(model.meshes.iter().any(|m| {
         m.material_slot == slot
             && m.vertices

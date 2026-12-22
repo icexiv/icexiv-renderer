@@ -390,7 +390,7 @@ fn material_entries(kind: MaterialLayoutKind) -> Vec<wgpu::BindGroupLayoutEntry>
                     wgpu::ShaderStages::FRAGMENT
                 },
                 ty: match binding {
-                    0 | 16 | 17 => wgpu::BindingType::Buffer {
+                    0 | 13 | 16 | 17 => wgpu::BindingType::Buffer {
                         ty: if matches!(binding, 0 | 17) {
                             wgpu::BufferBindingType::Uniform
                         } else {
@@ -399,7 +399,7 @@ fn material_entries(kind: MaterialLayoutKind) -> Vec<wgpu::BindGroupLayoutEntry>
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
-                    18..=20 | 22 => wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    18 | 19 | 22 => wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     _ => wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
                         view_dimension: if matches!(binding, 11 | 12 | 15 | 32 | 35 | 36) {

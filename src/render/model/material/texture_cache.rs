@@ -1,4 +1,4 @@
-//! Immutable material texture uploads on one device. Models keep their textures alive,
+//! Immutable material map uploads on one device. Models keep their textures alive,
 //! and the device index holds only weak references.
 use super::*;
 use crate::assets::{AssetId, store::texture_payload_id};
@@ -7,6 +7,7 @@ use std::sync::{Arc, Weak};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum MaterialTextureKey<I = usize> {
+    Index(Option<I>),
     Mipped {
         index: I,
         semantic: RgbaMipSemantic,
@@ -39,6 +40,7 @@ impl MaterialTextureKey {
     fn content_key(self, mut content: impl FnMut(usize) -> AssetId) -> MaterialTextureKey<AssetId> {
         use MaterialTextureKey::*;
         match self {
+            Index(index) => Index(index.map(&mut content)),
             Mipped { index, semantic } => Mipped {
                 index: content(index),
                 semantic,
@@ -63,8 +65,13 @@ impl MaterialTextureKey {
     }
 }
 
+enum MaterialMap {
+    Texture(wgpu::Texture),
+    Index(wgpu::Buffer),
+}
+
 pub(crate) struct SharedTexture {
-    texture: wgpu::Texture,
+    map: MaterialMap,
     pub(crate) bytes: u64,
 }
 
@@ -86,7 +93,17 @@ impl SharedTexture {
                     * block_bytes
             })
             .sum();
-        Self { texture, bytes }
+        Self {
+            map: MaterialMap::Texture(texture),
+            bytes,
+        }
+    }
+
+    fn texture(&self) -> &wgpu::Texture {
+        let MaterialMap::Texture(texture) = &self.map else {
+            unreachable!("texture key")
+        };
+        texture
     }
 }
 
@@ -141,6 +158,56 @@ impl<'a> MaterialTextureCache<'a> {
         }
     }
 
+    fn get_or_upload(
+        &mut self,
+        textures: &[ModelTexture],
+        key: MaterialTextureKey,
+        upload: impl FnOnce() -> SharedTexture,
+    ) -> &SharedTexture {
+        self.local.entry(key).or_insert_with(|| {
+            let content = key.content_key(|index| {
+                if let Some(id) = self.precomputed.and_then(|ids| ids.get(index)).copied() {
+                    return id;
+                }
+                *self
+                    .digests
+                    .entry(index)
+                    .or_insert_with(|| texture_payload_id(&textures[index]))
+            });
+            if let Some(existing) = self.shared.entries.get(&content).and_then(Weak::upgrade) {
+                self.shared.hits += 1;
+                return existing;
+            }
+            let resource = Arc::new(upload());
+            self.shared.misses += 1;
+            self.shared.uploaded_bytes += resource.bytes;
+            self.shared
+                .entries
+                .insert(content, Arc::downgrade(&resource));
+            resource
+        })
+    }
+
+    pub(super) fn index_buffer(
+        &mut self,
+        device: &wgpu::Device,
+        textures: &[ModelTexture],
+        index: Option<usize>,
+    ) -> wgpu::Buffer {
+        let index = index.filter(|&i| i < textures.len());
+        let entry = self.get_or_upload(textures, MaterialTextureKey::Index(index), || {
+            let buffer = index_map::upload(device, index.map(|i| &textures[i]));
+            SharedTexture {
+                bytes: buffer.size(),
+                map: MaterialMap::Index(buffer),
+            }
+        });
+        let MaterialMap::Index(buffer) = &entry.map else {
+            unreachable!("index key")
+        };
+        buffer.clone()
+    }
+
     pub(crate) fn finish(self) -> Vec<Arc<SharedTexture>> {
         let mut seen = HashSet::new();
         self.local
@@ -158,72 +225,54 @@ pub(crate) fn cached_material_texture<'a>(
     key: MaterialTextureKey,
     label: &str,
 ) -> &'a wgpu::Texture {
-    let entry = cache.local.entry(key).or_insert_with(|| {
-        let content = key.content_key(|index| {
-            if let Some(id) = cache.precomputed.and_then(|ids| ids.get(index)).copied() {
-                return id;
-            }
-            *cache
-                .digests
-                .entry(index)
-                .or_insert_with(|| texture_payload_id(&textures[index]))
-        });
-        if let Some(existing) = cache.shared.entries.get(&content).and_then(Weak::upgrade) {
-            cache.shared.hits += 1;
-            return existing;
-        }
-        let texture = match key {
-            MaterialTextureKey::Mipped { index, semantic } => {
-                create_mipped_model_texture(device, queue, label, &textures[index], semantic)
-            }
-            MaterialTextureKey::MippedFallback { rgba, semantic } => {
-                create_mipped_rgba_texture(device, queue, label, 1, 1, &rgba, semantic)
-            }
-            MaterialTextureKey::Rgba { index, format } => {
-                create_unmipped_model_texture(device, queue, label, &textures[index], format)
-            }
-            MaterialTextureKey::RgbaFallback { rgba, format } => {
-                create_rgba_texture(device, queue, label, 1, 1, &rgba, format)
-            }
-            MaterialTextureKey::WaterCaustics { index } => {
-                let volume = &textures[index];
-                device.create_texture_with_data(
-                    queue,
-                    &wgpu::TextureDescriptor {
-                        label: Some(label),
-                        size: wgpu::Extent3d {
-                            width: volume.width.into(),
-                            height: volume.height.into(),
-                            depth_or_array_layers: volume.array_size.into(),
+    cache
+        .get_or_upload(textures, key, || {
+            let texture = match key {
+                MaterialTextureKey::Index(_) => unreachable!("index maps use index_buffer"),
+                MaterialTextureKey::Mipped { index, semantic } => {
+                    create_mipped_model_texture(device, queue, label, &textures[index], semantic)
+                }
+                MaterialTextureKey::MippedFallback { rgba, semantic } => {
+                    create_mipped_rgba_texture(device, queue, label, 1, 1, &rgba, semantic)
+                }
+                MaterialTextureKey::Rgba { index, format } => {
+                    create_unmipped_model_texture(device, queue, label, &textures[index], format)
+                }
+                MaterialTextureKey::RgbaFallback { rgba, format } => {
+                    create_rgba_texture(device, queue, label, 1, 1, &rgba, format)
+                }
+                MaterialTextureKey::WaterCaustics { index } => {
+                    let volume = &textures[index];
+                    device.create_texture_with_data(
+                        queue,
+                        &wgpu::TextureDescriptor {
+                            label: Some(label),
+                            size: wgpu::Extent3d {
+                                width: volume.width.into(),
+                                height: volume.height.into(),
+                                depth_or_array_layers: volume.array_size.into(),
+                            },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D3,
+                            format: wgpu::TextureFormat::Rgba8Unorm,
+                            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                            view_formats: &[],
                         },
-                        mip_level_count: 1,
-                        sample_count: 1,
-                        dimension: wgpu::TextureDimension::D3,
-                        format: wgpu::TextureFormat::Rgba8Unorm,
-                        usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                        view_formats: &[],
-                    },
-                    wgpu::util::TextureDataOrder::MipMajor,
-                    &volume.rgba,
-                )
-            }
-            MaterialTextureKey::EnvironmentCube { index } => {
-                create_environment_cube(device, queue, label, index.map(|i| &textures[i]))
-            }
-            MaterialTextureKey::Array { index, semantic } => {
-                create_array_texture(device, queue, label, &textures[index], semantic)
-            }
-        };
-        let resource = Arc::new(SharedTexture::new(texture));
-        cache.shared.misses += 1;
-        cache.shared.uploaded_bytes += resource.bytes;
-        cache
-            .shared
-            .entries
-            .insert(content, Arc::downgrade(&resource));
-        resource
-    });
-    &entry.texture
+                        wgpu::util::TextureDataOrder::MipMajor,
+                        &volume.rgba,
+                    )
+                }
+                MaterialTextureKey::EnvironmentCube { index } => {
+                    create_environment_cube(device, queue, label, index.map(|i| &textures[i]))
+                }
+                MaterialTextureKey::Array { index, semantic } => {
+                    create_array_texture(device, queue, label, &textures[index], semantic)
+                }
+            };
+            SharedTexture::new(texture)
+        })
+        .texture()
 }
 
 #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
@@ -304,7 +353,7 @@ mod tests {
                 &[normal.clone()],
                 map(RgbaMipSemantic::LinearData),
             );
-            assert_ne!(first.texture.format(), linear.texture.format());
+            assert_ne!(first.texture().format(), linear.texture().format());
             let mut modified = normal;
             modified.rgba[0] ^= 1;
             let changed = upload(&mut cache, &[modified], map(RgbaMipSemantic::SrgbColor));

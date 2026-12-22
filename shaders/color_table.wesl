@@ -1,4 +1,4 @@
-import package::bindings::{reflection_catchlight, base_color_sampler, base_color_texture, color_table, color_table_index_texture, emissive_texture, linear_repeat, material, nearest_repeat, specular_texture};
+import package::bindings::{reflection_catchlight, base_color_sampler, base_color_texture, color_table, color_table_index, emissive_texture, linear_repeat, material, specular_texture};
 
 struct ColorTableBlend {
     a: u32,
@@ -6,14 +6,40 @@ struct ColorTableBlend {
     weight: f32,
 }
 
-@if(table) fn lookup_color_table(uv: vec2<f32>) -> ColorTableBlend {
-    let index = textureSampleLevel(color_table_index_texture, nearest_repeat, uv, 0.0);
-    let pairs = material.tile_lod_params.y;
+// Point sampling at L0 with repeat addressing, including negative UVs.
+// Source dimensions are u16, so the linear texel offset fits a u32.
+@if(table) fn index_rg(uv: vec2<f32>) -> vec2<u32> {
+    let size = vec2<u32>(color_table_index.width, color_table_index.height);
+    if any(size == vec2<u32>(0u)) || any(size > vec2<u32>(65535u)) {
+        return vec2<u32>(0u);
+    }
+    let xy = min(vec2<u32>(fract(uv) * vec2<f32>(size)), size - 1u);
+    let texel = xy.y * size.x + xy.x;
+    let word = texel >> 1u;
+    if word >= arrayLength(&color_table_index.rg) {
+        return vec2<u32>(0u);
+    }
+    let rg = color_table_index.rg[word] >> ((texel & 1u) * 16u);
+    return vec2<u32>(rg & 255u, (rg >> 8u) & 255u);
+}
+
+@if(table) fn index_unorm(rg: vec2<u32>) -> vec2<f32> {
+    // n/255 = n/256 + (n/256)/255. Keeping the exact n/256 term separate
+    // avoids rounding up 126 byte values when multiplying by a rounded reciprocal.
+    let high = vec2<f32>(rg) * (1.0 / 256.0);
+    return fma(high, vec2<f32>(1.0 / 255.0), high);
+}
+
+@if(table) fn decode_index(rg: vec2<u32>, pairs: f32) -> ColorTableBlend {
+    let index = index_unorm(rg);
     // Retail 32-row layout uses 17 byte steps. Older tables span the same R range.
-    let pair = select(floor(index.r * (pairs - 1.) + 0.5),
-                      floor((index.r * 255. + 8.) / 17.), pairs == 16.);
-    let a = 2u * u32(pair);
-    return ColorTableBlend(a, a + 1u, 1.0 - clamp(index.g, 0.0, 1.0));
+    let pair = select(u32(floor(index.r * (pairs - 1.) + 0.5)), (rg.r + 8u) / 17u, pairs == 16.);
+    let a = 2u * pair;
+    return ColorTableBlend(a, a + 1u, 1.0 - index.g);
+}
+
+@if(table) fn lookup_color_table(uv: vec2<f32>) -> ColorTableBlend {
+    return decode_index(index_rg(uv), material.tile_lod_params.y);
 }
 
 fn sample_color_table_base(uv: vec2<f32>, mip_bias: f32, pair: ColorTableBlend) -> vec4<f32> {

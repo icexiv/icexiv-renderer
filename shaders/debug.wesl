@@ -1,7 +1,8 @@
 // Model shader module, part of the `package` WESL package
 // Compiled for each selected material profile by build.rs.
 import package::arrays::{DetailArraySample, TileArraySample};
-import package::bindings::{FragmentOutput, VertexOutput, color_table_index_texture, linear_repeat, material, multi_map_texture, nearest_repeat};
+import package::bindings::{FragmentOutput, VertexOutput, linear_repeat, material, multi_map_texture};
+import package::color_table::{index_rg, index_unorm};
 import package::shading::{resolve_view_direction};
 import package::surface::{ExtraProperties, resolve_uv};
 
@@ -48,7 +49,7 @@ fn debug_fragment_output(
         color = material.debug_color.rgb;
     } else if mode < 14.5 {
         let index_uv = resolve_uv(input, material.uv_sources3.x, material.uv_scroll_masks3.x);
-        @if(table) let index_sample = textureSample(color_table_index_texture, nearest_repeat, index_uv);
+        @if(table) let index_sample = index_unorm(index_rg(index_uv));
         @if(!table) let index_sample = vec4<f32>(0.);
         color = vec3<f32>(index_sample.r, index_sample.g, 0.5);
     } else if mode < 15.5 {

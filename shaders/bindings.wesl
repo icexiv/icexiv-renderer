@@ -188,14 +188,18 @@ struct ColorTableRow {
 @if(tile) @group(1) @binding(35) var tile_orb_array: texture_2d_array<f32>;
 @if(bg) @group(1) @binding(12) var detail_diffuse_array: texture_2d_array<f32>;
 @if(bg) @group(1) @binding(36) var detail_normal_array: texture_2d_array<f32>;
-@if(table) @group(1) @binding(13) var color_table_index_texture: texture_2d<f32>;
+@if(table) struct ColorTableIndex {
+    width: u32,
+    height: u32,
+    rg: array<u32>,
+}
+@if(table) @group(1) @binding(13) var<storage, read> color_table_index: ColorTableIndex;
 @if(crystal) @group(1) @binding(14) var environment_cube: texture_cube<f32>;
 @if(table) @group(1) @binding(15) var sphere_array: texture_2d_array<f32>;
 @if(pbr) @group(1) @binding(16) var<storage, read> crest_words: array<u32>;
 @if(table) @group(1) @binding(17) var<uniform> color_table: array<ColorTableRow, 32>;
 @group(1) @binding(18) var linear_repeat: sampler;
 @group(1) @binding(19) var linear_clamp: sampler;
-@group(1) @binding(20) var nearest_repeat: sampler;
 
 @group(1) @binding(22) var base_color_sampler: sampler;
 

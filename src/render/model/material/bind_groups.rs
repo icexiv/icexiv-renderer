@@ -158,11 +158,6 @@ pub(crate) fn create_material_bind_groups<M: ModelRenderData + ?Sized>(
             PreparedTextureFilter::Linear,
             PreparedTextureAddressMode::ClampToEdge,
         ),
-        (
-            "nearest repeat",
-            PreparedTextureFilter::Nearest,
-            PreparedTextureAddressMode::Repeat,
-        ),
     ]
     .map(|(label, filter, address_mode)| {
         create_sampler_for_sampling(
@@ -249,7 +244,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     texture_cache: &mut MaterialTextureCache,
     material_buffers: &mut HashMap<MaterialBufferKey, wgpu::Buffer>,
     neutral_storage: &wgpu::Buffer,
-    samplers: &[wgpu::Sampler; 3],
+    samplers: &[wgpu::Sampler; 2],
     material_slot: usize,
     head_slot: bool,
 ) -> (MaterialBindings, wgpu::BindGroup) {
@@ -889,27 +884,6 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
             index,
             semantic: RgbaMipSemantic::SrgbColor,
         });
-    let (index_key, index_label) = material
-        .index_texture
-        .and_then(|index| model.textures().get(index).map(|texture| (index, texture)))
-        .map(|(index, texture)| {
-            (
-                MaterialTextureKey::Rgba {
-                    index,
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                },
-                format!("model ColorTable index texture {}", texture.path),
-            )
-        })
-        .unwrap_or_else(|| {
-            (
-                MaterialTextureKey::RgbaFallback {
-                    rgba: [0, 0, 0, 255],
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                },
-                "model neutral ColorTable index texture".to_string(),
-            )
-        });
     let (decal_key, decal_label) = material
         .character_colors
         .as_ref()
@@ -952,7 +926,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         dimension: Some(wgpu::TextureViewDimension::D2Array),
         ..Default::default()
     });
-    let [linear_repeat, linear_clamp, nearest_repeat] = samplers;
+    let [linear_repeat, linear_clamp] = samplers;
     let base_sampler = match prepared_material.texture_sampling.base_color.address_mode {
         PreparedTextureAddressMode::Repeat => linear_repeat,
         PreparedTextureAddressMode::ClampToEdge | PreparedTextureAddressMode::Clip => linear_clamp,
@@ -1093,17 +1067,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
                     }),
                 )
             }
-            13 => Texture(
-                cached_material_texture(
-                    device,
-                    queue,
-                    model.textures(),
-                    texture_cache,
-                    index_key,
-                    &index_label,
-                )
-                .create_view(&wgpu::TextureViewDescriptor::default()),
-            ),
+            13 => Buffer(texture_cache.index_buffer(device, model.textures(), material.index_texture)),
             14 => Texture(
                 cached_material_texture(
                     device,
@@ -1122,7 +1086,6 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
             17 => Buffer(table_buffer.as_ref().unwrap().clone()),
             18 => Sampler(linear_repeat.clone()),
             19 => Sampler(linear_clamp.clone()),
-            20 => Sampler(nearest_repeat.clone()),
             22 => Sampler(base_sampler.clone()),
             23 => data(
                 underlay.map(|v| v.0[0]),

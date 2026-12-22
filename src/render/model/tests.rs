@@ -80,7 +80,7 @@ fn model_shader_keeps_surface_pipeline_stages_separate() {
 fn model_shader_keeps_modern_colortable_shaping_explicit() {
     let shader = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
     assert!(
-        shader.contains("1.0 - clamp(index.g, 0.0, 1.0)"),
+        shader_fn_body(shader, "decode_index").contains("1.0 - index.g"),
         "ColorTable blend must retain the installed inverted index weight"
     );
     assert!(
@@ -211,7 +211,7 @@ fn model_shader_composes_colorset_diffuse_at_source_resolution() {
         );
     }
     assert!(
-        shader.contains("textureSampleLevel(color_table_index_texture, nearest_repeat, uv, 0.0)")
+        shader.contains("decode_index(index_rg(uv), material.tile_lod_params.y)")
     );
     assert!(
         !compose.contains("textureLoad(base_color_texture"),

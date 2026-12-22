@@ -192,25 +192,7 @@ fn frame_plan_freckles_and_dissolve() -> Result<()> {
             &[&dissolve],
         )?;
         assert!(face != clipped);
-        use crate::assets::avfx::{AvfxFile, decode_atex_rgba};
-        let mut game = game()?;
-        let effect =
-            AvfxFile::parse(&game.read("chara/monster/m0029/obj/body/b0001/vfx/eff/vm0010.avfx")?)
-                .map_err(anyhow::Error::msg)?;
-        let tex = decode_atex_rgba(&game.read(&effect.texture_paths[0])?).unwrap();
-        eprintln!("Dissolve {:?}", effect.texture_paths);
-        let mapped = c
-            .ctx
-            .create_dissolve_resource(&model, path, 0, [Some(&tex), Some(&tex)], [0; 2], 2)
-            .map_err(anyhow::Error::msg)?;
-        rows[5] = [0., f32::from_bits(1), 0., 0.];
-        rows[3] = [0.45, 0., 0.5, 0.2];
-        rows[4][3] = 0.17;
-        for i in [17, 19] {
-            rows[i][0] = (i - 15) as f32;
-            rows[i + 1][1] = (i - 15) as f32;
-        }
-        mapped.update(c.ctx.queue(), &rows, 1, 1);
+        let mapped = textured_dissolve(&c, &model, path, &mut rows)?;
         let noisy = capture_frame(
             &mut c,
             "dissolve-textured",
@@ -505,5 +487,87 @@ fn shadow_ssao_transparent_receiver() -> Result<()> {
         save_family_frame("shadow", samples, &shadow)?;
         save_family_frame("lit", samples, &lit)?;
     }
+    Ok(())
+}
+
+fn textured_dissolve(
+    c: &Capture,
+    model: &ModelInstance,
+    path: &str,
+    rows: &mut [[f32; 4]; 23],
+) -> Result<VfxDissolveResource> {
+    use crate::assets::avfx::{AvfxFile, decode_atex_rgba};
+    let mut game = game()?;
+    let effect =
+        AvfxFile::parse(&game.read("chara/monster/m0029/obj/body/b0001/vfx/eff/vm0010.avfx")?)
+            .map_err(anyhow::Error::msg)?;
+    let tex = decode_atex_rgba(&game.read(&effect.texture_paths[0])?).unwrap();
+    eprintln!("Dissolve {:?}", effect.texture_paths);
+    let mapped = c
+        .ctx
+        .create_dissolve_resource(model, path, 0, [Some(&tex), Some(&tex)], [0; 2], 2)
+        .map_err(anyhow::Error::msg)?;
+    rows[5] = [0., f32::from_bits(1), 0., 0.];
+    rows[3] = [0.45, 0., 0.5, 0.2];
+    rows[4][3] = 0.17;
+    for i in [17, 19] {
+        rows[i][0] = (i - 15) as f32;
+        rows[i + 1][1] = (i - 15) as f32;
+    }
+    mapped.update(c.ctx.queue(), rows, 1, 1);
+
+    Ok(mapped)
+}
+
+#[test]
+fn stockings_index_and_two_dissolve_maps_share_the_main_pipeline() -> Result<()> {
+    let (actor, slot) = stockings_actor()?;
+    assert!(actor.model.materials[slot].index_texture.is_some());
+    let mesh = actor
+        .model
+        .meshes
+        .iter()
+        .find(|m| m.material_slot == slot)
+        .unwrap();
+    let path = mesh.path.split('#').next().unwrap();
+    let mut c = Capture::new(1)?;
+    let model = c.ctx.create_model(&actor.model, actor.options);
+    assert!(model.accepts_dissolve_target(path));
+    let camera = [0.45, 0.05, 2., 0.];
+    let options = ModelRenderOptions::default();
+    let plain = c.draw(&model, camera, options)?;
+    assert!(
+        c.ctx
+            .compiled_material_shaders()
+            .contains(&(MaterialLayoutKind::CharacterStockings, false))
+    );
+
+    let mut rows = [[0.; 4]; 23];
+    for i in 0..3 {
+        rows[9 + i][i] = 1.;
+        rows[13 + i][i] = 1.;
+    }
+    let mapped = textured_dissolve(&c, &model, path, &mut rows)?;
+    let noisy = capture_frame(
+        &mut c,
+        "stockings-dissolve",
+        &model,
+        camera,
+        options,
+        &[],
+        &[&mapped],
+    )?;
+    rows[5][1] = 0.;
+    mapped.update(c.ctx.queue(), &rows, 1, 1);
+    let undistorted = capture_frame(
+        &mut c,
+        "stockings-noise",
+        &model,
+        camera,
+        options,
+        &[],
+        &[&mapped],
+    )?;
+    assert!(noisy != plain && noisy != undistorted && undistorted != plain);
     Ok(())
 }
