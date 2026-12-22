@@ -64,6 +64,8 @@
   - [Phase 1 · IBL 粗糙度封顶、Legacy 双路高光与 Sheen 对齐](refactoring/04-ffxiv-lighting-and-ibl-parity.md)
   - [Phase 2 · Hair Marschner 三瓣与材质类型表对齐](refactoring/05-hair-marschner-and-shader-types.md)
   - [Phase 3 · 按需 3-MRT 乘反照率前 SSS 与 `ToneMapLut`](refactoring/06-pre-albedo-sss-and-tonemap-parity.md)
+  - [W0 · 显存账本、三档分档、TAA/MSAA 互斥与演进 ABI 冻结](refactoring/07-w0-budget-tiers-and-abi.md)
+  - [Wave 1 · P8 双瓣湿身、游戏 `sqrt` 输出、四向彩虹星芒与头盔 `/visor`](refactoring/08-w1-optics-output-starblur-and-visor.md)
 - [发版前测试规范与检查清单](release-checklist.md)
 - [文档归档](archive/README.md)
 

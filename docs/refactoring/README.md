@@ -22,6 +22,8 @@ flowchart TB
     p1["Phase 1 · IBL 粗糙度封顶、Legacy 双路与 Sheen<br/>删假 Rim、环境灯能量归一、去油去白边、消 Legacy 爆白"]
     p2["Phase 2 · Hair Marschner 三瓣与材质类型表<br/>解析 .spm 常数、修复 hair.1 解码、对齐现代 PBR/Skin/多点光"]
     p3["Phase 3 · 按需 3-MRT 乘反照率前 SSS 与 ToneMapLut<br/>单遍分离 Diffuse/Albedo/Spec 保 4× MSAA + 原包色调与星芒"]
+    w0["W0 · 显存账本、三档分档与演进 ABI 冻结<br/>256 MiB 确定性账本、TAA/4× 互斥、双表审计收紧"]
+    w1["Wave 1 · 零槽位画质对齐与头盔 /visor<br/>P8 双瓣/拉拉菲尔/双状态湿身、游戏 sqrt/星芒、GMP 机关"]
 
     s0 -->|"先释放 10 个采样器槽，清掉人造烘焙大图"| s1
     s1 -->|"先理清 Pass 边界与资源生命周期"| s2a
@@ -29,6 +31,7 @@ flowchart TB
     s2b -->|"硬件归位、材质枚举化后清扫残余债务"| s3
     s3 -->|"底座清爽后进入 1:1 复刻 FFXIV 7.x 管线"| p1
     p1 --> p2 --> p3
+    p3 -->|"先立显存账本与冻结接口再推进演进"| w0 --> w1
 """#)
 
 ## 重构步骤一览
@@ -50,6 +53,13 @@ flowchart TB
 | [Phase 1 · IBL 粗糙度封顶、Legacy 双路高光与 Sheen 对齐](04-ffxiv-lighting-and-ibl-parity.md) | 黑发/皮肤/布料边缘油腻发白、Legacy 装备死白过爆、暗布料 Sheen 自发光 | `max(F0, 1−r)` 封顶、删假 Rim、Studio 灯归一、拆 Legacy 双路、Sheen 辐照度调制 | 已完成，5 组目验通过，过爆清零 |
 | [Phase 2 · Hair Marschner 三瓣与材质类型表对齐](05-hair-marschner-and-shader-types.md) | 头发正面各向同性塑料反光、`hair.1` 4 处解码错位、缺少 `.spm` 类型表与点光高光 | 解析 `chara_shader_param.spm`、Marschner `R+TT+TRT` + 相机灯瓣、现代 PBR/Skin/点光对齐 | 已完成，9 组目验通过，零新增槽位 |
 | [Phase 3 · 按需 3-MRT 乘反照率前 SSS 与 `ToneMapLut`](06-pre-albedo-sss-and-tonemap-parity.md) | 事后 SSS 糊软雀斑与高光、`PBR Neutral` 金属高光去饱和、缺少星芒与逐像素辉光 | 含皮肤时按需 `24 B/sample` 3-MRT 仅模糊 `Diffuse`（保 `4× MSAA`）、原包 `ToneMapLut` 与四轴星芒 | 已完成，10 组目验通过，雀斑锐度保留 93% |
+
+### 第三阶段：架构预算治理与零槽位演进（W0 → Wave 1，已完成）
+
+| 阶段 | 解决的核心痛点 | 关键动作 | 当前状态 |
+| --- | --- | --- | --- |
+| [W0 · 显存账本、三档分档、TAA/MSAA 互斥与演进 ABI 冻结](07-w0-budget-tiers-and-abi.md) | 1080p 4× 与 4-MRT 共驻爆显存（`506.25 MiB`）、TAA 与 4× 未互斥、`wgsl_audit` 断言偏宽 | 落地 `High/Medium/Low/Auto` 降级链与保守帧账本、TAA 强制 `1×`、冻结共享 ABI 与双表审计 | 已完成，12 对实拍零差异 |
+| [Wave 1 · P8 双瓣湿身、游戏 `sqrt` 输出、四向彩虹星芒与头盔 `/visor`](08-w1-optics-output-starblur-and-visor.md) | `P8/P28` 误判与缺湿身/拉拉菲尔分支、缺少游戏 `sqrt`/Gamma 50 绕过与真星芒、不支持头盔机关 | 零新增主槽位补齐材质光学与湿身、独立游戏输出曲线与 4×3×8 彩虹星芒、GMP 解析与原地 `/visor` 切换 | 已完成，45 模块零警，31 项零回归 |
 
 ## 每步文档的归档约定
 
