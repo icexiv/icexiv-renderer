@@ -519,6 +519,8 @@ pub(crate) struct GpuInstanceOptics {
     pub tint: [f32; 4],
     pub offset_scale: [f32; 4],
     pub dynamic_emissive: [f32; 4],
+    // y bit 0 selects wetness, bits 8..31 carry flash RGB. z bits 16..23
+    // encode preview strength, bits 24..31 select the preview kind.
     pub flags: [u32; 3],
     pub iris_gain: f32,
 }
@@ -539,6 +541,17 @@ impl InstanceOptics {
         let h = finite_or(self.waterline_height, 0.);
         let [x, y, z] = self.camera_light_offset.map(|x| finite_or(x, 0.));
         let [r, g, b, a] = self.dynamic_emissive_multiplier.map(|v| finite_or(v, 1.));
+        use CombatStatusOverride::*;
+        let (kind, strength, color) = match self.combat_status {
+            None => (0u32, 0., [0.; 3]),
+            Some(HitFlash { strength, color }) => (1, strength, color),
+            Some(Frozen { strength }) => (2, strength, [0.; 3]),
+            Some(Petrified { strength }) => (3, strength, [0.; 3]),
+            Some(Stealth { strength }) => (4, strength, [0.; 3]),
+            Some(Metallize { strength }) => (5, strength, [0.; 3]),
+        };
+        let unorm = |x| (finite_or(x, 0.).clamp(0., 1.) * 255.).round() as u32;
+        let [red, green, blue] = color.map(unorm);
         GpuInstanceOptics {
             waterline: [-5. * k, -(h + 0.2) / k, lo, hi],
             light: self
@@ -556,12 +569,17 @@ impl InstanceOptics {
                 .map_or(-1., |x| finite_or(x, 0.).max(0.)),
             flags: [
                 u32::from(self.race_id.unwrap_or(0)),
-                u32::from(self.override_wetness || self.waterline_enabled || lo > 0.),
+                u32::from(self.override_wetness || self.waterline_enabled || lo > 0.)
+                    | red << 8
+                    | green << 16
+                    | blue << 24,
                 u32::from(self.camera_light.is_some())
                     | (u32::from(self.iris_sphere_inverse_rotation) << 1)
                     | (((finite_or(self.fur_composite_alpha, 0.).clamp(0., 1.) * 255.).round()
                         as u32)
-                        << 8),
+                        << 8)
+                    | unorm(strength) << 16
+                    | kind << 24,
             ],
         }
     }
@@ -586,6 +604,28 @@ pub(crate) fn compose_post_params(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn combat_preview_preserves_wetness_and_fur_bits() {
+        let base = InstanceOptics {
+            water_wetness: 1.,
+            override_wetness: true,
+            fur_composite_alpha: 0.25,
+            ..Default::default()
+        };
+        let packed = InstanceOptics {
+            combat_status: Some(CombatStatusOverride::HitFlash {
+                color: [1., 0.5, 0.],
+                strength: 0.75,
+            }),
+            ..base
+        }
+        .pack();
+        assert_eq!(packed.flags[1], 0x0080ff01);
+        assert_eq!(packed.flags[2] >> 16, 0x01bf);
+        assert_eq!(packed.flags[2] & 65535, base.pack().flags[2]);
+        assert_eq!(packed.waterline, base.pack().waterline);
+    }
 
     #[test]
     fn instance_waterline_and_integer_race_match_the_storage_header() {

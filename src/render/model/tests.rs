@@ -1379,7 +1379,7 @@ fn model_shader_composes_colortable_lighting_fields_independently() {
         "SpecularStrength must not remap to an arbitrary F0 range"
     );
     for required in [
-        "let legacy_gloss_roughness = exp2(-max(surface.properties.z, 0.0) / 15.0);",
+        "var legacy_gloss_roughness = exp2(-max(surface.properties.z, 0.0) / 15.0);",
         "let roughness_source = select(surface.properties.y, legacy_gloss_roughness, material.properties.x > 0.5 && material.family_params.x > 0.5)",
         "let uses_legacy_colortable = material.properties.x > 0.5 && material.family_params.x > 0.5;",
         "let dry_roughness = clamp(roughness_source, 0.06, 1.0);",

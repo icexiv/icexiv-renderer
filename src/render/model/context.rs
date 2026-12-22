@@ -37,6 +37,7 @@ mod point_shadow;
 mod lens;
 #[path = "visibility.rs"]
 mod visibility;
+mod motion;
 
 #[path = "oit.rs"]
 mod oit;
@@ -1227,7 +1228,7 @@ impl ModelRenderContext {
         let joint_buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("model joint storage buffer"),
             size: JOINT_STORAGE_BUFFER_SIZE,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let joint_count = match skeleton {
@@ -1483,6 +1484,7 @@ impl ModelRenderContext {
 }
 
 /// One selection per source MDL, shared by every pass of this frame.
+#[derive(Hash)]
 pub(crate) struct FrameLod {
     levels: Vec<Option<u8>>,
     hidden_parts: u32,

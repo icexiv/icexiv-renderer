@@ -520,7 +520,7 @@ fn probe() {
     Ok(())
 }
 
-fn dressed_actor() -> Result<crate::scene::actor::ActorAssets> {
+pub(super) fn dressed_actor() -> Result<crate::scene::actor::ActorAssets> {
     use crate::assets::{
         chara::assemble::CharacterCustomize,
         loaders::{DressedCharacterLoadRequest, DressedEquipmentPiece},

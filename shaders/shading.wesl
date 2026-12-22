@@ -229,14 +229,23 @@ fn resolve_surface_output(
     let transmission = controls.z > 0. || fur.x > 0.;
     let m = select(1., saturate(surface.transmission_mask), transmission);
     let absorption = controls.z*(1.-m);
-    let metalness = select(clamp(surface.properties.x, 0.0, 1.0), 0., transmission || controls.w > 0.);
+    let status = joint_data.optics_flags.z >> 24u;
+    let amount = f32((joint_data.optics_flags.z >> 16u) & 255u)/255.;
+    let metallic_preview = status == 5u && (modern || material.family_params.x > 0.5);
+    var metalness = select(clamp(surface.properties.x, 0.0, 1.0), 0., transmission || controls.w > 0.);
+    if metallic_preview { metalness = mix(metalness,1.,amount); }
     let specular_strength = max(surface.properties.w, 0.0);
     // Modern Roughness is independent from GlossStrength. Installed Legacy
     // DXBC writes exp2(-GlossStrength / 15) into the same MRT component for
     // its material-parameter path. Keep the transform here, after the float
     // ramp has incorporated staining, and retain raw GlossStrength in Z for
     // debug and the still-unsupported pass-specific consumers.
-    let legacy_gloss_roughness = exp2(-max(surface.properties.z, 0.0) / 15.0);
+    var legacy_gloss_roughness = exp2(-max(surface.properties.z, 0.0) / 15.0);
+    if status == 2u || status == 3u || metallic_preview {
+        let goal = select(0.12,0.94,status == 3u);
+        legacy_gloss_roughness = mix(legacy_gloss_roughness,goal,amount);
+        surface.properties.y = mix(surface.properties.y,goal,amount);
+    }
     let roughness_source = select(
         surface.properties.y,
         legacy_gloss_roughness,
@@ -617,6 +626,15 @@ fn resolve_surface_output(
     }
     if world_active {
         out.color = vec4<f32>(weather_fog(camera, out.color.rgb, input.world_position), out.color.a);
+    }
+    if status == 1u {
+        let flash = unpack4x8unorm(joint_data.optics_flags.y).yzw;
+        out.color = vec4<f32>(out.color.rgb + flash * amount, out.color.a);
+    } else if status == 2u || status == 3u {
+        let grey = vec3<f32>(dot(out.color.rgb,y601));
+        let ice = mix(out.color.rgb,grey,0.45)*vec3<f32>(0.52,0.89,1.35)+vec3<f32>(0.02,0.06,0.11);
+        let stone = grey*vec3<f32>(0.83,0.87,0.91)+vec3<f32>(0.045);
+        out.color = vec4<f32>(mix(out.color.rgb,select(ice,stone,status==3u),amount),out.color.a);
     }
     if material.alpha_policy_params.w < 0.5 { out.color.a = 1.0; }
     out.glare_delta.a = out.color.a;

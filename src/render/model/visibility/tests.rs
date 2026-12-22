@@ -248,6 +248,18 @@ fn focus_preserves_frustum_slices_and_snaps_to_texels() {
 
 #[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
 impl ModelRenderContext {
+    pub(crate) fn ao_depth(&self) -> &wgpu::Texture {
+        self.targets
+            .visibility
+            .as_ref()
+            .unwrap()
+            .ambient
+            .as_ref()
+            .unwrap()
+            .depth
+            .texture()
+    }
+
     pub(crate) fn caster_coverage(&self) -> anyhow::Result<[usize; 2]> {
         let t = &self.targets;
         let coverage = |map: &wgpu::Texture| -> anyhow::Result<usize> {
@@ -264,16 +276,7 @@ impl ModelRenderContext {
         };
         Ok([
             coverage(t.maps.directional.texture())?,
-            coverage(
-                t.visibility
-                    .as_ref()
-                    .unwrap()
-                    .ambient
-                    .as_ref()
-                    .unwrap()
-                    .depth
-                    .texture(),
-            )?,
+            coverage(self.ao_depth())?,
         ])
     }
 }

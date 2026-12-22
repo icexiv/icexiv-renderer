@@ -621,6 +621,7 @@ fn material_layout_budgets_and_semantic_varyings() {
             "post" | "graded compose" => "postprocess.wgsl",
             "sky" => "sky.wgsl",
             "refraction depth" => "refraction_depth.wgsl",
+            "temporal AO" => "ssao.wgsl",
             "lens" => "lens_1x.wgsl",
             "fur" => "fur_1x.wgsl",
             "sss" => "sss_1x.wgsl",

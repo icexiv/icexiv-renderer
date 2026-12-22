@@ -203,6 +203,37 @@ fn frame_plan_freckles_and_dissolve() -> Result<()> {
                 .zip(full_depth)
                 .all(|(after, before)| after < before)
         );
+        if samples == 1 {
+            // At this size SSAO and motion depth have identical raster grids.
+            let temporal = ModelRenderOptions {
+                taa_enabled: true,
+                ..options
+            };
+            capture_frame(
+                &mut c,
+                "dissolve-motion",
+                &model,
+                camera,
+                temporal,
+                &[],
+                &[&dissolve],
+            )?;
+            let (_, depth) = c.ctx.motion_textures().unwrap();
+            let mask = gpu::read_texture_rgba(&c.ctx, depth, SIDE, SIDE)?;
+            let coverage = mask
+                .chunks_exact(4)
+                .filter(|p| *p != 1f32.to_le_bytes())
+                .count();
+            let ao = gpu::read_texture_rgba(&c.ctx, c.ctx.ao_depth(), SIDE, SIDE)?;
+            let mismatch = mask
+                .chunks_exact(4)
+                .zip(ao.chunks_exact(4))
+                .filter(|(a, b)| (*a == 1f32.to_le_bytes()) != (*b == 1f32.to_le_bytes()))
+                .count();
+            eprintln!("dissolve motion depth {coverage}, SSAO mask mismatch {mismatch}");
+            assert!(coverage > 0);
+            assert_eq!(mismatch, 0);
+        }
         let mapped = textured_dissolve(&c, &model, path, &mut rows)?;
         let noisy = capture_frame(
             &mut c,

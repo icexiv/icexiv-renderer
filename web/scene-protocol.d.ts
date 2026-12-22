@@ -256,7 +256,13 @@ export interface EntityVariant {
   asset: EntityAsset;
 }
 
+/** Per-instance preview policy, independent of game event routing. */
+export type CombatStatusOverride =
+  | {kind: "hitFlash"; strength: number; color: XYZ}
+  | {kind: "frozen" | "petrified" | "stealth" | "metallize"; strength: number};
+
 export interface InstanceOptics {
+  combatStatus?: CombatStatusOverride;
   raceId?: number | null;
   rainWetness?: number;
   waterWetness?: number;

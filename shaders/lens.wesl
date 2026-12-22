@@ -13,6 +13,11 @@ struct Lens {
 @group(0) @binding(3) var linear_sampler: sampler;
 @group(0) @binding(4) var<uniform> lens: Lens;
 
+@if(!msaa_depth) @group(0) @binding(5) var velocity: texture_2d<f32>;
+@if(!msaa_depth) @group(0) @binding(6) var expected_z: texture_2d<f32>;
+@if(!msaa_depth) @group(0) @binding(7) var prior_depth: texture_depth_2d;
+@if(!msaa_depth) @group(0) @binding(8) var motion_depth: texture_depth_2d;
+
 @vertex fn vs_main(@builtin(vertex_index) i:u32) -> @builtin(position) vec4<f32> {
     let p = array(vec2f(-1,-1), vec2f(3,-1), vec2f(-1,3));
     return vec4f(p[i],0,1);
@@ -56,11 +61,35 @@ fn history_at(uv: vec2f) -> vec4f {
     let p = vec2i(pos.xy);
     let current = textureLoad(scene,p,0);
     if lens.history_weight.x <= 0 { return current; }
-    let previous = lens.previous_vp * world_h(p);
-    if previous.w <= 0 { return current; }
-    let ndc = previous.xyz / previous.w;
-    let uv = ndc.xy * vec2f(0.5,-0.5)+0.5;
-    if any(uv < vec2f(0)) || any(uv > vec2f(1)) || ndc.z < 0 || ndc.z > 1.00001 { return current; }
+    var weight = lens.history_weight.x;
+    var uv = vec2f(0.);
+    if lens.history_weight.y < 0.5 {
+        let previous = lens.previous_vp * world_h(p);
+        if previous.w <= 0 { return current; }
+        let ndc = previous.xyz / previous.w;
+        uv = ndc.xy * vec2f(0.5,-0.5)+0.5;
+        if any(uv < vec2f(0)) || any(uv > vec2f(1)) || ndc.z < 0 || ndc.z > 1.00001 { return current; }
+    }
+    @if(!msaa_depth) if lens.history_weight.y > 0.5 {
+        let size = vec2f(textureDimensions(scene));
+        let delta = textureLoad(velocity,p,0).xy;
+        uv = pos.xy/size+delta;
+        if any(uv<vec2f(0)) || any(uv>=vec2f(1)) { return current; }
+        let z = textureLoad(motion_depth,p,0);
+        let prev = textureLoad(prior_depth,vec2i(uv*size),0);
+        if z >= 1. || prev >= 1. { return current; }
+        let expected = textureLoad(expected_z,p,0).r;
+        if expected <= 0. { return current; }
+        let measured = lens.history_weight.w/(prev-lens.history_weight.z);
+        let error = abs(measured-expected)/max(expected,0.01);
+        weight *= 1.-smoothstep(0.003,0.03,error);
+        let speed = length(delta*size);
+        weight *= mix(1.,0.22,smoothstep(0.,18.,speed));
+        // Surface disagreement (outlines, untracked translucency) and alpha edges.
+        if abs(textureLoad(depth,p,0)-z)>0.00001 { weight *= 0.15; }
+        weight *= mix(0.25,1.,current.a);
+        if weight<=0. { return current; }
+    }
     var lo = current;
     var hi = current;
     for (var y = -1; y <= 1; y++) {
@@ -71,7 +100,10 @@ fn history_at(uv: vec2f) -> vec4f {
         }
     }
     let old = history_at(uv);
-    return mix(current,clamp(old,lo,hi),lens.history_weight.x);
+    if lens.history_weight.y > 0.5 {
+        weight *= 1.-smoothstep(0.05,0.4,abs(old.a-current.a));
+    }
+    return mix(current,clamp(old,lo,hi),weight);
 }
 
 fn coc(inverse_z: f32) -> f32 {

@@ -182,6 +182,9 @@ impl ModelRenderContext {
         }
 
         self.draw_post(&mut encoder, &target, &frame, options);
+        if let Some(motion) = &self.targets.motion {
+            motion.finish(&mut encoder.raw);
+        }
         encoder.stats.new_bind_groups = encoder.cache.finish();
         self.targets.bindings = encoder.cache;
         self.frame.stats = encoder.stats;
@@ -229,8 +232,21 @@ impl ModelRenderContext {
                 &frame.shadows,
             );
         }
+        if let Some(motion) = &self.targets.motion {
+            motion.draw(
+                self,
+                encoder,
+                visibility::Casters {
+                    models: instances,
+                    lods,
+                    auras,
+                    dissolves,
+                },
+            );
+        }
         if plan.active(Phase::Shadow) || plan.active(Phase::AmbientOcclusion) {
             self.targets.visibility.as_ref().unwrap().draw(
+                self,
                 encoder,
                 visibility::Casters {
                     models: instances,
@@ -316,6 +332,7 @@ impl ModelRenderContext {
                 &self.gpu.post_sampler,
                 frame.stable_inverse_vp,
                 frame.previous,
+                self.targets.motion.as_ref(),
                 options,
                 frame.focus,
             );
@@ -608,11 +625,12 @@ impl ModelRenderContext {
         if let Some(p) = plane.filter(|_| options.water_planar_reflections) {
             uniform.water_plane = p.to_array();
         }
+        let stable_vp = uniform.view_proj;
         let previous = self.targets.temporal.advance(
             &mut uniform,
             viewport,
             focus,
-            lens::HistoryKey::main(options, requested_tier, instances),
+            lens::HistoryKey::main(options, requested_tier, instances, &lods),
         );
         self.frame.view_projection = uniform.view_proj;
         visibility::prepare(
@@ -645,6 +663,11 @@ impl ModelRenderContext {
                 &self.gpu.queue,
                 &mut uniform,
                 &shadows,
+            );
+        }
+        if options.needs_motion() {
+            motion::prepare(
+                self, viewport, instances, &lods, stable_vp, previous, options,
             );
         }
         self.upload_frame(&uniform, auras, options);
@@ -720,6 +743,9 @@ impl ModelRenderContext {
                     || plan.active(Phase::Lens),
                 plan.active(Phase::HistoryCopy),
             );
+        }
+        if !o.needs_motion() {
+            self.targets.motion = None;
         }
         visibility::release_inactive(self, o, plan.active(Phase::PointShadow));
     }

@@ -170,11 +170,21 @@ impl FramePlan {
             match p {
                 PointShadow => l.pass(p, "point depth", point, 1, &[]),
                 Shadow => l.pass(p, "cascade depth", shadow, 1, &[]),
+                Motion => l.pass(
+                    p,
+                    "velocity and expected prior Z",
+                    size,
+                    1,
+                    &[F::Rg16Float, F::R16Float],
+                ),
                 AmbientOcclusion => {
                     let ao = ao_size.unwrap();
                     l.pass(p, "AO depth", ao, 1, &[]);
                     l.pass(p, "AO raw", ao, 1, &[visibility::raw_format(o.ao_mode)]);
                     l.pass(p, "AO bilateral", ao, 1, &[F::Rg16Float]);
+                    if o.temporal_ao() {
+                        l.pass(p, "AO temporal", ao, 1, &[F::Rg16Float]);
+                    }
                 }
                 DecalSeed => {
                     l.pass(p, "decal seed", size, n, &[hdr]);
@@ -244,7 +254,18 @@ impl FramePlan {
                 self.point_layers,
             );
         }
+        if o.needs_motion() {
+            l.target("velocity", F::Rg16Float, size, 1, 1);
+            l.target("motion depth", F::Depth32Float, size, 1, 1);
+            l.target("expected previous Z", F::R16Float, size, 1, 1);
+            if o.taa_enabled && !o.taa_camera_only {
+                l.target("previous motion depth", F::Depth32Float, size, 1, 1);
+            }
+        }
         if let Some(ao) = ao_size {
+            if o.temporal_ao() {
+                l.target("AO history", F::Rg16Float, ao, 1, 1);
+            }
             l.target("AO depth", F::Depth32Float, ao, 1, 1);
             l.target("AO raw", visibility::raw_format(o.ao_mode), ao, 1, 1);
             l.target("AO bilateral", F::Rg16Float, ao, 1, 1);
@@ -468,6 +489,52 @@ mod tests {
             assert_eq!(cost("AO "), bytes);
             assert_eq!(cost("point shadows"), 2_097_152);
         }
+    }
+
+    #[test]
+    fn separate_single_sample_motion_budget() {
+        let mut p = FramePlan::default();
+        p.add(Phase::Motion, &[], &[]);
+        p.add(Phase::AmbientOcclusion, &[], &[]);
+        p.add(Phase::Opaque, &[], &[]);
+        let o = ModelRenderOptions {
+            ao_mode: AoMode::Gtao,
+            ao_temporal: true,
+            taa_enabled: true,
+            msaa_samples: 4,
+            ..Default::default()
+        };
+        let (effective, _, l) = frame_plan::solve(&caps(), o, |o| {
+            ((), p.ledger(o, HD, F::Rgba8UnormSrgb, false))
+        })
+        .unwrap();
+        assert_eq!(effective.msaa_samples, 1);
+        assert_eq!(l.passes[0].color_bytes_per_sample, 6);
+        for (name, bpp) in [
+            ("velocity", 4),
+            ("motion depth", 4),
+            ("previous motion depth", 4),
+            ("expected previous Z", 2),
+            ("AO history", 1),
+            ("TAA history", 8),
+        ] {
+            let t = l.targets.iter().find(|t| t.name == name).unwrap();
+            assert_eq!(t.bytes, PIXELS * bpp);
+            assert_eq!(t.samples, 1);
+        }
+        let legacy = ModelRenderOptions {
+            taa_camera_only: true,
+            ao_temporal: false,
+            ..effective
+        };
+        assert!(!legacy.needs_motion());
+        assert!(
+            !ModelRenderOptions {
+                ao_mode: AoMode::Gtao,
+                ..Default::default()
+            }
+            .needs_motion()
+        );
     }
 
     #[test]

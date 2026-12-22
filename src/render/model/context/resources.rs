@@ -57,6 +57,7 @@ pub(super) struct PipelineCache {
 }
 pub(super) struct RenderTargets {
     pub(super) maps: visibility::Maps,
+    pub(super) motion: Option<motion::MotionPass>,
     pub(super) visibility: Option<visibility::VisibilityPass>,
     pub(super) point_shadow_pass: Option<point_shadow::PointShadowPass>,
     pub(super) lens: Option<lens::LensPass>,

@@ -413,6 +413,8 @@ export class IcexivViewport extends HTMLElement {
     subsurfaceAo?: number;
     materialDiffusion?: boolean;
     localLights?: SceneLighting["localLights"];
+    aoTemporal?: boolean;
+    taaCameraOnly?: boolean;
     aoMode?: "off" | "ssao" | "gtao";
     shadowCascades?: "two" | "three" | "four" | { focus: { center: [number, number, number]; radius: number } };
     shadowFilter?: "pcf" | "rotated20" | "pcss";

@@ -21,7 +21,7 @@ pub use capabilities::{
 };
 pub use model::{DeviceCapabilities, FramePass, FrameResourceLedger, FrameTargetCost};
 pub use model::{
-    ColorLut, AoMode, ColorVisionFilter, DepthOfField, FurBlurMode, InstanceOptics, ModelDebugMode,
+    ColorLut, AoMode, ColorVisionFilter, CombatStatusOverride, DepthOfField, FurBlurMode, InstanceOptics, ModelDebugMode,
     ModelGlassBlendMode, ModelRenderOptions, OutputColorMode, ProbeMode, QualityTier, ShadowCascades, ShadowFilter, StarBlurMode,
 };
 

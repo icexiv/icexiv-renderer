@@ -72,7 +72,7 @@ test("instance optics survive compilation without changing default entities", ()
     raceId: 3, waterlineEnabled: true, waterlineHeight: -0.25,
     waterWetness: 1, overrideWetness: true, wetnessScale: 2, modelScale: 0.5,
     cameraLight: [0.25, 0.5, 0.75, 1], cameraLightOffset: [0, 0.125, 0],
-    irisSphereGain: 0.25, irisSphereInverseRotation: true, furCompositeAlpha: 0.5,
+    combatStatus: {kind:"hitFlash",strength:0.75,color:[1,0.5,0]}, irisSphereGain: 0.25, irisSphereInverseRotation: true, furCompositeAlpha: 0.5,
   };
   const [actor, weapon] = compile({entities: [{...rider, optics}, sword]}, {}).instances;
   for (const [key, value] of Object.entries(optics)) {
@@ -80,6 +80,11 @@ test("instance optics survive compilation without changing default entities", ()
   }
   assert.deepEqual(actor.optics.dynamicEmissiveMultiplier, [1, 1, 1, 1]);
   assert.equal(weapon.optics, undefined);
+  for (const kind of ["frozen", "petrified", "stealth", "metallize"]) {
+    const combatStatus = {kind, strength: 0.5};
+    const [instance] = compile({entities:[{...rider, optics:{combatStatus}}]}, {}).instances;
+    assert.deepEqual(instance.optics.combatStatus, combatStatus);
+  }
 });
 
 test("scene environment retains independent probe calibration through WASM", () => {

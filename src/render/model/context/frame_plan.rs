@@ -4,6 +4,7 @@ use std::ops::Range;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Resource {
     Shadow,
+    Motion,
     AmbientOcclusion,
     PointShadow,
     WaterDepth,
@@ -29,6 +30,7 @@ pub(super) enum Resource {
 pub(super) enum Phase {
     PointShadow,
     Shadow,
+    Motion,
     AmbientOcclusion,
     DecalSeed,
     WaterDepth,
@@ -65,6 +67,7 @@ impl Phase {
         match self {
             Self::PointShadow => "PointShadow",
             Self::Shadow => "Shadow",
+            Self::Motion => "Motion",
             Self::AmbientOcclusion => "AmbientOcclusion",
             Self::DecalSeed => "DecalSeed",
             Self::WaterDepth => "WaterDepth",
@@ -215,6 +218,7 @@ impl FramePlan {
         let mut inputs = Vec::new();
         for (enabled, phase, output) in [
             (point_layers > 0, P::PointShadow, PointShadow),
+            (options.needs_motion(), P::Motion, Motion),
             (options.shadows_enabled, P::Shadow, Shadow),
             (
                 options.ao_mode != AoMode::Off,
@@ -226,8 +230,13 @@ impl FramePlan {
             (mirror, P::Mirror, Mirror),
         ] {
             if enabled {
-                plan.add(phase, &[], &[output]);
-                if !matches!(output, WaterDepth | Mirror) {
+                let deps: &[Resource] = if phase == P::AmbientOcclusion && options.temporal_ao() {
+                    &[Motion]
+                } else {
+                    &[]
+                };
+                plan.add(phase, deps, &[output]);
+                if !matches!(output, WaterDepth | Mirror | Motion) {
                     inputs.push(output);
                 }
             }
@@ -347,6 +356,9 @@ impl FramePlan {
             let lens = self.add(P::Lens, &[SceneDepth, SceneColor], &[PostPingPong]);
             if options.taa_enabled {
                 lens.reads.push(TemporalHistory);
+                if !options.taa_camera_only {
+                    lens.reads.push(Motion);
+                }
                 lens.writes.push(TemporalHistory);
             }
         }
@@ -492,6 +504,8 @@ pub(super) fn solve<T>(
             o.fur_blur = FurBlurMode::Off;
             o.bloom = false;
             o.ao_mode = AoMode::Off;
+            o.ao_temporal = false;
+            o.taa_enabled = false;
             o.shadows_enabled = false;
             o.water_planar_reflections = false;
             o.weighted_oit = false;
@@ -514,9 +528,6 @@ pub(super) fn solve<T>(
             o.quality_tier = Medium;
         } else if o.quality_tier == Medium {
             o.quality_tier = Low;
-        } else if o.taa_enabled {
-            // Preserve requested temporal AA until history itself prevents fit.
-            o.taa_enabled = false;
         } else {
             return Err(crate::render::RenderError::FrameBudget {
                 bytes: ledger.peak_bytes,

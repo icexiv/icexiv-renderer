@@ -1,7 +1,7 @@
 use super::instance_optics_tests::{delta, save};
 use super::*;
 
-fn fur_actor() -> Result<crate::scene::actor::ActorAssets> {
+pub(super) fn fur_actor() -> Result<crate::scene::actor::ActorAssets> {
     use crate::assets::{
         chara::assemble::CharacterCustomize,
         loaders::{DressedCharacterLoadRequest, DressedEquipmentPiece},

@@ -680,6 +680,8 @@ mod gpu_tests {
         let model = ctx.create_model(&build_water_scene(1.), Default::default());
         let o = ModelRenderOptions {
             taa_enabled: true,
+            ao_mode: AoMode::Gtao,
+            ao_temporal: true,
             auto_exposure: true,
             ..Default::default()
         };

@@ -344,6 +344,7 @@ impl ModelRenderContext {
             targets: RenderTargets {
                 maps,
                 visibility: None,
+                motion: None,
                 point_shadow_pass: None,
                 lens: None,
                 grade: None,
@@ -462,6 +463,7 @@ pub(in crate::render::model) fn pipeline_entries(
     entry: &str,
 ) -> [Vec<wgpu::BindGroupLayoutEntry>; 4] {
     let camera = match entry {
+        "fs_motion" => motion::layout(),
         "fs_visibility_depth" | "fs_point_shadow" => visibility::caster_layout().to_vec(),
         "fs_refract" => refraction::refraction_layout(),
         "fs_decal_material_lighting" | "fs_scatter_decal" => deferred_decal::lighting_layout(),
@@ -853,6 +855,7 @@ pub(in crate::render::model) fn auxiliary_layouts()
     let mut layouts = Vec::new();
     let mut push = |name, a, b, c| layouts.push((name, [a, b, c, vec![]]));
     let camera = || vec![visibility::uniform_layout()];
+    push("temporal AO",visibility::temporal_layout(),vec![],vec![]);
     push("VFX", camera(), vfx_entries(), vfx_scene_entries());
     for samples in [1, 4] {
         push(

@@ -7,28 +7,30 @@ import package::dissolve::dissolve_at;
 import package::debug::{debug_fragment_output};
 import package::refraction::apply_screen_refraction;
 import package::shading::{SurfaceShadingResult, resolve_lightshaft_color, resolve_surface_output};
-import package::skinning::{joint_data, plate_position, skin_vertex, scene_normal};
+import package::skinning::{JointData, joint_data, plate_position, skin_vertex, scene_normal};
 import package::surface::{ExtraProperties, SurfacePassFlags, shader_type_index, resolve_color_table_blend, resolve_extra_properties, resolve_surface_pass_flags, resolve_surface_samples, resolve_surface_state, resolve_texture_mip_bias, resolve_uv};
 
 // Character VS48 uses COLOR1.r squared for the weight and COLOR1.g to the fifth
 // power for the spatial frequency. Preview wind uses a smooth procedural noise phase.
-fn vertex_wind(input: VertexInput) -> vec3<f32> {
-    let wind = camera.instance_env_parameter.yzw;
+fn wind_at(input: VertexInput, wind: vec3<f32>, bg: vec4<f32>, instance: vec4<f32>, time: f32) -> vec3<f32> {
     if material.bg_env_modes.y > 0.5 {
         if input.color1.a < 0. { return vec3<f32>(0.); }
-        let instance = joint_data.bg_environment;
-        let phase = camera.options.z * camera.bg_wind.w + instance.y + input.color1.g * 6.2831853;
+        let phase = time * bg.w + instance.y + input.color1.g * 6.2831853;
         return instance.x * (wind * (input.color1.r * sin(phase))
-            + camera.bg_wind.xyz * (0.05 * input.color1.b * instance.z));
+            + bg.xyz * (0.05 * input.color1.b * instance.z));
     }
     let weight = input.color1.r * input.color1.r * material.movement_shaft.x;
     if input.color1.a < 0.0 || weight <= 0.0 || dot(wind, wind) <= 0.0 { return vec3<f32>(0.0); }
     let coord = input.position.xz * pow(abs(input.color1.g), 5.0) + vec2<f32>(0.5);
     let noise = 0.5 + 0.5 * sin(coord.x * 4.0) * cos(coord.y * 4.0);
-    let phase = camera.options.z * 6.2831853 / (noise + 0.1);
+    let phase = time * 6.2831853 / (noise + 0.1);
     let wave = sin(phase) + 0.9 * sin(2.0 * phase + noise);
     let offset = wind * wave * weight;
     return offset * min(1.0, material.movement_shaft.y / max(length(offset), 0.00001));
+}
+
+fn vertex_wind(input: VertexInput) -> vec3<f32> {
+    return wind_at(input,camera.instance_env_parameter.yzw,camera.bg_wind,joint_data.bg_environment,camera.options.z);
 }
 
 @group(0) @binding(9) var bg_wave_field: texture_2d<f32>;
@@ -155,6 +157,10 @@ fn surface_vertex(input: VertexInput) -> VertexOutput {
     @if(bg) out.bitangent1 = vec4<f32>((joint_data.world * vec4<f32>(input.bitangent1.xyz,0.0)).xyz,input.bitangent1.w);
 
     out.modulation = joint_data.modulation;
+    // Stealth uses the same ordered coverage in all raster passes.
+    if (joint_data.optics_flags.z >> 24u) == 4u {
+        out.modulation.a *= 1. - f32((joint_data.optics_flags.z >> 16u) & 255u)/255.;
+    }
     @if(shaft) {
         let rotation = mat3x3<f32>(normalize(joint_data.world[0].xyz),
             normalize(joint_data.world[1].xyz), normalize(joint_data.world[2].xyz));
@@ -192,7 +198,7 @@ fn surface_vertex(input: VertexInput) -> VertexOutput {
     @if(full) {
         let i = joint_data.waterline;
         let local = clamp((model_y * joint_data.camera_offset_scale.w + i.y) * i.x, i.z, i.w);
-        let wetness = select(camera.material_optics.z, local, joint_data.optics_flags.y != 0u);
+        let wetness = select(camera.material_optics.z, local, (joint_data.optics_flags.y & 1u) != 0u);
         out.model_position = vec4<f32>(input.position, wetness);
     }
     return out;
@@ -309,6 +315,91 @@ fn clip_depth(input: VertexOutput) {
 fn fs_visibility_depth(input: VertexOutput) -> @builtin(frag_depth) f32 {
     clip_depth(input);
     return input.clip_position.z;
+}
+
+// Reuse the full depth inputs, including the bitangent for anisotropic
+// ColorTable blending. Motion does not need family-specific lighting varyings.
+struct MotionVertex {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) normal: vec3<f32>,
+    @location(1) uv0: vec2<f32>,
+    @location(2) bitangent: vec4<f32>,
+    @location(3) color: vec4<f32>,
+    @location(4) uv1_texcoord2: vec4<f32>,
+    @location(5) uv23: vec4<f32>,
+    @location(6) @interpolate(flat) modulation: vec4<f32>,
+    @location(7) world_position: vec3<f32>,
+    @location(8) model_position: vec4<f32>,
+    @location(9) previous_position: vec3<f32>,
+}
+struct MotionTransform {
+    stable: mat4x4<f32>,
+    previous: mat4x4<f32>,
+    wind: vec4<f32>,
+    bg_wind: vec4<f32>,
+    time: vec4<f32>,
+}
+@group(0) @binding(12) var<uniform> motion: MotionTransform;
+@group(0) @binding(13) var<storage,read> prior: JointData;
+
+@if(full)
+@vertex
+fn vs_motion(input: VertexInput) -> MotionVertex {
+    let v = surface_vertex(input);
+    var out = MotionVertex(v.clip_position,v.normal,v.uv0,v.bitangent,v.color,v.uv1_texcoord2,
+        v.uv23,v.modulation,v.world_position,v.model_position,v.world_position);
+    if motion.wind.w == 0. { return out; }
+    let vertex = vec4<f32>(plate_position(input.position,input.normal,input.texcoord5),1.);
+    var local = vertex;
+    if prior.count > 0u {
+        local = vec4<f32>(0.);
+        let a = input.weights0;
+        let b = input.weights1;
+        let inv = 1. / max(a.x+a.y+a.z+a.w+b.x+b.y+b.z+b.w,0.000001);
+        let weights = array(a,b);
+        for (var i=0u; i<8u; i++) {
+            let j = (input.joints[i/4u] >> ((i%4u)*8u)) & 255u;
+            if j < prior.count {
+                local += weights[i/4u][i%4u] * inv * (prior.matrices[j]*vertex);
+            }
+        }
+    }
+    var world = (prior.world * local).xyz;
+    @if(bg) if input.color1.a >= 0. {
+        world += prop_wave(world,input.color1.r);
+    }
+    world += wind_at(input,motion.wind.xyz,motion.bg_wind,prior.bg_environment,motion.time.x);
+    out.previous_position = world;
+    return out;
+}
+
+struct MotionOutput {
+    @location(0) velocity: vec2<f32>,
+    @location(1) expected: f32,
+}
+
+@if(full)
+@fragment
+fn fs_motion(v: MotionVertex) -> MotionOutput {
+    var input: VertexOutput;
+    input.clip_position = v.clip_position;
+    input.normal = v.normal;
+    input.uv0 = v.uv0;
+    input.bitangent = v.bitangent;
+    input.color = v.color;
+    input.uv1_texcoord2 = v.uv1_texcoord2;
+    input.uv23 = v.uv23;
+    input.modulation = v.modulation;
+    input.world_position = v.world_position;
+    input.model_position = v.model_position;
+    clip_depth(input);
+    if motion.wind.w == 0. { return MotionOutput(vec2<f32>(0.),0.); }
+    let now = motion.stable * vec4<f32>(input.world_position,1.);
+    let old = motion.previous * vec4<f32>(v.previous_position,1.);
+    if min(old.w,now.w) <= 0. { return MotionOutput(vec2<f32>(0.),0.); }
+    let delta = (old.xy/old.w-now.xy/now.w)*vec2<f32>(0.5,-0.5);
+    let velocity = select(delta,vec2<f32>(0.),abs(delta)<vec2<f32>(0.000001));
+    return MotionOutput(clamp(velocity,vec2<f32>(-2.),vec2<f32>(2.)),min(old.w,65504.));
 }
 
 @if(full)

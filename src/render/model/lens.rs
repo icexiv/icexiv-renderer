@@ -12,7 +12,7 @@ fn halton(mut i: u32, base: u32) -> f32 {
     result
 }
 
-/// One key for main-view TAA and future exposure history. Mirrors render
+/// One key for main-view color, motion, ambient occlusion and exposure. Mirrors render
 /// through an immutable context, never through the main-view advance call.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct HistoryKey {
@@ -21,6 +21,9 @@ pub(super) struct HistoryKey {
     mode: OutputColorMode,
     exposure: bool,
     taa: bool,
+    camera_only: bool,
+    temporal_ao: bool,
+    ao: AoMode,
     models: u64,
     cut: bool,
 }
@@ -29,15 +32,23 @@ impl HistoryKey {
         o: ModelRenderOptions,
         requested: QualityTier,
         instances: &[&ModelInstance],
+        lods: &[FrameLod],
     ) -> Self {
         use std::hash::{Hash, Hasher};
         let mut hash = std::collections::hash_map::DefaultHasher::new();
-        if o.taa_enabled || o.auto_exposure {
+        if o.taa_enabled || o.auto_exposure || o.temporal_ao() {
+            o.lod_override.hash(&mut hash);
+            lods.hash(&mut hash);
             for m in instances {
                 m.joint_buffer.hash(&mut hash);
                 m.asset.vertex_buffer.hash(&mut hash);
+                for material in &m.asset.material_bind_groups {
+                    material.group.hash(&mut hash);
+                }
                 m.surfaces_visible.hash(&mut hash);
                 m.optics.visor_enabled.hash(&mut hash);
+                let flags = m.optics.pack().flags;
+                (flags[1] >> 8, flags[2] >> 16).hash(&mut hash);
             }
         }
         Self {
@@ -46,6 +57,9 @@ impl HistoryKey {
             mode: o.output_color_mode,
             exposure: o.auto_exposure,
             taa: o.taa_enabled,
+            camera_only: o.taa_camera_only,
+            temporal_ao: o.temporal_ao(),
+            ao: o.ao_mode,
             models: hash.finish(),
             cut: o.history_cut,
         }
@@ -57,6 +71,7 @@ pub(super) struct TemporalSequence {
     key: Option<HistoryKey>,
     /// Shared validity of the previous stable view, including exposure-only frames.
     history_valid: bool,
+    last_up: Vec3,
     last: Option<(Mat4, [u32; 2], Vec3, Vec3, f32)>,
     samples: u32,
 }
@@ -74,7 +89,7 @@ impl TemporalSequence {
         distance: f32,
         mut key: HistoryKey,
     ) -> Option<(Mat4, f32)> {
-        if !key.taa && !key.exposure {
+        if !key.taa && !key.exposure && !key.temporal_ao {
             *self = Self::default();
             return None;
         }
@@ -85,14 +100,17 @@ impl TemporalSequence {
         }
         let eye = Vec3::from_slice(&camera.camera_position);
         let dir = Vec3::from_slice(&camera.view_dir);
+        let up = Vec3::from_slice(&camera.view_up);
         let previous = self
             .last
             .filter(|(_, prev_size, last_eye, last_dir, last_distance)| {
                 *prev_size == size
+                    && self.last_up.dot(up) > 0.9
                     && dir.dot(*last_dir) > 0.9
                     && eye.distance(*last_eye) < 0.35 * distance
                     && (0.75..1.33).contains(&(distance / last_distance))
             });
+        self.last_up = up;
         self.history_valid = previous.is_some();
         if !self.history_valid {
             self.samples = 0;
@@ -100,6 +118,10 @@ impl TemporalSequence {
         let stable_vp = Mat4::from_cols_array_2d(&camera.view_proj);
         self.last = Some((stable_vp, size, eye, dir, distance));
         if !key.taa {
+            if key.temporal_ao {
+                self.samples = self.samples.wrapping_add(1);
+                return previous.map(|(vp, ..)| (vp, 0.875));
+            }
             return None;
         }
         let i = self.samples % 16 + 1;
@@ -147,6 +169,7 @@ struct Uniform {
 }
 
 pub(super) struct LensPass {
+    multi: bool,
     temporal: SurfacePipeline,
     dof: SurfacePipeline,
     layout: wgpu::BindGroupLayout,
@@ -189,6 +212,7 @@ impl LensPass {
             mapped_at_creation: false,
         });
         Self {
+            multi,
             temporal: pipeline("temporal_fs"),
             dof: pipeline("dof_fs"),
             layout,
@@ -222,6 +246,7 @@ impl LensPass {
         sampler: &wgpu::Sampler,
         stable_inverse_vp: [[f32; 4]; 4],
         previous: Option<(Mat4, f32)>,
+        motion: Option<&motion::MotionPass>,
         options: ModelRenderOptions,
         orbit_distance: f32,
     ) {
@@ -229,6 +254,12 @@ impl LensPass {
         let lens = options.depth_of_field.unwrap_or_default();
 
         let (prev, weight) = previous.unwrap_or((Mat4::IDENTITY, 0.));
+        let motion = motion.filter(|m| m.previous.is_some());
+        // For perspective depth z=A+B/viewZ recover A,B from the stable VP rows.
+        let z = prev.row(2);
+        let w = prev.row(3);
+        let a = z.truncate().dot(w.truncate());
+        let b = z.w - a * w.w;
         queue.write_buffer(
             &self.uniform,
             0,
@@ -236,7 +267,7 @@ impl LensPass {
                 inv_vp: stable_inverse_vp,
                 previous_vp: prev.to_cols_array_2d(),
                 focus: coc_coefficients(lens, orbit_distance),
-                weight: [weight, 0., 0., 0.],
+                weight: [weight, f32::from(motion.is_some()), a, b],
             }),
         );
         use wgpu::BindingResource as R;
@@ -247,13 +278,25 @@ impl LensPass {
         let count = passes.iter().flatten().count();
         for (i, (pipeline, temporal)) in passes.into_iter().flatten().enumerate() {
             let (source, destination) = target.lens_pair(encoder, i, count);
-            let resources = [
+            let mut resources = vec![
                 R::TextureView(source),
                 R::TextureView(target.depth),
                 R::TextureView(self.history.as_ref().map_or(source, |(_, v)| v)),
                 R::Sampler(sampler),
                 self.uniform.as_entire_binding(),
             ];
+            if !self.multi {
+                resources.extend([
+                    R::TextureView(motion.map_or(source, |m| &m.velocity)),
+                    R::TextureView(motion.map_or(source, |m| &m.expected)),
+                    R::TextureView(
+                        motion
+                            .and_then(|m| m.previous.as_ref())
+                            .unwrap_or(target.depth),
+                    ),
+                    R::TextureView(motion.map_or(target.depth, |m| &m.depth)),
+                ]);
+            }
             let bindings = encoder.cache.bind(
                 device,
                 &wgpu::BindGroupDescriptor {
@@ -335,6 +378,7 @@ mod tests {
                 },
                 QualityTier::Auto,
                 &[],
+                &[],
             );
             assert!(history.advance(&mut c, [64, 64], 2., key).is_none());
             assert_eq!(c.view_proj, camera.view_proj);
@@ -349,7 +393,7 @@ mod tests {
             taa_enabled: true,
             ..Default::default()
         };
-        let key = HistoryKey::main(options, QualityTier::Auto, &[]);
+        let key = HistoryKey::main(options, QualityTier::Auto, &[], &[]);
         let mut advance = |key| {
             let mut c = camera_uniform([0.; 3], 1., [64, 64], 0., 0., 2., [0.; 2], options);
             history.advance(&mut c, [64, 64], 2., key).is_some()
@@ -403,6 +447,7 @@ mod tests {
                         ..Default::default()
                     },
                     QualityTier::Auto,
+                    &[],
                     &[],
                 ),
             );
@@ -730,7 +775,7 @@ pub(super) fn entries(multi: bool) -> Vec<wgpu::BindGroupLayoutEntry> {
         multisampled,
         view_dimension: wgpu::TextureViewDimension::D2,
     };
-    let types = [
+    let mut types = vec![
         texture(T::Float { filterable: true }, false),
         texture(T::Depth, multi),
         texture(T::Float { filterable: true }, false),
@@ -741,6 +786,14 @@ pub(super) fn entries(multi: bool) -> Vec<wgpu::BindGroupLayoutEntry> {
             min_binding_size: None,
         },
     ];
+    if !multi {
+        types.extend([
+            texture(T::Float { filterable: true }, false),
+            texture(T::Float { filterable: true }, false),
+            texture(T::Depth, false),
+            texture(T::Depth, false),
+        ]);
+    }
     types
         .into_iter()
         .enumerate()

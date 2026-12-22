@@ -1860,3 +1860,5 @@ fn uniform_skin_energy_survives_partial_msaa_coverage() -> Result<()> {
 mod instance_optics_tests;
 #[path = "scattering_tests.rs"]
 mod scattering_tests;
+#[path = "motion_tests.rs"]
+mod motion_tests;

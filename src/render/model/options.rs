@@ -59,11 +59,25 @@ pub enum ProbeMode {
     World,
 }
 
+/// Per-instance preview policy. These controls do not claim a client event mapping.
+/// Strength and linear RGB are normalized and packed to eight bits per channel.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum CombatStatusOverride {
+    HitFlash { strength: f32, color: [f32; 3] },
+    Frozen { strength: f32 },
+    Petrified { strength: f32 },
+    Stealth { strength: f32 },
+    Metallize { strength: f32 },
+}
+
 /// Host-side instance state. It is deliberately separate from the immutable
 /// material cache and the v0.4 GPU uniform layout.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct InstanceOptics {
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub combat_status: Option<CombatStatusOverride>,
     /// Raw Customize byte 0, not the combined race/gender model code.
     pub race_id: Option<u8>,
     pub rain_wetness: f32,
@@ -96,6 +110,7 @@ pub struct InstanceOptics {
 impl Default for InstanceOptics {
     fn default() -> Self {
         Self {
+            combat_status: None,
             race_id: None,
             rain_wetness: 0.,
             water_wetness: 0.,
@@ -297,6 +312,10 @@ pub struct ModelRenderOptions {
     /// Signed CoC is zero in the focus band and grows independently on either side.
     pub depth_of_field: Option<DepthOfField>,
     pub taa_enabled: bool,
+    /// Reproject through camera depth only, for comparison with the previous resolve.
+    pub taa_camera_only: bool,
+    /// Accumulate GTAO independently of color history. Requests single sampling.
+    pub ao_temporal: bool,
     pub normal_mapping: bool,
     /// Cast cascades from the active preview or weather key light.
     pub shadows_enabled: bool,
@@ -411,6 +430,8 @@ impl Default for ModelRenderOptions {
             color_grade_strength: 0.,
             depth_of_field: None,
             taa_enabled: false,
+            taa_camera_only: false,
+            ao_temporal: false,
             normal_mapping: true,
             shadows_enabled: false,
             shadow_cascades: Default::default(),
@@ -464,6 +485,14 @@ impl Default for ModelRenderOptions {
 }
 
 impl ModelRenderOptions {
+    pub(crate) fn temporal_ao(self) -> bool {
+        self.ao_temporal && self.ao_mode == AoMode::Gtao
+    }
+
+    pub(crate) fn needs_motion(self) -> bool {
+        (self.taa_enabled && !self.taa_camera_only) || self.temporal_ao()
+    }
+
     pub(crate) fn normalized(self) -> Self {
         Self {
             lod_override: self.lod_override.map(|level| level.min(2)),
@@ -572,7 +601,7 @@ impl ModelRenderOptions {
     /// MSAA 采样数归一：仅支持 1（关闭）与 4（4x），其余值就近归入。
     pub fn msaa_samples(self) -> u32 {
         if self.msaa_samples >= 3
-            && !self.taa_enabled
+            && !self.taa_enabled && !self.temporal_ao()
             && matches!(self.quality_tier, QualityTier::Auto | QualityTier::High)
         {
             4

@@ -5,7 +5,7 @@ import package::camera::Camera;
 @group(0) @binding(2) var source: texture_2d<f32>;
 
 @vertex
-fn vs_fullscreen(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
     let xy = array<vec2<f32>,3>(vec2<f32>(-1.,-1.),vec2<f32>(3.,-1.),vec2<f32>(-1.,3.));
     return vec4<f32>(xy[index],0.,1.);
 }
@@ -111,4 +111,70 @@ fn fs_bilateral(@builtin(position) pixel: vec4<f32>) -> @location(0) vec2<f32> {
         }
     }
     return vec2<f32>(sum/weight,center.y);
+}
+
+@group(0) @binding(3) var ao_history: texture_2d<f32>;
+@group(0) @binding(4) var velocity: texture_2d<f32>;
+@group(0) @binding(5) var expected_z: texture_2d<f32>;
+
+// Here binding 1 is the independent full-resolution motion depth. Pick the
+// closest match to the AO receiver, never average foreground and background.
+@fragment
+fn fs_temporal_ao(@builtin(position) pixel: vec4<f32>) -> @location(0) vec2<f32> {
+    let p = vec2<i32>(pixel.xy);
+    let center = textureLoad(source,p,0).rg;
+    if center.y <= 0. { return center; }
+    let size = camera.occlusion_params.xy;
+    let full = camera.viewport.xy;
+    let footprint = vec2<i32>(ceil(full/size));
+    let origin = vec2<i32>(floor(vec2<f32>(p)*full/size));
+    var closest = vec2<i32>(0);
+    var best = 1e20;
+    for (var y=0; y<footprint.y; y++) {
+        for (var x=0; x<footprint.x; x++) {
+            let q = min(origin+vec2<i32>(x,y),vec2<i32>(full)-1);
+            let depth = textureLoad(scene_depth,q,0);
+            if depth >= 1. { continue; }
+            let uv = (vec2<f32>(q)+0.5)/full;
+            let world = camera.inverse_view_proj * vec4<f32>(uv*vec2<f32>(2.,-2.)+vec2<f32>(-1.,1.),depth,1.);
+            let diff = abs(1./world.w-center.y);
+            if diff < best { best = diff; closest = q; }
+        }
+    }
+    if best > max(0.002*center.y,0.08*camera.occlusion_params.z) { return center; }
+    let expected = textureLoad(expected_z,closest,0).r;
+    if expected <= 0. { return center; }
+    let delta = textureLoad(velocity,closest,0).rg;
+    let old_pixel = pixel.xy + delta*size;
+    if any(old_pixel<vec2<f32>(0.)) || any(old_pixel>=size) { return center; }
+    let pos = old_pixel - 0.5;
+    let tolerance = max(0.002*expected,0.12*camera.occlusion_params.z);
+    var sum = 0.;
+    var weight = 0.;
+    for (var i=0; i<4; i++) {
+        let d = vec2<i32>(i&1,i>>1);
+        let q = clamp(vec2<i32>(floor(pos))+d,vec2<i32>(0),vec2<i32>(size)-1);
+        let old = textureLoad(ao_history,q,0).rg;
+        let t = 1.-abs(fract(pos)-vec2<f32>(d));
+        let w = t.x*t.y * (1.-smoothstep(0.25,1.,abs(old.y-expected)/tolerance));
+        if old.y>0. { sum += w*old.x; weight += w; }
+    }
+    if weight<0.05 { return center; }
+    var moments=vec2<f32>(0.);
+    var count=0.;
+    for (var y=-1; y<=1; y++) {
+        for (var x=-1; x<=1; x++) {
+            let q=clamp(p+vec2<i32>(x,y),vec2<i32>(0),vec2<i32>(size)-1);
+            let s=textureLoad(source,q,0).rg;
+            if abs(s.y-center.y)<=tolerance {
+                moments += vec2<f32>(s.x,s.x*s.x);
+                count += 1.;
+            }
+        }
+    }
+    let mean=moments/max(count,1.);
+    let extent=1.5*sqrt(max(0.,mean.y-mean.x*mean.x))+0.015;
+    let old=clamp(sum/weight,mean.x-extent,mean.x+extent);
+    let confidence=0.85*weight*(1.-smoothstep(0.,24.,length(delta*full)));
+    return vec2<f32>(mix(center.x,old,confidence),center.y);
 }

@@ -123,7 +123,10 @@ impl Maps {
         }
     }
 
-    fn caster_entries<'a>(&'a self, camera: &'a wgpu::Buffer) -> [wgpu::BindGroupEntry<'a>; 3] {
+    pub(super) fn caster_entries<'a>(
+        &'a self,
+        camera: &'a wgpu::Buffer,
+    ) -> [wgpu::BindGroupEntry<'a>; 3] {
         [
             wgpu::BindGroupEntry {
                 binding: 0,
@@ -213,6 +216,7 @@ struct Targets {
     shadows: Option<CascadeSize>,
     ao: Option<[u32; 2]>,
     ao_mode: AoMode,
+    temporal: bool,
 }
 
 pub(super) fn ao_size(viewport: [u32; 2], options: ModelRenderOptions) -> Option<[u32; 2]> {
@@ -243,6 +247,7 @@ impl Targets {
             shadows: options.shadows_enabled.then(|| cascade_size(options)),
             ao: ao_size(viewport, options),
             ao_mode: options.ao_mode,
+            temporal: options.temporal_ao(),
         }
     }
 }
@@ -396,17 +401,18 @@ pub(super) fn depth_layers(texture: &wgpu::Texture) -> Vec<wgpu::TextureView> {
         .collect()
 }
 
-fn draw_depth(
+pub(super) fn draw_depth(
     view: &wgpu::TextureView,
     encoder: &mut FrameEncoder,
     pipelines: &HashMap<MaterialLayoutKind, [wgpu::RenderPipeline; 2]>,
-    camera: &wgpu::BindGroup,
+    cameras: &[wgpu::BindGroup],
+    colors: &[Option<wgpu::RenderPassColorAttachment>],
     scene: &Casters,
     shadow: bool,
 ) {
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("visibility depth"),
-        color_attachments: &[],
+        color_attachments: colors,
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
             view,
             stencil_ops: None,
@@ -417,12 +423,12 @@ fn draw_depth(
         }),
         ..Default::default()
     });
-    pass.set_bind_group(0, camera, &[]);
-    for (&model, lod) in scene.models.iter().zip(scene.lods) {
+    for (index, (&model, lod)) in scene.models.iter().zip(scene.lods).enumerate() {
         if !model.surfaces_visible || model.asset.draw_batches.is_empty() {
             continue;
         }
 
+        pass.set_bind_group(0, &cameras[if colors.is_empty() { 0 } else { index }], &[]);
         pass.set_vertex_buffer(0, model.asset.vertex_buffer.slice(..));
         pass.set_index_buffer(
             model.asset.index_buffer.slice(..),
@@ -491,6 +497,27 @@ pub(super) fn camera_group(
     })
 }
 
+pub(super) fn temporal_layout() -> Vec<LayoutEntry> {
+    let mut entries = vec![uniform_layout()];
+    for binding in 1..=5 {
+        entries.push(LayoutEntry {
+            binding,
+            visibility: Stage::FRAGMENT,
+            ty: Type::Texture {
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+                sample_type: if binding == 1 {
+                    wgpu::TextureSampleType::Depth
+                } else {
+                    wgpu::TextureSampleType::Float { filterable: true }
+                },
+            },
+            count: None,
+        });
+    }
+    entries
+}
+
 fn ao_pipelines(device: &wgpu::Device, mode: AoMode) -> [wgpu::RenderPipeline; 2] {
     let ao_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("screen space ambient occlusion"),
@@ -504,7 +531,7 @@ fn ao_pipelines(device: &wgpu::Device, mode: AoMode) -> [wgpu::RenderPipeline; 2
             layout: None,
             vertex: wgpu::VertexState {
                 module: &ao_shader,
-                entry_point: Some("vs_fullscreen"),
+                entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
                 buffers: &[],
             },
@@ -527,7 +554,100 @@ fn ao_pipelines(device: &wgpu::Device, mode: AoMode) -> [wgpu::RenderPipeline; 2
     ]
 }
 
+struct TemporalAo {
+    pipeline: SurfacePipeline,
+    layout: wgpu::BindGroupLayout,
+    history: wgpu::TextureView,
+}
+impl TemporalAo {
+    fn new(device: &wgpu::Device, size: [u32; 2]) -> Self {
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("temporal AO"),
+            entries: &temporal_layout(),
+        });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("temporal AO"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("temporal AO"),
+            source: wgpu::ShaderSource::Wgsl(
+                include_str!(concat!(env!("OUT_DIR"), "/ssao.wgsl")).into(),
+            ),
+        });
+        let pipeline = create_post_pipeline(
+            device,
+            &shader,
+            &pl,
+            "temporal AO",
+            "fs_temporal_ao",
+            Format::Rg16Float,
+        );
+        let history = texture(
+            device,
+            size,
+            Format::Rg16Float,
+            Usage::COPY_DST | Usage::TEXTURE_BINDING,
+            "AO history",
+        )
+        .create_view(&Default::default());
+        Self {
+            pipeline,
+            layout,
+            history,
+        }
+    }
+
+    fn resolve(&self, ctx: &ModelRenderContext, encoder: &mut FrameEncoder, ao: &AmbientTargets) {
+        let motion = ctx.targets.motion.as_ref().unwrap();
+        let mut entries = vec![wgpu::BindGroupEntry {
+            binding: 0,
+            resource: ctx.frame.camera_buffer.as_entire_binding(),
+        }];
+        for (i, v) in [
+            &motion.depth,
+            &ao.output,
+            &self.history,
+            &motion.velocity,
+            &motion.expected,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            entries.push(wgpu::BindGroupEntry {
+                binding: i as u32 + 1,
+                resource: wgpu::BindingResource::TextureView(v),
+            });
+        }
+        let group = encoder.cache.bind(
+            &ctx.gpu.device,
+            &wgpu::BindGroupDescriptor {
+                label: Some("temporal AO"),
+                layout: &self.layout,
+                entries: &entries,
+            },
+        );
+        // Raw AO has no readers after the bilateral filter. Reuse it for resolve.
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("temporal AO"),
+                color_attachments: &[attachment(&ao.raw)],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.pipeline.gpu);
+            pass.set_bind_group(0, &group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        encoder.raw.copy_texture_to_texture(
+            ao.raw.texture().as_image_copy(),
+            self.history.texture().as_image_copy(),
+            ao.raw.texture().size(),
+        );
+    }
+}
 struct AmbientTargets {
+    temporal: Option<TemporalAo>,
     depth: wgpu::TextureView,
     raw: wgpu::TextureView,
     output: wgpu::TextureView,
@@ -552,6 +672,69 @@ pub(super) struct VisibilityPass {
     targets: Targets,
 }
 
+pub(super) fn depth_pipelines(
+    context: &ModelRenderContext,
+    kind: MaterialLayoutKind,
+    motion: Option<&wgpu::BindGroupLayout>,
+) -> [wgpu::RenderPipeline; 2] {
+    let colors = [
+        Some(Format::Rg16Float.into()),
+        Some(Format::R16Float.into()),
+    ];
+    let device = &context.gpu.device;
+    let shader = context.model_shader(kind, false);
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("visibility casters"),
+        immediate_size: 0,
+        bind_group_layouts: &[
+            Some(motion.unwrap_or(&context.gpu.caster_layout)),
+            Some(&context.gpu.material_bind_group_layout[&kind]),
+            Some(&context.gpu.joint_bind_group_layout),
+            Some(&context.gpu.surface_overlay_bind_group_layout),
+        ],
+    });
+    [None, Some(wgpu::Face::Back)].map(|cull_mode| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("visibility depth"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some(if motion.is_some() {
+                    "vs_motion"
+                } else {
+                    "vs_main"
+                }),
+                compilation_options: Default::default(),
+                buffers: &[GpuVertex::layout()],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some(if motion.is_some() {
+                    "fs_motion"
+                } else {
+                    "fs_visibility_depth"
+                }),
+                compilation_options: Default::default(),
+                targets: if motion.is_some() { &colors } else { &[] },
+            }),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: Format::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                cull_mode,
+                ..Default::default()
+            },
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    })
+}
+
 impl VisibilityPass {
     pub(super) fn prepare_layout(
         &mut self,
@@ -561,50 +744,7 @@ impl VisibilityPass {
         if self.pipelines.contains_key(&kind) {
             return;
         }
-        let device = &context.gpu.device;
-        let shader = context.model_shader(kind, false);
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("visibility casters"),
-            immediate_size: 0,
-            bind_group_layouts: &[
-                Some(&context.gpu.caster_layout),
-                Some(&context.gpu.material_bind_group_layout[&kind]),
-                Some(&context.gpu.joint_bind_group_layout),
-                Some(&context.gpu.surface_overlay_bind_group_layout),
-            ],
-        });
-        let pipelines = [None, Some(wgpu::Face::Back)].map(|cull_mode| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("visibility depth"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &[GpuVertex::layout()],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: shader,
-                    entry_point: Some("fs_visibility_depth"),
-                    compilation_options: Default::default(),
-                    targets: &[],
-                }),
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: Format::Depth32Float,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    cull_mode,
-                    ..Default::default()
-                },
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        });
+        let pipelines = depth_pipelines(context, kind, None);
         self.pipelines.insert(kind, pipelines);
     }
     fn new(context: &ModelRenderContext) -> Self {
@@ -638,6 +778,7 @@ impl VisibilityPass {
                 shadows: None,
                 ao: None,
                 ao_mode: AoMode::Off,
+                temporal: false,
             },
         }
     }
@@ -661,14 +802,17 @@ impl VisibilityPass {
         if targets.ao_mode != self.targets.ao_mode {
             self.ao_pipelines = None;
         }
-        if targets.ao != self.targets.ao || targets.ao_mode != self.targets.ao_mode {
+        if targets.ao != self.targets.ao
+            || targets.ao_mode != self.targets.ao_mode
+            || targets.temporal != self.targets.temporal
+        {
             self.ambient = targets.ao.map(|size| {
                 let depth = depth_texture(device, size, 1).create_view(&Default::default());
                 let raw = texture(
                     device,
                     size,
                     raw_format(targets.ao_mode),
-                    Usage::TEXTURE_BINDING,
+                    Usage::TEXTURE_BINDING | Usage::COPY_SRC,
                     "raw AO",
                 )
                 .create_view(&Default::default());
@@ -680,7 +824,11 @@ impl VisibilityPass {
                     "bilateral AO",
                 );
                 let output = filtered.create_view(&Default::default());
-                maps.ao = output.clone();
+                maps.ao = if targets.temporal {
+                    raw.clone()
+                } else {
+                    output.clone()
+                };
                 changed = true;
                 let group = |binding, pipeline: &wgpu::RenderPipeline, view: &wgpu::TextureView| {
                     device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -704,6 +852,7 @@ impl VisibilityPass {
                 let sample = group(1, occlusion, &depth);
                 let blur = group(2, bilateral, &raw);
                 AmbientTargets {
+                    temporal: targets.temporal.then(|| TemporalAo::new(device, size)),
                     depth,
                     raw,
                     output,
@@ -716,11 +865,24 @@ impl VisibilityPass {
         changed
     }
 
-    pub(super) fn draw(&self, encoder: &mut FrameEncoder, scene: Casters) {
+    pub(super) fn draw(
+        &self,
+        ctx: &ModelRenderContext,
+        encoder: &mut FrameEncoder,
+        scene: Casters,
+    ) {
         if self.targets.shadows.is_some() {
             let layers = self.shadow.as_ref().unwrap();
             for (depth, (_, camera)) in layers.iter().zip(&self.cameras) {
-                draw_depth(depth, encoder, &self.pipelines, camera, &scene, true);
+                draw_depth(
+                    depth,
+                    encoder,
+                    &self.pipelines,
+                    std::slice::from_ref(camera),
+                    &[],
+                    &scene,
+                    true,
+                );
             }
         }
         if let Some(ao) = &self.ambient {
@@ -728,7 +890,8 @@ impl VisibilityPass {
                 &ao.depth,
                 encoder,
                 &self.pipelines,
-                &self.scene_camera,
+                std::slice::from_ref(&self.scene_camera),
+                &[],
                 &scene,
                 false,
             );
@@ -745,6 +908,9 @@ impl VisibilityPass {
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, group, &[]);
                 pass.draw(0..3, 0..1);
+            }
+            if let Some(temporal) = &ao.temporal {
+                temporal.resolve(ctx, encoder, ao);
             }
         }
     }
