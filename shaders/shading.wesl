@@ -68,13 +68,22 @@ fn resolve_character_family_base(
         // band^2），同时写入 albedo 混合与 emissive（emissive=0 时仅混暗边不发光）。
         let is_right = input.color.g > 0.5;
         if material.character_left_iris.a > 0.5 {
-            let iris_color = select(
+            var iris_color = select(
                 material.character_left_iris.rgb,
                 material.character_right_iris.rgb,
                 is_right,
             );
+            iris_color = mix(
+                iris_color,
+                material.character_option.rgb,
+                clamp(samples.mask.r, 0.0, 1.0) * saturate(material.iris_white_eye.a),
+            );
+            let skin_luma = dot(material.character_skin.rgb, vec3<f32>(0.29891, 0.58661, 0.11448));
+            let skin_blend = mix(material.character_params.z, material.character_params.w, skin_luma);
+            let white_eye = material.iris_white_eye.rgb
+                * mix(vec3<f32>(1.0), material.character_skin.rgb, skin_blend);
             let eye_tint = mix(
-                material.iris_white_eye.rgb,
+                white_eye,
                 iris_color,
                 clamp(samples.mask.b, 0.0, 1.0),
             );
@@ -403,12 +412,14 @@ fn resolve_surface_output(
     var ambient = hemisphere_irradiance(normal, view);
     var ambient_scale = PREVIEW_AMBIENT_SCALE;
     var reflected = studio_environment(reflection, roughness);
+    var refl_ambient = hemisphere_irradiance(reflection, view) * PREVIEW_AMBIENT_SCALE;
     if world_active {
         ambient_scale = 1.;
         ambient = weather_sh(camera, normal, 0.666667, 0.25) * camera.weather_fill.w + camera.weather_fill.rgb;
         reflected = weather_sky(camera, reflection, roughness);
+        refl_ambient = weather_sh(camera, reflection, 0.666667, 0.25) * camera.weather_fill.w + camera.weather_fill.rgb;
     }
-    reflected = probe_radiance(reflected, reflection, roughness);
+    reflected = probe_radiance(reflected, refl_ambient, reflection, roughness);
     let ambient_diffuse = diffuse_weight
         * surface.base
         * ambient
@@ -468,7 +479,7 @@ fn resolve_surface_output(
 
     let light_factor = 0.35 + 0.65 * saturate(dot(direct_light + fill_light * camera.viewport.w, vec3<f32>(1.0)));
     let environment_fresnel = environment_fresnel_weight(dot(normal, view), f0, roughness);
-    let environment_visibility = light_factor * mix(0.82, 0.24, roughness);
+    let environment_visibility = light_factor;
     let environment_specular = select(reflected, vec3<f32>(0.), material.feature_params.y > 0.5)
         * environment_fresnel * surface.bg_specular_weight * environment_visibility * strength;
     let effector_lights = diffuse_weight * surface.base * effector_irrad;
@@ -518,8 +529,8 @@ fn resolve_surface_output(
             studio_environment(reflection, refl_rough),
             weather_sky(camera, reflection, refl_rough),
             world_active,
-        ), reflection, refl_rough);
-        let refl_env_spec = refl_env * environment_fresnel_weight(dot(normal, view), refl_f0, refl_rough) * mix(0.95, 0.28, refl_rough);
+        ), refl_ambient, reflection, refl_rough);
+        let refl_env_spec = refl_env * environment_fresnel_weight(dot(normal, view), refl_f0, refl_rough) * light_factor;
         let sheen_luma = dot(surface.base, vec3<f32>(0.29891, 0.58661, 0.11448)) + 0.001;
         let sheen_tint = surface.base / sheen_luma;
         let refl_sheen = material.toon_sheen_params.z
@@ -572,12 +583,23 @@ fn resolve_surface_output(
         surface.color_table_emissive,
         uses_character_colortable_emissive_scale,
     );
+    var ring_emission = surface.ring_emission;
+    @if(iris) {
+        // iris.3:505-509, 528, 548-554: ambient luminance boost (1x..10x),
+        // g_MaterialParameterDynamic (cb5[0].xyz), and max(luma(diffuse_light), 1.0).
+        let iris_amb_luma = dot(ambient * ambient_scale * camera.viewport.w, y601);
+        let iris_ring_amb = 1.0 + 9.0 * saturate((iris_amb_luma - 0.02) * 3.57142854);
+        let iris_diff_light = direct_light
+            + (ambient * ambient_scale * diffuse_ao + fill_light) * camera.viewport.w;
+        let iris_ring_diff = max(dot(iris_diff_light, y601), 1.0);
+        ring_emission *= iris_ring_amb * iris_ring_diff * joint_data.dynamic_emissive.rgb;
+    }
     // Apply MaterialParameterDynamic to the selected source term, including
     // characterinc, whose toon path bypasses the legacy luminance adjustment.
     if material.draw_role_params.z >= 2. {
         source_emissive *= joint_data.dynamic_emissive.rgb;
     }
-    let color = lit + unscaled_emissive + surface.ring_emission;
+    let color = lit + unscaled_emissive + ring_emission;
 
     var out: FragmentOutput;
     let aura = resolve_aura_surface_color(
@@ -649,7 +671,7 @@ fn resolve_surface_output(
         let reflection_glare = select(direct_lobes + environment_specular * ambient_visibility * camera.viewport.w,
             (direct_lobes + camera_fill * camera.viewport.w) * camera.dynamic_emissive_color.w * cloth.tint,
             typed || uses_legacy_colortable);
-        let glare = reflection_glare + (color_layers.emissive + unscaled_emissive + surface.ring_emission)
+        let glare = reflection_glare + (color_layers.emissive + unscaled_emissive + ring_emission)
             * select(material.specular_glare.w, 1., typed || legacy_glare);
         let peak_scene = max(0.001, max(out.color.r, max(out.color.g, out.color.b)));
         let ratio = max(glare.r, max(glare.g, glare.b)) / peak_scene;
@@ -666,7 +688,7 @@ fn resolve_surface_output(
         out,
         pre_glass_rgb,
         scaled_direct_specular,
-        color_layers.emissive + unscaled_emissive + surface.ring_emission,
+        color_layers.emissive + unscaled_emissive + ring_emission,
         reflected,
         normal,
         view,

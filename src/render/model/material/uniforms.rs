@@ -575,7 +575,7 @@ impl InstanceOptics {
                     | blue << 24,
                 u32::from(self.camera_light.is_some())
                     | (u32::from(self.iris_sphere_inverse_rotation) << 1)
-                    | (((finite_or(self.fur_composite_alpha, 0.).clamp(0., 1.) * 255.).round()
+                    | (((finite_or(self.fur_composite_alpha, 1.).clamp(0., 1.) * 255.).round()
                         as u32)
                         << 8)
                     | unorm(strength) << 16
@@ -640,7 +640,7 @@ mod tests {
             ..Default::default()
         };
         let p = input.pack();
-        assert_eq!(p.flags, [3, 1, 0]);
+        assert_eq!(p.flags, [3, 1, 0xff00]);
         assert_eq!(p.dynamic_emissive, [1.; 4]);
         let dynamic = InstanceOptics {
             dynamic_emissive_multiplier: [0.5, 1., 2., 0.5],

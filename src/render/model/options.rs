@@ -126,7 +126,7 @@ impl Default for InstanceOptics {
             visor_enabled: false,
             dynamic_emissive_multiplier: [1.; 4],
             camera_fill: None,
-            fur_composite_alpha: 0.,
+            fur_composite_alpha: 1.,
             probe_mode: ProbeMode::Scene,
         }
     }

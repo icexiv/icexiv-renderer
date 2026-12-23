@@ -983,6 +983,12 @@ pub struct MaterialPackageFields {
     /// g_IrisRingUvFadeWidth.xy(内/外缘渐变宽)。
     #[serde(default = "default_material_iris_ring_uv_fade_width")]
     pub iris_ring_uv_fade_width: [f32; 2],
+    /// iris.shpk cb0[8].zw (0x1A60F60E): 眼白受肤色调制权重 [暗肤权重, 亮肤权重]。
+    #[serde(default)]
+    pub iris_white_eye_skin_mod: [f32; 2],
+    /// iris.shpk cb0[13].w (0x29253809): mask.r 通道将 OptionColor 混入虹膜基色的权重。
+    #[serde(default)]
+    pub iris_option_color_mix: f32,
     #[serde(default = "default_material_lightshaft_color")]
     pub lightshaft_color: [f32; 4],
     #[serde(default)]

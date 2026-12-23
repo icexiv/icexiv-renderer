@@ -116,6 +116,8 @@ export interface EnvProbeSettings {
   /** Radians about positive Y. */
   probeRotationY?: number;
   probeMipBias?: number;
+  probeAmbientBias?: number;
+  probeReplaceBlend?: number;
   /** null restores automatic volume weighting. */
   probeBlend?: number | null;
   position?: XYZ;

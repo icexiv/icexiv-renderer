@@ -124,6 +124,8 @@ pub(crate) fn fallback_material() -> ModelMaterial {
             iris_ring_emissive_intensity: 0.25,
             iris_ring_uv_radius: [0.158, 0.174],
             iris_ring_uv_fade_width: [0.04, 0.02],
+            iris_white_eye_skin_mod: [0.0, 0.0],
+            iris_option_color_mix: 0.0,
             lightshaft_color: [1.0, 1.0, 1.0, 1.0],
             lightshaft_tex_anim: [0.0, 0.0, 0.0, 0.0],
             lightshaft_tex_u: [1.0, 0.0, 0.0, 0.0],
@@ -606,7 +608,13 @@ pub(crate) fn material_iris_params(
         .map(|colors| finite_or(colors.colors.right_iris[3], 0.0))
         .unwrap_or(0.0);
     let ring_rgb = if has_override {
-        [override_color[0], override_color[1], override_color[2]]
+        // iris.1:110 squares cb0[5] (G_IRIS_RING_OVERRIDE_COLOR); CMP OptionColor
+        // is already linearized in CharacterAppearanceColors.
+        [
+            override_color[0] * override_color[0],
+            override_color[1] * override_color[1],
+            override_color[2] * override_color[2],
+        ]
     } else {
         material
             .character_colors
@@ -620,8 +628,15 @@ pub(crate) fn material_iris_params(
     let ring_active = has_override || left_limbal > 0.0 || right_limbal > 0.0;
     let radius = material.iris_ring_uv_radius;
     let fade = material.iris_ring_uv_fade_width;
+    let option_mix = finite_or(material.iris_option_color_mix, 0.0).clamp(0.0, 1.0);
     (
-        [white_eye[0], white_eye[1], white_eye[2], 1.0],
+        // iris.1:106 squares cb0[2] (g_WhiteEyeColor); pack cb0[13].w in alpha.
+        [
+            white_eye[0] * white_eye[0],
+            white_eye[1] * white_eye[1],
+            white_eye[2] * white_eye[2],
+            option_mix,
+        ],
         [
             ring_rgb[0],
             ring_rgb[1],
@@ -933,8 +948,17 @@ pub(crate) fn material_character_color_channels(
         MaterialShaderFamily::Iris => {
             // `left_iris.a` / `right_iris.a` 仅表示「角色虹膜染色激活」，与角膜环
             // limbal 强度（已单独打包到 `iris_ring_a.w` / `iris_ring_b.z`）彻底解耦。
+            // `skin.a` / `option.a` 置 0 以避免触发非 Iris 家族的皮肤/选项覆盖分支。
             channels.left_iris = with_flag(colors.left_iris, 1.0);
             channels.right_iris = with_flag(colors.right_iris, 1.0);
+            channels.skin = [colors.skin[0], colors.skin[1], colors.skin[2], 0.0];
+            channels.option = [colors.option[0], colors.option[1], colors.option[2], 0.0];
+            channels.params = [
+                0.0,
+                0.0,
+                finite_or(material.iris_white_eye_skin_mod[0], 0.0),
+                finite_or(material.iris_white_eye_skin_mod[1], 0.0),
+            ];
         }
         MaterialShaderFamily::CharacterTattoo => {
             channels.option = with_flag(colors.option, 1.0);

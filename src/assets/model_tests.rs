@@ -2508,6 +2508,8 @@ fn test_material() -> ModelMaterial {
             iris_ring_emissive_intensity: 0.25,
             iris_ring_uv_radius: [0.158, 0.174],
             iris_ring_uv_fade_width: [0.04, 0.02],
+            iris_white_eye_skin_mod: [0.0, 0.0],
+            iris_option_color_mix: 0.0,
             lightshaft_color: [1.0, 1.0, 1.0, 1.0],
             lightshaft_tex_anim: [0.0, 0.0, 0.0, 0.0],
             lightshaft_tex_u: [1.0, 0.0, 0.0, 0.0],

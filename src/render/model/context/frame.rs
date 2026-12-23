@@ -455,6 +455,8 @@ impl ModelRenderContext {
             options,
         );
         uniform.env_probe = self.targets.maps.probes.params;
+        uniform.local_counts[2] = self.targets.maps.probes.ambient_bias.to_bits();
+        uniform.local_counts[3] = (1.0 - self.targets.maps.probes.replace_blend).to_bits();
         let effects = || {
             batches
                 .iter()

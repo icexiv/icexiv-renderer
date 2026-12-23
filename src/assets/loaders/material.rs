@@ -254,6 +254,10 @@ pub(super) const G_IRIS_RING_UV_RADIUS: u32 = 0xE183_98AE;
 
 const G_IRIS_RING_UV_FADE_WIDTH: u32 = 0x5B60_8CFE;
 
+// iris.shpk cb0[8].zw (眼白肤色调制权重) 与 cb0[13].w (mask.r 虹膜 OptionColor 混入权重)。
+const G_IRIS_WHITE_EYE_SKIN_MOD: u32 = 0x1A60_F60E;
+const G_IRIS_OPTION_COLOR_MIX: u32 = 0x2925_3809;
+
 pub(super) const G_LIGHTSHAFT_ANGLE_CLIP: u32 = 0x71DB_DA81;
 
 pub(super) const G_LIGHTSHAFT_NEAR_CLIP: u32 = 0x17A5_2926;
@@ -584,6 +588,8 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
     let iris_ring_emissive_intensity = composed_material_iris_ring_emissive_intensity(&semantics);
     let iris_ring_uv_radius = composed_material_iris_ring_uv_radius(&semantics);
     let iris_ring_uv_fade_width = composed_material_iris_ring_uv_fade_width(&semantics);
+    let iris_white_eye_skin_mod = composed_material_iris_white_eye_skin_mod(&semantics);
+    let iris_option_color_mix = composed_material_iris_option_color_mix(&semantics);
     let lightshaft_color = composed_material_lightshaft_color(&semantics);
     let lightshaft_tex_anim = composed_material_lightshaft_tex_anim(&semantics);
     let lightshaft_tex_u = composed_material_lightshaft_tex_u(&semantics);
@@ -724,6 +730,8 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
             iris_ring_emissive_intensity,
             iris_ring_uv_radius,
             iris_ring_uv_fade_width,
+            iris_white_eye_skin_mod,
+            iris_option_color_mix,
             lightshaft_color,
             lightshaft_tex_anim,
             lightshaft_tex_u,
@@ -1918,6 +1926,27 @@ pub(super) fn composed_material_iris_ring_uv_fade_width(
         [0.04, 0.02, 0.0, 0.0],
     );
     [values[0], values[1]]
+}
+
+pub(super) fn composed_material_iris_white_eye_skin_mod(
+    semantics: &ComposedMaterialSemantics,
+) -> [f32; 2] {
+    let values = composed_material_finite_vec4_constant(
+        semantics,
+        G_IRIS_WHITE_EYE_SKIN_MOD,
+        [0.0, 0.0, 0.0, 0.0],
+    );
+    [values[0], values[1]]
+}
+
+pub(super) fn composed_material_iris_option_color_mix(
+    semantics: &ComposedMaterialSemantics,
+) -> f32 {
+    composed_material_finite_vec4_constant(
+        semantics,
+        G_IRIS_OPTION_COLOR_MIX,
+        [0.0, 0.0, 0.0, 0.0],
+    )[0]
 }
 
 pub(super) fn composed_material_lightshaft_color(

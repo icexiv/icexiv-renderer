@@ -30,6 +30,10 @@ pub struct EnvProbeSettings {
     /// Radians around the positive world Y axis.
     pub probe_rotation_y: f32,
     pub probe_mip_bias: f32,
+    /// Additive offset AmbientParam[5].y applied after probe radiance gain (default 0.0).
+    pub probe_ambient_bias: f32,
+    /// Blend AmbientParam[5].z between 3pi/4 * amb1-modulated probe (0.0) and direct replace (1.0).
+    pub probe_replace_blend: f32,
     /// None uses normalized volume weights.
     pub probe_blend: Option<f32>,
     /// Scene anchor for WorldProbe in game world units.
@@ -48,6 +52,8 @@ impl Default for EnvProbeSettings {
             probe_exposure_scale: 1.,
             probe_rotation_y: 0.,
             probe_mip_bias: 0.,
+            probe_ambient_bias: 0.,
+            probe_replace_blend: 1.,
             probe_blend: None,
             position: [0.; 3],
             lvb: None,

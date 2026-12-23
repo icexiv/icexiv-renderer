@@ -27,7 +27,7 @@ pub(crate) struct PostProcessState {
     pub(crate) blur_a_view: wgpu::TextureView,
     pub(crate) blur_b_view: wgpu::TextureView,
     pub(crate) blur_groups: Option<[wgpu::BindGroup; 2]>,
-    pub(super) extraction: Option<(wgpu::Buffer, (bool, f32))>,
+    pub(super) extraction: Option<(wgpu::Buffer, (bool, f32, bool))>,
     pub(super) stars: Option<context::star::Targets>,
     pub(crate) scratch: bool,
     pub(crate) compose_bind_group: wgpu::BindGroup,
@@ -201,7 +201,7 @@ impl PostProcessState {
                 &blur_a_view,
                 "model-bloom-pass a bind group",
             );
-            extraction = Some((blur_horizontal_buffer, (true, 1.)));
+            extraction = Some((blur_horizontal_buffer, (true, 1., false)));
             [blur_scene_bind_group, blur_a_bind_group]
         });
         let compose_bind_group = create_post_bind_group(

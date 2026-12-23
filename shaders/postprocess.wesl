@@ -52,9 +52,13 @@ fn bloom_tap(uv: vec2<f32>) -> vec3<f32> {
     let weight = max(glare.r, max(glare.g, glare.b)) / max(0.001, peak);
     // BrightPassFilterUpdate, far unoccluded limit of its packed depth input.
     // mask.x = (1 - 1/(viewDepth+2)) * (1 - geometryAlpha²).
+    // mask.y > 0.5 enables retail GameSqrtUnorm extraction (mean >= threshold, no peak - 1 cutoff).
     let bright = sqrt(color) * weight * post.mask.x;
     let mean = dot(bright, vec3<f32>(1. / 3.));
-    // Restrict the preview glow to scene highlights, even for unweighted VFX.
+    if post.mask.y > 0.5 {
+        return select(vec3<f32>(0.), bright, mean >= post.params.z);
+    }
+    // Restrict the legacy preview glow to scene highlights, even for unweighted VFX.
     return select(vec3<f32>(0.), bright * smoothstep(0., 1., peak - 1.), mean >= post.params.z);
 }
 
@@ -85,14 +89,15 @@ fn blur_fs(input: VertexOutput) -> @location(0) vec4<f32> {
 }
 
 // Reuse the top-left region of the horizontal blur scratch. Sixteen
-// bilinear samples average a complete 8x8 footprint at aligned sizes.
+// bilinear BrightPass taps average a complete 8x8 footprint directly from
+// scene + glare_delta (matching retail BrightPass -> 3x DownScale2x2).
 @fragment
 fn star_source_fs(input: VertexOutput) -> @location(0) vec4<f32> {
     var sum = vec3<f32>(0.);
     for (var y = 0; y < 4; y++) {
         for (var x = 0; x < 4; x++) {
             let offset = (vec2<f32>(f32(x), f32(y)) - 1.5) * 0.25 / post.params.xy;
-            sum += textureSampleLevel(source_texture, source_sampler, input.uv + offset, 0.).rgb;
+            sum += bloom_tap(input.uv + offset);
         }
     }
     return vec4<f32>(sum / 16., 0.);
@@ -179,6 +184,12 @@ fn glare_composite(dst: vec4<f32>, glare: vec3<f32>, weight: f32) -> vec4<f32> {
     return vec4<f32>(glare + dst.rgb * (1. - weight), dst.a);
 }
 
+// glaremerge.0:15-22 highlight desaturation: mix(0.5 * sum(v), v, sat(sum(v) * z / 3)).
+fn glare_merge(v: vec3<f32>, z: f32) -> vec3<f32> {
+    let s = v.r + v.g + v.b;
+    return mix(vec3<f32>(0.5 * s), v, saturate(s * (z / 3.0)));
+}
+
 fn tone_mapped(input: VertexOutput) -> vec4<f32> {
     let sampled = textureSample(source_texture, source_sampler, input.uv);
     var bloom = vec3<f32>(0.);
@@ -189,18 +200,36 @@ fn tone_mapped(input: VertexOutput) -> vec4<f32> {
         }
     }
     let exposure = post.params.y;
-    let merged = glare_composite(sampled, bloom * post.params.x, post.filter_params.w);
-    let color = merged.rgb * exposure;
     if post.filter_params.y > 0. {
-        // Scene blending stores associated radiance. Undo coverage before any
-        // nonlinear transform, then associate in the canvas signal domain.
+        // Retail GameSqrtUnorm pipeline (glaremerge.0 + glarecomposite.0 + tonemapping.0):
+        // bloom/star live in sqrt space; composite sqrt glare onto sqrt scene, then
+        // square back to linear HDR before ToneMapLut and final sqrt / ToneAdjust.
+        let glare_sqrt = glare_merge(bloom * post.params.x, 1.0);
         let a = select(1., saturate(sampled.a), post.params.w > 0.5);
-        if a > 0. { return vec4<f32>(game_signal(tonemap_lut(color / a)), a); }
+        if a > 0. {
+            let scene_sqrt = sqrt(max(sampled.rgb / a, vec3<f32>(0.)));
+            let merged_sqrt = glare_composite(
+                vec4<f32>(scene_sqrt, a),
+                glare_sqrt,
+                post.filter_params.w,
+            ).rgb;
+            let linear = merged_sqrt * merged_sqrt * exposure;
+            return vec4<f32>(game_signal(tonemap_lut(linear)), a);
+        }
         // Additive particles can carry radiance without geometry coverage.
-        let energy = saturate(game_signal(tonemap_lut(color)));
+        let scene_sqrt = sqrt(max(sampled.rgb, vec3<f32>(0.)));
+        let merged_sqrt = glare_composite(
+            vec4<f32>(scene_sqrt, 0.),
+            glare_sqrt,
+            post.filter_params.w,
+        ).rgb;
+        let linear = merged_sqrt * merged_sqrt * exposure;
+        let energy = saturate(game_signal(tonemap_lut(linear)));
         let peak = max(energy.r, max(energy.g, energy.b));
         return vec4<f32>(energy / max(peak, 1e-8), peak);
     }
+    let merged = glare_composite(sampled, bloom * post.params.x, post.filter_params.w);
+    let color = merged.rgb * exposure;
     return vec4<f32>(tonemap_lut(color), sampled.a);
 }
 

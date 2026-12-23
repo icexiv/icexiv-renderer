@@ -8,6 +8,8 @@ pub(super) struct ProbeArray {
     pub view: wgpu::TextureView,
     sources: Option<[Weak<ProbeMap>; 2]>,
     pub params: [f32; 4],
+    pub ambient_bias: f32,
+    pub replace_blend: f32,
 }
 
 fn array(
@@ -44,6 +46,8 @@ impl ProbeArray {
             view: array(device, 1, 1, wgpu::TextureFormat::Rgba8Unorm),
             sources: None,
             params: [0.; 4],
+            ambient_bias: 0.,
+            replace_blend: 1.,
         }
     }
 
@@ -106,6 +110,8 @@ impl ProbeArray {
             view,
             sources: Some(maps.each_ref().map(Arc::downgrade)),
             params: [0.; 4],
+            ambient_bias: 0.,
+            replace_blend: 1.,
         })
     }
 }
@@ -139,9 +145,11 @@ impl ModelRenderContext {
             current.params = [
                 gain,
                 finite_or(p.probe_rotation_y, 0.),
-                finite_or(p.probe_mip_bias, 0.).clamp(-7., 7.),
+                finite_or(p.probe_mip_bias, 0.).clamp(-6., 6.),
                 blend.clamp(0., 1.),
             ];
+            current.ambient_bias = finite_or(p.probe_ambient_bias, 0.).clamp(-4., 4.);
+            current.replace_blend = finite_or(p.probe_replace_blend, 1.).clamp(0., 1.);
         }
         if changed {
             visibility::refresh(self);

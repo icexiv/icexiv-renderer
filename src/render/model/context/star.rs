@@ -57,6 +57,8 @@ struct Step {
 pub(in crate::render::model) struct Targets {
     pipelines: Pipelines,
     source: wgpu::BindGroup,
+    downsample: wgpu::Buffer,
+    source_config: Option<(f32, bool)>,
     steps: Vec<Step>,
     ping: [wgpu::TextureView; 2],
     sum: wgpu::TextureView,
@@ -118,13 +120,24 @@ impl Targets {
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("star source dimensions"),
                 contents: bytemuck::bytes_of(&PostUniform {
-                    params: [w as f32, h as f32, 0., 0.],
-                    mask: [0.; 4],
+                    params: [w as f32, h as f32, BLOOM_THRESHOLD, 2.],
+                    mask: [1., 0., 0., 0.],
                     filter: [0.; 4],
                 }),
-                usage: wgpu::BufferUsages::UNIFORM,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
-        let source = bind(&post.blur_b_view, &downsample);
+        // Direct BrightPass extraction + 8x8 downsample from scene + glare_delta
+        // without passing through Gaussian blur_b first.
+        let source = create_post_bind_group(
+            &gpu.device,
+            &gpu.post_bind_group_layout,
+            &post.scene_view,
+            &gpu.post_sampler,
+            &downsample,
+            &post.glare_delta,
+            &post.scene_view,
+            "star source inputs",
+        );
         let steps = (0..12)
             .map(|i| {
                 let kernel = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -156,6 +169,8 @@ impl Targets {
         );
         Self {
             source,
+            downsample,
+            source_config: Some((1., false)),
             steps,
             ping,
             sum,
@@ -165,11 +180,28 @@ impl Targets {
         }
     }
 
-    fn update(&mut self, queue: &wgpu::Queue, rounds: u8, angle: f32) {
+    fn update(
+        &mut self,
+        queue: &wgpu::Queue,
+        rounds: u8,
+        angle: f32,
+        bright_pass_weight: f32,
+        game_sqrt: bool,
+    ) {
+        let dims = [self.sum.texture().width(), self.sum.texture().height()];
+        let source_cfg = Some((bright_pass_weight, game_sqrt));
+        if self.source_config != source_cfg {
+            let params = PostUniform {
+                params: [dims[0] as f32, dims[1] as f32, BLOOM_THRESHOLD, 2.],
+                mask: [bright_pass_weight, if game_sqrt { 1. } else { 0. }, 0., 0.],
+                filter: [0.; 4],
+            };
+            queue.write_buffer(&self.downsample, 0, bytemuck::bytes_of(&params));
+            self.source_config = source_cfg;
+        }
         if self.configuration == (rounds, angle) {
             return;
         }
-        let dims = [self.sum.texture().width(), self.sum.texture().height()];
         for ray in 0..4 {
             for round in 0..rounds {
                 let params = kernel(dims, angle, ray, round, rounds);
@@ -241,9 +273,10 @@ impl ModelRenderContext {
             ));
         }
         let post = self.targets.post_process.as_mut().unwrap();
+        let game_sqrt = options.output_color_mode == OutputColorMode::GameSqrtUnorm;
         if let Some((buffer, last)) = &mut post.extraction {
             let preview = options.star_mode() == StarBlurMode::Preview;
-            let current = (preview, options.bright_pass_weight());
+            let current = (preview, options.bright_pass_weight(), game_sqrt);
             if current != *last {
                 let params = PostUniform {
                     params: [
@@ -252,7 +285,7 @@ impl ModelRenderContext {
                         BLOOM_THRESHOLD,
                         if preview { 1. } else { 2. },
                     ],
-                    mask: [current.1, 0., 0., 0.],
+                    mask: [current.1, if game_sqrt { 1. } else { 0. }, 0., 0.],
                     filter: [0.; 4],
                 };
                 self.gpu
@@ -277,6 +310,8 @@ impl ModelRenderContext {
             &self.gpu.queue,
             options.star_blur_rounds,
             options.star_angle_degrees,
+            options.bright_pass_weight(),
+            game_sqrt,
         );
     }
 }

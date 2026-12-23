@@ -18,7 +18,7 @@ fn sphere(@builtin(global_invocation_id) id: vec3<u32>) {
     let nz2 = 1.-dot(xy,xy);
     if nz2 <= 0. {output_pixels[i]=vec4<f32>(0.);return;}
     let ray = reflect(vec3<f32>(0.,0.,-1.),vec3<f32>(xy,sqrt(nz2)));
-    let light = probe_radiance(vec3<f32>(0.2),ray,camera.options.x);
+    let light = probe_radiance(vec3<f32>(0.2),vec3<f32>(0.5),ray,camera.options.x);
     output_pixels[i]=vec4<f32>(light,1.);
 }
 "#
@@ -203,10 +203,12 @@ fn reflection_spheres_and_authored_mips() -> Result<()> {
                 resource: wgpu::BindingResource::Sampler(&sampler),
             }],
         });
-        let draw = |view: &wgpu::TextureView, rough: f32, blend: f32| -> Result<Vec<[f32; 4]>> {
+        let draw_b5 = |view: &wgpu::TextureView, rough: f32, blend: f32, b5_y: f32, b5_z: f32| -> Result<Vec<[f32; 4]>> {
             let mut camera = CameraUniform::zeroed();
             camera.env_rotation = [0., 0., 0., 1.];
             camera.env_probe = [1., 0., 0., blend];
+            camera.local_counts[2] = b5_y.to_bits();
+            camera.local_counts[3] = (1. - b5_z).to_bits();
             camera.options[0] = rough;
             let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: None,
@@ -248,6 +250,9 @@ fn reflection_spheres_and_authored_mips() -> Result<()> {
             device.poll(wgpu::PollType::wait_indefinitely())?;
             Ok(rx.recv()??)
         };
+        let draw = |view: &wgpu::TextureView, rough: f32, blend: f32| {
+            draw_b5(view, rough, blend, 0., 1.)
+        };
         if !bc {
             // Even a completely transparent texel carrying nonzero RGB must
             // contribute only the sky, also while the other cube is opaque.
@@ -275,6 +280,26 @@ fn reflection_spheres_and_authored_mips() -> Result<()> {
                         .all(|p| p[..3].iter().all(|v| (v - expected).abs() < 1e-5))
                 );
             }
+            // Verify AmbientParam[5] full branch: c = probe * gain + B5.y,
+            // mul_branch = mix(sky, amb1 * c, a), rep_branch = mix(sky, c, a),
+            // mix(2.3561945 * mul_branch, rep_branch, B5.z).
+            let mul_out = draw_b5(&edge, 0., 0., 0.1, 0.)?;
+            let c = 0.25193945 + 0.1;
+            let expected_mul = 2.3561945 * (0.5 * c);
+            assert!(
+                mul_out
+                    .iter()
+                    .filter(|p| p[3] > 0.)
+                    .all(|p| p[..3].iter().all(|v| (v - expected_mul).abs() < 1e-4))
+            );
+            let half_out = draw_b5(&edge, 0., 0., 0.1, 0.5)?;
+            let expected_half = 0.5 * expected_mul + 0.5 * c;
+            assert!(
+                half_out
+                    .iter()
+                    .filter(|p| p[3] > 0.)
+                    .all(|p| p[..3].iter().all(|v| (v - expected_half).abs() < 1e-4))
+            );
             let synthetic = axes(&device, &queue);
             for layer in 0..2 {
                 let frame = draw(&synthetic, 0., layer as f32)?;

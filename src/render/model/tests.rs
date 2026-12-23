@@ -1492,7 +1492,9 @@ fn model_shader_irise_ring_follows_dxbc_ps6_ps3_semantics() {
     for required in [
         "let is_right = input.color.g > 0.5;",
         "select(material.character_left_iris.rgb, material.character_right_iris.rgb, is_right)",
-        "mix(material.iris_white_eye.rgb, iris_color, clamp(samples.mask.b, 0.0, 1.0))",
+        "mix(white_eye, iris_color, clamp(samples.mask.b, 0.0, 1.0))",
+        "material.iris_white_eye.rgb * mix(vec3<f32>(1.0), material.character_skin.rgb, skin_blend)",
+        "clamp(samples.mask.r, 0.0, 1.0) * saturate(material.iris_white_eye.a)",
     ] {
         assert!(
             family.contains(required),
@@ -1518,10 +1520,15 @@ fn model_shader_irise_ring_follows_dxbc_ps6_ps3_semantics() {
             "iris ring must implement PS6/PS3 soft band: {required}"
         );
     }
-    // 环发射进最终颜色（emissive=0 时仅混暗边不发光），非 Iris 家族 uniform 全零不激活。
+    // 环发射进最终颜色（emissive=0 时仅混暗边不发光），并在 iris 变体按 iris.3:505-554 乘环境光自适应倍率。
     assert!(
-        shader.contains("+ surface.ring_emission;"),
+        shader.contains("+ ring_emission;"),
         "ring emission must be additive in Final"
+    );
+    let iris_shader = include_str!(concat!(env!("OUT_DIR"), "/model_iris.wgsl"));
+    assert!(
+        iris_shader.contains("1.0 + 9.0 * saturate((iris_amb_luma - 0.02) * 3.57142854)"),
+        "iris.3 must apply 1x..10x ambient luminance multiplier to ring emission"
     );
     assert!(
         family.contains("if material.iris_ring_color.a > 0.5 {"),
@@ -4495,23 +4502,41 @@ fn material_iris_params_gate_limbal_option_color_and_material_override() {
         assert_eq!(ring_b[3], 0.0, "Au Ra ring uses band^4, not override");
     }
 
-    // 4. 材质覆写 0x58DE06E2：夕雾金环（emissive=0.25）即使 limbal==0 也启用覆写环带。
+    // 4. 材质覆写 0x58DE06E2：夕雾金环（emissive=0.25）即使 limbal==0 也启用覆写环带；
+    // iris.1:106,110 对 g_WhiteEyeColor 与 G_IRIS_RING_OVERRIDE_COLOR 做平方上传（不误改 OptionColor）。
+    material.white_eye_color = [0.72, 0.693, 0.67, 0.0];
+    material.iris_white_eye_skin_mod = [0.3, 0.0];
+    material.iris_option_color_mix = 0.5;
     material.iris_ring_color = [0.45, 0.3046, 0.18, 0.0];
     material.iris_ring_emissive_intensity = 0.25;
     material.character_colors = Some(crate::render::ModelMaterialCharacterColors {
         colors: non_aura,
         decal_texture: None,
     });
-    let (_, ring_color, ring_a, ring_b) = material_iris_params(&material, prepared);
-    assert_eq!(ring_color, [0.45, 0.3046, 0.18, 1.0]);
+    let (white_eye, ring_color, ring_a, ring_b) = material_iris_params(&material, prepared);
+    assert!((white_eye[0] - 0.72 * 0.72).abs() < 1e-6);
+    assert!((white_eye[1] - 0.693 * 0.693).abs() < 1e-6);
+    assert!((white_eye[2] - 0.67 * 0.67).abs() < 1e-6);
+    assert_eq!(white_eye[3], 0.5);
+    assert!((ring_color[0] - 0.45 * 0.45).abs() < 1e-6);
+    assert!((ring_color[1] - 0.3046 * 0.3046).abs() < 1e-6);
+    assert!((ring_color[2] - 0.18 * 0.18).abs() < 1e-6);
+    assert_eq!(ring_color[3], 1.0);
     assert_eq!(ring_a[0], 0.25);
     assert_eq!(ring_b[3], 1.0, "material override flag set for band^2");
+    let iris_channels = material_character_color_channels(&material);
+    assert_eq!(iris_channels.params, [0.0, 0.0, 0.3, 0.0]);
+    assert_eq!(iris_channels.skin[3], 0.0);
+    assert_eq!(iris_channels.option[3], 0.0);
 
     // 5. 材质覆写 0x58DE06E2：高地男暗边（emissive=0.0），仅混 albedo 不发光。
     material.iris_ring_color = [0.12, 0.10, 0.08, 0.0];
     material.iris_ring_emissive_intensity = 0.0;
     let (_, ring_color, ring_a, ring_b) = material_iris_params(&material, prepared);
-    assert_eq!(ring_color, [0.12, 0.10, 0.08, 1.0]);
+    assert!((ring_color[0] - 0.12 * 0.12).abs() < 1e-6);
+    assert!((ring_color[1] - 0.10 * 0.10).abs() < 1e-6);
+    assert!((ring_color[2] - 0.08 * 0.08).abs() < 1e-6);
+    assert_eq!(ring_color[3], 1.0);
     assert_eq!(ring_a[0], 0.0);
     assert_eq!(ring_b[3], 1.0);
 }

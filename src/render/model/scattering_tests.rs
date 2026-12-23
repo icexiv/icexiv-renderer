@@ -268,7 +268,9 @@ fn ablation(
         unreachable!()
     };
     if matches!(name, "mixed" | "bear" | "hat" | "seal") {
-        assert!(off != directional && directional != fur);
+        // Opaque actors write G2.a = modulation.a = 1.0, so furblur.1 discards
+        // (matching retail character.1:237 + furblur.1:14-21).
+        assert!(off != directional && directional == fur);
     }
     if matches!(name, "mixed" | "hood" | "actor") {
         assert!(off != sss);
@@ -327,8 +329,10 @@ fn ablation(
         }
     }
     if name == "mixed" {
-        m.optics.fur_composite_alpha = 1.;
-        let bypass = c.draw(
+        // Fading actors (m_MulColor.w / fur_composite_alpha < 1.0) must still
+        // engage furblur.1 2x2 de-dither smoothing.
+        m.optics.fur_composite_alpha = 0.5;
+        let faded = c.draw(
             m,
             cam,
             ModelRenderOptions {
@@ -338,8 +342,8 @@ fn ablation(
                 ..Default::default()
             },
         )?;
-        assert!(bypass == *directional);
-        m.optics.fur_composite_alpha = 0.;
+        assert!(faded != *directional);
+        m.optics.fur_composite_alpha = 1.;
     }
     Ok(())
 }

@@ -463,7 +463,7 @@ fn write_scatter_guide(input: VertexOutput, extra: ExtraProperties, layers: Surf
             if tip.w > 1e-5 {
                 let uv = tip.xy / tip.w * vec2<f32>(0.5, -0.5) + 0.5;
                 let shift = uv * camera.viewport.xy - input.clip_position.xy;
-                let g2_alpha = f32((joint_data.optics_flags.z >> 8u) & 255u) / 255.;
+                let g2_alpha = saturate(input.modulation.a * (f32((joint_data.optics_flags.z >> 8u) & 255u) / 255.));
                 // Store the tap limit as an exact half. A small positive q
                 // permits neighbor reads only, even if q rounds up to 0.1.
                 let steps = max(0.5, floor(q * 10.));

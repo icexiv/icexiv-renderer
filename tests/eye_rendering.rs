@@ -404,9 +404,11 @@ fn run_eye_regression() -> Result<()> {
         b_on_vl > 30 && b_on_vr > 30,
         "Au Ra 0x60 must enable limbal on BOTH eyes (viewer-left={b_on_vl}, viewer-right={b_on_vr})"
     );
-    // Palette 3 index 114 is vivid magenta/purple-red (R >> G), definitely not neutral white.
+    // Palette 3 index 114 is vivid magenta/purple-red (R, B >> G), definitely not neutral white.
+    // With iris.3:505-554 1x..10x ambient ring emission boost + HDR bloom/tonemap, the glowing
+    // ring stays strongly magenta (avg R, B > 1.3x G) rather than clipping to white.
     ensure!(
-        sum_r > sum_g * 3 / 2,
+        sum_r > sum_g * 4 / 3 && sum_b > sum_g * 5 / 4,
         "Au Ra 0x60 ring must carry Palette 3 OptionColor hue, not white (avg R={}, G={}, B={})",
         sum_r / b_on_vl as u64,
         sum_g / b_on_vl as u64,
@@ -492,6 +494,59 @@ fn run_eye_regression() -> Result<()> {
     if let Some(dir) = &shots_dir {
         save_rgba_png(&dir.join("highlander_c0301f0101.png"), SIDE, SIDE, &hl_px)?;
     }
+
+    // 5. Dark-skin sclera modulation (iris.1:101-109): Hyur Midlander c0101f0001
+    // authors 0x1A60F60E = [0.3, 0.0], modulating white-eye brightness downward on dark skin.
+    let midlander_light = CharacterCustomize {
+        race: 1,
+        gender: 0,
+        age: 1,
+        height: 50,
+        tribe: 1,
+        head: 0,
+        hair: 1,
+        skintone: 20,
+        r_eye_color: 100,
+        l_eye_color: 100,
+        ..Default::default()
+    };
+    let light_actor = ActorAssets::load(
+        &mut game,
+        &DressedCharacterLoadRequest::new(midlander_light, "midlander-light-skin"),
+    )?;
+    let mid_iris = light_actor
+        .model
+        .materials
+        .iter()
+        .find(|m| m.shader_package_name.as_deref() == Some("iris.shpk"))
+        .context("Midlander missing iris.shpk material")?;
+    ensure!(
+        (mid_iris.iris_white_eye_skin_mod[0] - 0.3).abs() < 0.02,
+        "Midlander c0101f0001 must load 0x1A60F60E ~= [0.3, 0.0], got {:?}",
+        mid_iris.iris_white_eye_skin_mod
+    );
+    let light_px = gpu.render_face(light_actor)?;
+    let dark_actor = ActorAssets::load(
+        &mut game,
+        &DressedCharacterLoadRequest::new(
+            CharacterCustomize {
+                skintone: 184,
+                ..midlander_light
+            },
+            "midlander-dark-skin",
+        ),
+    )?;
+    let dark_px = gpu.render_face(dark_actor)?;
+    if let Some(dir) = &shots_dir {
+        save_rgba_png(&dir.join("midlander_light_skin.png"), SIDE, SIDE, &light_px)?;
+        save_rgba_png(&dir.join("midlander_dark_skin.png"), SIDE, SIDE, &dark_px)?;
+    }
+    let (sclera_diff, _, _, _) =
+        count_diff_in_region(&light_px, &dark_px, SIDE, 160..352, 200..300, 12);
+    ensure!(
+        sclera_diff > 200,
+        "Dark-skin iris sclera/face comparison expected clear difference, got {sclera_diff}"
+    );
 
     Ok(())
 }

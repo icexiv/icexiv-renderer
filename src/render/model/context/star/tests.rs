@@ -123,6 +123,7 @@ fn star_impulse() -> Result<()> {
             star_blur_rounds: rounds,
             star_angle_degrees: angle,
             quality_tier: QualityTier::High,
+            output_color_mode: OutputColorMode::GameSqrtUnorm,
             ..Default::default()
         };
         ctx.render_frame(
@@ -159,7 +160,7 @@ fn star_impulse() -> Result<()> {
             let mut pass = target.post_process_write(
                 &mut encoder,
                 "point",
-                &post.blur_b_view,
+                &post.scene_view,
                 wgpu::Color::TRANSPARENT,
             );
             pass.set_pipeline(&pipeline.gpu);
@@ -267,5 +268,151 @@ fn star_impulse() -> Result<()> {
                 .any(|t| t.name.starts_with("star "))
         );
     }
+    Ok(())
+}
+
+/// Regression for P0-3: verify GameSqrtUnorm composites sqrt-space glare in sqrt
+/// space (no ~2.2x dark-background double-sqrt brightening), applies glaremerge.0
+/// desaturation, and extracts sub-1.0 highlights above 2.5/255 without peak - 1 cutoff.
+#[test]
+fn game_sqrt_glare_space_and_threshold() -> Result<()> {
+    let ctx = context()?;
+    let device = ctx.device();
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("game sqrt glare probe"),
+        source: wgpu::ShaderSource::Wgsl(
+            concat!(
+                include_str!(concat!(env!("OUT_DIR"), "/postprocess.wgsl")),
+                r#"
+@fragment fn sqrt_glare_probe(@builtin(position) p: vec4f) -> @location(0) vec4f {
+    let idx = u32(floor(p.x));
+    if idx == 0u {
+        // Dark background (scene = 0) + dim neutral sqrt glare g = 0.2.
+        // glare_merge(0.2, 1.0): s = 0.6, w = 0.2 -> mix(0.3, 0.2, 0.2) = 0.28.
+        // Squaring back to linear then sqrt output must NOT double-sqrt to sqrt(0.28)=0.53.
+        let g = glare_merge(vec3f(0.2), 1.0);
+        let linear = g * g;
+        let out = game_signal(tonemap_lut(linear));
+        return vec4f(out, g.r);
+    }
+    if idx == 1u {
+        // Chromatic dim glare (0.3, 0.0, 0.0): glare_merge desaturates toward 0.5*0.3=0.15.
+        let g = glare_merge(vec3f(0.3, 0.0, 0.0), 1.0);
+        return vec4f(g, 1.0);
+    }
+    if idx == 2u {
+        // Bright chromatic glare (3.0, 0.0, 0.0): s*1/3 = 1.0 -> preserves full chroma.
+        let g = glare_merge(vec3f(3.0, 0.0, 0.0), 1.0);
+        return vec4f(g, 1.0);
+    }
+    // Sub-1.0 scene radiance (0.25) with post.mask.y = 1.0 (GameSqrtUnorm) must
+    // extract sqrt(0.25) = 0.5 without the legacy peak - 1 cutoff.
+    return vec4f(bloom_tap(vec2f(0.5)), 1.0);
+}"#
+            )
+            .into(),
+        ),
+    });
+    let pipeline = create_post_pipeline(
+        device,
+        &shader,
+        &ctx.gpu.post_pipeline_layout,
+        "sqrt glare probe",
+        "sqrt_glare_probe",
+        POST_FORMAT,
+    );
+    let src_view = create_post_texture_view(device, "sqrt glare src", 1, 1);
+    let delta_view = create_post_texture_view(device, "sqrt glare delta", 1, 1);
+    let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("sqrt glare probe uniform"),
+        contents: bytemuck::bytes_of(&PostUniform {
+            params: [1., 1., BLOOM_THRESHOLD, 2.],
+            mask: [1., 1., 0., 0.],
+            filter: [0., 1., 0., 0.],
+        }),
+        usage: wgpu::BufferUsages::UNIFORM,
+    });
+    let bind_group = create_post_bind_group(
+        device,
+        &ctx.gpu.post_bind_group_layout,
+        &src_view,
+        &ctx.gpu.post_sampler,
+        &uniform,
+        &delta_view,
+        &src_view,
+        "sqrt glare probe group",
+    );
+    let texture = gpu::create_target_texture(device, 4, 1, POST_FORMAT);
+    let view = texture.create_view(&Default::default());
+    let mut encoder = encoder(&ctx);
+    {
+        // Clear src_tex to linear 0.25 and delta_tex to 0.0 for pixel 3 bloom_tap check.
+        let _ = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("clear src"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &src_view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: 0.25,
+                        g: 0.25,
+                        b: 0.25,
+                        a: 1.0,
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        let _ = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("clear delta"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &delta_view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("sqrt glare probe"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&pipeline.gpu);
+        pass.set_bind_group(0, &bind_group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+    ctx.queue().submit([encoder.raw.finish()]);
+    let px = gpu::read_texture_rgba16f(&ctx, &texture, 4, 1)?;
+    // Pixel 0: g = 0.28; linear = 0.0784; tonemapped sqrt stays ~0.276 (far below old sqrt(0.28)=0.529).
+    assert!((px[0][3] - 0.28).abs() < 0.002, "glare_merge(0.2)={:?}", px[0]);
+    assert!(
+        (px[0][0] - 0.276).abs() < 0.01,
+        "GameSqrtUnorm dark-bg glare must stay in sqrt space: {:?}",
+        px[0]
+    );
+    // Pixel 1: (0.3, 0, 0) -> s=0.3, w=0.1 -> mix(0.15, v, 0.1) = (0.165, 0.135, 0.135).
+    assert!((px[1][0] - 0.165).abs() < 0.002 && (px[1][1] - 0.135).abs() < 0.002);
+    // Pixel 2: (3.0, 0, 0) -> s=3.0, w=1.0 -> exact (3.0, 0, 0).
+    assert!((px[2][0] - 3.0).abs() < 0.005 && px[2][1].abs() < 0.001);
+    // Pixel 3: sub-1.0 scene radiance (0.25) extracts sqrt(0.25) = 0.5 in GameSqrtUnorm.
+    assert!(
+        (px[3][0] - 0.5).abs() < 0.005,
+        "GameSqrtUnorm bloom_tap must extract sub-1.0 highlights: {:?}",
+        px[3]
+    );
     Ok(())
 }
