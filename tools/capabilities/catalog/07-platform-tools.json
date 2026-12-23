@@ -121,11 +121,11 @@
         },
         {
           "id": "plat.render_settings",
-          "name": "统一运行时能力配置（MSAA / LOD）",
+          "name": "统一运行时能力配置与 GPU 预算预设（WebLite / Balanced / Ultra）",
           "status": "supported",
           "parity": "visual-verified",
-          "summary": "Native 与 Web 共享的设置 Schema，支持运行时动态切换抗锯齿（1×/4×）与模型 LOD",
-          "details": "通过 RenderCapabilities 自动驱动宿主设置面板，避免多端重复维护默认值和选项列表。",
+          "summary": "Native 与 Web 共享的设置 Schema 与 1080p ≤ 256 MiB 显存账本求解器，支持三档预设、MSAA/LOD、输出曲线、星芒、AO/TAA、阴影品质、/visor 与战斗状态预览",
+          "details": "通过 RenderCapabilities 与 FrameResourceLedger 自动驱动宿主设置面板并在预算内降级档位（WebLite/Balanced/Ultra），统一暴露 MSAA（1×/4×）、模型 LOD、OutputColorMode（LegacySrgb/GameSqrtUnorm）、StarBlurMode、AoMode（Off/Ssao/Gtao）、TAA（含运动向量与仅相机模式）、ShadowCascades/ShadowFilter、EnvProbeSettings、/visor 开关及 CombatStatusOverride 预览。",
           "verification": [
             "源码核对",
             "单元测试",
@@ -133,13 +133,17 @@
           ],
           "code": [
             "src/render/capabilities.rs",
+            "src/render/model/options.rs",
+            "src/render/model/context/ledger.rs",
             "src/scene/protocol_ts.rs"
           ],
           "tests": [
             "public_api_inventory_matches_snapshot",
-            "retail_runtime_msaa_resolves_edges_and_lod_changes_submissions"
+            "retail_runtime_msaa_resolves_edges_and_lod_changes_submissions",
+            "tiers_taa_and_mandatory_floor",
+            "neutral_host_abi"
           ],
-          "coverage": "RTX Vulkan 同机位切换 1×/4×；#30690 三档实际提交 1,646 / 841 / 396 个三角形，附轮廓覆盖和像素读回对照。",
+          "coverage": "RTX Vulkan 同机位切换 1×/4× 与三档预设；#30690 三档 LOD 实际提交 1,646 / 841 / 396 个三角形，1080p 全开显存账本严格低于 256 MiB。",
           "doc": "../verification/parity-100pct-and-tmb-ext/"
         },
         {

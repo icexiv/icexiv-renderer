@@ -264,11 +264,11 @@
         },
         {
           "id": "data.chara_tables",
-          "name": "角色与装备配置表（IMC / EQP / EQDP / CMP / PBD / EST）",
+          "name": "角色与装备配置表（IMC / EQP / EQDP / CMP / PBD / EST / GMP / SPM）",
           "status": "supported",
           "parity": "assembly-verified",
-          "summary": "格式层完整解析变体表、遮挡位表、捏脸调色板、骨变形矩阵与额外骨架表",
-          "details": "IMC、EQP、EQDP、CMP（含 8 种族调色板与体型参数）、PBD/EPBD 在 icexiv-data 中均已完整解析；EST 额外骨架表由渲染器内建解析器读取。",
+          "summary": "格式层完整解析变体表、遮挡位表、捏脸调色板、骨变形矩阵、额外骨架表、头盔机关表（GMP）与角色着色参数表（SPM）",
+          "details": "IMC、EQP、EQDP、CMP（含 8 种族调色板与体型参数）、PBD/EPBD 在 icexiv-data 中均已完整解析；EST 额外骨架表、gimmickparameter.gmp（头盔 /visor 变体与自发光标志）及 chara_shader_param.spm（ShaderType P8/P48/P60 与 SSS/FurBlur 曲线参数）均由渲染器内建解析器读取并经国服原包核对。",
           "verification": ["源码核对", "单元测试", "CPU 装配"],
           "code": [
             "icexiv-data/src/imc.rs",
@@ -276,12 +276,15 @@
             "icexiv-data/src/eqdp.rs",
             "icexiv-data/src/cmp.rs",
             "icexiv-data/src/pbd/mod.rs",
-            "src/scene/actor/est.rs"
+            "src/scene/actor/est.rs",
+            "src/assets/formats/gmp.rs",
+            "src/assets/formats/spm.rs"
           ],
           "tests": [
             "head_hair_mode_reads_native_byte5_selector",
             "eqp_entry_resolves_sparse_block_offsets",
-            "installed_imc_and_eqp_match_documented_layouts"
+            "installed_imc_and_eqp_match_documented_layouts",
+            "spm_offsets_hashes_and_truncation"
           ]
         },
         {

@@ -12,16 +12,21 @@
           "name": "7.0 角色主材质（character.shpk / characterinc.shpk）",
           "status": "supported",
           "parity": "assembly-verified",
-          "summary": "完整支持 7.0 Dawntrail PBR 装备/武器着色、32 行双染 ColorTable、法线 +B 与副切线蒙皮、矩阵旋转 Tile RNM 及 ORB 柔光粗糙度",
-          "details": "对照国服原包 character.shpk（VS26/PS1）与 characterinc.shpk（VS25/PS1）DXBC 汇编核实切线空间 +B 法线约定、副切线骨骼蒙皮、列归一化 tile_matrix 旋转的 RNM Tile 法线混合、W3C Soft Light 粗糙度调制（ORB.g）与高光倍率（ORB.a），已在 7.0 装备 e6220 等样本上完成 RTX 同机位修前/修后实证。",
+          "summary": "完整支持 7.0 Dawntrail PBR 装备/武器着色、32 行双染 ColorTable、P8 双瓣 GGX/HALF/湿身、双层 CubeArray 探针、FurBlur/扩展 SSS 与 GMP /visor 动态发光",
+          "details": "对照国服原包 character.shpk（VS26/PS1/PS3）与 characterinc.shpk（VS25/PS1）DXBC 汇编核实切线空间 +B 法线与副切线蒙皮、Tile RNM 与 ORB 柔光粗糙度、SPM P8 双瓣 GGX、HALF（含 0.04 阴影下限）、雨/水线湿身光学、双层 CubeArray 探针（L0..L6 与 AmbientParam[5]）、FurBlur（按 G2.a = m_MulColor.w 精准区分不透明与淡出毛绒）与扩展非皮肤 SSS（ID 39/41/48 双线性扩散），以及 GMP /visor 与 g_MaterialParameterDynamic 统一自发光调制。",
           "verification": ["源码核对", "单元测试", "CPU 装配", "GPU 渲染", "实机对照"],
           "coverage": "原包 7,042 份材质（character 7,029 / characterinc 13）",
           "code": [
             "src/assets/loaders/material.rs",
+            "src/assets/formats/spm.rs",
+            "src/assets/formats/gmp.rs",
             "shaders/skinning.wesl",
             "shaders/arrays.wesl",
             "shaders/surface.wesl",
-            "shaders/shading.wesl"
+            "shaders/shading.wesl",
+            "shaders/reflection.wesl",
+            "shaders/fur.wesl",
+            "shaders/sss.wesl"
           ],
           "doc": "../verification/tangent-normal-arrays/",
           "contracts": [
@@ -34,13 +39,25 @@
               "name": "32 行 ColorTable 查表与 Tile RNM / ORB.g Soft Light 粗糙度 / ORB.b 漫反射混合对齐 PS1 汇编",
               "status": "pass",
               "test": "gpu_tile_rnm_orb_and_bg_detail_composition_affect_final_render"
+            },
+            {
+              "name": "SPM 毛绒 FurBlur（不透明跳过 furblur.1、淡出启用 2x2 去抖动）与非皮肤 SSS 双线性扩散",
+              "status": "pass",
+              "test": "retail_scattering_masks_and_residency"
+            },
+            {
+              "name": "GMP /visor 与 g_MaterialParameterDynamic 统一覆盖色表与材质常量自发光",
+              "status": "pass",
+              "test": "retail_visor_roundtrip"
             }
           ],
           "tests": [
             "model_render_options_default_normal_y_sign_is_positive",
             "model_shader_skins_bitangent_and_uses_retail_tile_and_multi_formulas",
             "gpu_bitangent_skinning_rotates_tangent_normal_under_large_bone_rotation",
-            "gpu_tile_rnm_orb_and_bg_detail_composition_affect_final_render"
+            "gpu_tile_rnm_orb_and_bg_detail_composition_affect_final_render",
+            "retail_scattering_masks_and_residency",
+            "retail_visor_roundtrip"
           ]
         },
         {
@@ -96,11 +113,10 @@
         {
           "id": "material.shpk.skin",
           "name": "皮肤与面部材质（skin.shpk）",
-          "status": "partial",
+          "status": "supported",
           "parity": "visual-verified",
-          "summary": "支持漫反射 Alpha 裁剪、面妆、专用表情骨驱动的六对皱纹与原包 profile 0 分色扩散。",
-          "gap": "当前在合成 HDR 上按整像素采样，缺少客户端独立漫反射缓冲及其他 profile 的同机位对照。",
-          "details": "正阈值开启 ApplyAlphaClip，主通道与 SSS 保留 A ≥ T，阴影使用独立阈值。局部平移和缩放逐分量减一，按右、左写入，副切线符号选侧。PS14 组合遮罩 RGBA 和 Normal2.ba。水平、垂直各 17 点，按投影、视深与深度差调节。RTX 1×/4× 覆盖 c0801 angry_wrk、c0101 flash 和 c0201 laugh。",
+          "summary": "支持漫反射 Alpha 裁剪、面妆、六对皱纹表情骨、P8 双瓣与湿身、Race==3 环境增益，以及独立漫反射 MRT 上的双线性多 Profile（0/5/6）SSS 扩散。",
+          "details": "正阈值开启 ApplyAlphaClip，主通道与 SSS 保留 A ≥ T，阴影使用独立阈值。PS14 组合遮罩 RGBA 与 Normal2.ba 驱动皱纹与面妆；光照层对齐 skin.2 DXBC 的 Race==3（拉拉菲尔）环境增益、P8 双瓣 GGX 与雨/水线湿身。散射通道在独立 light_depth 漫反射辐照度 MRT 上按 profile 0/5/6 执行 17 点浮点 UV 硬件双线性采样，并在 X/Y 两遍末均按 subsurfaceblur.0/.2 混回权重。RTX 1×/4× 覆盖 c0801 angry_wrk、c0101 flash、c0201 laugh 与非皮肤 SSS 行。",
           "verification": [
             "源码核对",
             "单元测试",
@@ -111,6 +127,7 @@
           "code": [
             "src/render/model/material_optics_tests.rs",
             "src/assets/loaders/material.rs",
+            "src/assets/formats/spm.rs",
             "src/render/model/material/params.rs",
             "src/render/model/context.rs",
             "shaders/main.wesl",
@@ -135,12 +152,12 @@
               "test": "retail_skin_alpha_cutout_1x_4x"
             },
             {
-              "name": "逐项核对 SPM 记录与原包半精度核的 36 个通道值",
+              "name": "逐项核对 SPM 记录与原包半精度核的 36 个通道值（含 profile 0/5/6）",
               "status": "pass",
               "test": "retail_skin_kernel_matches_profile_zero"
             },
             {
-              "name": "脸部法线 B/A 通道驱动肤色与唇妆遮罩及双瓣高光",
+              "name": "脸部法线 B/A 通道驱动肤色与唇妆遮罩、双瓣高光、Race==3 与湿身光学",
               "status": "pass"
             },
             {
@@ -159,7 +176,7 @@
               "test": "wrinkle_pairs_follow_face_locals_and_resume_after_override"
             },
             {
-              "name": "原包表情同姿态下隔离皱纹与跨像素扩散，眼部及头发抽样区保持不变",
+              "name": "原包表情同姿态下隔离皱纹与双线性跨像素扩散（X/Y 两遍混回），眼部及头发抽样区保持不变",
               "status": "pass",
               "test": "retail_expression_diffusion_and_wrinkles_1x_4x"
             },
@@ -167,10 +184,6 @@
               "name": "隐藏皮肤和水体批次不创建对应渲染资源",
               "status": "pass",
               "test": "hidden_optical_batches_allocate_nothing_1x_4x"
-            },
-            {
-              "name": "当前在合成 HDR 上按整像素采样，缺少客户端独立漫反射缓冲及其他 profile 的同机位对照。",
-              "status": "gap"
             }
           ],
           "tests": [
@@ -180,37 +193,37 @@
             "wrinkle_pairs_follow_face_locals_and_resume_after_override",
             "retail_expression_diffusion_and_wrinkles_1x_4x",
             "hidden_optical_batches_allocate_nothing_1x_4x",
-            "retail_30690_standalone_skips_diffusion_and_planar_passes"
+            "retail_30690_standalone_skips_diffusion_and_planar_passes",
+            "retail_scattering_masks_and_residency"
           ],
-          "knownIssues": [
-            {
-              "id": "skin-expression-and-diffusion",
-              "summary": "当前在合成 HDR 上按整像素采样，缺少客户端独立漫反射缓冲及其他 profile 的同机位对照。",
-              "status": "open"
-            }
-          ]
+          "knownIssues": []
         },
         {
           "id": "material.shpk.hair",
           "name": "毛发、兽耳与尾巴材质（hair.shpk）",
           "status": "supported",
-          "parity": "visual-verified",
-          "summary": "支持主发色、挑染（Highlight）、mask 发丝明暗渐变、+B 法线与 Alpha 抖动软边缘裁剪",
-          "details": "正确区分 mask R 通道（发丝明暗细节/眉睫压暗）与 G 通道（挑染遮罩），兼容头发、眉毛、尾巴与兔耳材质，并已通过 hair.shpk VS26/PS1 汇编核实 +B 法线与副切线蒙皮。",
+          "parity": "assembly-verified",
+          "summary": "支持主发色、挑染（Highlight）、Marschner R/TT/TRT 毛发光照、覆盖率 AO、湿身光学、+B 法线与 Alpha 抖动软边缘裁剪",
+          "details": "对照 hair.shpk（VS26/PS1/PS3）DXBC 汇编实现主发色/挑染（Normal.b 与 Mask.r/g 独立通道）、Marschner R/TT/TRT 三瓣发丝高光（覆盖方向光、局部光与相机补光）、覆盖率 AO（coverage_visibility 与 0.6 环境衰减）及毛发湿身漫反射/粗糙度调制，兼容头发、眉毛、尾巴与兔耳材质。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
           "coverage": "原包 1,187 份材质",
           "code": [
             "src/render/model/material/params.rs",
+            "shaders/lighting.wesl",
             "shaders/shading.wesl"
+          ],
+          "tests": [
+            "hair_highlight_uses_normal_blue_independently_of_roughness",
+            "point_specular_uses_shadowed_attenuation_and_material_lobes"
           ]
         },
         {
           "id": "material.shpk.iris",
           "name": "虹膜与眼球材质（iris.shpk）",
           "status": "supported",
-          "parity": "visual-verified",
-          "summary": "支持左右异色瞳、眼白着色、mask 虹膜过渡及角膜发光环（Limbal Ring）",
-          "details": "按顶点色 G 通道区分左右眼，结合 g_IrisRingColor、半径、淡出宽度和自发光强度参数准确还原敖龙族等角膜发光环。",
+          "parity": "assembly-verified",
+          "summary": "支持左右异色瞳、平方眼白与 SkinColor 眼白调制、iris_reflection 眼球反射图、Race==3 增益及角膜发光环（1×–10× 环境自适应发光）",
+          "details": "对照 iris.shpk（PS1/PS3/PS6）DXBC 汇编按顶点色 G 分流左右眼，解析 G_IRIS_RING_OVERRIDE_COLOR（0x58DE06E2，材质覆写平方并走 band^2）与 CMP OptionColor（敖龙族走 band^4）、g_WhiteEyeColor（0x11C90091 平方）叠加 SkinColor 眼白调制（0x1A60F60E）及 mask.r 虹膜 OptionColor 混入（0x29253809）；补齐 iris_reflection 视空间反射球面图数组、Race==3 环境增益，以及 iris.3 环自发光的 1×–10× 环境光亮度倍增、g_MaterialParameterDynamic 与 max(luma(diffuse), 1.0) 乘子。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
           "coverage": "原包 354 份材质",
           "code": [
@@ -219,7 +232,9 @@
             "shaders/shading.wesl"
           ],
           "tests": [
-            "composed_iris_ring_constants_use_dxbc_defaults_and_overrides"
+            "composed_iris_ring_constants_use_dxbc_defaults_and_overrides",
+            "material_iris_params_gate_limbal_option_color_and_material_override",
+            "model_shader_irise_ring_follows_dxbc_ps6_ps3_semantics"
           ]
         },
         {
@@ -911,19 +926,26 @@
         },
         {
           "id": "material.feat.cube_env",
-          "name": "Cube 立方体环境贴图采样",
+          "name": "Cube 立方体与全管线双层 CubeArray 环境探针采样",
           "status": "supported",
-          "parity": "visual-verified",
-          "summary": "完整解码 6 面带 Mip 链的 Cube 纹理并上传 GPU 立方体贴图采样",
-          "details": "已用于 crystal.shpk 晶体环境反射，在原生 Vulkan 与 WebGPU（含 16 纹理槽位约束设备）均验证通过。",
+          "parity": "assembly-verified",
+          "summary": "支持 crystal.shpk 单体 Cube 反射及全渲染管线双层 CubeArray 预滤波环境探针（L0..L6、AmbientParam[5] 与 BC7 边缘保护）",
+          "details": "除 crystal.shpk 晶体环境反射外，全管线角色/场景材质已接入双层 256×256×6×2 BC7/RGBA8 CubeArray 探针：按 6.0*(1-(1-r)^2) 对齐全客户端 L0..L6 Mip 曲线、完整支持 AmbientParam[5] 乘算/替换混合与 3π/4 归一、保护 BC7 透明边缘防黑边，并支持 RetailStudio（offscreen_reflection.tex）、WorldProbe（LVB EnvLocation 双层过渡）与自定义探针。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
-          "coverage": "原包 2,500 份 Cube 纹理",
+          "coverage": "原包 2,500 份 Cube 纹理（含 66 张实测主城 EnvLocation 探针与 offscreen_reflection.tex）",
           "code": [
             "src/assets/formats/tex.rs",
             "src/render/model/material/textures.rs",
-            "shaders/crystal.wesl"
+            "src/scene/world_environment/reflection.rs",
+            "src/render/model/context/probes.rs",
+            "shaders/crystal.wesl",
+            "shaders/reflection.wesl"
           ],
-          "doc": "../verification/model-cube/"
+          "doc": "../verification/model-cube/",
+          "tests": [
+            "reflection_spheres_and_authored_mips",
+            "overlap_weights_and_nearest_outdoor_locations"
+          ]
         },
         {
           "id": "material.feat.sheen_sphere",

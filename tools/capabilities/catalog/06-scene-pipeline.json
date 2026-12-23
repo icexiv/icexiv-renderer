@@ -25,9 +25,9 @@
           "name": "游戏世界光照与天气环境表（ENVB / AMB / IBL）",
           "status": "partial",
           "parity": "visual-verified",
-          "summary": "支持区域天气、显式事件覆盖、日月光和原包云星月面，可按地图自动关联局部探针并混合球谐。",
-          "gap": "事件来源、月相和跨层优先级尚未还原。轨道、天空投影与探针衰减距离为预览映射，尚缺逐像素跨区切换和高频预滤波反射。",
-          "details": "TerritoryType 与 WeatherRate 决定普通天气。ENVB 轨 0、2、12、13 和 AMB 提供日月光、云星、双层雾与球谐。按世界采样点到局部体积边缘的距离平滑混合九项球谐，归一化重叠权重。RTX Vulkan 回读两张地图的区外、半权与区内光照。",
+          "summary": "支持区域天气、显式事件覆盖、日月光、原包云星月面，以及按地图自动关联的局部球谐与双层 CubeArray 反射探针混合。",
+          "gap": "事件来源、月相和跨层优先级尚未还原；世界场景按锚点预选双层探针，尚缺 bg_composite 逐像素 Top-3 EnvLocation 切换及实机 ENVB 3D LUT 标定。",
+          "details": "TerritoryType 与 WeatherRate 决定普通天气。ENVB 轨 0、2、12、13 和 AMB 提供日月光、云星、双层雾与球谐；按世界采样点到局部体积边缘的距离平滑混合九项球谐并动态装载双层 CubeArray 探针（按 6*(1-(1-r)^2) L0..L6 采样与 AmbientParam[5] 混合）。RTX Vulkan 回读两张地图的区外、半权与区内光照及双层探针过渡。",
           "verification": [
             "源码核对",
             "单元测试",
@@ -37,8 +37,11 @@
             "src/assets/formats/lvb.rs",
             "src/render/model/pipeline_visual_tests.rs",
             "src/scene/world_environment.rs",
+            "src/scene/world_environment/reflection.rs",
+            "src/render/model/context/probes.rs",
             "src/render/model/material/uniforms.rs",
             "shaders/world_environment.wesl",
+            "shaders/reflection.wesl",
             "shaders/shading.wesl",
             "src/scene/world_environment/ambient.rs",
             "src/scene/world_environment/region.rs",
@@ -89,12 +92,17 @@
               "test": "rotated_probe_shape_distances"
             },
             {
-              "name": "两张原包地图的局部探针过渡",
+              "name": "两张原包地图的局部探针与双层 CubeArray 反射过渡",
               "status": "pass",
               "test": "gpu_map_local_probe_transitions"
             },
             {
-              "name": "事件来源、月相和跨层优先级尚未还原。轨道、天空投影与探针衰减距离为预览映射，尚缺逐像素跨区切换和高频预滤波反射。",
+              "name": "双层 CubeArray 探针 Mip L0..L6、BC7 边缘保护与 AmbientParam[5] 混合",
+              "status": "pass",
+              "test": "reflection_spheres_and_authored_mips"
+            },
+            {
+              "name": "事件来源、月相和跨层优先级尚未还原；世界场景按锚点预选双层探针，尚缺 bg_composite 逐像素 Top-3 EnvLocation 切换及实机 ENVB 3D LUT 标定。",
               "status": "gap"
             }
           ],
@@ -102,6 +110,7 @@
             "sgb_embedded_envset_and_location_offsets",
             "rotated_probe_shape_distances",
             "gpu_map_local_probe_transitions",
+            "reflection_spheres_and_authored_mips",
             "retail_ambient_inventory_decodes_every_phase",
             "cyclic_weather_samples_key_and_ambient_across_midnight",
             "weather_transition_fades_absent_fog_without_moving_the_layer",
@@ -112,18 +121,18 @@
           "knownIssues": [
             {
               "id": "sky-reflection-bandwidth",
-              "summary": "镜面环境使用低阶球谐与主光瓣，尚缺高频预滤波天空反射。",
+              "summary": "已接入全管线双层 CubeArray 预滤波环境探针，剩余差距仅限于大地图逐像素 Top-3 EnvLocation 混合与实机 ENVB 3D LUT 标定。",
               "status": "open"
             }
           ]
         },
         {
           "id": "pipe.point_shadow",
-          "name": "AVFX 动态点光源阴影贴图",
+          "name": "局部点/聚光源与 4 槽实时阴影图集",
           "status": "supported",
-          "parity": "visual-verified",
-          "summary": "最多两盏 AVFX 动态点光对地图与角色分类投影并接收实时阴影。",
-          "details": "用原包技能特效的角色阴影标志、同帧点光和合成接收面测量 HDR 遮挡与相邻像素边缘对比。按投影深度斜率补偿四点过滤的采样范围，消除投影体表面的自阴影条纹。换成地图投影体后，图像与禁用阴影逐像素一致。",
+          "parity": "assembly-verified",
+          "summary": "支持最多 16 盏局部点/聚光源与 4 槽独立阴影图集，对齐原包 -attenuation.tex + 1/d^p 衰减、线性聚光锥与接收面法线偏置。",
+          "details": "统一承载场景局部点/聚光源与 AVFX 动态点光（上限 16 盏），稀疏分配 4 槽 Depth32F 阴影图集（支持四面体全向点光与透视聚光投影），角色与地图投影体分类隔离；距离衰减内置原包 -attenuation.tex 查表与 1/d^p 曲线（0 新增纹理槽），聚光锥角按 spotlighting.shpk PS32 采用线性斜坡，接收面施加沿法线角度自适应偏置（毛发/毛绒减半）消除掠射痤疮。",
           "verification": [
             "源码核对",
             "单元测试",
@@ -131,8 +140,10 @@
           ],
           "code": [
             "src/render/model/point_shadow.rs",
+            "shaders/camera.wesl",
             "shaders/point_shadow.wesl",
-            "shaders/main.wesl"
+            "shaders/main.wesl",
+            "shaders/shading.wesl"
           ],
           "doc": "../verification/pipeline-sort-fog-tex3d/",
           "contracts": [
@@ -140,24 +151,31 @@
               "name": "原包角色投影、边缘对比和地图负对照",
               "status": "pass",
               "test": "retail_point_light_character_shadow_changes_receiver_hdr"
+            },
+            {
+              "name": "16 盏局部点/聚光源与 4 槽稀疏阴影槽位独立工作",
+              "status": "pass",
+              "test": "sparse_shadow_slots_and_sixteenth_spot_are_independent"
             }
           ],
           "tests": [
-            "retail_point_light_character_shadow_changes_receiver_hdr"
+            "retail_point_light_character_shadow_changes_receiver_hdr",
+            "sparse_shadow_slots_and_sixteenth_spot_are_independent",
+            "point_specular_uses_shadowed_attenuation_and_material_lobes"
           ],
           "knownIssues": [{
             "id": "point-shadow-self-acne",
             "status": "fixed",
-            "summary": "投影深度斜率造成的自阴影条纹已修复，GPU 检查投影体内部与接收面边缘。"
+            "summary": "投影深度斜率与接收面法线角度自适应偏置均已对齐原包，消除自阴影条纹与掠射痤疮。"
           }]
         },
         {
           "id": "pipe.dir_shadow",
-          "name": "场景主方向光阴影（CSM）与屏幕空间环境遮蔽（SSAO）",
+          "name": "场景主方向光阴影（2–4 级联 CSM / PCSS）与环境遮蔽（GTAO / SSAO）",
           "status": "supported",
           "parity": "visual-verified",
-          "summary": "预览主光和天气日月光支持两级方向阴影，SSAO 为接触面和凹陷处补充环境遮蔽。两项均可独立开启。",
-          "details": "静态与蒙皮模型使用当前姿态、LOD 和 Alpha 裁剪投影。两级阴影在交界处混合，接收面使用 3×3 PCF。SSAO 从深度重建法线，经双边滤波后按材质权重衰减环境漫反射与 IBL。已对装备角色、家具及同一天气的两种光向进行原生 GPU 验证。",
+          "summary": "支持 2–4 级联 CSM（含焦点级联）、PCF/Vogel PCSS 软阴影、HALF 0.04 阴影下限，以及带 5 级深度金字塔、Hilbert/R2 时域旋转与 High 6×3 切片的 GTAO / SSAO。",
+          "details": "静态与蒙皮模型按当前姿态、LOD 与 Alpha 裁剪投影至 2–4 级联方向阴影（支持人物焦点级联），接收面可选 3×3 PCF 或 Vogel 盘 PCSS 软阴影并在 HALF 材质上保留 0.04 阴影下限。环境遮蔽同时提供经典 SSAO 与 GTAO：GTAO 预建 5 级边缘感知加权线性深度金字塔（R16F），采用 64×64 Hilbert + R2 帧号时域旋转噪声、黄金比例步长抖动、厚度启发衰减、Medium 2×2 / High 6×3 切片、双边空间滤波与运动向量时域去噪。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
           "code": [
             "src/render/model/visibility.rs",
@@ -166,7 +184,13 @@
             "shaders/shading.wesl",
             "examples/shadows_ssao.rs"
           ],
-          "doc": "../verification/shadows-ssao/"
+          "doc": "../verification/shadows-ssao/",
+          "tests": [
+            "focus_preserves_frustum_slices_and_snaps_to_texels",
+            "gtao_depth_pyramid_levels_and_byte_budget",
+            "resize_visibility_targets_at_webgpu_binding_limits",
+            "motion_cuts_and_independent_ao_history"
+          ]
         }
       ]
     },
@@ -317,15 +341,22 @@
       "items": [
         {
           "id": "pipe.bloom_tonemap",
-          "name": "HDR Bloom 泛光与 PBR Neutral 色调映射",
+          "name": "HDR Bloom、4 向彩虹星芒（StarBlur）与双输出曲线（GameSqrtUnorm / LegacySrgb）",
           "status": "supported",
-          "parity": "visual-verified",
-          "summary": "完整实现线性亮部提取、多级高斯模糊 Bloom、曝光控制、Khronos PBR Neutral 色调映射与透明背景合成",
-          "details": "支持自定义纯色或透明画布背景输出，自动适配 sRGB 与非 sRGB 目标表面编码。",
+          "parity": "assembly-verified",
+          "summary": "支持客户端 GameSqrtUnorm 输出曲线、ToneAdjust 伽马调节、BrightPass 亮部提取、glaremerge 去饱和、4 向 3 轮彩虹 StarBlur 及 LegacySrgb 兼容路径",
+          "details": "对照 brightpassfilterupdate.0、glaremerge.0、glarecomposite.0、tonemapping.0 与客户端 StarBlur 常量实现 sqrt 空间统一合成（避免暗底双重开方偏亮）、mean >= 2.5/255 亮部提取、BrightPass 直通 8×8 降采样星芒与高亮去饱和，同时保留 LegacySrgb 输出与透明/自定义背景合成向下兼容。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
           "code": [
             "src/render/model/postprocess.rs",
+            "src/render/model/context/star.rs",
             "shaders/postprocess.wesl"
+          ],
+          "tests": [
+            "star_kernel_steps_and_glare_limits",
+            "star_impulse",
+            "game_sqrt_glare_space_and_threshold",
+            "linear_and_translucent_output_cards"
           ]
         },
         {
@@ -359,18 +390,20 @@
         },
         {
           "id": "pipe.game_post_fx",
-          "name": "游戏高级后处理（景深 DOF / TAA / 色彩分级 LUT）",
+          "name": "游戏高级后处理（景深 DOF / 逐顶点蒙皮运动向量 TAA / 色彩分级 LUT）",
           "status": "supported",
           "parity": "visual-verified",
-          "summary": "支持 ENVB 天气或宿主 3D LUT 分级、主深度景深和基于相机重投影的 TAA，三项均可独立开关。",
-          "gap": "快速运动的蒙皮与粒子缺少逐物体运动向量；透明表面的景深取决于主深度写入。",
-          "details": "HDR 阶段按 Halton 亚像素序列累积历史，使用 3×3 邻域夹紧，再以近远分离的散景核处理焦外像素。Bloom 与 PBR Neutral 合成后在显示线性空间采样 3D LUT。天气 LUT 来自 ENVB 已解码光色与色调字段的预览映射。RTX Vulkan 验证了 1×/4× MSAA、16 槽、resize 和默认逐像素一致性。",
+          "summary": "支持 ENVB 天气或宿主 3D LUT 分级、主深度景深和独立单采样逐顶点蒙皮运动向量 TAA（含仅相机重投影模式），三项均可独立开关。",
+          "gap": "AVFX 粒子与 bgprop 风摆顶点历史帧尚未写入独立运动向量；透明表面的景深取决于主深度写入。",
+          "details": "独立单采样运动预遍（vs_motion/fs_motion）结合上帧骨架调色板与相机矩阵输出逐像素屏幕速度及期望上帧深度，驱动 9-tap Catmull-Rom 历史重采样与 3×3 邻域夹紧（同时兼容仅相机重投影模式）；HDR 阶段叠加近远分离散景 DOF，合成后支持 3D LUT 色彩分级与 ToneAdjust。RTX Vulkan 验证了 1×/4× MSAA、16 槽、切镜重置与蒙皮动作无拖影。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
           "code": [
             "src/render/model/context.rs",
+            "src/render/model/context/motion.rs",
             "src/render/model/grading.rs",
             "src/render/model/lens.rs",
             "src/scene/world_environment.rs",
+            "shaders/main.wesl",
             "shaders/lens.wesl",
             "shaders/postprocess.wesl",
             "examples/game_post_fx.rs",
@@ -379,16 +412,23 @@
           "doc": "../verification/game-post-fx/",
           "contracts": [
             {
-              "name": "3D LUT 色彩分级、主深度散景 DOF 与相机重投影 TAA 均满足 WebGPU 16 槽约束与 resize 稳定",
+              "name": "3D LUT 色彩分级、主深度散景 DOF 与逐顶点蒙皮运动向量 TAA 均满足 WebGPU 16 槽约束与 resize 稳定",
               "status": "pass",
               "test": "lens_switches_resize_and_lut_at_webgpu_limits"
+            },
+            {
+              "name": "蒙皮动画与切镜场景下运动向量 TAA 与时域 AO 历史正确重投影与重置",
+              "status": "pass",
+              "test": "pap_motion_and_stealth_coverage"
             }
           ],
           "tests": [
             "cube_axes_and_neutral_grade",
             "signed_coc_preserves_the_focus_band_and_separates_near_far",
             "jitter_history_and_cuts",
-            "lens_switches_resize_and_lut_at_webgpu_limits"
+            "lens_switches_resize_and_lut_at_webgpu_limits",
+            "pap_motion_and_stealth_coverage",
+            "motion_cuts_and_independent_ao_history"
           ]
         }
       ]
