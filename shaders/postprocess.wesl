@@ -41,24 +41,38 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
     return out;
 }
 
-// The forward renderer stores RGB * (weight - 1) alongside coverage.
-// Recover o0.w after blending so additive AVFX retain their own energy.
+// The forward renderer stores RGB * (weight - 1) alongside coverage in bloom_texture
+// (glare_delta). Written geometry pixels have delta.a > 0 (or non-zero delta.rgb);
+// unwritten pixels (synthetic HDR cards, additive AVFX over clear background) have
+// delta == vec4(0) and keep the peak > 1.0 highlight gate so dim backdrops never fog.
 fn bloom_tap(uv: vec2<f32>) -> vec3<f32> {
     let color = max(textureSampleLevel(source_texture, source_sampler, uv, 0.).rgb, vec3<f32>(0.));
     if post.params.w < 0.5 { return color; }
-    let delta = textureSampleLevel(bloom_texture, source_sampler, uv, 0.).rgb;
-    let glare = max(color + delta, vec3<f32>(0.));
+    let delta_sample = textureSampleLevel(bloom_texture, source_sampler, uv, 0.);
+    let glare = max(color + delta_sample.rgb, vec3<f32>(0.));
     let peak = max(color.r, max(color.g, color.b));
     let weight = max(glare.r, max(glare.g, glare.b)) / max(0.001, peak);
     // BrightPassFilterUpdate, far unoccluded limit of its packed depth input.
     // mask.x = (1 - 1/(viewDepth+2)) * (1 - geometryAlpha²).
-    // mask.y > 0.5 enables retail GameSqrtUnorm extraction (mean >= threshold, no peak - 1 cutoff).
+    // mask.y > 0.5 selects retail GameSqrtUnorm pipeline:
+    //   1) brightpassfilterupdate.0:18 takes sqrt(Post4010.rgb) = L^0.25 * weight * mask,
+    //      testing mean >= 2.5/255;
+    //   2) glaresource.0:31 squares the result back into sqrt(L) space:
+    //      sqrt(L) * (weight * mask)^2 (suppressing weak speculars quadratically while
+    //      preserving sub-1.0 pure emissive surfaces at weight = 1).
+    if post.mask.y > 0.5 {
+        let weighted_surface = delta_sample.a > 0. || any(delta_sample.rgb != vec3<f32>(0.));
+        let sqrt_color = sqrt(color);
+        let scaled_weight = weight * post.mask.x;
+        let bp = sqrt(sqrt_color) * scaled_weight;
+        let mean = dot(bp, vec3<f32>(1. / 3.));
+        let gate = select(smoothstep(0., 1., peak - 1.), 1., weighted_surface);
+        let source = sqrt_color * scaled_weight * scaled_weight * gate;
+        return select(vec3<f32>(0.), source, mean >= post.params.z);
+    }
+    // LegacySrgb preview path keeps the original highlight extraction for compatibility.
     let bright = sqrt(color) * weight * post.mask.x;
     let mean = dot(bright, vec3<f32>(1. / 3.));
-    if post.mask.y > 0.5 {
-        return select(vec3<f32>(0.), bright, mean >= post.params.z);
-    }
-    // Restrict the legacy preview glow to scene highlights, even for unweighted VFX.
     return select(vec3<f32>(0.), bright * smoothstep(0., 1., peak - 1.), mean >= post.params.z);
 }
 
@@ -202,9 +216,10 @@ fn tone_mapped(input: VertexOutput) -> vec4<f32> {
     let exposure = post.params.y;
     if post.filter_params.y > 0. {
         // Retail GameSqrtUnorm pipeline (glaremerge.0 + glarecomposite.0 + tonemapping.0):
-        // bloom/star live in sqrt space; composite sqrt glare onto sqrt scene, then
-        // square back to linear HDR before ToneMapLut and final sqrt / ToneAdjust.
-        let glare_sqrt = glare_merge(bloom * post.params.x, 1.0);
+        // bloom/star live in sqrt space; retail cMergeWeight.z = 10.0 (ffxiv_dx11.exe
+        // 0x1428aa298). Composite sqrt glare onto sqrt scene, then square back to linear
+        // HDR before ToneMapLut and final sqrt / ToneAdjust.
+        let glare_sqrt = glare_merge(bloom * post.params.x, 10.0);
         let a = select(1., saturate(sampled.a), post.params.w > 0.5);
         if a > 0. {
             let scene_sqrt = sqrt(max(sampled.rgb / a, vec3<f32>(0.)));

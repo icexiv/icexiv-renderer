@@ -680,21 +680,29 @@ fn resolve_surface_output(
     }
     if material.alpha_policy_params.w < 0.5 { out.color.a = 1.0; }
     out.glare_delta.a = out.color.a;
-    let legacy_glare = uses_legacy_colortable && (custom || camera.dynamic_emissive_color.w != 1.);
-    if typed || material.specular_glare.w > 0.0 || legacy_glare {
-        // bg_composite stores peak(glare) / peak(scene) beside its color.
-        // BrightPassFilter multiplies the original RGB by that scalar.
-        // Common[2].x scales the direct specular numerator before the peak
-        // ratio, independently of authored emission and final scene color.
-        let reflection_glare = select(direct_lobes + environment_specular * ambient_visibility * camera.viewport.w,
-            (direct_lobes + camera_fill * camera.viewport.w) * camera.dynamic_emissive_color.w * cloth.tint,
-            typed || uses_legacy_colortable);
-        let glare = reflection_glare + (color_layers.emissive + unscaled_emissive + ring_emission)
-            * select(material.specular_glare.w, 1., typed || legacy_glare);
-        let peak_scene = max(0.001, max(out.color.r, max(out.color.g, out.color.b)));
-        let ratio = max(glare.r, max(glare.g, glare.b)) / peak_scene;
-        out.glare_delta = vec4<f32>(out.color.rgb * (ratio - 1.0), out.color.a);
-    }
+    // Retail character.3:607-616, characterlegacy.3:286-294, iris.3:555-564,
+    // bg_composite.0:411-420 unconditionally encode o0.w = peak(glare) / peak(scene)
+    // from specular + emissive only (never diffuse/ambient). Leaving glare_delta=0
+    // would erroneously report o0.w = 1.0 on diffuse/matte surfaces.
+    let raw_reflection_glare = select(
+        (direct_lobes + environment_specular * ambient_visibility * camera.viewport.w)
+            * camera.dynamic_emissive_color.w,
+        (direct_lobes + camera_fill * camera.viewport.w)
+            * camera.dynamic_emissive_color.w
+            * cloth.tint,
+        typed || uses_legacy_colortable,
+    );
+    let reflection_glare = select(vec3<f32>(0.), raw_reflection_glare, lighting_enabled);
+    let emissive_glare_scale = select(
+        1.,
+        material.specular_glare.w,
+        !typed && !uses_legacy_colortable && material.specular_glare.w > 0.0,
+    );
+    let glare = reflection_glare
+        + (color_layers.emissive + unscaled_emissive + ring_emission) * emissive_glare_scale;
+    let peak_scene = max(0.001, max(out.color.r, max(out.color.g, out.color.b)));
+    let ratio = max(glare.r, max(glare.g, glare.b)) / peak_scene;
+    out.glare_delta = vec4<f32>(out.color.rgb * (ratio - 1.0), out.color.a);
     @if(debug_view) if camera.options.w == 30. {
         out.color = vec4<f32>(lit_specular * cloth.tint + sheen_light, out.color.a);
         out.glare_delta = vec4<f32>(0.);

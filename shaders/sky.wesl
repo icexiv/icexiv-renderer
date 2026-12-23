@@ -11,12 +11,24 @@ fn sky_ray(pos: vec4<f32>) -> vec3<f32> {
     return normalize(far.xyz - camera.camera_position.xyz * far.w);
 }
 
-@fragment
-fn fs_weather_sky(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    return vec4<f32>(weather_background(camera, sky_ray(pos)), 1.);
+struct SkyOutput {
+    @location(0) color: vec4<f32>,
+    @location(1) glare_delta: vec4<f32>,
+};
+
+fn sky_output(rgb: vec3<f32>) -> SkyOutput {
+    // Non-sun sky carries o0.w = 0 (no bloom); only HDR sun peaks (> 1.0) bloom.
+    let peak = max(rgb.r, max(rgb.g, rgb.b));
+    let ratio = smoothstep(0., 1., peak - 1.);
+    return SkyOutput(vec4<f32>(rgb, 1.), vec4<f32>(rgb * (ratio - 1.), 1.));
 }
 
 @fragment
-fn fs_retail_sky(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    return vec4<f32>(retail_background(camera, sky_ray(pos), base_color_texture, normal_texture, mask_texture, emissive_texture, linear_repeat), 1.);
+fn fs_weather_sky(@builtin(position) pos: vec4<f32>) -> SkyOutput {
+    return sky_output(weather_background(camera, sky_ray(pos)));
+}
+
+@fragment
+fn fs_retail_sky(@builtin(position) pos: vec4<f32>) -> SkyOutput {
+    return sky_output(retail_background(camera, sky_ray(pos), base_color_texture, normal_texture, mask_texture, emissive_texture, linear_repeat));
 }

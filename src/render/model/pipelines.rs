@@ -66,10 +66,7 @@ pub(crate) fn create_sky_pipeline(
             entry_point: Some(if layers.is_some() { "fs_retail_sky" } else { "fs_weather_sky" }),
             targets: &[
                 Some(POST_FORMAT.into()),
-                Some(wgpu::ColorTargetState {
-                    write_mask: wgpu::ColorWrites::empty(),
-                    ..POST_FORMAT.into()
-                }),
+                Some(POST_FORMAT.into()),
             ],
             compilation_options: Default::default(),
         }),

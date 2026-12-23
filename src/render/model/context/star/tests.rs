@@ -167,9 +167,24 @@ fn star_impulse() -> Result<()> {
             pass.set_scissor_rect(center * 8, 67 * 8, 8, 8);
             pass.draw(0..3, 0..1);
         }
+        {
+            // Mark the impulse as a weighted emissive surface (delta = (0,0,0,1) -> o0.w = 1)
+            // so star_source_fs extracts the unit impulse directly via BrightPass + GlareSource.
+            let _ = target.post_process_write(
+                &mut encoder,
+                "point glare mask",
+                &post.glare_delta,
+                wgpu::Color {
+                    r: 0.,
+                    g: 0.,
+                    b: 0.,
+                    a: 1.,
+                },
+            );
+        }
         let star = post.stars.as_ref().unwrap();
         star.draw(&target, &mut encoder);
-        assert_eq!(encoder.stats.render_passes, 2 + usize::from(rounds) * 4);
+        assert_eq!(encoder.stats.render_passes, 3 + usize::from(rounds) * 4);
         ctx.queue().submit([encoder.raw.finish()]);
         let values = gpu::read_texture_rgba16f(&ctx, star.sum.texture(), 240, 135)?;
         let mut sum = [0.; 3];
@@ -272,8 +287,10 @@ fn star_impulse() -> Result<()> {
 }
 
 /// Regression for P0-3: verify GameSqrtUnorm composites sqrt-space glare in sqrt
-/// space (no ~2.2x dark-background double-sqrt brightening), applies glaremerge.0
-/// desaturation, and extracts sub-1.0 highlights above 2.5/255 without peak - 1 cutoff.
+/// space (no ~2.2x dark-background double-sqrt brightening), applies retail glaremerge.0
+/// with cMergeWeight.z = 10.0, squares BrightPass via glaresource.0:31, extracts sub-1.0
+/// weighted emissive surfaces without peak - 1 cutoff, and outputs zero bloom on matte
+/// diffuse surfaces (weight = 0) and unweighted dim backgrounds (delta == 0, peak < 1).
 #[test]
 fn game_sqrt_glare_space_and_threshold() -> Result<()> {
     let ctx = context()?;
@@ -288,26 +305,30 @@ fn game_sqrt_glare_space_and_threshold() -> Result<()> {
     let idx = u32(floor(p.x));
     if idx == 0u {
         // Dark background (scene = 0) + dim neutral sqrt glare g = 0.2.
-        // glare_merge(0.2, 1.0): s = 0.6, w = 0.2 -> mix(0.3, 0.2, 0.2) = 0.28.
-        // Squaring back to linear then sqrt output must NOT double-sqrt to sqrt(0.28)=0.53.
-        let g = glare_merge(vec3f(0.2), 1.0);
+        // Retail glare_merge(0.2, 10.0): s = 0.6, w = sat(0.6*10/3) = 1.0 -> exact 0.2.
+        // Squaring back to linear then sqrt output must NOT double-sqrt to sqrt(0.2)=0.447.
+        let g = glare_merge(vec3f(0.2), 10.0);
         let linear = g * g;
         let out = game_signal(tonemap_lut(linear));
         return vec4f(out, g.r);
     }
     if idx == 1u {
-        // Chromatic dim glare (0.3, 0.0, 0.0): glare_merge desaturates toward 0.5*0.3=0.15.
-        let g = glare_merge(vec3f(0.3, 0.0, 0.0), 1.0);
+        // Ultra-dim chromatic glare (0.03, 0, 0) with retail z = 10.0:
+        // s = 0.03, w = sat(0.03*10/3) = 0.1 -> mix(0.015, v, 0.1) = (0.0165, 0.0135, 0.0135).
+        let g = glare_merge(vec3f(0.03, 0.0, 0.0), 10.0);
         return vec4f(g, 1.0);
     }
     if idx == 2u {
-        // Bright chromatic glare (3.0, 0.0, 0.0): s*1/3 = 1.0 -> preserves full chroma.
-        let g = glare_merge(vec3f(3.0, 0.0, 0.0), 1.0);
+        // Bright chromatic glare (0.5, 0, 0) with retail z = 10.0: s*10/3 >= 1 -> exact (0.5, 0, 0).
+        let g = glare_merge(vec3f(0.5, 0.0, 0.0), 10.0);
         return vec4f(g, 1.0);
     }
-    // Sub-1.0 scene radiance (0.25) with post.mask.y = 1.0 (GameSqrtUnorm) must
-    // extract sqrt(0.25) = 0.5 without the legacy peak - 1 cutoff.
-    return vec4f(bloom_tap(vec2f(0.5)), 1.0);
+    // Sample bloom_tap at the corresponding column of the 3x1 test scene/delta strip:
+    // col 0 (idx 3): weighted sub-1.0 emissive (0.25, delta=(0,0,0,1)) -> sqrt(0.25)*1^2 = 0.5
+    // col 1 (idx 4): weighted matte diffuse (0.25, delta=(-0.25,-0.25,-0.25,1)) -> 0.0
+    // col 2 (idx 5): unweighted dim blue card ((0.04,0.08,0.15), delta=(0,0,0,0)) -> 0.0
+    let col = f32(idx - 3u);
+    return vec4f(bloom_tap(vec2f((col + 0.5) / 3.0, 0.5)), 1.0);
 }"#
             )
             .into(),
@@ -321,8 +342,8 @@ fn game_sqrt_glare_space_and_threshold() -> Result<()> {
         "sqrt_glare_probe",
         POST_FORMAT,
     );
-    let src_view = create_post_texture_view(device, "sqrt glare src", 1, 1);
-    let delta_view = create_post_texture_view(device, "sqrt glare delta", 1, 1);
+    let src_view = create_post_texture_view(device, "sqrt glare src", 3, 1);
+    let delta_view = create_post_texture_view(device, "sqrt glare delta", 3, 1);
     let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("sqrt glare probe uniform"),
         contents: bytemuck::bytes_of(&PostUniform {
@@ -342,42 +363,101 @@ fn game_sqrt_glare_space_and_threshold() -> Result<()> {
         &src_view,
         "sqrt glare probe group",
     );
-    let texture = gpu::create_target_texture(device, 4, 1, POST_FORMAT);
+    let texture = gpu::create_target_texture(device, 6, 1, POST_FORMAT);
     let view = texture.create_view(&Default::default());
     let mut encoder = encoder(&ctx);
     {
-        // Clear src_tex to linear 0.25 and delta_tex to 0.0 for pixel 3 bloom_tap check.
-        let _ = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("clear src"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &src_view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: 0.25,
-                        g: 0.25,
-                        b: 0.25,
-                        a: 1.0,
-                    }),
-                    store: wgpu::StoreOp::Store,
+        for (x, src, delta) in [
+            (
+                0u32,
+                wgpu::Color {
+                    r: 0.25,
+                    g: 0.25,
+                    b: 0.25,
+                    a: 1.0,
                 },
-            })],
-            ..Default::default()
-        });
-        let _ = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("clear delta"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &delta_view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
+                wgpu::Color {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 1.0,
                 },
-            })],
-            ..Default::default()
-        });
+            ),
+            (
+                1u32,
+                wgpu::Color {
+                    r: 0.25,
+                    g: 0.25,
+                    b: 0.25,
+                    a: 1.0,
+                },
+                wgpu::Color {
+                    r: -0.25,
+                    g: -0.25,
+                    b: -0.25,
+                    a: 1.0,
+                },
+            ),
+            (
+                2u32,
+                wgpu::Color {
+                    r: 0.04,
+                    g: 0.08,
+                    b: 0.15,
+                    a: 0.5,
+                },
+                wgpu::Color::TRANSPARENT,
+            ),
+        ] {
+            let load = if x == 0 {
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+            } else {
+                wgpu::LoadOp::Load
+            };
+            let fill_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("fill"),
+                source: wgpu::ShaderSource::Wgsl(
+                    format!(
+                        r#"
+@vertex fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {{
+    return vec4f(array(vec2f(-1,-1), vec2f(3,-1), vec2f(-1,3))[i], 0, 1);
+}}
+@fragment fn fs_src() -> @location(0) vec4f {{ return vec4f({},{},{},{}); }}
+@fragment fn fs_delta() -> @location(0) vec4f {{ return vec4f({},{},{},{}); }}
+"#,
+                        src.r, src.g, src.b, src.a, delta.r, delta.g, delta.b, delta.a
+                    )
+                    .into(),
+                ),
+            });
+            let empty_layout = device.create_pipeline_layout(&Default::default());
+            for (entry, target_view) in [("fs_src", &src_view), ("fs_delta", &delta_view)] {
+                let p = create_post_pipeline(
+                    device,
+                    &fill_shader,
+                    &empty_layout,
+                    entry,
+                    entry,
+                    POST_FORMAT,
+                );
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some(entry),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target_view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+                pass.set_pipeline(&p.gpu);
+                pass.set_scissor_rect(x, 0, 1, 1);
+                pass.draw(0..3, 0..1);
+            }
+        }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("sqrt glare probe"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -396,23 +476,35 @@ fn game_sqrt_glare_space_and_threshold() -> Result<()> {
         pass.draw(0..3, 0..1);
     }
     ctx.queue().submit([encoder.raw.finish()]);
-    let px = gpu::read_texture_rgba16f(&ctx, &texture, 4, 1)?;
-    // Pixel 0: g = 0.28; linear = 0.0784; tonemapped sqrt stays ~0.276 (far below old sqrt(0.28)=0.529).
-    assert!((px[0][3] - 0.28).abs() < 0.002, "glare_merge(0.2)={:?}", px[0]);
+    let px = gpu::read_texture_rgba16f(&ctx, &texture, 6, 1)?;
+    // Pixel 0: g = 0.2; linear = 0.04; tonemapped sqrt stays ~0.198 (not double-sqrt 0.447).
+    assert!((px[0][3] - 0.2).abs() < 0.002, "glare_merge(0.2, 10)={:?}", px[0]);
     assert!(
-        (px[0][0] - 0.276).abs() < 0.01,
+        (px[0][0] - 0.198).abs() < 0.01,
         "GameSqrtUnorm dark-bg glare must stay in sqrt space: {:?}",
         px[0]
     );
-    // Pixel 1: (0.3, 0, 0) -> s=0.3, w=0.1 -> mix(0.15, v, 0.1) = (0.165, 0.135, 0.135).
-    assert!((px[1][0] - 0.165).abs() < 0.002 && (px[1][1] - 0.135).abs() < 0.002);
-    // Pixel 2: (3.0, 0, 0) -> s=3.0, w=1.0 -> exact (3.0, 0, 0).
-    assert!((px[2][0] - 3.0).abs() < 0.005 && px[2][1].abs() < 0.001);
-    // Pixel 3: sub-1.0 scene radiance (0.25) extracts sqrt(0.25) = 0.5 in GameSqrtUnorm.
+    // Pixel 1: (0.03, 0, 0) -> s=0.03, w=0.1 -> (0.0165, 0.0135, 0.0135).
+    assert!((px[1][0] - 0.0165).abs() < 0.001 && (px[1][1] - 0.0135).abs() < 0.001);
+    // Pixel 2: (0.5, 0, 0) -> s*10/3 >= 1 -> exact (0.5, 0, 0).
+    assert!((px[2][0] - 0.5).abs() < 0.002 && px[2][1].abs() < 0.001);
+    // Pixel 3: weighted sub-1.0 emissive (0.25, weight=1) -> sqrt(0.25)*1^2 = 0.5.
     assert!(
         (px[3][0] - 0.5).abs() < 0.005,
-        "GameSqrtUnorm bloom_tap must extract sub-1.0 highlights: {:?}",
+        "GameSqrtUnorm bloom_tap must extract weighted sub-1.0 emissives: {:?}",
         px[3]
+    );
+    // Pixel 4: weighted matte diffuse (0.25, weight=0) -> exact 0.0 (no milky fog).
+    assert!(
+        px[4][0].abs() < 1e-4 && px[4][1].abs() < 1e-4 && px[4][2].abs() < 1e-4,
+        "Matte diffuse surface (weight=0) must produce zero bloom: {:?}",
+        px[4]
+    );
+    // Pixel 5: unweighted dim blue backdrop ((0.04,0.08,0.15), delta=0) -> exact 0.0.
+    assert!(
+        px[5][0].abs() < 1e-4 && px[5][1].abs() < 1e-4 && px[5][2].abs() < 1e-4,
+        "Unweighted dim background (peak<1, delta=0) must produce zero bloom: {:?}",
+        px[5]
     );
     Ok(())
 }
