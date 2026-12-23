@@ -392,7 +392,7 @@ fn resolve_surface_output(
         if nl <= 0. { continue; }
         let attenuation = local_attenuation(lamp,distance_to_light,l);
         if attenuation <= 0. { continue; }
-        let visibility = local_visibility(i,input.world_position);
+        let visibility = local_visibility(i, input.world_position, input.normal, l, hair || fur.x > 0.);
         local_diffuse += lamp.color.rgb * nl * attenuation * visibility;
         var response = vec3<f32>(0.);
         if hair {
@@ -480,8 +480,20 @@ fn resolve_surface_output(
     let light_factor = 0.35 + 0.65 * saturate(dot(direct_light + fill_light * camera.viewport.w, vec3<f32>(1.0)));
     let environment_fresnel = environment_fresnel_weight(dot(normal, view), f0, roughness);
     let environment_visibility = light_factor;
-    let environment_specular = select(reflected, vec3<f32>(0.), material.feature_params.y > 0.5)
+    var environment_specular = select(reflected, vec3<f32>(0.), material.feature_params.y > 0.5)
         * environment_fresnel * surface.bg_specular_weight * environment_visibility * strength;
+    if uses_legacy_colortable {
+        // characterlegacy.3:175-177, 228-277: 4th-power Fresnel, 0.679061115 scale,
+        // mad_sat luminance modulation, and mean(spec_tint)^2 attenuation.
+        let f4 = pow(1. - saturate(abs(dot(normal, view))), 4.);
+        let legacy_tint = mix(f0, vec3<f32>(1.), f4);
+        let legacy_amb = ambient * ambient_scale;
+        let legacy_luma = dot(legacy_amb * legacy_amb + direct_light + fill_light * camera.viewport.w, y601);
+        let legacy_mod = saturate(0.65 * legacy_luma + 0.35) * 0.679061115;
+        let mean_tint = dot(legacy_tint, vec3<f32>(1. / 3.));
+        environment_specular = select(reflected, vec3<f32>(0.), material.feature_params.y > 0.5)
+            * legacy_tint * (mean_tint * mean_tint) * legacy_mod * surface.bg_specular_weight * strength;
+    }
     let effector_lights = diffuse_weight * surface.base * effector_irrad;
     var cloth = character_cloth_lighting(surface.base, normal, normal_view, extra, input.color.b);
     if subshader == 2u { cloth.sheen *= surface.stocking_blend; }
@@ -504,7 +516,9 @@ fn resolve_surface_output(
     }
     let sheen_light = cloth.sheen * (1.0 - metalness)
         * (direct_light + 0.6 * ambient * ambient_scale * diffuse_ao * camera.viewport.w);
-    let direct_lobes = point_specular + direct_specular * camera.viewport.z * key_visibility;
+    // directionallighting.1:126-128: HALF (P0 == 3) enforces a 0.04 direct shadow visibility floor.
+    let spec_key_visibility = select(key_visibility, max(key_visibility, 0.04), half_type);
+    let direct_lobes = point_specular + direct_specular * camera.viewport.z * spec_key_visibility;
     let lit_specular = direct_lobes
         + (environment_specular * ambient_visibility + camera_fill) * camera.viewport.w;
     var opaque_lit = direct_diffuse * camera.viewport.z * key_visibility
@@ -577,7 +591,7 @@ fn resolve_surface_output(
         max(lit_luminance, 1.0),
         uses_character_colortable_emissive_scale,
     );
-    let unscaled_emissive = surface.emissive - surface.emissive_texture_term;
+    var unscaled_emissive = surface.emissive - surface.emissive_texture_term;
     var source_emissive = select(
         surface.emissive_texture_term,
         surface.color_table_emissive,
@@ -594,10 +608,14 @@ fn resolve_surface_output(
         let iris_ring_diff = max(dot(iris_diff_light, y601), 1.0);
         ring_emission *= iris_ring_amb * iris_ring_diff * joint_data.dynamic_emissive.rgb;
     }
-    // Apply MaterialParameterDynamic to the selected source term, including
-    // characterinc, whose toon path bypasses the legacy luminance adjustment.
+    // Apply g_MaterialParameterDynamic uniformly across source_emissive,
+    // unscaled_emissive (g_EmissiveColor), and ring_emission (avoiding double-multiply on iris).
     if material.draw_role_params.z >= 2. {
         source_emissive *= joint_data.dynamic_emissive.rgb;
+        unscaled_emissive *= joint_data.dynamic_emissive.rgb;
+        @if(!iris) {
+            ring_emission *= joint_data.dynamic_emissive.rgb;
+        }
     }
     let color = lit + unscaled_emissive + ring_emission;
 
@@ -612,7 +630,7 @@ fn resolve_surface_output(
     let pre_glass_rgb = color_layers.main + color_layers.emissive;
     let scaled_direct_specular = select(
         vec3<f32>(0.0),
-        direct_specular * camera.viewport.z * key_visibility,
+        direct_specular * camera.viewport.z * spec_key_visibility,
         lighting_enabled,
     );
     var water_deep_lit: vec3<f32>;

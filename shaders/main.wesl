@@ -473,14 +473,14 @@ fn write_scatter_guide(input: VertexOutput, extra: ExtraProperties, layers: Surf
         }
     } else if params.w > 0. && params.y > 0. && amount > 0. && controls.x != 1. {
         let rate = select(1., transmission_mask, controls.w > 0.);
-        // The RGB glare delta is untouched. Its unused alpha carries
-        // projected width. Scatter unweighted light, then multiply the
-        // correction by this pixel's albedo, power and mask.
-        let width = params.w * length(transpose(camera.view_proj)[0].xyz);
+        // The RGB glare delta is untouched. Its unused alpha carries the
+        // per-pixel SSS blend weight (P60 * rate * amount) so fs_x and fs_y
+        // can blend back at both passes (subsurfaceblur.0:355 / .2:351),
+        // while guide.rgb carries unweighted albedo.
         (*split).light_depth = vec4<f32>(layers.light_diffuse * input.modulation.rgb, depth);
         let tag = 1. + (row + clamp(controls.y, 0., 6.) * 32.) / 1024.;
-        (*split).guide = vec4<f32>(layers.surface_base * (params.y * rate * amount), tag);
-        return width;
+        (*split).guide = vec4<f32>(layers.surface_base, tag);
+        return params.y * rate * amount;
     }
     return layers.output.glare_delta.a;
 }

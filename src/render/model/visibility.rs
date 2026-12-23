@@ -241,6 +241,18 @@ pub(super) fn raw_format(mode: AoMode) -> Format {
     }
 }
 
+pub(super) fn depth_pyramid_levels([w, h]: [u32; 2]) -> u32 {
+    (w.max(h).max(1).ilog2() + 1).min(5)
+}
+
+pub(super) fn depth_pyramid_bytes(size: [u32; 2]) -> u64 {
+    (0..depth_pyramid_levels(size))
+        .map(|level| {
+            u64::from((size[0] >> level).max(1)) * u64::from((size[1] >> level).max(1)) * 2
+        })
+        .sum()
+}
+
 impl Targets {
     fn new(viewport: [u32; 2], options: ModelRenderOptions) -> Self {
         Self {
@@ -518,7 +530,7 @@ pub(super) fn temporal_layout() -> Vec<LayoutEntry> {
     entries
 }
 
-fn ao_pipelines(device: &wgpu::Device, mode: AoMode) -> [wgpu::RenderPipeline; 2] {
+fn ao_pipelines(device: &wgpu::Device, mode: AoMode) -> [wgpu::RenderPipeline; 4] {
     let ao_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("screen space ambient occlusion"),
         source: wgpu::ShaderSource::Wgsl(
@@ -551,6 +563,8 @@ fn ao_pipelines(device: &wgpu::Device, mode: AoMode) -> [wgpu::RenderPipeline; 2
     [
         fullscreen("fs_occlusion", raw_format(mode)),
         fullscreen("fs_bilateral", Format::Rg16Float),
+        fullscreen("fs_prefilter_depth0", Format::R16Float),
+        fullscreen("fs_prefilter_depth_mip", Format::R16Float),
     ]
 }
 
@@ -649,6 +663,9 @@ impl TemporalAo {
 struct AmbientTargets {
     temporal: Option<TemporalAo>,
     depth: wgpu::TextureView,
+    pyramid_mips: Vec<wgpu::TextureView>,
+    prefilter0: Option<wgpu::BindGroup>,
+    prefilter_mips: Vec<wgpu::BindGroup>,
     raw: wgpu::TextureView,
     output: wgpu::TextureView,
     sample: wgpu::BindGroup,
@@ -666,7 +683,7 @@ pub(super) struct VisibilityPass {
     pipelines: HashMap<MaterialLayoutKind, [wgpu::RenderPipeline; 2]>,
     scene_camera: wgpu::BindGroup,
     cameras: [(wgpu::Buffer, wgpu::BindGroup); 4],
-    ao_pipelines: Option<[wgpu::RenderPipeline; 2]>,
+    ao_pipelines: Option<[wgpu::RenderPipeline; 4]>,
     shadow: Option<Vec<wgpu::TextureView>>,
     ambient: Option<AmbientTargets>,
     targets: Targets,
@@ -846,14 +863,88 @@ impl VisibilityPass {
                         ],
                     })
                 };
-                let [occlusion, bilateral] = self
+                let [occlusion, bilateral, prefilter0_pipe, prefilter_mip_pipe] = self
                     .ao_pipelines
                     .get_or_insert_with(|| ao_pipelines(device, targets.ao_mode));
-                let sample = group(1, occlusion, &depth);
+                let (pyramid_full, pyramid_mips, prefilter0, prefilter_mips) =
+                    if targets.ao_mode == AoMode::Gtao {
+                        let levels = depth_pyramid_levels(size);
+                        let pyramid_tex = device.create_texture(&wgpu::TextureDescriptor {
+                            label: Some("AO depth pyramid"),
+                            size: wgpu::Extent3d {
+                                width: size[0],
+                                height: size[1],
+                                depth_or_array_layers: 1,
+                            },
+                            mip_level_count: levels,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format: Format::R16Float,
+                            usage: Usage::RENDER_ATTACHMENT | Usage::TEXTURE_BINDING,
+                            view_formats: &[],
+                        });
+                        let full = pyramid_tex.create_view(&Default::default());
+                        let mips: Vec<_> = (0..levels)
+                            .map(|level| {
+                                pyramid_tex.create_view(&wgpu::TextureViewDescriptor {
+                                    base_mip_level: level,
+                                    mip_level_count: Some(1),
+                                    ..Default::default()
+                                })
+                            })
+                            .collect();
+                        let p0 = group(1, prefilter0_pipe, &depth);
+                        let pmips: Vec<_> = mips
+                            .iter()
+                            .take(mips.len().saturating_sub(1))
+                            .map(|prev| {
+                                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                                    label: Some("AO depth mip input"),
+                                    layout: &prefilter_mip_pipe.get_bind_group_layout(0),
+                                    entries: &[wgpu::BindGroupEntry {
+                                        binding: 2,
+                                        resource: wgpu::BindingResource::TextureView(prev),
+                                    }],
+                                })
+                            })
+                            .collect();
+                        (full, mips, Some(p0), pmips)
+                    } else {
+                        let dummy = texture(
+                            device,
+                            [1, 1],
+                            Format::R16Float,
+                            Usage::TEXTURE_BINDING,
+                            "AO depth dummy",
+                        )
+                        .create_view(&Default::default());
+                        (dummy, Vec::new(), None, Vec::new())
+                    };
+                let sample = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("AO occlusion inputs"),
+                    layout: &occlusion.get_bind_group_layout(0),
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: camera.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&depth),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(&pyramid_full),
+                        },
+                    ],
+                });
                 let blur = group(2, bilateral, &raw);
                 AmbientTargets {
                     temporal: targets.temporal.then(|| TemporalAo::new(device, size)),
                     depth,
+                    pyramid_mips,
+                    prefilter0,
+                    prefilter_mips,
                     raw,
                     output,
                     sample,
@@ -895,7 +986,30 @@ impl VisibilityPass {
                 &scene,
                 false,
             );
-            let [occlusion, bilateral] = self.ao_pipelines.as_ref().unwrap();
+            let [occlusion, bilateral, prefilter0_pipe, prefilter_mip_pipe] =
+                self.ao_pipelines.as_ref().unwrap();
+            if let Some(p0_group) = &ao.prefilter0 {
+                {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("AO depth pyramid mip0"),
+                        color_attachments: &[attachment(&ao.pyramid_mips[0])],
+                        ..Default::default()
+                    });
+                    pass.set_pipeline(prefilter0_pipe);
+                    pass.set_bind_group(0, p0_group, &[]);
+                    pass.draw(0..3, 0..1);
+                }
+                for (group, out) in ao.prefilter_mips.iter().zip(ao.pyramid_mips.iter().skip(1)) {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("AO depth pyramid mip"),
+                        color_attachments: &[attachment(out)],
+                        ..Default::default()
+                    });
+                    pass.set_pipeline(prefilter_mip_pipe);
+                    pass.set_bind_group(0, group, &[]);
+                    pass.draw(0..3, 0..1);
+                }
+            }
             for (pipeline, group, out) in [
                 (occlusion, &ao.sample, &ao.raw),
                 (bilateral, &ao.blur, &ao.output),
@@ -1080,12 +1194,20 @@ pub(super) fn prepare(
         }
     }
     if let Some([w, h]) = targets.ao {
+        let gtao_level = match options.ao_mode {
+            AoMode::Gtao => match options.quality_tier {
+                QualityTier::High | QualityTier::Auto => 2.,
+                QualityTier::Medium | QualityTier::Low => 1.,
+            },
+            _ => 0.,
+        };
         camera.occlusion_params = [
             w as f32,
             h as f32,
             (radius * 0.095).clamp(0.035, 1.0),
-            f32::from(options.ao_mode == AoMode::Gtao),
+            gtao_level,
         ];
+        camera.local_counts[1] = ctx.targets.temporal.samples();
     }
 }
 

@@ -77,7 +77,6 @@ pub(super) struct TemporalSequence {
 }
 
 impl TemporalSequence {
-    #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
     pub(super) fn samples(&self) -> u32 {
         self.samples
     }

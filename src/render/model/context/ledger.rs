@@ -135,6 +135,27 @@ impl FrameResourceLedger {
         });
         self.peak_bytes = self.peak_bytes.saturating_add(bytes);
     }
+    fn target_with_bytes(
+        &mut self,
+        name: &'static str,
+        format: F,
+        size: [u32; 2],
+        samples: u32,
+        layers: u32,
+        bytes: u64,
+    ) {
+        self.targets.push(FrameTargetCost {
+            name,
+            format,
+            size,
+            samples,
+            layers,
+            bytes,
+            first_pass: 0,
+            last_pass: self.passes.len() - 1,
+        });
+        self.peak_bytes = self.peak_bytes.saturating_add(bytes);
+    }
     fn hdr(&mut self, name: &'static str, size: [u32; 2], samples: u32) {
         self.target(name, POST_FORMAT, size, samples, 1);
         if samples > 1 {
@@ -180,6 +201,9 @@ impl FramePlan {
                 AmbientOcclusion => {
                     let ao = ao_size.unwrap();
                     l.pass(p, "AO depth", ao, 1, &[]);
+                    if o.ao_mode == AoMode::Gtao {
+                        l.pass(p, "AO depth pyramid", ao, 1, &[F::R16Float]);
+                    }
                     l.pass(p, "AO raw", ao, 1, &[visibility::raw_format(o.ao_mode)]);
                     l.pass(p, "AO bilateral", ao, 1, &[F::Rg16Float]);
                     if o.temporal_ao() {
@@ -267,6 +291,16 @@ impl FramePlan {
                 l.target("AO history", F::Rg16Float, ao, 1, 1);
             }
             l.target("AO depth", F::Depth32Float, ao, 1, 1);
+            if o.ao_mode == AoMode::Gtao {
+                l.target_with_bytes(
+                    "AO depth pyramid",
+                    F::R16Float,
+                    ao,
+                    1,
+                    visibility::depth_pyramid_levels(ao),
+                    visibility::depth_pyramid_bytes(ao),
+                );
+            }
             l.target("AO raw", visibility::raw_format(o.ao_mode), ao, 1, 1);
             l.target("AO bilateral", F::Rg16Float, ao, 1, 1);
         }
@@ -469,8 +503,8 @@ mod tests {
         plan.add(Phase::AmbientOcclusion, &[], &[]);
         for (ao_mode, quality_tier, bytes) in [
             (AoMode::Ssao, QualityTier::High, 8_294_400),
-            (AoMode::Gtao, QualityTier::High, 6_220_800),
-            (AoMode::Gtao, QualityTier::Medium, 1_555_200),
+            (AoMode::Gtao, QualityTier::High, 7_601_640),
+            (AoMode::Gtao, QualityTier::Medium, 1_900_200),
         ] {
             let o = ModelRenderOptions {
                 ao_mode,

@@ -18,44 +18,128 @@ fn position_at(coord: vec2<i32>) -> vec3<f32> {
     return world.xyz/world.w;
 }
 
+// Convert hardware Depth32F to view-space linear Z (R16Float) for mip 0 of the GTAO depth pyramid.
+@fragment
+fn fs_prefilter_depth0(@builtin(position) pixel: vec4<f32>) -> @location(0) f32 {
+    let p = vec2<i32>(pixel.xy);
+    let depth = textureLoad(scene_depth, p, 0);
+    if depth >= 1. { return 65504.; }
+    let world = position_at(p);
+    let z = dot(camera.camera_position.xyz - world, camera.view_dir.xyz);
+    return clamp(z, 0.001, 65504.);
+}
+
+// gtaoprefilterdepth.0:31-50 edge-preserving weighted 2x2 linear depth downsample.
+@fragment
+fn fs_prefilter_depth_mip(@builtin(position) pixel: vec4<f32>) -> @location(0) f32 {
+    let p = vec2<i32>(pixel.xy);
+    let prev_size = vec2<i32>(textureDimensions(source));
+    let base = p * 2;
+    let d0 = textureLoad(source, clamp(base + vec2<i32>(0, 0), vec2<i32>(0), prev_size - 1), 0).r;
+    let d1 = textureLoad(source, clamp(base + vec2<i32>(1, 0), vec2<i32>(0), prev_size - 1), 0).r;
+    let d2 = textureLoad(source, clamp(base + vec2<i32>(0, 1), vec2<i32>(0), prev_size - 1), 0).r;
+    let d3 = textureLoad(source, clamp(base + vec2<i32>(1, 1), vec2<i32>(0), prev_size - 1), 0).r;
+    let d_min = min(min(d0, d1), min(d2, d3));
+    if d_min >= 65500. { return 65504.; }
+    let inv_range = 1. / max(d_min * 0.15, 0.05);
+    let w0 = saturate(1. - abs(d0 - d_min) * inv_range);
+    let w1 = saturate(1. - abs(d1 - d_min) * inv_range);
+    let w2 = saturate(1. - abs(d2 - d_min) * inv_range);
+    let w3 = saturate(1. - abs(d3 - d_min) * inv_range);
+    let sum_w = max(w0 + w1 + w2 + w3, 1e-5);
+    return clamp((d0 * w0 + d1 * w1 + d2 * w2 + d3 * w3) / sum_w, 0.001, 65504.);
+}
+
+fn pyramid_sample(uv: vec2<f32>, mip: i32) -> vec4<f32> {
+    let mip_size = vec2<i32>(textureDimensions(source, mip));
+    let q = clamp(vec2<i32>(floor(uv * vec2<f32>(mip_size))), vec2<i32>(0), mip_size - 1);
+    let z = textureLoad(source, q, mip).r;
+    let clip_pt = camera.inverse_view_proj * vec4<f32>(uv * vec2<f32>(2., -2.) + vec2<f32>(-1., 1.), 0.5, 1.);
+    let ray = clip_pt.xyz / clip_pt.w - camera.camera_position.xyz;
+    let ray_z = max(dot(-ray, camera.view_dir.xyz), 1e-6);
+    return vec4<f32>(camera.camera_position.xyz + ray * (z / ray_z), z);
+}
+
+// 64x64 Hilbert curve index (matching retail GTAO 64x64 Hilbert LUT without an extra texture slot).
+fn hilbert64(px: u32, py: u32) -> u32 {
+    var x = px & 63u;
+    var y = py & 63u;
+    var index = 0u;
+    for (var level = 32u; level > 0u; level >>= 1u) {
+        let rx = u32((x & level) != 0u);
+        let ry = u32((y & level) != 0u);
+        index += level * level * ((3u * rx) ^ ry);
+        if ry == 0u {
+            if rx == 1u {
+                x = 63u - x;
+                y = 63u - y;
+            }
+            let t = x;
+            x = y;
+            y = t;
+        }
+    }
+    return index;
+}
+
 // Integral of the projected cosine over one visible arc in a view-aligned slice.
 fn arc(h: f32, n: f32) -> f32 {
     return 0.25 * (-cos(2.*h-n) + cos(n) + 2.*h*sin(n));
 }
 
-// Two azimuth slices, two samples on each side. No temporal or velocity inputs.
+// gtaomainpass.0 / gtaomainpass_high.0: Hilbert + R2 temporal frame rotation,
+// golden-ratio step jitter, 5-level linear depth mip selection, thickness falloff,
+// and 2x2 (Medium/Low) or 6x3 (High) slice/step budget.
 fn gtao(p: vec2<i32>, center: vec3<f32>, view: vec3<f32>, normal: vec3<f32>, pixels: f32, radius: f32) -> f32 {
-    let phase = f32((p.x & 1) + 2 * (p.y & 1)) * 0.39269908;
+    let frame_idx = camera.local_counts.y & 63u;
+    let h_idx = f32(hilbert64(u32(p.x), u32(p.y)) + 288u * frame_idx);
+    let noise_slice = fract(h_idx * 0.754877687);
+    let noise_step = fract(h_idx * 0.569840312);
+    let high_tier = camera.occlusion_params.w > 1.5;
+    let slice_count = select(2, 6, high_tier);
+    let step_count = select(2, 3, high_tier);
+    let slice_step = 3.14159265 / f32(slice_count);
+    let dims = camera.occlusion_params.xy;
+    let max_mip = max(i32(textureNumLevels(source)) - 1, 0);
     var visible = 0.;
     var total = 0.;
-    for (var i = 0; i < 2; i++) {
-        let a = phase + f32(i)*1.57079633;
-        let dir = vec2<f32>(cos(a),sin(a));
-        let axis = camera.view_right.xyz*dir.x - camera.view_up.xyz*dir.y;
-        let tangent = normalize(axis-view*dot(axis,view));
-        let projected = vec2<f32>(dot(normal,view),dot(normal,tangent));
+    for (var i = 0; i < slice_count; i++) {
+        let a = (f32(i) + noise_slice) * slice_step;
+        let dir = vec2<f32>(cos(a), sin(a));
+        let axis = camera.view_right.xyz * dir.x - camera.view_up.xyz * dir.y;
+        let tangent = normalize(axis - view * dot(axis, view));
+        let projected = vec2<f32>(dot(normal, view), dot(normal, tangent));
         let weight = length(projected);
         if weight < 1e-5 { continue; }
-        let angle = atan2(projected.y, max(projected.x,1e-6));
+        let angle = atan2(projected.y, max(projected.x, 1e-6));
+        let jitter = fract(noise_step + 0.618034005 * f32(i));
         for (var side = -1; side <= 1; side += 2) {
-            let n = f32(side)*angle;
+            let n = f32(side) * angle;
             let limit = 1.57079633 + n;
             var horizon = limit;
-            for (var j = 0; j < 2; j++) {
-                let step_px = max(1.,pixels * select(0.16,0.66,j==1));
-                let q = p + vec2<i32>(round(dir * f32(side)*step_px));
-                if any(q<vec2<i32>(0)) || any(q>=vec2<i32>(textureDimensions(scene_depth))) { continue; }
-                let delta = position_at(q)-center;
+            for (var j = 0; j < step_count; j++) {
+                let t_step = (f32(j) + jitter) / f32(step_count);
+                let step_px = max(1., pixels * pow(t_step, 1.3));
+                let sample_px = vec2<f32>(p) + 0.5 + dir * (f32(side) * step_px);
+                if any(sample_px < vec2<f32>(0.)) || any(sample_px >= dims) { continue; }
+                let mip = clamp(i32(floor(log2(max(step_px, 1.)) - 3.3)), 0, max_mip);
+                let sample_pos = pyramid_sample(sample_px / dims, mip);
+                if sample_pos.w >= 65500. { continue; }
+                let delta = sample_pos.xyz - center;
                 let d = length(delta);
-                if d < 1e-6 || d >= radius { continue; }
-                let h = acos(clamp(dot(view,delta)/d,-1.,1.)) + 0.045;
-                horizon = min(horizon,mix(h,limit,smoothstep(0.25,1.,d/radius)));
+                if d < 1e-6 { continue; }
+                // Thickness heuristic (gtaomainpass.0:154-159) attenuates thin-occluder halos.
+                let dv = dot(delta, view);
+                let d_falloff = length(delta + view * (0.25 * dv));
+                if d_falloff >= radius { continue; }
+                let h = acos(clamp(dv / d, -1., 1.)) + 0.045;
+                horizon = min(horizon, mix(h, limit, smoothstep(0.25, 1., d_falloff / radius)));
             }
-            visible += weight * arc(horizon,n);
-            total += weight * arc(limit,n);
+            visible += weight * arc(horizon, n);
+            total += weight * arc(limit, n);
         }
     }
-    return clamp((visible+1e-5)/(total+1e-5),0.12,1.);
+    return clamp((visible + 1e-5) / (total + 1e-5), 0.12, 1.);
 }
 
 @fragment

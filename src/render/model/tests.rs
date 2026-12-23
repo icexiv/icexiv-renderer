@@ -1589,9 +1589,9 @@ fn model_shader_scales_only_character_colortable_emissive_by_lit_luminance() {
         "let uses_character_colortable_emissive_scale = material.properties.x > 0.5 && material.family_params.y > 0.5;",
         "let lit_luminance = dot(lit, vec3<f32>(0.29891, 0.58661, 0.11448));",
         "select(1.0, max(lit_luminance, 1.0), uses_character_colortable_emissive_scale)",
-        "let unscaled_emissive = surface.emissive - surface.emissive_texture_term;",
+        "var unscaled_emissive = surface.emissive - surface.emissive_texture_term;",
         "select(surface.emissive_texture_term, surface.color_table_emissive, uses_character_colortable_emissive_scale)",
-        "let color = lit + unscaled_emissive + surface.ring_emission;",
+        "let color = lit + unscaled_emissive + ring_emission;",
         "source_emissive * color_table_emissive_scale)",
         "let color_layers = dissolve_color(dissolve_state, aura.main, aura.emissive);",
         "out.color = vec4<f32>(color_layers.main + color_layers.emissive, surface.alpha);",
@@ -4419,7 +4419,8 @@ fn material_character_color_channels_follow_shader_family() {
     });
     assert_eq!(material_character_color_channels(&material).mesh, [0.0; 4]);
 
-    // iris family：左右眼色激活标记恒为 1.0，与 limbal 强度解耦；不写 character_option 避免触发回退覆写。
+    // iris family：左右眼色激活标记恒为 1.0，与 limbal 强度解耦；option/skin 写入 RGB 供
+    // iris.1:93-109 虹膜混入与眼白肤色调制，alpha 保持 0.0 避免触发非 Iris 回退覆写。
     material.shader_package_name = Some("iris.shpk".to_string());
     material.character_colors = Some(crate::render::ModelMaterialCharacterColors {
         colors: crate::render::CharacterAppearanceColors {
@@ -4432,7 +4433,8 @@ fn material_character_color_channels_follow_shader_family() {
     let channels = material_character_color_channels(&material);
     assert_eq!(channels.left_iris, [0.10, 0.50, 0.20, 1.0]);
     assert_eq!(channels.right_iris, [0.50, 0.20, 0.60, 1.0]);
-    assert_eq!(channels.option, [0.0; 4]);
+    assert_eq!(channels.option, [0.40, 0.60, 0.80, 0.0]);
+    assert_eq!(channels.skin[3], 0.0);
 
     // charactertattoo family：收特征色。
     material.shader_package_name = Some("charactertattoo.shpk".to_string());
@@ -6229,8 +6231,44 @@ fn point_specular_uses_shadowed_attenuation_and_material_lobes() {
         "legacy_reflection_lobe(",
         "ggx_dg(normal, half_vector, normal_view, nl, direct_roughness, dual",
         "attenuation * visibility",
-        "local_visibility(i, input.world_position)",
+        "local_visibility(i, input.world_position, input.normal, l,",
     ] {
         assert!(points.contains(term), "{term}");
     }
+}
+
+#[test]
+fn v060_static_p1_p2_shader_invariants() {
+    // P1-5: SSS bilinear textureSampleLevel + X/Y blend-back.
+    let sss = include_str!(concat!(env!("OUT_DIR"), "/sss_1x.wgsl"));
+    assert!(sss.contains("textureSampleLevel(source, linear_clamp, uv, 0.0)"));
+    assert!(sss.contains("textureSampleLevel(light_depth, linear_clamp, uv, 0.0)"));
+    assert!(sss.contains("mix(center, blurred, weight)"));
+    assert!(sss.contains("mix(center_x, blurred, weight)"));
+
+    // P1-6: retail -attenuation.tex LUT + 1/d^p + linear spotlight cone + receiver normal shadow bias.
+    let pbr = include_str!(concat!(env!("OUT_DIR"), "/model_characterpbr.wgsl"));
+    assert!(pbr.contains("ATTEN_LUT_TAIL"));
+    assert!(pbr.contains("attenuation_lut(u)"));
+    assert!(pbr.contains("saturate((cos_theta - light.cone.w) / max(light.inner_cos - light.cone.w, 1e-5))"));
+    assert!(pbr.contains("let biased_world = world + n_unit * (base_bias * slope);"));
+
+    // P1-7: characterlegacy 4th-power env specular (0.679061115) & HALF 0.04 shadow floor.
+    assert!(pbr.contains("0.679061115"));
+    assert!(pbr.contains("pow(1.0 - saturate(abs(dot(normal, view))), 4.0)"));
+    assert!(pbr.contains("select(key_visibility, max(key_visibility, 0.04), half_type)"));
+
+    // P1-8: GTAO Hilbert/R2 temporal rotation + 5-level depth pyramid + thickness heuristic + High 6x3.
+    let ssao = include_str!(concat!(env!("OUT_DIR"), "/ssao.wgsl"));
+    assert!(ssao.contains("fn fs_prefilter_depth0"));
+    assert!(ssao.contains("fn fs_prefilter_depth_mip"));
+    assert!(ssao.contains("fn hilbert64"));
+    assert!(ssao.contains("0.754877687"));
+    assert!(ssao.contains("0.618034005"));
+    assert!(ssao.contains("select(2, 6, high_tier)"));
+    assert!(ssao.contains("select(2, 3, high_tier)"));
+
+    // P2-9: g_MaterialParameterDynamic covers source_emissive, unscaled_emissive, and ring_emission.
+    assert!(pbr.contains("unscaled_emissive *= joint_data.dynamic_emissive.rgb;"));
+    assert!(pbr.contains("ring_emission *= joint_data.dynamic_emissive.rgb;"));
 }

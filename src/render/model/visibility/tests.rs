@@ -246,6 +246,15 @@ fn focus_preserves_frustum_slices_and_snaps_to_texels() {
     assert!(c.cascade_splits.windows(2).all(|s| s[1] > s[0]));
 }
 
+#[test]
+fn gtao_depth_pyramid_levels_and_byte_budget() {
+    assert_eq!(depth_pyramid_levels([1, 1]), 1);
+    assert_eq!(depth_pyramid_levels([4, 4]), 3);
+    assert_eq!(depth_pyramid_levels([960, 540]), 5);
+    assert_eq!(depth_pyramid_bytes([960, 540]), 1_380_840);
+    assert_eq!(depth_pyramid_bytes([480, 270]), 345_000);
+}
+
 #[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
 impl ModelRenderContext {
     pub(crate) fn ao_depth(&self) -> &wgpu::Texture {

@@ -32,20 +32,27 @@ fn point_shadow_face(direction: vec3<f32>) -> u32 {
     return select(first, second, (bit != 0u) != (face == 2u));
 }
 
-fn local_visibility(index: u32, world: vec3<f32>) -> f32 {
+fn local_visibility(index: u32, world: vec3<f32>, normal: vec3<f32>, light_dir: vec3<f32>, half_bias: bool) -> f32 {
     let light = camera.local_lights[index];
     let slot = light.shadow_slot;
     if slot >= 4u { return 1.; }
     let info = camera.shadow_info[slot];
     if info.x != index || info.z == 0u { return 1.; }
+    // pointlighting.1:57-80 / spotlighting.1:52-75: receiver normal bias
+    // N * bias * (1 - sat(|N·L| / threshold)), halved on hair/fur.
+    let n_len = max(length(normal), 1e-6);
+    let n_unit = normal / n_len;
+    let base_bias = select(0.012, 0.006, half_bias) * max(light.radius * 0.05, 0.15);
+    let slope = 1. - saturate(abs(dot(n_unit, light_dir)) / 0.85);
+    let biased_world = world + n_unit * (base_bias * slope);
     var face = 0u;
     let width = textureDimensions(point_shadows).x;
     var side = width;
     if info.y == 0u {
         side = width/2u;
-        face = point_shadow_face(world-light.position.xyz);
+        face = point_shadow_face(biased_world-light.position.xyz);
     }
-    let clip = camera.shadow_projection[slot*4u+face] * vec4<f32>(world,1.);
+    let clip = camera.shadow_projection[slot*4u+face] * vec4<f32>(biased_world,1.);
     if clip.w <= 0. { return 1.; }
     let ndc = clip.xyz / clip.w;
     if info.y != 0u && (any(abs(ndc.xy)>vec2<f32>(1.)) || ndc.z<0. || ndc.z>1.) { return 1.; }

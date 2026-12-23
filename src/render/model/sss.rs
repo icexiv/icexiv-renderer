@@ -85,23 +85,47 @@ struct Filters {
 }
 
 pub(super) fn entries(fur: bool, samples: u32) -> Vec<wgpu::BindGroupLayoutEntry> {
-    (0..=5)
+    let mut list: Vec<_> = (0..=5)
         .filter(|&binding| match binding {
             3 | 4 => samples == 4,
             5 => !fur,
             _ => true,
         })
-        .map(|binding| wgpu::BindGroupLayoutEntry {
-            binding,
+        .map(|binding| {
+            let multisampled = matches!(binding, 3 | 4);
+            wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float {
+                        filterable: !fur && !multisampled,
+                    },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled,
+                },
+                count: None,
+            }
+        })
+        .collect();
+    if !fur {
+        list.push(wgpu::BindGroupLayoutEntry {
+            binding: 6,
             visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: matches!(binding, 3 | 4),
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        });
+        list.push(wgpu::BindGroupLayoutEntry {
+            binding: 7,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
             },
             count: None,
-        })
-        .collect()
+        });
+    }
+    list
 }
 
 impl Filters {
@@ -423,6 +447,14 @@ impl ScatterPass {
                 entries.push(wgpu::BindGroupEntry {
                     binding: 5,
                     resource: wgpu::BindingResource::TextureView(&target.post.glare_delta),
+                });
+                entries.push(wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::Sampler(&ctx.gpu.post_sampler),
+                });
+                entries.push(wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: ctx.frame.camera_buffer.as_entire_binding(),
                 });
             }
             let group = encoder.cache.bind(
