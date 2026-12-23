@@ -194,18 +194,16 @@ impl PointShadowPass {
                         0.,
                         1.,
                     );
-                    pass.set_bind_group(0, &self.faces[slot * 4 + face].1, &[]);
+                    let mut state = PassStateCache::default();
+                    state.set_bind_group0(&mut pass, &self.faces[slot * 4 + face].1);
                     for (i, model) in scene
                         .models
                         .iter()
                         .enumerate()
                         .filter(|(_, model)| model.surfaces_visible)
                     {
-                        pass.set_vertex_buffer(0, model.asset.vertex_buffer.slice(..));
-                        pass.set_index_buffer(
-                            model.asset.index_buffer.slice(..),
-                            wgpu::IndexFormat::Uint32,
-                        );
+                        state.set_vertex_buffer(&mut pass, &model.asset.vertex_buffer);
+                        state.set_index_buffer(&mut pass, &model.asset.index_buffer);
                         for batch in model.batches_for_lod(&scene.lods[i]) {
                             let is_character = batch.model_path.starts_with("chara/");
                             let is_map = batch.model_path.starts_with("bg/")
@@ -224,9 +222,10 @@ impl PointShadowPass {
                             {
                                 continue;
                             }
-                            pass.set_pipeline(&self.pipeline[&batch.layout]);
-                            draw_model_batch_range(
+                            state.set_pipeline(&mut pass, &self.pipeline[&batch.layout]);
+                            draw_model_batch_range_cached(
                                 &mut pass,
+                                &mut state,
                                 &model.joint_bind_group,
                                 &model.asset.material_bind_groups,
                                 &model.asset.surface_overlay_bind_groups,

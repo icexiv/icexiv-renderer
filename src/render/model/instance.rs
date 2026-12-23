@@ -137,7 +137,7 @@ pub(crate) fn flatten_model_with_options_and_skeleton<M: ModelRenderData + ?Size
             visor_part: crate::assets::model::helmet_set(path).is_some()
                 && mesh.submesh.as_ref().is_some_and(|s| s.attribute_names.iter().any(|a| a == "atr_vsr")),
             material_slot: prepared_mesh.material_slot,
-            material_bind_group_index: draw_batches.len(),
+            material_bind_group_index: 0,
             aura_parts: mesh.submesh.as_ref().map_or(0, |submesh| {
                 submesh.attribute_names.iter().fold(0, |mask, name| mask | match name.as_str() {
                     "atr_parts_a" => 0x20,
@@ -170,6 +170,8 @@ pub(crate) fn flatten_model_with_options_and_skeleton<M: ModelRenderData + ?Size
             transparent_triangles,
         });
     }
+
+    assign_material_bind_group_indices(&mut draw_batches);
 
     // The shader enables skinning for the entire instance when any joints
     // were registered (even vertices with the default single-joint binding).
@@ -450,50 +452,284 @@ pub(crate) fn sorted_scene_transparent_batches(
     sorted_scene_transformed_batches(instance_batches, transparent_sort_direction(yaw, pitch), |_, _| true, |_, _, _, c| c)
 }
 
+/// Maximum total transparent triangles for which global cross-group triangle
+/// interleaving is used. Above this threshold, render-state groups are ordered
+/// back-to-front as whole draws (with fast intra-group triangle sorting),
+/// preventing cross-equipment / cross-submesh draw-call fragmentation.
+pub(crate) const GLOBAL_INTERLEAVE_TRIANGLE_LIMIT: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MaterialBindingKey {
+    material_slot: usize,
+    layout: MaterialLayoutKind,
+    prepared_material: PreparedMaterial,
+    draw_role: ModelMeshDrawRole,
+    head_slot: bool,
+}
+
+/// Deduplicate `material_bind_group_index` across submeshes that produce
+/// bit-identical material and overlay bind groups.
+pub(crate) fn assign_material_bind_group_indices(draw_batches: &mut [DrawBatch]) -> usize {
+    let mut keys: Vec<MaterialBindingKey> = Vec::new();
+    for batch in draw_batches.iter_mut() {
+        let key = MaterialBindingKey {
+            material_slot: batch.material_slot,
+            layout: batch.layout,
+            prepared_material: batch.prepared_material,
+            draw_role: batch.draw_role,
+            head_slot: crate::assets::model::helmet_set(&batch.model_path).is_some(),
+        };
+        let index = keys.iter().position(|k| *k == key).unwrap_or_else(|| {
+            let idx = keys.len();
+            keys.push(key);
+            idx
+        });
+        batch.material_bind_group_index = index;
+    }
+    keys.len()
+}
+
+/// Complete render-state equivalence key for merging transparent submeshes
+/// within the same `ModelInstance` into a single draw call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TransparentStateKey<'a> {
+    pub(crate) material_bind_group_index: usize,
+    pub(crate) material_slot: usize,
+    pub(crate) layout: MaterialLayoutKind,
+    pub(crate) prepared_material: PreparedMaterial,
+    pub(crate) draw_role: ModelMeshDrawRole,
+    pub(crate) lod: u8,
+    pub(crate) lod_group: usize,
+    pub(crate) visor_part: bool,
+    pub(crate) aura_parts: u32,
+    pub(crate) aura_surface_compatible: bool,
+    pub(crate) dissolve_surface_compatible: bool,
+    pub(crate) character_alpha_split: bool,
+    pub(crate) model_path: &'a str,
+}
+
+/// Merged transparent submeshes sharing one render state and visibility predicate
+/// inside a `GpuModelAsset`.
+#[derive(Clone, Debug)]
+pub(crate) struct TransparentGroup {
+    pub(crate) representative_batch: usize,
+    pub(crate) batch_indices: Vec<usize>,
+    pub(crate) static_index_start: u32,
+    pub(crate) static_index_count: u32,
+    pub(crate) triangle_count: usize,
+}
+
+pub(crate) fn build_transparent_groups(
+    draw_batches: &[DrawBatch],
+) -> (Vec<TransparentGroup>, Vec<u32>) {
+    let mut groups: Vec<TransparentGroup> = Vec::new();
+    for (batch_index, batch) in draw_batches.iter().enumerate() {
+        if !batch.pass().sorts_back_to_front() || batch.transparent_triangles.is_empty() {
+            continue;
+        }
+        let key = batch.transparent_state_key();
+        if let Some(group) = groups
+            .iter_mut()
+            .find(|g| draw_batches[g.representative_batch].transparent_state_key() == key)
+        {
+            group.batch_indices.push(batch_index);
+            group.triangle_count += batch.transparent_triangles.len();
+        } else {
+            groups.push(TransparentGroup {
+                representative_batch: batch_index,
+                batch_indices: vec![batch_index],
+                static_index_start: 0,
+                static_index_count: 0,
+                triangle_count: batch.transparent_triangles.len(),
+            });
+        }
+    }
+    let total_indices: usize = groups.iter().map(|g| g.triangle_count * 3).sum();
+    let mut static_indices = Vec::with_capacity(total_indices);
+    for group in &mut groups {
+        group.static_index_start = static_indices.len() as u32;
+        for &batch_index in &group.batch_indices {
+            for tri in &draw_batches[batch_index].transparent_triangles {
+                static_indices.extend_from_slice(&tri.indices);
+            }
+        }
+        group.static_index_count = static_indices.len() as u32 - group.static_index_start;
+    }
+    (groups, static_indices)
+}
+
+/// Order-preserving descending IEEE-754 key matching `b.total_cmp(&a)` for
+/// back-to-front sorting via `u64` keys `(depth_sort_key << 32) | ordinal`.
+#[inline]
+pub(crate) fn depth_sort_key(depth: f32) -> u32 {
+    let bits = depth.to_bits();
+    let mask = if (bits & 0x8000_0000) != 0 {
+        0xFFFF_FFFF
+    } else {
+        0x8000_0000
+    };
+    !(bits ^ mask)
+}
+
 /// Build a common depth ordering from the active instances' posed triangles.
 /// Eye translation cancels when comparing depths in the same camera frame.
+#[cfg(test)]
 pub(crate) fn sorted_scene_transformed_batches(
     instance_batches: &[&[DrawBatch]],
     forward: glam::Vec3,
     visible: impl Fn(usize, &DrawBatch) -> bool,
     world: impl Fn(usize, &DrawBatch, usize, glam::Vec3) -> glam::Vec3,
 ) -> SortedSceneTransparentDraws {
-    let mut triangles = Vec::new();
+    let mut total_triangles = 0usize;
     for (instance_index, batches) in instance_batches.iter().enumerate() {
-        for (batch_index, batch) in batches.iter().enumerate() {
+        for batch in *batches {
             if visible(instance_index, batch) && batch.pass().sorts_back_to_front() {
-                triangles.extend(batch.transparent_triangles.iter().enumerate().map(|(ordinal, triangle)| {
-                    let depth = world(instance_index, batch, ordinal, triangle.center.into()).dot(forward);
-                    (depth, instance_index, batch_index, triangle)
-                }));
+                total_triangles += batch.transparent_triangles.len();
             }
         }
     }
-    // Stable ties retain the instance, batch and primitive submission order.
-    triangles.sort_by(|a, b| b.0.total_cmp(&a.0));
-
     let mut sorted = SortedSceneTransparentDraws {
         indices: vec![Vec::new(); instance_batches.len()],
         draws: Vec::new(),
     };
-    for (_, instance_index, batch_index, triangle) in triangles {
-        let instance_indices = &mut sorted.indices[instance_index];
-        let index_start = instance_indices.len() as u32;
-        instance_indices.extend_from_slice(&triangle.indices);
-        let merge_into_last = sorted
-            .draws
-            .last_mut()
-            .filter(|draw| draw.instance_index == instance_index && draw.batch_index == batch_index)
-            .map(|draw| draw.index_count += 3);
-        if merge_into_last.is_none() {
-            sorted.draws.push(SceneTransparentDraw {
-                instance_index,
-                batch_index,
-                index_start,
-                index_count: 3,
-            });
+    if total_triangles == 0 {
+        return sorted;
+    }
+
+    if total_triangles <= GLOBAL_INTERLEAVE_TRIANGLE_LIMIT {
+        let mut triangles = Vec::with_capacity(total_triangles);
+        for (instance_index, batches) in instance_batches.iter().enumerate() {
+            for (batch_index, batch) in batches.iter().enumerate() {
+                if visible(instance_index, batch) && batch.pass().sorts_back_to_front() {
+                    triangles.extend(
+                        batch
+                            .transparent_triangles
+                            .iter()
+                            .enumerate()
+                            .map(|(ordinal, triangle)| {
+                                let depth = world(
+                                    instance_index,
+                                    batch,
+                                    ordinal,
+                                    triangle.center.into(),
+                                )
+                                .dot(forward);
+                                (depth, instance_index, batch_index, triangle)
+                            }),
+                    );
+                }
+            }
+        }
+        // Stable ties retain the instance, batch and primitive submission order.
+        triangles.sort_by(|a, b| b.0.total_cmp(&a.0));
+
+        for (_, instance_index, batch_index, triangle) in triangles {
+            let instance_indices = &mut sorted.indices[instance_index];
+            let index_start = instance_indices.len() as u32;
+            instance_indices.extend_from_slice(&triangle.indices);
+            let state_key = instance_batches[instance_index][batch_index].transparent_state_key();
+            let merge_into_last = sorted
+                .draws
+                .last_mut()
+                .filter(|draw| {
+                    draw.instance_index == instance_index
+                        && !draw.static_indices
+                        && instance_batches[instance_index][draw.batch_index]
+                            .transparent_state_key()
+                            == state_key
+                })
+                .map(|draw| draw.index_count += 3);
+            if merge_into_last.is_none() {
+                sorted.draws.push(SceneTransparentDraw {
+                    instance_index,
+                    batch_index,
+                    index_start,
+                    index_count: 3,
+                    static_indices: false,
+                });
+            }
+        }
+        return sorted;
+    }
+
+    // Large scenes: group by (instance, render-state key), sort triangles inside
+    // each group (1 draw call per group), and order groups back-to-front by
+    // mean depth so distinct equipment/materials never interleave into thousands
+    // of tiny draw calls.
+    struct PendingGroup {
+        instance_index: usize,
+        representative_batch: usize,
+        batch_indices: Vec<usize>,
+        triangle_count: usize,
+    }
+    let mut groups: Vec<PendingGroup> = Vec::new();
+    for (instance_index, batches) in instance_batches.iter().enumerate() {
+        let group_start = groups.len();
+        for (batch_index, batch) in batches.iter().enumerate() {
+            if !visible(instance_index, batch)
+                || !batch.pass().sorts_back_to_front()
+                || batch.transparent_triangles.is_empty()
+            {
+                continue;
+            }
+            let key = batch.transparent_state_key();
+            if let Some(group) = groups[group_start..]
+                .iter_mut()
+                .find(|g| batches[g.representative_batch].transparent_state_key() == key)
+            {
+                group.batch_indices.push(batch_index);
+                group.triangle_count += batch.transparent_triangles.len();
+            } else {
+                groups.push(PendingGroup {
+                    instance_index,
+                    representative_batch: batch_index,
+                    batch_indices: vec![batch_index],
+                    triangle_count: batch.transparent_triangles.len(),
+                });
+            }
         }
     }
+
+    let mut group_draws: Vec<(f32, usize, SceneTransparentDraw)> = Vec::with_capacity(groups.len());
+    let mut tri_keys: Vec<(u64, [u32; 3])> = Vec::new();
+    for (group_ordinal, group) in groups.into_iter().enumerate() {
+        tri_keys.clear();
+        tri_keys.reserve(group.triangle_count);
+        let mut depth_sum = 0.0_f64;
+        let mut tri_ordinal = 0u32;
+        for &batch_index in &group.batch_indices {
+            let batch = &instance_batches[group.instance_index][batch_index];
+            for (ordinal, triangle) in batch.transparent_triangles.iter().enumerate() {
+                let depth = world(group.instance_index, batch, ordinal, triangle.center.into())
+                    .dot(forward);
+                depth_sum += f64::from(depth);
+                let sort_key = ((depth_sort_key(depth) as u64) << 32) | (tri_ordinal as u64);
+                tri_keys.push((sort_key, triangle.indices));
+                tri_ordinal += 1;
+            }
+        }
+        tri_keys.sort_unstable_by_key(|&(k, _)| k);
+        let instance_indices = &mut sorted.indices[group.instance_index];
+        let index_start = instance_indices.len() as u32;
+        instance_indices.reserve(tri_keys.len() * 3);
+        for &(_, indices) in &tri_keys {
+            instance_indices.extend_from_slice(&indices);
+        }
+        let mean_depth = (depth_sum / (tri_keys.len().max(1) as f64)) as f32;
+        group_draws.push((
+            mean_depth,
+            group_ordinal,
+            SceneTransparentDraw {
+                instance_index: group.instance_index,
+                batch_index: group.representative_batch,
+                index_start,
+                index_count: (tri_keys.len() * 3) as u32,
+                static_indices: false,
+            },
+        ));
+    }
+    group_draws.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    sorted.draws = group_draws.into_iter().map(|(_, _, draw)| draw).collect();
     sorted
 }
 
@@ -537,9 +773,114 @@ pub(crate) fn transparent_sort_direction(yaw: f32, pitch: f32) -> glam::Vec3 {
     .normalize_or_zero()
 }
 
-pub(crate) fn draw_model_batch_range<'a>(
+/// Lightweight per-render-pass state deduplication cache.
+/// Avoids redundant `set_pipeline`, `set_vertex_buffer`, `set_index_buffer`,
+/// and `set_bind_group` calls across adjacent draws inside a render pass.
+#[derive(Default)]
+pub(crate) struct PassStateCache<'a> {
+    pipeline: Option<&'a wgpu::RenderPipeline>,
+    vertex_buffer: Option<&'a wgpu::Buffer>,
+    index_buffer: Option<&'a wgpu::Buffer>,
+    bind_group0: Option<&'a wgpu::BindGroup>,
+    bind_group1: Option<wgpu::BindGroup>,
+    bind_group2: Option<&'a wgpu::BindGroup>,
+    bind_group3: Option<&'a wgpu::BindGroup>,
+}
+
+impl<'a> PassStateCache<'a> {
+    pub(crate) fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    #[inline]
+    pub(crate) fn set_pipeline(
+        &mut self,
+        pass: &mut wgpu::RenderPass<'a>,
+        pipeline: &'a wgpu::RenderPipeline,
+    ) {
+        if self.pipeline.is_none_or(|p| !std::ptr::eq(p, pipeline)) {
+            pass.set_pipeline(pipeline);
+            self.pipeline = Some(pipeline);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn set_vertex_buffer(
+        &mut self,
+        pass: &mut wgpu::RenderPass<'a>,
+        buffer: &'a wgpu::Buffer,
+    ) {
+        if self.vertex_buffer.is_none_or(|b| !std::ptr::eq(b, buffer)) {
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            self.vertex_buffer = Some(buffer);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn set_index_buffer(
+        &mut self,
+        pass: &mut wgpu::RenderPass<'a>,
+        buffer: &'a wgpu::Buffer,
+    ) {
+        if self.index_buffer.is_none_or(|b| !std::ptr::eq(b, buffer)) {
+            pass.set_index_buffer(buffer.slice(..), wgpu::IndexFormat::Uint32);
+            self.index_buffer = Some(buffer);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn set_bind_group0(
+        &mut self,
+        pass: &mut wgpu::RenderPass<'a>,
+        group: &'a wgpu::BindGroup,
+    ) {
+        if self.bind_group0.is_none_or(|g| g != group) {
+            pass.set_bind_group(0, group, &[]);
+            self.bind_group0 = Some(group);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn set_bind_group1(
+        &mut self,
+        pass: &mut wgpu::RenderPass<'a>,
+        group: &wgpu::BindGroup,
+    ) {
+        if self.bind_group1.as_ref() != Some(group) {
+            pass.set_bind_group(1, group, &[]);
+            self.bind_group1 = Some(group.clone());
+        }
+    }
+
+    #[inline]
+    pub(crate) fn set_bind_group2(
+        &mut self,
+        pass: &mut wgpu::RenderPass<'a>,
+        group: &'a wgpu::BindGroup,
+    ) {
+        if self.bind_group2.is_none_or(|g| g != group) {
+            pass.set_bind_group(2, group, &[]);
+            self.bind_group2 = Some(group);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn set_bind_group3(
+        &mut self,
+        pass: &mut wgpu::RenderPass<'a>,
+        group: &'a wgpu::BindGroup,
+    ) {
+        if self.bind_group3.is_none_or(|g| g != group) {
+            pass.set_bind_group(3, group, &[]);
+            self.bind_group3 = Some(group);
+        }
+    }
+}
+
+pub(crate) fn draw_model_batch_range_cached<'a>(
     render_pass: &mut wgpu::RenderPass<'a>,
-    palette: &wgpu::BindGroup,
+    state: &mut PassStateCache<'a>,
+    palette: &'a wgpu::BindGroup,
     material_bind_groups: &'a [MaterialBindings],
     surface_overlay_bind_groups: &'a [wgpu::BindGroup],
     auras: &'a [&'a ModelVfxAuraResource],
@@ -550,15 +891,36 @@ pub(crate) fn draw_model_batch_range<'a>(
     let material_bind_group = material_bind_groups
         .get(batch.material_bind_group_index)
         .or_else(|| material_bind_groups.first());
-    let aura = auras.iter().copied()
-        .filter(|r| r.owner_palette == *palette && batch.accepts_aura_target(&r.target_model_path))
-        .min_by_key(|r| (std::cmp::Reverse(r.priority), r.creation_order.get().unwrap_or(u64::MAX)))
-        .filter(|r| batch.matches_aura_parts(r.body_filter))
-        .filter(|r| r.texture.separate.is_none() || material_bind_group.is_some_and(|m| m.separate_aura));
-    let dissolve = dissolves.iter().copied()
-        .filter(|r| r.owner_palette == *palette && batch.accepts_dissolve_target(&r.target_model_path))
-        .min_by_key(|r| (std::cmp::Reverse(r.priority.get()), r.creation_order.get()))
-        .filter(|r| batch.matches_aura_parts(r.body_filter));
+    let aura = if auras.is_empty() || !batch.aura_surface_compatible {
+        None
+    } else {
+        auras
+            .iter()
+            .copied()
+            .filter(|r| r.owner_palette == *palette && batch.accepts_aura_target(&r.target_model_path))
+            .min_by_key(|r| {
+                (
+                    std::cmp::Reverse(r.priority),
+                    r.creation_order.get().unwrap_or(u64::MAX),
+                )
+            })
+            .filter(|r| batch.matches_aura_parts(r.body_filter))
+            .filter(|r| {
+                r.texture.separate.is_none() || material_bind_group.is_some_and(|m| m.separate_aura)
+            })
+    };
+    let dissolve = if dissolves.is_empty() || !batch.dissolve_surface_compatible {
+        None
+    } else {
+        dissolves
+            .iter()
+            .copied()
+            .filter(|r| {
+                r.owner_palette == *palette && batch.accepts_dissolve_target(&r.target_model_path)
+            })
+            .min_by_key(|r| (std::cmp::Reverse(r.priority.get()), r.creation_order.get()))
+            .filter(|r| batch.matches_aura_parts(r.body_filter))
+    };
     let overlay_bind_group = aura.map(|r| &r.overlay_bind_group).or_else(|| {
         surface_overlay_bind_groups
             .get(batch.material_bind_group_index)
@@ -567,11 +929,14 @@ pub(crate) fn draw_model_batch_range<'a>(
     if let (Some(bind_group), Some(overlay_bind_group)) = (material_bind_group, overlay_bind_group)
     {
         let palette = dissolve.map_or(palette, |r| &r.bind_group);
-        render_pass.set_bind_group(2, palette, &[]);
+        state.set_bind_group2(render_pass, palette);
         let index = batch.material_bind_group_index;
         let override_group = aura.and_then(|a| a.material_group(index, bind_group));
-        render_pass.set_bind_group(1, override_group.as_ref().unwrap_or(&bind_group.group), &[]);
-        render_pass.set_bind_group(3, overlay_bind_group, &[]);
+        state.set_bind_group1(
+            render_pass,
+            override_group.as_ref().unwrap_or(&bind_group.group),
+        );
+        state.set_bind_group3(render_pass, overlay_bind_group);
         render_pass.draw_indexed(indices, 0, 0..1);
         return true;
     }
@@ -649,6 +1014,24 @@ pub(crate) struct DrawBatch {
 }
 
 impl DrawBatch {
+    pub(crate) fn transparent_state_key(&self) -> TransparentStateKey<'_> {
+        TransparentStateKey {
+            material_bind_group_index: self.material_bind_group_index,
+            material_slot: self.material_slot,
+            layout: self.layout,
+            prepared_material: self.prepared_material,
+            draw_role: self.draw_role,
+            lod: self.lod,
+            lod_group: self.lod_group,
+            visor_part: self.visor_part,
+            aura_parts: self.aura_parts,
+            aura_surface_compatible: self.aura_surface_compatible,
+            dissolve_surface_compatible: self.dissolve_surface_compatible,
+            character_alpha_split: self.character_alpha_split,
+            model_path: &self.model_path,
+        }
+    }
+
     pub(crate) fn matches_aura_parts(&self, body_filter: u32) -> bool {
         body_filter == 0 || self.aura_parts & body_filter != 0
     }
@@ -679,7 +1062,7 @@ pub(super) struct SkinCenters {
 }
 
 impl SkinCenters {
-    fn new(triangles: &[TransparentTriangle], vertices: &[GpuVertex]) -> Self {
+    pub(super) fn new(triangles: &[TransparentTriangle], vertices: &[GpuVertex]) -> Self {
         let mut offsets = Vec::with_capacity(triangles.len() + 1);
         let mut moments = Vec::<(u8, glam::Vec4)>::new();
         for triangle in triangles {
@@ -705,16 +1088,31 @@ impl SkinCenters {
         Self { offsets, moments }
     }
 
+    #[cfg(test)]
     pub(super) fn center(&self, triangle: usize, palette: &[glam::Mat4]) -> glam::Vec3 {
         self.moments[self.offsets[triangle]..self.offsets[triangle + 1]].iter()
             .filter_map(|(j, moment)| palette.get(*j as usize).map(|m| (*m * *moment).truncate()))
             .sum()
     }
+
+    /// Exact skinned depth along `world_forward` using precomputed per-joint
+    /// linear dot vectors `joint_depth[j] = palette[j]^T * (world_3x3^T * forward, 0)`.
+    #[inline]
+    pub(super) fn depth(&self, triangle: usize, joint_depth: &[glam::Vec4]) -> f32 {
+        let mut sum = 0.0_f32;
+        for &(j, moment) in &self.moments[self.offsets[triangle]..self.offsets[triangle + 1]] {
+            if let Some(axis) = joint_depth.get(j as usize) {
+                sum += axis.dot(moment);
+            }
+        }
+        sum
+    }
 }
 
-/// 跨实例全局排序的透明绘制计划：`indices[instance]` 是该实例按全局深度序
+/// 跨实例全局排序的透明绘制计划：`indices[instance]` 是该实例按深度序
 /// 排好的索引流（写入实例自己的 transparent index buffer），`draws` 是跨
-/// 实例的全局绘制顺序（相邻同实例同批次段合并）。
+/// 实例的全局绘制顺序（`static_indices == true` 时直接绑定静态透明索引缓冲，
+/// 跳过 CPU 逐三角排序与 `write_buffer`）。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct SortedSceneTransparentDraws {
     pub(crate) indices: Vec<Vec<u32>>,
@@ -727,6 +1125,7 @@ pub(crate) struct SceneTransparentDraw {
     pub(crate) batch_index: usize,
     pub(crate) index_start: u32,
     pub(crate) index_count: u32,
+    pub(crate) static_indices: bool,
 }
 
 impl DrawBatch {

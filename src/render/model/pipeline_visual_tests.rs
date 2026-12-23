@@ -166,12 +166,18 @@ fn gpu_character_alpha_split_at_grazing_angles_and_translucent_edges() -> Result
             .create_view(&Default::default());
         let renderer = |data: &dyn ModelRenderData| capture.renderer_with_samples(data, samples);
         let mut model = renderer(&coat);
+        assert!(
+            model.instance.shared_asset().material_bind_groups.len() <= 2,
+            "#50745 top shares 2 materials across submeshes, got {} bind groups",
+            model.instance.shared_asset().material_bind_groups.len()
+        );
         for weighted_oit in [false, true] {
             let options = ModelRenderOptions {
                 weighted_oit,
                 msaa_samples: samples,
                 ..Default::default()
             };
+            model.context.capture_surface_draws(true);
             for angle in 5..=20 {
                 model.render_to(
                     &capture.target.create_view(&Default::default()),
@@ -184,6 +190,33 @@ fn gpu_character_alpha_split_at_grazing_angles_and_translucent_edges() -> Result
                     options,
                     None,
                 );
+                let trans_draws = model
+                    .context
+                    .surface_draws()
+                    .iter()
+                    .filter(|d| d.sorted)
+                    .count();
+                assert!(
+                    trans_draws <= 2,
+                    "#50745 solo transparent draws must stay collapsed (got {trans_draws}, oit={weighted_oit})"
+                );
+                if weighted_oit {
+                    let lods = vec![model.instance.select_lods(glam::Vec3::Z * 2.0, None)];
+                    let plan = sorted_scene_transparent_draws(
+                        &[&model.instance],
+                        &lods,
+                        -glam::Vec3::Z,
+                        options,
+                    );
+                    assert!(
+                        plan.indices[0].is_empty(),
+                        "Weighted OIT must skip dynamic transparent index buffer uploads"
+                    );
+                    assert!(
+                        !plan.draws.is_empty() && plan.draws.iter().all(|d| d.static_indices),
+                        "Weighted OIT draws must use static pre-packed indices"
+                    );
+                }
                 let name = format!("fur-{samples}x-oit-{weighted_oit}-{angle}");
                 let pixels = capture.read(model.context(), &name)?;
                 // Both windows are inside the light lining at the centroid-order flip.

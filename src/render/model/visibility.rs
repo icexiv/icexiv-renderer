@@ -435,17 +435,15 @@ pub(super) fn draw_depth(
         }),
         ..Default::default()
     });
+    let mut state = PassStateCache::default();
     for (index, (&model, lod)) in scene.models.iter().zip(scene.lods).enumerate() {
         if !model.surfaces_visible || model.asset.draw_batches.is_empty() {
             continue;
         }
 
-        pass.set_bind_group(0, &cameras[if colors.is_empty() { 0 } else { index }], &[]);
-        pass.set_vertex_buffer(0, model.asset.vertex_buffer.slice(..));
-        pass.set_index_buffer(
-            model.asset.index_buffer.slice(..),
-            wgpu::IndexFormat::Uint32,
-        );
+        state.set_bind_group0(&mut pass, &cameras[if colors.is_empty() { 0 } else { index }]);
+        state.set_vertex_buffer(&mut pass, &model.asset.vertex_buffer);
+        state.set_index_buffer(&mut pass, &model.asset.index_buffer);
         for batch in model.batches_for_lod(lod).filter(|b| {
             b.draw_role.renders_in_main_pass()
                 && matches!(
@@ -453,11 +451,13 @@ pub(super) fn draw_depth(
                     PreparedRenderPass::Opaque | PreparedRenderPass::Cutout
                 )
         }) {
-            pass.set_pipeline(
+            state.set_pipeline(
+                &mut pass,
                 &pipelines[&batch.layout][usize::from(!shadow && !batch.render_backfaces())],
             );
-            draw_model_batch_range(
+            draw_model_batch_range_cached(
                 &mut pass,
+                &mut state,
                 &model.joint_bind_group,
                 &model.asset.material_bind_groups,
                 &model.asset.surface_overlay_bind_groups,

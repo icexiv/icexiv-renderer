@@ -684,7 +684,9 @@ pub(crate) struct GpuModelAsset {
     water_caustics: Option<wgpu::TextureView>,
     pub vertex_buffer: wgpu::Buffer,
     pub index_buffer: wgpu::Buffer,
+    pub static_transparent_index_buffer: Option<wgpu::Buffer>,
     pub draw_batches: Vec<DrawBatch>,
+    pub transparent_groups: Vec<TransparentGroup>,
     lod_groups: Vec<ModelLodGroup>,
     pub material_bind_groups: Vec<MaterialBindings>,
     pub surface_overlay_bind_groups: Vec<wgpu::BindGroup>,
@@ -697,7 +699,12 @@ pub(crate) struct GpuModelAsset {
 
 impl GpuModelAsset {
     pub(crate) fn geometry_bytes(&self) -> u64 {
-        self.vertex_buffer.size() + self.index_buffer.size()
+        self.vertex_buffer.size()
+            + self.index_buffer.size()
+            + self
+                .static_transparent_index_buffer
+                .as_ref()
+                .map_or(0, wgpu::Buffer::size)
     }
 }
 
@@ -1191,6 +1198,17 @@ impl ModelRenderContext {
                 contents: bytemuck::cast_slice(&indices),
                 usage: wgpu::BufferUsages::INDEX,
             });
+        let (transparent_groups, static_transparent_indices) =
+            build_transparent_groups(&draw_batches);
+        let static_transparent_index_buffer = (!static_transparent_indices.is_empty()).then(|| {
+            self.gpu
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("model static transparent index buffer"),
+                    contents: bytemuck::cast_slice(&static_transparent_indices),
+                    usage: wgpu::BufferUsages::INDEX,
+                })
+        });
         let (material_bind_groups, surface_overlay_bind_groups, textures, water_caustics) = create_material_bind_groups(
             &self.gpu.device,
             &self.gpu.queue,
@@ -1206,7 +1224,9 @@ impl ModelRenderContext {
             water_caustics,
             vertex_buffer,
             index_buffer,
+            static_transparent_index_buffer,
             draw_batches,
+            transparent_groups,
             lod_groups,
             material_bind_groups,
             surface_overlay_bind_groups,
@@ -1779,6 +1799,19 @@ impl ModelInstance {
                 .get(batch.material_slot)
                 .is_some_and(material_accepts_aura);
         }
+        assign_material_bind_group_indices(&mut draw_batches);
+        let (transparent_groups, static_transparent_indices) =
+            build_transparent_groups(&draw_batches);
+        let static_transparent_index_buffer = (!static_transparent_indices.is_empty()).then(|| {
+            context
+                .gpu
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("model static transparent index buffer"),
+                    contents: bytemuck::cast_slice(&static_transparent_indices),
+                    usage: wgpu::BufferUsages::INDEX,
+                })
+        });
         let (material_bind_groups, surface_overlay_bind_groups, textures, water_caustics) = create_material_bind_groups(
             &context.gpu.device,
             &context.gpu.queue,
@@ -1794,7 +1827,9 @@ impl ModelInstance {
             water_caustics,
             vertex_buffer: self.asset.vertex_buffer.clone(),
             index_buffer: self.asset.index_buffer.clone(),
+            static_transparent_index_buffer,
             draw_batches,
+            transparent_groups,
             material_bind_groups,
             surface_overlay_bind_groups,
             lod_groups: self.asset.lod_groups.clone(),
@@ -2035,29 +2070,238 @@ pub(crate) fn scene_bounds(instances: &[&ModelInstance]) -> ([f32; 3], f32) {
     )
 }
 
-/// [`sorted_scene_transparent_batches`] 的实例版：按各实例 draw_batches 分组
-/// 传入核心排序。
-pub(crate) fn sorted_scene_transparent_triangles(
+/// Per-instance linear depth projection along `forward` in world space:
+/// `dot(world * (sum_j M_j * moment_j), forward)` reduces to one `Vec4::dot`
+/// per contributing joint plus a single per-instance translation offset.
+struct InstanceDepthProjector {
+    local_forward: glam::Vec3,
+    world_offset: f32,
+    joint_depth: Vec<glam::Vec4>,
+}
+
+impl InstanceDepthProjector {
+    fn new(instance: &ModelInstance, forward: glam::Vec3) -> Self {
+        let projected = instance.world.transpose() * forward.extend(0.0);
+        let local_forward = projected.truncate();
+        let world_offset = projected.w;
+        let wf4 = local_forward.extend(0.0);
+        let joint_depth = instance
+            .joint_palette
+            .iter()
+            .map(|m| m.transpose() * wf4)
+            .collect();
+        Self {
+            local_forward,
+            world_offset,
+            joint_depth,
+        }
+    }
+
+    #[inline]
+    fn triangle_local_depth(&self, batch: &DrawBatch, ordinal: usize, bind_center: [f32; 3]) -> f32 {
+        match &batch.skin_centers {
+            Some(skin) if !self.joint_depth.is_empty() => skin.depth(ordinal, &self.joint_depth),
+            _ => glam::Vec3::from(bind_center).dot(self.local_forward),
+        }
+    }
+
+    /// O(1) representative world-space depth for an order-independent group
+    /// (up to 16 evenly spaced triangles across the group's batches).
+    fn sample_group_world_depth(&self, instance: &ModelInstance, group: &TransparentGroup) -> f32 {
+        const MAX_SAMPLES: usize = 16;
+        let total = group.triangle_count;
+        if total == 0 {
+            return self.world_offset;
+        }
+        let step = (total / MAX_SAMPLES).max(1);
+        let mut sum = 0.0_f64;
+        let mut count = 0usize;
+        let mut seen = 0usize;
+        for &batch_index in &group.batch_indices {
+            let batch = &instance.asset.draw_batches[batch_index];
+            let tris = &batch.transparent_triangles;
+            let mut idx = (step - (seen % step)) % step;
+            while idx < tris.len() {
+                sum += f64::from(self.triangle_local_depth(batch, idx, tris[idx].center));
+                count += 1;
+                idx += step;
+            }
+            seen += tris.len();
+        }
+        (sum / (count.max(1) as f64)) as f32 + self.world_offset
+    }
+}
+
+/// Build the transparent draw plan for `instances`:
+/// - Weighted OIT-eligible groups use the pre-packed static index buffer
+///   (`static_indices = true`), doing 0 per-triangle skinning, 0 sorting, and
+///   0 bytes of `write_buffer`.
+/// - Ordered Alpha Blend groups never interleave across render-state groups on
+///   real scenes (`> GLOBAL_INTERLEAVE_TRIANGLE_LIMIT` tris): each merged
+///   render-state group emits exactly 1 draw call sorted intra-group with
+///   linearized per-joint depth projection and `u64` sort keys, and groups are
+///   ordered back-to-front by mean world depth.
+pub(crate) fn sorted_scene_transparent_draws(
     instances: &[&ModelInstance],
     lods: &[FrameLod],
     forward: glam::Vec3,
+    options: ModelRenderOptions,
 ) -> SortedSceneTransparentDraws {
-    let batches = instances
-        .iter()
-        .map(|instance| &instance.asset.draw_batches[..])
-        .collect::<Vec<_>>();
-    sorted_scene_transformed_batches(
-        &batches, forward,
-        |i, batch| instances[i].surfaces_visible && lods[i].includes(batch),
-        |i, batch, ordinal, bind_center| {
-            let instance = instances[i];
-            let center = match &batch.skin_centers {
-                Some(skin) if !instance.joint_palette.is_empty() => skin.center(ordinal, &instance.joint_palette),
-                _ => bind_center,
-            };
-            instance.world.transform_point3(center)
-        },
-    )
+    struct VisibleGroup {
+        instance_index: usize,
+        group_index: usize,
+        is_oit: bool,
+    }
+
+    let mut visible_groups: Vec<VisibleGroup> = Vec::new();
+    let mut ordered_triangles = 0usize;
+    let mut oit_group_count = 0usize;
+    for (instance_index, (instance, lod)) in instances.iter().zip(lods).enumerate() {
+        if !instance.surfaces_visible {
+            continue;
+        }
+        for (group_index, group) in instance.asset.transparent_groups.iter().enumerate() {
+            let rep = &instance.asset.draw_batches[group.representative_batch];
+            if !lod.includes(rep) {
+                continue;
+            }
+            let is_oit = oit::eligible(rep, options);
+            if is_oit {
+                oit_group_count += 1;
+            } else {
+                ordered_triangles += group.triangle_count;
+            }
+            visible_groups.push(VisibleGroup {
+                instance_index,
+                group_index,
+                is_oit,
+            });
+        }
+    }
+
+    let mut sorted = SortedSceneTransparentDraws {
+        indices: vec![Vec::new(); instances.len()],
+        draws: Vec::new(),
+    };
+    if visible_groups.is_empty() {
+        return sorted;
+    }
+
+    let mut projectors: Vec<Option<InstanceDepthProjector>> =
+        (0..instances.len()).map(|_| None).collect();
+
+    // Tiny scenes without OIT preserve exact cross-group triangle interleaving
+    // (covers synthetic intersecting quad tests).
+    if oit_group_count == 0 && ordered_triangles <= GLOBAL_INTERLEAVE_TRIANGLE_LIMIT {
+        let mut triangles: Vec<(f32, usize, usize, [u32; 3])> =
+            Vec::with_capacity(ordered_triangles);
+        for vg in &visible_groups {
+            let instance = instances[vg.instance_index];
+            let group = &instance.asset.transparent_groups[vg.group_index];
+            let proj = projectors[vg.instance_index]
+                .get_or_insert_with(|| InstanceDepthProjector::new(instance, forward));
+            for &batch_index in &group.batch_indices {
+                let batch = &instance.asset.draw_batches[batch_index];
+                for (ordinal, tri) in batch.transparent_triangles.iter().enumerate() {
+                    let depth =
+                        proj.triangle_local_depth(batch, ordinal, tri.center) + proj.world_offset;
+                    triangles.push((depth, vg.instance_index, batch_index, tri.indices));
+                }
+            }
+        }
+        triangles.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (_, instance_index, batch_index, tri_indices) in triangles {
+            let instance_indices = &mut sorted.indices[instance_index];
+            let index_start = instance_indices.len() as u32;
+            instance_indices.extend_from_slice(&tri_indices);
+            let batches = &instances[instance_index].asset.draw_batches;
+            let state_key = batches[batch_index].transparent_state_key();
+            let merge_into_last = sorted
+                .draws
+                .last_mut()
+                .filter(|draw| {
+                    draw.instance_index == instance_index
+                        && !draw.static_indices
+                        && batches[draw.batch_index].transparent_state_key() == state_key
+                })
+                .map(|draw| draw.index_count += 3);
+            if merge_into_last.is_none() {
+                sorted.draws.push(SceneTransparentDraw {
+                    instance_index,
+                    batch_index,
+                    index_start,
+                    index_count: 3,
+                    static_indices: false,
+                });
+            }
+        }
+        return sorted;
+    }
+
+    let mut group_draws: Vec<(f32, usize, SceneTransparentDraw)> =
+        Vec::with_capacity(visible_groups.len());
+    let mut tri_keys: Vec<(u64, [u32; 3])> = Vec::new();
+
+    for (group_ordinal, vg) in visible_groups.into_iter().enumerate() {
+        let instance = instances[vg.instance_index];
+        let group = &instance.asset.transparent_groups[vg.group_index];
+        let proj = projectors[vg.instance_index]
+            .get_or_insert_with(|| InstanceDepthProjector::new(instance, forward));
+
+        if vg.is_oit {
+            let mean_depth = proj.sample_group_world_depth(instance, group);
+            group_draws.push((
+                mean_depth,
+                group_ordinal,
+                SceneTransparentDraw {
+                    instance_index: vg.instance_index,
+                    batch_index: group.representative_batch,
+                    index_start: group.static_index_start,
+                    index_count: group.static_index_count,
+                    static_indices: true,
+                },
+            ));
+            continue;
+        }
+
+        tri_keys.clear();
+        tri_keys.reserve(group.triangle_count);
+        let mut depth_sum = 0.0_f64;
+        let mut tri_ordinal = 0u32;
+        for &batch_index in &group.batch_indices {
+            let batch = &instance.asset.draw_batches[batch_index];
+            for (ordinal, tri) in batch.transparent_triangles.iter().enumerate() {
+                let local_depth = proj.triangle_local_depth(batch, ordinal, tri.center);
+                depth_sum += f64::from(local_depth);
+                let sort_key = ((depth_sort_key(local_depth) as u64) << 32) | (tri_ordinal as u64);
+                tri_keys.push((sort_key, tri.indices));
+                tri_ordinal += 1;
+            }
+        }
+        tri_keys.sort_unstable_by_key(|&(k, _)| k);
+        let instance_indices = &mut sorted.indices[vg.instance_index];
+        let index_start = instance_indices.len() as u32;
+        instance_indices.reserve(tri_keys.len() * 3);
+        for &(_, indices) in &tri_keys {
+            instance_indices.extend_from_slice(&indices);
+        }
+        let mean_depth = (depth_sum / (tri_keys.len().max(1) as f64)) as f32 + proj.world_offset;
+        group_draws.push((
+            mean_depth,
+            group_ordinal,
+            SceneTransparentDraw {
+                instance_index: vg.instance_index,
+                batch_index: group.representative_batch,
+                index_start,
+                index_count: (tri_keys.len() * 3) as u32,
+                static_indices: false,
+            },
+        ));
+    }
+
+    group_draws.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    sorted.draws = group_draws.into_iter().map(|(_, _, draw)| draw).collect();
+    sorted
 }
 
 #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]

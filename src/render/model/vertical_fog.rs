@@ -140,7 +140,7 @@ impl VerticalFogPass {
                     draws.push(SurfaceDraw {
                         instance: index,
                         lod: batch.lod,
-                        batch: batch.material_bind_group_index,
+                        batch: inspection::draw_batch_index(instance, batch),
                         indices,
                         sorted: false,
                         pipeline: pipeline.state.clone(),

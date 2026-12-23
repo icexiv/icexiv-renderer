@@ -12,10 +12,27 @@ pub struct SurfaceDraw {
     pub pipeline: Arc<PipelineInspection>,
 }
 
+pub(crate) fn draw_batch_index(instance: &ModelInstance, batch: &DrawBatch) -> usize {
+    let base = instance.asset.draw_batches.as_ptr() as usize;
+    let ptr = batch as *const DrawBatch as usize;
+    let stride = std::mem::size_of::<DrawBatch>();
+    if ptr >= base {
+        let idx = (ptr - base) / stride;
+        if idx < instance.asset.draw_batches.len()
+            && std::ptr::eq(&instance.asset.draw_batches[idx], batch)
+        {
+            return idx;
+        }
+    }
+    batch.material_bind_group_index
+}
+
 impl SurfacePipeline {
-    pub(super) fn draw<'a>(
-        &self,
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_cached<'a>(
+        &'a self,
         pass: &mut wgpu::RenderPass<'a>,
+        state: &mut PassStateCache<'a>,
         (index, instance): (usize, &'a ModelInstance),
         batch: &DrawBatch,
         sorted: Option<Range<u32>>,
@@ -26,9 +43,10 @@ impl SurfacePipeline {
         let is_sorted = sorted.is_some();
         let indices =
             sorted.unwrap_or_else(|| batch.index_start..batch.index_start + batch.index_count);
-        pass.set_pipeline(&self.gpu);
-        if draw_model_batch_range(
+        state.set_pipeline(pass, &self.gpu);
+        if draw_model_batch_range_cached(
             pass,
+            state,
             &instance.joint_bind_group,
             &instance.asset.material_bind_groups,
             &instance.asset.surface_overlay_bind_groups,
@@ -41,7 +59,7 @@ impl SurfacePipeline {
             draws.push(SurfaceDraw {
                 instance: index,
                 lod: batch.lod,
-                batch: batch.material_bind_group_index,
+                batch: draw_batch_index(instance, batch),
                 indices,
                 sorted: is_sorted,
                 pipeline: self.state.clone(),

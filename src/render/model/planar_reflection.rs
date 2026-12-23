@@ -160,8 +160,15 @@ impl Mirror {
         pass.depth_row = preview_camera_depth_row(&u);
         // Keep the main camera's transparent index streams intact. Pack only
         // reflected triangles in back-to-front order into a single reusable buffer.
-        let sorted =
-            sorted_scene_transparent_triangles(instances, lods, -Vec3::from_slice(&u.view_dir));
+        let sorted = sorted_scene_transparent_draws(
+            instances,
+            lods,
+            -Vec3::from_slice(&u.view_dir),
+            ModelRenderOptions {
+                weighted_oit: false,
+                ..Default::default()
+            },
+        );
         pass.transparent.clear();
         let mut indices = Vec::new();
         for mut draw in sorted.draws {
@@ -267,17 +274,19 @@ impl Mirror {
             }),
             ..Default::default()
         });
-        pass.set_bind_group(0, &self.group, &[]);
+        let mut state = PassStateCache::default();
+        state.set_bind_group0(&mut pass, &self.group);
         for (i, m) in instances
             .iter()
             .enumerate()
             .filter(|(_, m)| m.surfaces_visible)
         {
             for b in view::solid_batches(m, &lods[i]).filter(|b| receiver(b)) {
-                pass.set_vertex_buffer(0, m.asset.vertex_buffer.slice(..));
-                pass.set_index_buffer(m.asset.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                self.pipelines[&(b.layout, !b.render_backfaces())].draw(
+                state.set_vertex_buffer(&mut pass, &m.asset.vertex_buffer);
+                state.set_index_buffer(&mut pass, &m.asset.index_buffer);
+                self.pipelines[&(b.layout, !b.render_backfaces())].draw_cached(
                     &mut pass,
+                    &mut state,
                     (i, m),
                     b,
                     None,
@@ -290,13 +299,11 @@ impl Mirror {
         for d in &self.transparent {
             let m = instances[d.instance_index];
             let b = &m.asset.draw_batches[d.batch_index];
-            pass.set_vertex_buffer(0, m.asset.vertex_buffer.slice(..));
-            pass.set_index_buffer(
-                self.indices.as_ref().unwrap().slice(..),
-                wgpu::IndexFormat::Uint32,
-            );
-            self.alpha[&(b.layout, !b.render_backfaces())].draw(
+            state.set_vertex_buffer(&mut pass, &m.asset.vertex_buffer);
+            state.set_index_buffer(&mut pass, self.indices.as_ref().unwrap());
+            self.alpha[&(b.layout, !b.render_backfaces())].draw_cached(
                 &mut pass,
+                &mut state,
                 (d.instance_index, m),
                 b,
                 Some(d.index_start..d.index_start + d.index_count),

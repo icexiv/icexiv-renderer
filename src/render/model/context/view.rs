@@ -89,8 +89,10 @@ impl ModelRenderContext {
                         .as_ref()
                         .unwrap()
                         .begin(encoder, depth_view);
+                    let mut state = PassStateCache::default();
                     self.draw_transparent_run(
                         &mut pass,
+                        &mut state,
                         view,
                         &sorted_transparent.draws[node.range.clone()],
                         refraction_pass,
@@ -127,8 +129,9 @@ impl ModelRenderContext {
                         node.phase,
                         more.last().unwrap_or(node).resolve,
                     );
+                    let mut state = PassStateCache::default();
                     for draw in std::iter::once(node).chain(more) {
-                        render_pass.set_bind_group(0, &self.frame.camera_bind_group, &[]);
+                        state.set_bind_group0(&mut render_pass, &self.frame.camera_bind_group);
                         match draw.phase {
                             Phase::DitherDepth => {
                                 for (index, instance) in instances.iter().enumerate() {
@@ -138,40 +141,57 @@ impl ModelRenderContext {
                                     {
                                         continue;
                                     }
-                                    render_pass.set_vertex_buffer(
-                                        0,
-                                        instance.asset.vertex_buffer.slice(..),
+                                    state.set_vertex_buffer(
+                                        &mut render_pass,
+                                        &instance.asset.vertex_buffer,
                                     );
-                                    render_pass.set_index_buffer(
-                                        instance.asset.index_buffer.slice(..),
-                                        wgpu::IndexFormat::Uint32,
+                                    state.set_index_buffer(
+                                        &mut render_pass,
+                                        &instance.asset.index_buffer,
                                     );
-                                    self.draw_dither_depth(&mut render_pass, view, index, capture);
+                                    self.draw_dither_depth(
+                                        &mut render_pass,
+                                        &mut state,
+                                        view,
+                                        index,
+                                        capture,
+                                    );
                                 }
                             }
-                            Phase::Opaque => {
-                                self.draw_opaque(&mut render_pass, view, plan, capture)
+                            Phase::Opaque => self.draw_opaque(
+                                &mut render_pass,
+                                &mut state,
+                                view,
+                                plan,
+                                capture,
+                            ),
+                            Phase::FogBlend => {
+                                self.targets
+                                    .vertical_fog
+                                    .as_ref()
+                                    .unwrap()
+                                    .draw_meshes(&mut render_pass, None, instances, lods, capture);
+                                state.reset();
                             }
-                            Phase::FogBlend => self
-                                .targets
-                                .vertical_fog
-                                .as_ref()
-                                .unwrap()
-                                .draw_meshes(&mut render_pass, None, instances, lods, capture),
-                            Phase::Composite => self
-                                .targets
-                                .oit
-                                .as_ref()
-                                .unwrap()
-                                .composite(&mut render_pass),
+                            Phase::Composite => {
+                                self.targets
+                                    .oit
+                                    .as_ref()
+                                    .unwrap()
+                                    .composite(&mut render_pass);
+                                state.reset();
+                            }
                             Phase::Transparent => self.draw_transparent_run(
                                 &mut render_pass,
+                                &mut state,
                                 view,
                                 &sorted_transparent.draws[draw.range.clone()],
                                 refraction_pass,
                                 capture,
                             ),
-                            Phase::Additive => self.draw_additive(&mut render_pass, view, capture),
+                            Phase::Additive => {
+                                self.draw_additive(&mut render_pass, &mut state, view, capture)
+                            }
                             _ => unreachable!(),
                         }
                     }
@@ -181,8 +201,9 @@ impl ModelRenderContext {
         }
     }
     fn draw_opaque<'a>(
-        &self,
+        &'a self,
         render_pass: &mut wgpu::RenderPass<'a>,
+        state: &mut PassStateCache<'a>,
         view: &SceneView<'a>,
         plan: &FramePlan,
         capture: &mut Option<Vec<SurfaceDraw>>,
@@ -215,7 +236,11 @@ impl ModelRenderContext {
                     .expect("sky pipeline prepared"),
             );
             render_pass.draw(0..3, 0..1);
+            state.reset();
         }
+        let debug = options.debug_mode != ModelDebugMode::Final;
+        let mut last_solid_key: Option<(MaterialLayoutKind, bool, bool)> = None;
+        let mut last_solid_pipeline: Option<&'a SurfacePipeline> = None;
         for (index, &instance) in instances.iter().enumerate() {
             if !instance.surfaces_visible
                 || instance.asset.index_buffer.size() == 0
@@ -223,15 +248,12 @@ impl ModelRenderContext {
             {
                 continue;
             }
-            render_pass.set_vertex_buffer(0, instance.asset.vertex_buffer.slice(..));
-            render_pass.set_index_buffer(
-                instance.asset.index_buffer.slice(..),
-                wgpu::IndexFormat::Uint32,
-            );
+            state.set_vertex_buffer(render_pass, &instance.asset.vertex_buffer);
+            state.set_index_buffer(render_pass, &instance.asset.index_buffer);
 
             // Fill the inflated back faces first so the visible surface always
             // covers its own hull, including thin or double-sided geometry.
-            render_pass.set_bind_group(0, &self.frame.camera_bind_group, &[]);
+            state.set_bind_group0(render_pass, &self.frame.camera_bind_group);
             for batch in instance.batches_for_lod(&lods[index]).filter(|batch| {
                 options.debug_mode == ModelDebugMode::Final && batch.uses_outline_pass()
             }) {
@@ -239,8 +261,9 @@ impl ModelRenderContext {
                     layout: batch.layout,
                     sample_count,
                 }]
-                    .draw(
+                    .draw_cached(
                         render_pass,
+                        state,
                         (index, instance),
                         batch,
                         None,
@@ -255,26 +278,35 @@ impl ModelRenderContext {
                     continue;
                 }
                 let pass = material_pass.filter(|_| receives_material_decals(batch));
-                render_pass.set_bind_group(
-                    0,
-                    pass.map_or(&self.frame.camera_bind_group, |p| &p.camera),
-                    &[],
-                );
-                let pipeline = if let Some(p) = pass {
-                    let key = (batch.layout, options.debug_mode != ModelDebugMode::Final);
-                    &p.lighting[&key][usize::from(!batch.render_backfaces())]
-                } else {
-                    &self.pipelines.model_pipelines[&ModelPipelineKey::Surface {
-                        layout: batch.layout,
-                        debug: options.debug_mode != ModelDebugMode::Final,
-                        blend: ModelPipelineBlend::Opaque,
-                        lightshaft: false,
-                        cull_backfaces: !batch.render_backfaces(),
-                        sample_count,
-                    }]
-                };
-                pipeline.draw(
+                state.set_bind_group0(
                     render_pass,
+                    pass.map_or(&self.frame.camera_bind_group, |p| &p.camera),
+                );
+                let cull_backfaces = !batch.render_backfaces();
+                let solid_key = (batch.layout, cull_backfaces, pass.is_some());
+                let pipeline = if last_solid_key == Some(solid_key) {
+                    last_solid_pipeline.unwrap()
+                } else {
+                    let resolved = if let Some(p) = pass {
+                        let key = (batch.layout, debug);
+                        &p.lighting[&key][usize::from(cull_backfaces)]
+                    } else {
+                        &self.pipelines.model_pipelines[&ModelPipelineKey::Surface {
+                            layout: batch.layout,
+                            debug,
+                            blend: ModelPipelineBlend::Opaque,
+                            lightshaft: false,
+                            cull_backfaces,
+                            sample_count,
+                        }]
+                    };
+                    last_solid_key = Some(solid_key);
+                    last_solid_pipeline = Some(resolved);
+                    resolved
+                };
+                pipeline.draw_cached(
+                    render_pass,
+                    state,
                     (index, instance),
                     batch,
                     None,
@@ -284,13 +316,14 @@ impl ModelRenderContext {
                 );
             }
             if !has_refraction && !scatter {
-                self.draw_dither_depth(render_pass, view, index, capture);
+                self.draw_dither_depth(render_pass, state, view, index, capture);
             }
         }
     }
     fn draw_dither_depth<'a>(
-        &self,
+        &'a self,
         render_pass: &mut wgpu::RenderPass<'a>,
+        state: &mut PassStateCache<'a>,
         view: &SceneView<'a>,
         index: usize,
         capture: &mut Option<Vec<SurfaceDraw>>,
@@ -305,7 +338,7 @@ impl ModelRenderContext {
         } = *view;
         let instance = instances[index];
         let sample_count = self.gpu.msaa_samples;
-        render_pass.set_bind_group(0, &self.frame.camera_bind_group, &[]);
+        state.set_bind_group0(render_pass, &self.frame.camera_bind_group);
         for batch in instance
             .batches_for_lod(&lods[index])
             .filter(|batch| options.dither_depth_prepass && batch.uses_dither_depth_prepass())
@@ -318,8 +351,9 @@ impl ModelRenderContext {
                 cull_backfaces: !batch.render_backfaces(),
                 sample_count,
             }];
-            pipeline.draw(
+            pipeline.draw_cached(
                 render_pass,
+                state,
                 (index, instance),
                 batch,
                 None,
@@ -330,11 +364,12 @@ impl ModelRenderContext {
         }
     }
     fn draw_transparent_run<'a>(
-        &self,
+        &'a self,
         render_pass: &mut wgpu::RenderPass<'a>,
+        state: &mut PassStateCache<'a>,
         view: &SceneView<'a>,
         run: &[SceneTransparentDraw],
-        refraction_pass: Option<&RefractionPass>,
+        refraction_pass: Option<&'a RefractionPass>,
         capture: &mut Option<Vec<SurfaceDraw>>,
     ) {
         let SceneView {
@@ -345,9 +380,19 @@ impl ModelRenderContext {
             ..
         } = *view;
         let sample_count = self.gpu.msaa_samples;
-        render_pass.set_bind_group(0, &self.frame.camera_bind_group, &[]);
-        let mut bound_instance: Option<usize> = None;
-        let mut bound_refraction_group = false;
+        state.set_bind_group0(render_pass, &self.frame.camera_bind_group);
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        struct TransparentPipeCacheKey {
+            layout: MaterialLayoutKind,
+            cull_backfaces: bool,
+            dithered: bool,
+            refract: bool,
+            pass: PreparedRenderPass,
+            shader_family: MaterialShaderFamily,
+            oit: bool,
+        }
+        let mut last_pipe_key: Option<TransparentPipeCacheKey> = None;
+        let mut last_pipeline: Option<&'a SurfacePipeline> = None;
         for draw in run {
             let Some(instance) = instances.get(draw.instance_index) else {
                 continue;
@@ -358,34 +403,50 @@ impl ModelRenderContext {
             let Some(batch) = instance.asset.draw_batches.get(draw.batch_index) else {
                 continue;
             };
-            if bound_instance != Some(draw.instance_index) {
-                render_pass.set_vertex_buffer(0, instance.asset.vertex_buffer.slice(..));
-                render_pass.set_index_buffer(
-                    instance.transparent_index_buffer.slice(..),
-                    wgpu::IndexFormat::Uint32,
-                );
-                bound_instance = Some(draw.instance_index);
-            }
+            state.set_vertex_buffer(render_pass, &instance.asset.vertex_buffer);
+            let index_buffer = if draw.static_indices {
+                instance
+                    .asset
+                    .static_transparent_index_buffer
+                    .as_ref()
+                    .unwrap_or(&instance.transparent_index_buffer)
+            } else {
+                &instance.transparent_index_buffer
+            };
+            state.set_index_buffer(render_pass, index_buffer);
             let dithered = options.dither_depth_prepass && batch.uses_dither_depth_prepass();
             let refract =
                 refraction_pass.filter(|_| refraction::uses_screen_refraction(batch, options));
-            if refract.is_some() != bound_refraction_group {
-                render_pass.set_bind_group(
-                    0,
-                    refract.map_or(&self.frame.camera_bind_group, |r| &r.camera_bind_group),
-                    &[],
-                );
-                bound_refraction_group = refract.is_some();
-            }
-            let pipeline = if let Some(refraction) = refract {
-                refraction.pipeline_for(batch, dithered, sample_count)
+            state.set_bind_group0(
+                render_pass,
+                refract.map_or(&self.frame.camera_bind_group, |r| &r.camera_bind_group),
+            );
+            let pipe_key = TransparentPipeCacheKey {
+                layout: batch.layout,
+                cull_backfaces: !batch.render_backfaces(),
+                dithered,
+                refract: refract.is_some(),
+                pass: batch.pass(),
+                shader_family: batch.prepared_material.shader_family,
+                oit: oit::eligible(batch, options),
+            };
+            let pipeline = if last_pipe_key == Some(pipe_key) {
+                last_pipeline.unwrap()
             } else {
-                let key = Self::transparent_pipeline_key(batch, options, dithered, sample_count);
-                &self.pipelines.model_pipelines[&key]
+                let resolved = if let Some(refraction) = refract {
+                    refraction.pipeline_for(batch, dithered, sample_count)
+                } else {
+                    let key = Self::transparent_pipeline_key(batch, options, dithered, sample_count);
+                    &self.pipelines.model_pipelines[&key]
+                };
+                last_pipe_key = Some(pipe_key);
+                last_pipeline = Some(resolved);
+                resolved
             };
             let sorted_indices = draw.index_start..draw.index_start + draw.index_count;
-            pipeline.draw(
+            pipeline.draw_cached(
                 render_pass,
+                state,
                 (draw.instance_index, instance),
                 batch,
                 Some(sorted_indices),
@@ -396,8 +457,9 @@ impl ModelRenderContext {
         }
     }
     fn draw_additive<'a>(
-        &self,
+        &'a self,
         render_pass: &mut wgpu::RenderPass<'a>,
+        state: &mut PassStateCache<'a>,
         view: &SceneView<'a>,
         capture: &mut Option<Vec<SurfaceDraw>>,
     ) {
@@ -417,11 +479,8 @@ impl ModelRenderContext {
             {
                 continue;
             }
-            render_pass.set_vertex_buffer(0, instance.asset.vertex_buffer.slice(..));
-            render_pass.set_index_buffer(
-                instance.asset.index_buffer.slice(..),
-                wgpu::IndexFormat::Uint32,
-            );
+            state.set_vertex_buffer(render_pass, &instance.asset.vertex_buffer);
+            state.set_index_buffer(render_pass, &instance.asset.index_buffer);
             for batch in instance
                 .batches_for_lod(&lods[index])
                 .filter(|batch| batch.pass().uses_additive_pipeline())
@@ -435,8 +494,9 @@ impl ModelRenderContext {
                     cull_backfaces: !batch.render_backfaces(),
                     sample_count,
                 }];
-                pipeline.draw(
+                pipeline.draw_cached(
                     render_pass,
+                    state,
                     (index, instance),
                     batch,
                     None,

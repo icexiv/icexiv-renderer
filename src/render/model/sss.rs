@@ -367,6 +367,7 @@ impl ScatterPass {
             }),
             ..Default::default()
         });
+        let mut state = PassStateCache::default();
         for (i, &m) in view
             .instances
             .iter()
@@ -381,15 +382,15 @@ impl ScatterPass {
                     .material_decals
                     .as_ref()
                     .filter(|_| receives_material_decals(b));
-                pass.set_bind_group(
-                    0,
-                    decal.map_or(&ctx.frame.camera_bind_group, |p| &p.camera),
-                    &[],
-                );
-                pass.set_vertex_buffer(0, m.asset.vertex_buffer.slice(..));
-                pass.set_index_buffer(m.asset.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                self.surfaces[&(b.layout, !b.render_backfaces(), decal.is_some())].draw(
+                state.set_bind_group0(
                     &mut pass,
+                    decal.map_or(&ctx.frame.camera_bind_group, |p| &p.camera),
+                );
+                state.set_vertex_buffer(&mut pass, &m.asset.vertex_buffer);
+                state.set_index_buffer(&mut pass, &m.asset.index_buffer);
+                self.surfaces[&(b.layout, !b.render_backfaces(), decal.is_some())].draw_cached(
+                    &mut pass,
+                    &mut state,
                     (i, m),
                     b,
                     None,

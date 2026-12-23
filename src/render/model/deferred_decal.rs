@@ -365,24 +365,23 @@ impl MaterialDecalPass {
             }),
             ..Default::default()
         });
-        seed.set_bind_group(0, &ctx.frame.camera_bind_group, &[]);
+        let mut state = PassStateCache::default();
+        state.set_bind_group0(&mut seed, &ctx.frame.camera_bind_group);
         for (i, &model) in instances.iter().enumerate().filter(|(_, m)| {
             m.surfaces_visible
                 && m.asset.vertex_buffer.size() > 0
                 && m.asset.index_buffer.size() > 0
         }) {
-            seed.set_vertex_buffer(0, model.asset.vertex_buffer.slice(..));
-            seed.set_index_buffer(
-                model.asset.index_buffer.slice(..),
-                wgpu::IndexFormat::Uint32,
-            );
+            state.set_vertex_buffer(&mut seed, &model.asset.vertex_buffer);
+            state.set_index_buffer(&mut seed, &model.asset.index_buffer);
             for phase in [PreparedRenderPass::Opaque, PreparedRenderPass::Cutout] {
                 for batch in model
                     .batches_for_lod(&lods[i])
                     .filter(|b| b.pass() == phase && receives_material_decals(b))
                 {
-                    self.seed[&batch.layout][usize::from(!batch.render_backfaces())].draw(
+                    self.seed[&batch.layout][usize::from(!batch.render_backfaces())].draw_cached(
                         &mut seed,
+                        &mut state,
                         (i, model),
                         batch,
                         None,

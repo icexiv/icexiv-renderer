@@ -170,9 +170,23 @@ pub(crate) fn create_material_bind_groups<M: ModelRenderData + ?Sized>(
             },
         )
     });
-    let (materials, overlays) = draw_batches
+    let mut overlay_cache: HashMap<MaterialTextureKey, wgpu::BindGroup> = HashMap::new();
+    let unique_count = draw_batches
         .iter()
+        .map(|b| b.material_bind_group_index)
+        .max()
+        .map_or(0, |m| m + 1);
+    let mut representatives: Vec<Option<&DrawBatch>> = vec![None; unique_count];
+    for batch in draw_batches {
+        if representatives[batch.material_bind_group_index].is_none() {
+            representatives[batch.material_bind_group_index] = Some(batch);
+        }
+    }
+    let fallback_batch = &draw_batches[0];
+    let (materials, overlays) = representatives
+        .into_iter()
         .map(|batch| {
+            let batch = batch.unwrap_or(fallback_batch);
             let fallback = fallback_material();
             let material = model
                 .materials()
@@ -185,6 +199,7 @@ pub(crate) fn create_material_bind_groups<M: ModelRenderData + ?Sized>(
                 &layouts[&batch.layout],
                 overlay_layout,
                 &overlay_uniform,
+                &mut overlay_cache,
                 material,
                 model,
                 batch.prepared_material,
@@ -237,6 +252,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     layout: &wgpu::BindGroupLayout,
     overlay_layout: &wgpu::BindGroupLayout,
     overlay_uniform: &wgpu::Buffer,
+    overlay_cache: &mut HashMap<MaterialTextureKey, wgpu::BindGroup>,
     material: &ModelMaterial,
     model: &M,
     prepared_material: PreparedMaterial,
@@ -1116,28 +1132,33 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     }
     let material_bind_group =
         MaterialBindings::new(device, layout, profile.bindings().contains(&31), bindings);
-    let overlay_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("model surface overlay bind group"),
-        layout: overlay_layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: overlay_uniform.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(&decal_texture_view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::Sampler(linear_clamp),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: overlay_uniform.as_entire_binding(),
-            },
-        ],
-    });
+    let overlay_bind_group = overlay_cache
+        .entry(decal_key)
+        .or_insert_with(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("model surface overlay bind group"),
+                layout: overlay_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: overlay_uniform.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&decal_texture_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(linear_clamp),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: overlay_uniform.as_entire_binding(),
+                    },
+                ],
+            })
+        })
+        .clone();
     (material_bind_group, overlay_bind_group)
 }
 

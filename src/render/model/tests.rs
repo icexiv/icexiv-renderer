@@ -1931,18 +1931,21 @@ fn transparent_sort_merges_only_adjacent_batch_runs() {
                 batch_index: 0,
                 index_start: 0,
                 index_count: 3,
+                static_indices: false,
             },
             SceneTransparentDraw {
                 instance_index: 0,
                 batch_index: 1,
                 index_start: 3,
                 index_count: 3,
+                static_indices: false,
             },
             SceneTransparentDraw {
                 instance_index: 0,
                 batch_index: 0,
                 index_start: 6,
                 index_count: 3,
+                static_indices: false,
             },
         ]
     );
@@ -2055,7 +2058,157 @@ fn scene_transparent_sort_skips_opaque_and_merges_adjacent_runs() {
             batch_index: 0,
             index_start: 0,
             index_count: 6,
+            static_indices: false,
         }]
+    );
+}
+
+#[test]
+fn same_material_submeshes_share_bind_group_and_merge_transparent_draws() {
+    // Simulates #50745 solo: 21 submeshes sharing 1 transparent material with
+    // deeply interleaved triangles across submeshes.
+    let mut batches: Vec<DrawBatch> = (0..21)
+        .map(|sub| {
+            let mut batch = test_batch(1, PreparedRenderPass::Transparent, [0.0; 3]);
+            batch.material_bind_group_index = sub; // intentionally distinct before assignment
+            batch.transparent_triangles = (0..180)
+                .map(|t| {
+                    let base = (sub * 180 + t) as u32 * 3;
+                    let z = ((t * 21 + sub) as f32) * 0.01 - 10.0;
+                    TransparentTriangle {
+                        indices: [base, base + 1, base + 2],
+                        center: [0.0, 0.0, z],
+                    }
+                })
+                .collect();
+            batch
+        })
+        .collect();
+
+    let unique_groups = assign_material_bind_group_indices(&mut batches);
+    assert_eq!(
+        unique_groups, 1,
+        "21 submeshes sharing one material state must share 1 bind group index"
+    );
+    assert!(batches.iter().all(|b| b.material_bind_group_index == 0));
+
+    let (groups, static_indices) = build_transparent_groups(&batches);
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].triangle_count, 21 * 180);
+    assert_eq!(static_indices.len(), 21 * 180 * 3);
+
+    let sorted = sorted_scene_transparent_batches(&[&batches], 0.0, 0.0);
+    assert_eq!(
+        sorted.draws.len(),
+        1,
+        "interleaved submeshes sharing one material must collapse into 1 draw call"
+    );
+    assert_eq!(sorted.draws[0].index_count, (21 * 180 * 3) as u32);
+    assert_eq!(sorted.indices[0].len(), 21 * 180 * 3);
+}
+
+#[test]
+fn multi_material_interleaved_transparent_set_does_not_fragment_draw_calls() {
+    // Simulates #50745 full set(5): 5 distinct transparent materials x 12 submeshes
+    // (~8,800 triangles total) with overlapping Z ranges.
+    let mut batches: Vec<DrawBatch> = Vec::new();
+    for mat in 0..5usize {
+        for sub in 0..12usize {
+            let mut batch = test_batch(mat, PreparedRenderPass::Transparent, [0.0; 3]);
+            batch.model_path = format!("chara/equipment/e0968/piece_{mat}.mdl");
+            batch.transparent_triangles = (0..148)
+                .map(|t| {
+                    let base = ((mat * 12 + sub) * 148 + t) as u32 * 3;
+                    // Deliberately interleave Z depths across all 5 materials and 12 submeshes.
+                    let z = ((t * 60 + sub * 5 + mat) as f32) * 0.001 - 2.0 + (mat as f32) * 0.05;
+                    TransparentTriangle {
+                        indices: [base, base + 1, base + 2],
+                        center: [0.0, 0.0, z],
+                    }
+                })
+                .collect();
+            batches.push(batch);
+        }
+    }
+    let unique = assign_material_bind_group_indices(&mut batches);
+    assert_eq!(unique, 5);
+
+    let sorted = sorted_scene_transparent_batches(&[&batches], 0.0, 0.0);
+    assert_eq!(
+        sorted.draws.len(),
+        5,
+        "5 distinct transparent materials must emit exactly 5 draws, never 5000+ fragments"
+    );
+    let total_drawn: u32 = sorted.draws.iter().map(|d| d.index_count).sum();
+    assert_eq!(total_drawn, (5 * 12 * 148 * 3) as u32);
+    // Back-to-front order: piece 0 (lowest mean z) draws before piece 4 (highest mean z).
+    let order: Vec<usize> = sorted
+        .draws
+        .iter()
+        .map(|d| batches[d.batch_index].material_slot)
+        .collect();
+    assert_eq!(order, vec![0, 1, 2, 3, 4]);
+}
+
+#[test]
+fn linear_skin_depth_matches_full_matrix_center_dot_forward() {
+    let vertices = vec![
+        GpuVertex {
+            position: [0.3, -0.5, 1.2],
+            joints: [u32::from_le_bytes([0, 1, 0, 0]), 0],
+            weights0: [0.6, 0.4, 0.0, 0.0],
+            weights1: [0.0; 4],
+            ..GpuVertex::from_model_vertex(&test_vertex([0.0; 3]))
+        },
+        GpuVertex {
+            position: [-0.8, 0.9, -0.4],
+            joints: [u32::from_le_bytes([1, 2, 0, 0]), 0],
+            weights0: [0.25, 0.75, 0.0, 0.0],
+            weights1: [0.0; 4],
+            ..GpuVertex::from_model_vertex(&test_vertex([0.0; 3]))
+        },
+        GpuVertex {
+            position: [1.1, 0.2, 0.7],
+            joints: [u32::from_le_bytes([0, 2, 0, 0]), 0],
+            weights0: [0.5, 0.5, 0.0, 0.0],
+            weights1: [0.0; 4],
+            ..GpuVertex::from_model_vertex(&test_vertex([0.0; 3]))
+        },
+    ];
+    let tris = vec![TransparentTriangle {
+        indices: [0, 1, 2],
+        center: [0.2, 0.2, 0.5],
+    }];
+    let skin = SkinCenters::new(&tris, &vertices);
+    let palette = vec![
+        glam::Mat4::from_rotation_translation(
+            glam::Quat::from_euler(glam::EulerRot::YXZ, 0.7, -0.3, 0.2),
+            glam::vec3(0.4, -0.2, 0.9),
+        ),
+        glam::Mat4::from_rotation_translation(
+            glam::Quat::from_euler(glam::EulerRot::YXZ, -1.1, 0.5, -0.4),
+            glam::vec3(-0.3, 0.8, -0.5),
+        ),
+        glam::Mat4::from_rotation_translation(
+            glam::Quat::from_euler(glam::EulerRot::YXZ, 2.1, 0.1, 0.6),
+            glam::vec3(0.1, 0.3, 1.4),
+        ),
+    ];
+    let world = glam::Mat4::from_scale_rotation_translation(
+        glam::vec3(1.2, 0.9, 1.1),
+        glam::Quat::from_rotation_y(1.3),
+        glam::vec3(2.5, -1.0, 3.2),
+    );
+    let forward = glam::vec3(-0.4, 0.2, -0.89).normalize();
+
+    let expected = world.transform_point3(skin.center(0, &palette)).dot(forward);
+    let projected = world.transpose() * forward.extend(0.0);
+    let wf4 = projected.truncate().extend(0.0);
+    let joint_depth: Vec<glam::Vec4> = palette.iter().map(|m| m.transpose() * wf4).collect();
+    let actual = skin.depth(0, &joint_depth) + projected.w;
+    assert!(
+        (expected - actual).abs() < 1e-5,
+        "expected {expected}, got {actual}"
     );
 }
 

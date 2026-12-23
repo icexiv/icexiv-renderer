@@ -486,17 +486,20 @@ impl ModelRenderContext {
             m.surfaces_visible && m.batches_for_lod(lod).any(receives_water_decals)
         });
         let draws = ordered_vfx_batches(batches, camera_depth_row, has_water_decals);
-        let sorted_transparent = sorted_scene_transparent_triangles(
+        let view_forward = -glam::Vec3::from_slice(&uniform.view_dir);
+        let mut sorted_transparent = sorted_scene_transparent_draws(
             instances,
             &lods,
-            -glam::Vec3::from_slice(&uniform.view_dir),
+            view_forward,
+            options,
         );
-        let weighted = |draw: &SceneTransparentDraw| {
+        let weighted = |draw: &SceneTransparentDraw, o: ModelRenderOptions| {
             let instance = instances[draw.instance_index];
             instance.surfaces_visible
-                && oit::eligible(&instance.asset.draw_batches[draw.batch_index], options)
+                && oit::eligible(&instance.asset.draw_batches[draw.batch_index], o)
         };
-        let has_oit = options.weighted_oit && sorted_transparent.draws.iter().any(weighted);
+        let has_oit = options.weighted_oit
+            && sorted_transparent.draws.iter().any(|d| weighted(d, options));
         let has_fog = options.vertical_fog_opacity.iter().any(|&v| v > 0.)
             && instances.iter().zip(&lods).any(|(instance, lod)| {
                 instance.surfaces_visible
@@ -505,15 +508,8 @@ impl ModelRenderContext {
                         .batches_for_lod(lod)
                         .any(|batch| batch.pass() == PreparedRenderPass::VerticalFog)
             });
-        for (instance, indices) in instances.iter().zip(&sorted_transparent.indices) {
+        for instance in instances {
             instance.upload_optics(self);
-            if !indices.is_empty() {
-                self.gpu.queue.write_buffer(
-                    &instance.transparent_index_buffer,
-                    0,
-                    bytemuck::cast_slice(indices),
-                );
-            }
         }
         let has_refraction = options.debug_mode == ModelDebugMode::Final
             && sorted_transparent.draws.iter().any(|draw| {
@@ -587,6 +583,7 @@ impl ModelRenderContext {
         };
         let requested_tier = options.quality_tier;
         let parallel = filters.iter().any(|f| f.params[0] == 3.);
+        let requested_oit = options.weighted_oit;
         let (options, plan, ledger) = frame_plan::solve(&self.capabilities, options, |o| {
             let plan = FramePlan::build(
                 o,
@@ -602,13 +599,31 @@ impl ModelRenderContext {
                     ..features
                 },
                 &sorted_transparent.draws,
-                |d| o.weighted_oit && has_oit && weighted(d),
+                |d| o.weighted_oit && has_oit && weighted(d, o),
                 &draws,
                 batches,
             );
             let ledger = plan.ledger(o, viewport, self.gpu.format, parallel);
             (plan, ledger)
         })?;
+        if requested_oit && !options.weighted_oit {
+            // Budget downgrade disabled weighted OIT; rebuild ordered transparent streams.
+            sorted_transparent = sorted_scene_transparent_draws(
+                instances,
+                &lods,
+                view_forward,
+                options,
+            );
+        }
+        for (instance, indices) in instances.iter().zip(&sorted_transparent.indices) {
+            if !indices.is_empty() {
+                self.gpu.queue.write_buffer(
+                    &instance.transparent_index_buffer,
+                    0,
+                    bytemuck::cast_slice(indices),
+                );
+            }
+        }
         self.switch_samples(options.msaa_samples);
         // GenerationCache owns views. Evict the prior set before allocating
         // a different footprint, even if the current passes never bind them.
