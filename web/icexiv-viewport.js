@@ -790,13 +790,22 @@ export class IcexivViewport extends HTMLElement {
       }
       if (data.log) { this.#pushLog(data.log); return; }
       if (data.gpuDiagnostics) { this.#lastGpuDiagnostics = data.gpuDiagnostics; return; }
-      const { id, value, error, deviceLost } = data;
+      const { id, value, error, deviceLost, superseded } = data;
       const call = this.#pending.get(id); this.#pending.delete(id);
       if (deviceLost) {
         this.#deviceLoss = error || "WebGPU device lost";
         this.pause();
       }
-      if (error) call?.reject(Error(error)); else call?.resolve(value);
+      if (superseded) {
+        const abortError = new Error(error || "Scene load superseded");
+        abortError.name = "AbortError";
+        abortError.superseded = true;
+        call?.reject(abortError);
+      } else if (error) {
+        call?.reject(Error(error));
+      } else {
+        call?.resolve(value);
+      }
     };
     worker.onerror = (e) => {
       const error = Error(e.message || "渲染 Worker 加载失败");
@@ -968,6 +977,7 @@ export class IcexivViewport extends HTMLElement {
     const cancel = this.#loadAbort = new AbortController();
     const active = signal ? AbortSignal.any([signal, cancel.signal]) : cancel.signal;
     const run = async () => {
+      if (cancel.signal.aborted && !signal?.aborted) return null;
       active.throwIfAborted();
       const startedFresh = !this.#worker;
       try {
@@ -976,6 +986,7 @@ export class IcexivViewport extends HTMLElement {
           await this.#startScene();
         }
         const compiled = await this.#send("compileScene", {scene, selection});
+        active.throwIfAborted();
         const {instances, variants} = compiled;
         const actions = scene.actions ?? [];
         if (new Set(actions.map(a => a.id)).size !== actions.length || actions.some(a => !a.id)) {
@@ -1057,13 +1068,17 @@ export class IcexivViewport extends HTMLElement {
         this.#emit("scenechange", this.sceneControls);
         return this.sceneControls;
       } catch (error) {
-        if (!active.aborted) {
+        const isSuperseded = Boolean(error?.superseded)
+          || (cancel.signal.aborted && !signal?.aborted);
+        const isAborted = active.aborted || error?.name === "AbortError" || isSuperseded;
+        if (!isAborted) {
           const message = error?.message ?? String(error);
           this.#lastError = {t: Number(performance.now().toFixed(1)), message};
           this.#log("error", `[icexiv-viewport] loadScene failed: ${message}`);
         }
         this.#assembling = false;
         if (startedFresh && !this.#scene) this.#release();
+        if (isSuperseded && !signal?.aborted) return null;
         throw error;
       }
     };

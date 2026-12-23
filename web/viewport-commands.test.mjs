@@ -389,3 +389,271 @@ test("probe calibration survives lighting edits and resets with the scene enviro
   assert.equal(viewport.getSceneEnvironment().probe.mode, "procedural");
   viewport.dispose();
 });
+
+async function loadRealWorkerHarness(mockEngine) {
+  const posted = [];
+  const listeners = new Map();
+  const prevSelf = globalThis.self;
+  const mockKey = `__icexivWorkerMock_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+  globalThis[mockKey] = mockEngine;
+  globalThis.self = {
+    location: { search: "" },
+    postMessage: (msg) => posted.push(msg),
+    addEventListener: (type, fn) => listeners.set(type, fn),
+    onmessage: null,
+  };
+  const workerPath = new URL("./effect-worker.js", import.meta.url);
+  const recipesUrl = new URL("./scene-recipes.js", import.meta.url).href;
+  const mockModuleUrl = `data:text/javascript;base64,${Buffer.from(`
+    const m = globalThis[${JSON.stringify(mockKey)}];
+    export default async function init() { return {}; }
+    export const SceneViewportEngine = m.SceneViewportEngine;
+    export const SkeletonClip = m.SkeletonClip ?? {};
+    export const c010_windows = m.c010_windows ?? (() => "[[],[]]");
+    export const c198_windows = m.c198_windows ?? (() => "[]");
+    export const compile_scene_document = m.compile_scene_document ?? (() => "{}");
+    export const render_capabilities = m.render_capabilities ?? (() => "{}");
+    export const wasm_panics = m.wasm_panics ?? (() => []);
+  `).toString("base64")}`;
+  const rewritten = readFileSync(workerPath, "utf8")
+    .replace(/from\s+"\.\/icexiv_renderer\.js";/, `from ${JSON.stringify(mockModuleUrl)};`)
+    .replace(/from\s+"\.\/scene-recipes\.js";/, `from ${JSON.stringify(recipesUrl)};`)
+    .replaceAll("import.meta.url", JSON.stringify(workerPath.href));
+  const workerDataUrl = `data:text/javascript;base64,${Buffer.from(rewritten).toString("base64")}`;
+  await import(workerDataUrl);
+  const onmessage = globalThis.self.onmessage;
+  return {
+    posted,
+    send(data) {
+      onmessage({ data });
+    },
+    async waitReply(id) {
+      for (let i = 0; i < 200; i++) {
+        const hit = posted.find((m) => m.id === id);
+        if (hit) return hit;
+        await new Promise((r) => setTimeout(r, 2));
+      }
+      throw new Error(`Timed out waiting for worker reply id=${id}`);
+    },
+    cleanup() {
+      delete globalThis[mockKey];
+      globalThis.self = prevSelf;
+    },
+  };
+}
+
+test("effect-worker allows 1-in-flight frame overlap and drains before next frame and captureScreenshot", async () => {
+  const events = [];
+  const submitResolvers = [];
+  let freeCount = 0;
+  const harness = await loadRealWorkerHarness({
+    SceneViewportEngine: {
+      async create_with_options() {
+        return {
+          diagnostics: () => JSON.stringify({ gpu: { adapter: "mock" }, events: [] }),
+          device_lost: () => new Promise(() => {}),
+          step_and_render(json) {
+            const input = JSON.parse(json);
+            events.push(input.background !== undefined ? "draw:screenshot" : `draw:dt=${input.dt}`);
+            return JSON.stringify({ standaloneTime: input.dt });
+          },
+          submitted() {
+            const idx = submitResolvers.length;
+            events.push(`submitted:start:${idx}`);
+            return new Promise((resolve) => {
+              submitResolvers.push(() => {
+                events.push(`submitted:done:${idx}`);
+                resolve();
+              });
+            });
+          },
+          async apply_scene() {
+            events.push("apply_scene");
+            return JSON.stringify({ animations: {}, residents: [] });
+          },
+          free() { freeCount++; },
+        };
+      },
+    },
+  });
+
+  try {
+    const fakeCanvas = {
+      async convertToBlob() {
+        events.push("convertToBlob");
+        return { size: 42 };
+      },
+    };
+    harness.send({ id: 1, type: "openScene", canvas: fakeCanvas, msaaSamples: 4 });
+    const openReply = await harness.waitReply(1);
+    assert.equal(openReply.error, undefined);
+
+    // Frame 1 resolves immediately while submitted #0 is still in flight.
+    harness.send({ id: 2, type: "frame", w: 320, h: 240, yaw: 0, pitch: 0, roll: 0, distance: 2, pan: [0, 0], dt: 0.016 });
+    const frame1Reply = await harness.waitReply(2);
+    assert.equal(frame1Reply.error, undefined);
+    assert.deepEqual(events, ["draw:dt=0.016", "submitted:start:0"]);
+
+    // Frame 2 must NOT draw until submitted #0 finishes.
+    harness.send({ id: 3, type: "frame", w: 320, h: 240, yaw: 0, pitch: 0, roll: 0, distance: 2, pan: [0, 0], dt: 0.032 });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(harness.posted.find((m) => m.id === 3), undefined);
+    assert.deepEqual(events, ["draw:dt=0.016", "submitted:start:0"]);
+
+    // Complete submitted #0 -> Frame 2 draws and returns while submitted #1 is in flight.
+    submitResolvers[0]();
+    const frame2Reply = await harness.waitReply(3);
+    assert.equal(frame2Reply.error, undefined);
+    assert.deepEqual(events, [
+      "draw:dt=0.016",
+      "submitted:start:0",
+      "submitted:done:0",
+      "draw:dt=0.032",
+      "submitted:start:1",
+    ]);
+
+    // captureScreenshot must drain submitted #1 before drawing screenshot, and wait for its own submitted #2.
+    harness.send({ id: 4, type: "captureScreenshot", w: 320, h: 240, yaw: 0, pitch: 0, roll: 0, distance: 2, pan: [0, 0], overrideBackground: [0, 0, 0, 0] });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(harness.posted.find((m) => m.id === 4), undefined);
+    assert.equal(events.includes("draw:screenshot"), false);
+
+    submitResolvers[1]();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(events.includes("draw:screenshot"), true);
+    assert.equal(events.includes("convertToBlob"), true);
+    assert.equal(harness.posted.find((m) => m.id === 4), undefined);
+
+    // Finish screenshot submitted #2 and restore-background submitted #3.
+    submitResolvers[2]();
+    await new Promise((r) => setTimeout(r, 10));
+    submitResolvers[3]();
+    const shotReply = await harness.waitReply(4);
+    assert.equal(shotReply.error, undefined);
+    assert.deepEqual(shotReply.value, { size: 42 });
+    assert.equal(freeCount, 0);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test("effect-worker supersedes stale queued applyScene commands and viewport swallows superseded errors cleanly", async () => {
+  const executedScenes = [];
+  let releaseFirstScene;
+  const firstSceneGate = new Promise((r) => { releaseFirstScene = r; });
+
+  const harness = await loadRealWorkerHarness({
+    SceneViewportEngine: {
+      async create_with_options() {
+        return {
+          diagnostics: () => JSON.stringify({ gpu: { adapter: "mock" }, events: [] }),
+          device_lost: () => new Promise(() => {}),
+          submitted: () => Promise.resolve(),
+          async apply_scene(metaJson) {
+            const meta = JSON.parse(metaJson);
+            const tag = meta.instances?.[0]?.id ?? "unknown";
+            executedScenes.push(tag);
+            if (tag === "scene-1") await firstSceneGate;
+            return JSON.stringify({ animations: {}, residents: [] });
+          },
+          free() {},
+        };
+      },
+    },
+  });
+
+  try {
+    harness.send({ id: 10, type: "openScene", canvas: {}, msaaSamples: 4 });
+    await harness.waitReply(10);
+
+    // Enqueue 4 applyScene commands while scene-1 is running; scene-2 and scene-3 must be skipped.
+    harness.send({ id: 11, type: "applyScene", instances: [{ id: "scene-1" }] });
+    await new Promise((r) => setTimeout(r, 10));
+    harness.send({ id: 12, type: "applyScene", instances: [{ id: "scene-2" }] });
+    harness.send({ id: 13, type: "applyScene", instances: [{ id: "scene-3" }] });
+    harness.send({ id: 14, type: "applyScene", instances: [{ id: "scene-4" }] });
+
+    releaseFirstScene();
+    const [r1, r2, r3, r4] = await Promise.all([
+      harness.waitReply(11),
+      harness.waitReply(12),
+      harness.waitReply(13),
+      harness.waitReply(14),
+    ]);
+    assert.equal(r1.error, undefined);
+    assert.equal(r2.superseded, true);
+    assert.equal(r3.superseded, true);
+    assert.equal(r4.error, undefined);
+    assert.deepEqual(executedScenes, ["scene-1", "scene-4"]);
+    assert.equal(
+      harness.posted.filter((m) => m.log?.level === "error").length,
+      0,
+      "superseded applyScene must not emit worker error logs",
+    );
+  } finally {
+    harness.cleanup();
+  }
+
+  // Viewport-level rapid loadScene switching must swallow superseded cancellations with 0 errors.
+  const consoleErrors = [];
+  const origError = console.error;
+  console.error = (...args) => consoleErrors.push(args.join(" "));
+  try {
+    let applyCount = 0;
+    let releaseFirstApply;
+    const firstApplyGate = new Promise((r) => { releaseFirstApply = r; });
+    dom.setWorkerFactory((worker) => (msg) => {
+      const reply = (value) => worker.onmessage?.({ data: { id: msg.id, value } });
+      switch (msg.type) {
+        case "renderCapabilities":
+          reply({ version: 1, settings: [{ id: "msaa", default: 4, type: "enum", runtimeSwitchable: true, getter: "msaaSamples", setter: "setMsaaSamples", values: [{ value: 1 }, { value: 4 }] }] });
+          break;
+        case "openScene":
+        case "setTransport":
+          reply(undefined);
+          break;
+        case "compileScene":
+          reply({
+            instances: [{ id: "wearer", asset: { kind: "actor", sklb: "skl", customize: [], equipment: [] }, link: { id: "wearer", rigidAnchor: false, parentClock: false } }],
+            variants: {},
+            selectedVariants: {},
+            aliases: {},
+          });
+          break;
+        case "applyScene":
+          applyCount++;
+          if (applyCount === 1) {
+            firstApplyGate.then(() => worker.onmessage?.({ data: { id: msg.id, superseded: true, error: "applyScene: superseded" } }));
+          } else {
+            reply({ animations: {}, residents: [], warnings: [] });
+          }
+          break;
+        case "frame":
+          reply({ standaloneTime: 0 });
+          break;
+        default:
+          reply(null);
+      }
+    });
+
+    const viewport = new IcexivViewport();
+    const source = { read: async () => new Uint8Array([1]) };
+    const scene = { entities: [{ id: "wearer", asset: { kind: "actor", customize: [], equipment: [], sklb: "skl" } }] };
+    const p1 = viewport.loadScene(scene, { source });
+    await new Promise((r) => setTimeout(r, 10));
+    const p2 = viewport.loadScene(scene, { source });
+    const p3 = viewport.loadScene(scene, { source });
+    const p4 = viewport.loadScene(scene, { source });
+    releaseFirstApply();
+    const results = await Promise.all([p1, p2, p3, p4]);
+    assert.equal(results[0], null);
+    assert.equal(results[1], null);
+    assert.equal(results[2], null);
+    assert.notEqual(results[3], null);
+    assert.equal(applyCount, 2, "intermediate loads #2 and #3 must be skipped before applyScene");
+    assert.equal(consoleErrors.length, 0, "superseded loadScene must not log console.error");
+    viewport.dispose();
+  } finally {
+    console.error = origError;
+  }
+});

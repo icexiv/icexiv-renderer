@@ -60,7 +60,29 @@ let viewer;
 let deviceLoss;
 let transport;
 let focus;
+let inFlightSubmit = null;
+let latestApplySceneId = 0;
 const sequences = new Map();
+
+async function drainSubmitted({ ignoreErrors = false } = {}) {
+  const pending = inFlightSubmit;
+  inFlightSubmit = null;
+  if (!pending) return;
+  if (ignoreErrors) {
+    await pending.catch(() => {});
+  } else {
+    await pending;
+  }
+}
+
+function trackSubmitted() {
+  if (!viewer) return;
+  const pending = Promise.resolve(viewer.submitted());
+  // Prevent unhandledrejection if device loss occurs before the next command drains it;
+  // drainSubmitted() still awaits `pending` so errors surface cleanly.
+  pending.catch(() => {});
+  inFlightSubmit = pending;
+}
 
 function metadata(value) {
   return JSON.stringify(value, (_key, field) => ArrayBuffer.isView(field) ? Array.from(field) : field);
@@ -114,6 +136,7 @@ function freeSequences() {
 
 async function open(m) {
   await initWasm();
+  await drainSubmitted({ ignoreErrors: true });
   const next = await SceneViewportEngine.create_with_options(m.canvas, metadata({msaaSamples: m.msaaSamples ?? 4}));
   canvas = m.canvas;
   viewer?.free();
@@ -205,6 +228,8 @@ function actionCommand(m) {
 }
 
 async function applyScene(m) {
+  await drainSubmitted();
+  if (m.id !== latestApplySceneId) return { __superseded: true };
   const read = remoteResources(m.id, "scene"), actionRead = remoteResources(m.id, "action");
   const actions = m.actions ?? [];
   const requests = new Map(actions.map(a => [a.entity, a]));
@@ -288,6 +313,9 @@ self.onmessage = ({data}) => {
     }
     return;
   }
+  if (data.type === "applyScene") {
+    latestApplySceneId = data.id;
+  }
   queue = queue.then(() => dispatch(data));
 };
 
@@ -310,6 +338,7 @@ async function dispatch(m) {
       const {id, ...payload} = m;
       value = await command({...payload, entity: m.entity ?? focus});
     } else if (DIRECT_COMMANDS.has(m.type)) {
+      if (m.type === "setRenderSetting") await drainSubmitted();
       const {id, ...payload} = m;
       value = await command(payload, m.type === "sceneEnvironment" ? remoteResources(m.id, "scene") : undefined);
     } else switch (m.type) {
@@ -333,7 +362,15 @@ async function dispatch(m) {
         await open(m);
         break;
       case "applyScene":
+        if (m.id !== latestApplySceneId) {
+          self.postMessage({id: m.id, superseded: true, error: "applyScene: superseded by newer applyScene"});
+          return;
+        }
         value = await applyScene(m);
+        if (value?.__superseded) {
+          self.postMessage({id: m.id, superseded: true, error: "applyScene: superseded by newer applyScene"});
+          return;
+        }
         break;
       case "setTransport":
         transport = m.entity;
@@ -374,16 +411,18 @@ async function dispatch(m) {
         break;
       }
       case "frame": {
+        await drainSubmitted();
         value = draw(m);
         const sequence = sequences.get(m.entity ?? focus);
         if (sequence && Number.isInteger(value?.count)) sequence.warned = value.count;
         if (sequence?.end && value?.finished) value.finished = value.age >= sequence.end;
         if (m.report && sequence?.windowAt) value.clip = sequence.windowAt(value.age);
-        await viewer.submitted();
+        trackSubmitted();
         break;
       }
       case "captureScreenshot": {
         if (!viewer || !canvas?.convertToBlob) throw Error("当前没有可截图的渲染画面");
+        await drainSubmitted();
         try {
           draw({...m, dt: 0}, captureColor(m.overrideBackground));
           const capture = canvas.convertToBlob({type: m.mime || "image/webp", quality: m.quality ?? 0.86});
