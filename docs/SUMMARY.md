@@ -68,6 +68,7 @@
   - [Wave 1 · P8 双瓣湿身、游戏 `sqrt` 输出、四向彩虹星芒与头盔 `/visor`](refactoring/08-w1-optics-output-starblur-and-visor.md)
   - [Wave 2 · 索引腾槽、原包双层 `CubeArray` 探针与 218 叠层 Fur/SSS](refactoring/09-w2-index-storage-cubearray-and-fur-sss.md)
   - [Wave 3 · 多级 CSM、片元 GTAO、16 多灯、逐物体速度 TAA 与战斗预览](refactoring/10-w3-csm-gtao-lights-velocity-taa-and-combat.md)
+  - [`v0.6.0` · 十项纯静态客户端对齐修复与能力目录同步](refactoring/11-v060-static-parity.md)
 - [发版前测试规范与检查清单](release-checklist.md)
 - [文档归档](archive/README.md)
 
