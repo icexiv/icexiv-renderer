@@ -1,6 +1,6 @@
 # icexiv-renderer
 
-[当前版本 v0.6.0](https://github.com/icexiv/icexiv-renderer/releases/tag/v0.6.0)
+[当前版本 v0.6.1](https://github.com/icexiv/icexiv-renderer/releases/tag/v0.6.1)
 
 FFXIV 模型、骨骼动作和特效预览器，提供 Rust 与 WebGPU 接口。输入为从 SqPack 提取的逻辑文件：装备 MDL（Win32 `0x01000005` 或 `0x01000006`）、材质和纹理、配套的 SKLB／PAP，以及 AVFX 和它引用的资源。
 
