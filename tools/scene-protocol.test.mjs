@@ -90,7 +90,8 @@ test("instance optics survive compilation without changing default entities", ()
 test("scene environment retains independent probe calibration through WASM", () => {
   for (const mode of ["procedural", "retailStudio", "worldProbe", "custom"]) {
     const probe = {mode, probeSpecularIntensity: 2, probeExposureScale: 0.75, probeRotationY: -0.5,
-      probeMipBias: 1.25, probeBlend: null, position: [1,2,3], lvb:null, paths:["a.tex", "b.tex"]};
+      probeMipBias: 1.25, probeAmbientBias: 0, probeReplaceBlend: 1, probeBlend: null,
+      position: [1,2,3], lvb:null, paths:["a.tex", "b.tex"]};
     const environment = {probe, background:{mode:"studio", color:"#252c31"}, lighting:{yaw:0,key:1,ambient:1}};
     assert.deepEqual(compile({entities:[horse], environment}, {}).environment, environment);
     const point = {type:"point", position:[1,2,3], color:[4,1,0], radius:6};
