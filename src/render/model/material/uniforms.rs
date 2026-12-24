@@ -17,6 +17,39 @@ pub(crate) const PREVIEW_KEY_RIGHT: f32 = -0.45;
 pub(crate) const PREVIEW_KEY_UP: f32 = 0.65;
 pub(crate) const PREVIEW_KEY_VIEW: f32 = 0.65;
 
+pub(crate) const MAX_CAMERA_PITCH: f32 = 1.35;
+const MIN_ORBIT_COS_PITCH: f32 = 0.1;
+
+/// Map a screen-aligned orbit delta `(screen_right, screen_up)` into `(d_yaw, d_pitch)`
+/// for a camera at `(pitch, roll)` so dragging or stepping along the rolled viewport axes
+/// produces zero off-axis drift and reduces identically to `(screen_right, screen_up)` at
+/// `roll == 0.0`. Mirrors `mapScreenOrbitDelta` in `web/icexiv-viewport.js`.
+#[allow(dead_code)]
+pub(crate) fn screen_orbit_delta(
+    screen_right: f32,
+    screen_up: f32,
+    pitch: f32,
+    roll: f32,
+) -> [f32; 2] {
+    if !roll.is_finite() || roll == 0.0 {
+        return [screen_right, screen_up];
+    }
+    let (sin_roll, cos_roll) = roll.sin_cos();
+    let cos2 = cos_roll * cos_roll;
+    let sin2 = sin_roll * sin_roll;
+    let cos_pitch = if pitch.is_finite() {
+        pitch.cos().max(MIN_ORBIT_COS_PITCH)
+    } else {
+        1.0
+    };
+    let rx = screen_right * (cos_pitch * cos2 + sin2);
+    let ry = screen_up * (cos2 + cos_pitch * sin2);
+    [
+        (rx * cos_roll - ry * sin_roll) / cos_pitch,
+        rx * sin_roll + ry * cos_roll,
+    ]
+}
+
 pub(crate) fn camera_uniform(
     center: [f32; 3],
     radius: f32,
@@ -63,7 +96,7 @@ pub(crate) fn camera_uniform_and_vfx_view(
     };
     let radius = radius.max(0.1);
     let distance = radius * zoom.max(1.15);
-    let pitch = pitch.clamp(-1.35, 1.35);
+    let pitch = pitch.clamp(-MAX_CAMERA_PITCH, MAX_CAMERA_PITCH);
     let eye_offset = glam::Vec3::new(
         yaw.sin() * pitch.cos() * distance,
         pitch.sin() * distance,
@@ -87,7 +120,7 @@ pub(crate) fn camera_uniform_and_vfx_view(
     } else {
         (right, up)
     };
-    let target = glam::Vec3::from(center) + (right * pan[0] + glam::Vec3::Y * pan[1]) * radius;
+    let target = glam::Vec3::from(center) + (right * pan[0] + up * pan[1]) * radius;
     let eye = target + eye_offset;
     let view = glam::Mat4::look_at_rh(eye, target, up);
     let projection = glam::Mat4::perspective_rh(
@@ -769,7 +802,7 @@ mod tests {
         assert!((camera.parallel_direction[0] - z.x).abs() < 1e-6);
         assert!((camera.parallel_direction[2] - z.z).abs() < 1e-6);
         let eye =
-            glam::Vec3::new(2.0, -3.0, 1.0) + (r * 0.25 + glam::Vec3::Y * (-0.4)) * 2.0 + z * 6.0;
+            glam::Vec3::new(2.0, -3.0, 1.0) + (r * 0.25 + u * (-0.4)) * 2.0 + z * 6.0;
         for ((a, b), gpu) in camera
             .position
             .into_iter()
@@ -1090,6 +1123,143 @@ mod tests {
         assert_eq!(norm.background_color, Some([1.0, 0.0, 0.0, 0.8]));
         assert_eq!(norm.key_light_intensity, 4.0);
         assert_eq!(norm.ambient_intensity, 0.0);
+    }
+
+    #[test]
+    fn screen_pan_and_orbit_follow_rolled_screen_axes() {
+        let project_ndc = |uniform: &CameraUniform, world: glam::Vec3| -> [f32; 2] {
+            let vp = glam::Mat4::from_cols_array_2d(&uniform.view_proj);
+            let clip = vp * world.extend(1.0);
+            assert!(clip.w > 0.0, "projected point must stay in front of camera");
+            [clip.x / clip.w, clip.y / clip.w]
+        };
+
+        let center = [1.2_f32, -0.4, 0.7];
+        let radius = 1.5_f32;
+        let viewport = [876, 620];
+        let zoom = 2.8_f32;
+        let cases = [
+            // Exact Issue #20 state (weapon #47470 with roll = -90°).
+            (3.4025_f32, -0.01_f32, -std::f32::consts::FRAC_PI_2),
+            (0.35, 0.1, 0.0),
+            (0.35, 0.1, std::f32::consts::FRAC_PI_2),
+            (0.35, 0.1, -std::f32::consts::FRAC_PI_2),
+            (0.35, 0.1, std::f32::consts::PI),
+            (0.35, 0.1, std::f32::consts::FRAC_PI_4),
+            (0.65, 0.8, std::f32::consts::FRAC_PI_4),
+            (-1.2, -1.0, -std::f32::consts::FRAC_PI_4),
+            (1.1, 1.15, 0.7),
+        ];
+
+        for (yaw, pitch, roll) in cases {
+            let opts = ModelRenderOptions {
+                camera_roll: roll,
+                ..Default::default()
+            };
+            let base = camera_uniform(center, radius, viewport, yaw, pitch, zoom, [0.0, 0.0], opts);
+            let base_center = project_ndc(&base, glam::Vec3::from(center));
+            assert!(base_center[0].abs() < 1e-5 && base_center[1].abs() < 1e-5);
+
+            // Pan right on screen => decrease pan[0] => model center shifts strictly +x_ndc.
+            let pan_right =
+                camera_uniform(center, radius, viewport, yaw, pitch, zoom, [-0.2, 0.0], opts);
+            let ndc_right = project_ndc(&pan_right, glam::Vec3::from(center));
+            assert!(
+                ndc_right[0] > 0.05 && ndc_right[1].abs() < 1e-5,
+                "pan right drifted at (yaw={yaw}, pitch={pitch}, roll={roll}): {ndc_right:?}"
+            );
+
+            // Pan down on screen => increase pan[1] => model center shifts strictly -y_ndc.
+            let pan_down =
+                camera_uniform(center, radius, viewport, yaw, pitch, zoom, [0.0, 0.2], opts);
+            let ndc_down = project_ndc(&pan_down, glam::Vec3::from(center));
+            assert!(
+                ndc_down[1] < -0.05 && ndc_down[0].abs() < 1e-5,
+                "pan down drifted at (yaw={yaw}, pitch={pitch}, roll={roll}): {ndc_down:?}"
+            );
+
+            // Orbit: take a front-facing surface point directly along view_dir (projects to (0,0)).
+            let view_dir = glam::Vec3::new(base.view_dir[0], base.view_dir[1], base.view_dir[2]);
+            let front_point = glam::Vec3::from(center) + view_dir * (0.5 * radius);
+            let front_before = project_ndc(&base, front_point);
+            assert!(front_before[0].abs() < 1e-5 && front_before[1].abs() < 1e-5);
+
+            // Drag right (+dx => screen_right < 0) moves front point strictly +x_ndc.
+            // Drag down  (+dy => screen_up    > 0) moves front point strictly -y_ndc.
+            let step = 0.02_f32;
+            for (label, screen_right, screen_up, expected_sign) in [
+                ("orbit right", -step, 0.0, [1.0_f32, 0.0]),
+                ("orbit left", step, 0.0, [-1.0, 0.0]),
+                ("orbit down", 0.0, step, [0.0, -1.0]),
+                ("orbit up", 0.0, -step, [0.0, 1.0]),
+            ] {
+                let [d_yaw, d_pitch] = screen_orbit_delta(screen_right, screen_up, pitch, roll);
+                let next_pitch = (pitch + d_pitch).clamp(-MAX_CAMERA_PITCH, MAX_CAMERA_PITCH);
+                let after = camera_uniform(
+                    center,
+                    radius,
+                    viewport,
+                    yaw + d_yaw,
+                    next_pitch,
+                    zoom,
+                    [0.0, 0.0],
+                    opts,
+                );
+                let ndc = project_ndc(&after, front_point);
+                if expected_sign[0] != 0.0 {
+                    assert!(
+                        ndc[0] * expected_sign[0] > 1e-3,
+                        "{label} wrong horizontal sign at (yaw={yaw}, pitch={pitch}, roll={roll}): {ndc:?}"
+                    );
+                    assert!(
+                        (ndc[1] / ndc[0]).abs() < 0.02,
+                        "{label} off-axis drift at (yaw={yaw}, pitch={pitch}, roll={roll}): {ndc:?}"
+                    );
+                } else {
+                    assert!(
+                        ndc[1] * expected_sign[1] > 1e-3,
+                        "{label} wrong vertical sign at (yaw={yaw}, pitch={pitch}, roll={roll}): {ndc:?}"
+                    );
+                    assert!(
+                        (ndc[0] / ndc[1]).abs() < 0.02,
+                        "{label} off-axis drift at (yaw={yaw}, pitch={pitch}, roll={roll}): {ndc:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn screen_orbit_delta_is_bit_identical_at_zero_roll_and_stable_near_poles() {
+        for pitch in [-MAX_CAMERA_PITCH, -0.5, 0.0, 0.1, MAX_CAMERA_PITCH] {
+            let [dy, dp] = screen_orbit_delta(-0.13, 0.07, pitch, 0.0);
+            assert_eq!(dy.to_bits(), (-0.13_f32).to_bits());
+            assert_eq!(dp.to_bits(), 0.07_f32.to_bits());
+        }
+        assert_eq!(screen_orbit_delta(-0.13, 0.07, 0.2, f32::NAN), [-0.13, 0.07]);
+
+        for pitch in [
+            -std::f32::consts::FRAC_PI_2,
+            -MAX_CAMERA_PITCH,
+            MAX_CAMERA_PITCH,
+            std::f32::consts::FRAC_PI_2,
+        ] {
+            for roll in [
+                -std::f32::consts::PI,
+                -std::f32::consts::FRAC_PI_2,
+                -std::f32::consts::FRAC_PI_4,
+                std::f32::consts::FRAC_PI_4,
+                std::f32::consts::FRAC_PI_2,
+                std::f32::consts::PI,
+            ] {
+                let [dy, dp] = screen_orbit_delta(-0.1, 0.05, pitch, roll);
+                assert!(dy.is_finite() && dp.is_finite(), "non-finite at pitch={pitch}, roll={roll}");
+                assert!(
+                    dy.abs() < 2.0 && dp.abs() < 0.5,
+                    "unbounded orbit delta at pitch={pitch}, roll={roll}: [{dy}, {dp}]"
+                );
+            }
+        }
     }
 }
 

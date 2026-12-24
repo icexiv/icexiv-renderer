@@ -57,7 +57,7 @@ function installDomGlobals() {
 }
 
 installDomGlobals();
-const { IcexivViewport } = await import("./icexiv-viewport.js");
+const { IcexivViewport, mapScreenOrbitDelta } = await import("./icexiv-viewport.js");
 
 function makePointerEvent(props) {
   let prevented = false;
@@ -224,4 +224,239 @@ test("desktop right-click pan uses dynamic viewport pan scale and tolerates capt
   assert.match(vp.shadowRoot.innerHTML, /-webkit-touch-callout:\s*none/);
   assert.match(vp.shadowRoot.innerHTML, /双指拖动平移/);
   assert.match(vp.shadowRoot.innerHTML, /双指捏合缩放/);
+});
+
+// Exact mirror of Rust `camera_uniform_and_vfx_view` camera basis & projection
+// so gesture tests verify actual projected screen-space motion (NDC) for all roll angles.
+function buildCameraBasis(cam, w = 701, h = 496, center = [0, 0, 0], radius = 1) {
+  const aspect = w / Math.max(1, h);
+  const distance = radius * Math.max(1.15, 2.8 / cam.zoom / Math.min(1, aspect));
+  const pitch = Math.max(-1.35, Math.min(1.35, cam.pitch));
+  const yaw = cam.yaw;
+  const roll = cam.roll ?? 0;
+
+  const viewDir = [
+    Math.sin(yaw) * Math.cos(pitch),
+    Math.sin(pitch),
+    Math.cos(yaw) * Math.cos(pitch),
+  ];
+  // right_0 = normalize(Y x view_dir)
+  let r0 = [viewDir[2], 0, -viewDir[0]];
+  const r0Len = Math.hypot(r0[0], r0[1], r0[2]);
+  r0 = r0Len > 0 ? r0.map(v => v / r0Len) : [1, 0, 0];
+  // up_0 = view_dir x right_0
+  const u0 = [
+    viewDir[1] * r0[2] - viewDir[2] * r0[1],
+    viewDir[2] * r0[0] - viewDir[0] * r0[2],
+    viewDir[0] * r0[1] - viewDir[1] * r0[0],
+  ];
+  const cosR = Math.cos(roll);
+  const sinR = Math.sin(roll);
+  const right = [
+    r0[0] * cosR + u0[0] * sinR,
+    r0[1] * cosR + u0[1] * sinR,
+    r0[2] * cosR + u0[2] * sinR,
+  ];
+  const up = [
+    u0[0] * cosR - r0[0] * sinR,
+    u0[1] * cosR - r0[1] * sinR,
+    u0[2] * cosR - r0[2] * sinR,
+  ];
+  const target = [
+    center[0] + (right[0] * cam.pan[0] + up[0] * cam.pan[1]) * radius,
+    center[1] + (right[1] * cam.pan[0] + up[1] * cam.pan[1]) * radius,
+    center[2] + (right[2] * cam.pan[0] + up[2] * cam.pan[1]) * radius,
+  ];
+  const eye = [
+    target[0] + viewDir[0] * distance,
+    target[1] + viewDir[1] * distance,
+    target[2] + viewDir[2] * distance,
+  ];
+  const tanHalfFov = Math.tan(Math.PI / 8);
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  return {
+    viewDir,
+    right,
+    up,
+    target,
+    eye,
+    projectNdc(worldPoint) {
+      const rel = [worldPoint[0] - eye[0], worldPoint[1] - eye[1], worldPoint[2] - eye[2]];
+      const xCam = dot(rel, right);
+      const yCam = dot(rel, up);
+      const zCam = dot(rel, viewDir);
+      const depth = -zCam;
+      assert.ok(depth > 0, "projected point must stay in front of camera");
+      return [xCam / (depth * aspect * tanHalfFov), yCam / (depth * tanHalfFov)];
+    },
+  };
+}
+
+function makeKeyEvent(key) {
+  let prevented = false;
+  return {
+    key,
+    preventDefault() { prevented = true; },
+    get defaultPrevented() { return prevented; },
+  };
+}
+
+test("roll=0 orbit and pan are bit-identical to unrolled behavior", async () => {
+  for (const pitch of [-1.35, -0.4, 0, 0.1, 1.35]) {
+    const [dYaw, dPitch] = mapScreenOrbitDelta(-0.17, 0.09, pitch, 0);
+    assert.ok(Object.is(dYaw, -0.17), `expected bit-identical yaw delta at pitch=${pitch}`);
+    assert.ok(Object.is(dPitch, 0.09), `expected bit-identical pitch delta at pitch=${pitch}`);
+  }
+
+  const { vp, canvas } = createViewport(701, 496);
+  await vp.setCamera({ yaw: 0.35, pitch: 0.1, roll: 0, zoom: 1, pan: [0, 0] });
+  const before = vp.getCamera();
+
+  canvas.onpointerdown(makePointerEvent({ pointerId: 1, pointerType: "mouse", button: 0, clientX: 100, clientY: 100 }));
+  canvas.onpointermove(makePointerEvent({ pointerId: 1, pointerType: "mouse", button: 0, clientX: 125, clientY: 115 }));
+  canvas.onpointerup(makePointerEvent({ pointerId: 1, pointerType: "mouse", button: 0 }));
+
+  const after = vp.getCamera();
+  assert.ok(Object.is(after.yaw, before.yaw - 25 * 0.01));
+  assert.ok(Object.is(after.pitch, before.pitch + 15 * 0.01));
+});
+
+test("Issue #20 & arbitrary roll angles: mouse orbit, touch orbit, keyboard orbit, mouse pan, and two-finger pan follow rolled screen directions", async () => {
+  const cases = [
+    // Exact Issue #20 diagnostic camera state (weapon #47470, roll = -90°).
+    { name: "issue-20", yaw: 3.40250000000002, pitch: -0.010000000000000469, roll: -Math.PI / 2 },
+    { name: "roll-0", yaw: 0.35, pitch: 0.1, roll: 0 },
+    { name: "roll-+90", yaw: 0.35, pitch: 0.1, roll: Math.PI / 2 },
+    { name: "roll--90", yaw: 0.35, pitch: 0.1, roll: -Math.PI / 2 },
+    { name: "roll-180", yaw: 0.35, pitch: 0.1, roll: Math.PI },
+    { name: "roll-+45-low-pitch", yaw: 0.35, pitch: 0.1, roll: Math.PI / 4 },
+    { name: "roll-+45-high-pitch", yaw: 0.65, pitch: 0.8, roll: Math.PI / 4 },
+    { name: "roll--45-neg-pitch", yaw: -1.1, pitch: -1.0, roll: -Math.PI / 4 },
+  ];
+
+  const W = 701;
+  const H = 496;
+
+  for (const c of cases) {
+    const { vp, canvas } = createViewport(W, H);
+
+    // 1. Mouse left-drag orbit & mobile single-finger touch orbit (right, left, down, up).
+    for (const pointerType of ["mouse", "touch"]) {
+      for (const [label, dx, dy, expectAxis, expectSign] of [
+        ["drag-right", 3, 0, 0, +1],
+        ["drag-left", -3, 0, 0, -1],
+        ["drag-down", 0, 3, 1, -1],
+        ["drag-up", 0, -3, 1, +1],
+      ]) {
+        await vp.setCamera({ yaw: c.yaw, pitch: c.pitch, roll: c.roll, zoom: 1, pan: [0, 0] });
+        const before = buildCameraBasis(vp.getCamera(), W, H);
+        const frontPoint = before.viewDir.map(v => v * 0.5);
+
+        canvas.onpointerdown(makePointerEvent({ pointerId: 1, pointerType, button: 0, clientX: 200, clientY: 200 }));
+        canvas.onpointermove(makePointerEvent({ pointerId: 1, pointerType, button: 0, clientX: 200 + dx, clientY: 200 + dy }));
+        canvas.onpointerup(makePointerEvent({ pointerId: 1, pointerType, button: 0 }));
+
+        const after = buildCameraBasis(vp.getCamera(), W, H);
+        const ndc = after.projectNdc(frontPoint);
+        const primary = ndc[expectAxis];
+        const ortho = ndc[1 - expectAxis];
+        assert.ok(
+          primary * expectSign > 1e-3,
+          `${c.name} ${pointerType} ${label}: expected primary axis sign ${expectSign}, got ndc=${JSON.stringify(ndc)}`,
+        );
+        assert.ok(
+          Math.abs(ortho / primary) < 0.02,
+          `${c.name} ${pointerType} ${label}: off-axis drift too high: ndc=${JSON.stringify(ndc)}`,
+        );
+      }
+    }
+
+    // 2. Keyboard arrow keys follow rolled screen directions (matching roll=0 conventions).
+    for (const [key, expectAxis, expectSign] of [
+      ["ArrowLeft", 0, +1],
+      ["ArrowRight", 0, -1],
+      ["ArrowUp", 1, -1],
+      ["ArrowDown", 1, +1],
+    ]) {
+      await vp.setCamera({ yaw: c.yaw, pitch: c.pitch, roll: c.roll, zoom: 1, pan: [0, 0] });
+      const before = buildCameraBasis(vp.getCamera(), W, H);
+      const frontPoint = before.viewDir.map(v => v * 0.5);
+
+      const ev = makeKeyEvent(key);
+      canvas.onkeydown(ev);
+      assert.equal(ev.defaultPrevented, true);
+
+      const after = buildCameraBasis(vp.getCamera(), W, H);
+      const ndc = after.projectNdc(frontPoint);
+      const primary = ndc[expectAxis];
+      const ortho = ndc[1 - expectAxis];
+      assert.ok(
+        primary * expectSign > 1e-2,
+        `${c.name} ${key}: expected primary axis sign ${expectSign}, got ndc=${JSON.stringify(ndc)}`,
+      );
+      assert.ok(
+        Math.abs(ortho / primary) < 0.08,
+        `${c.name} ${key}: off-axis drift too high: ndc=${JSON.stringify(ndc)}`,
+      );
+    }
+
+    // 3. Mouse pan (right-click, middle-click, Shift+left-click): 1:1 CSS pixel tracking on rolled screen.
+    for (const panInit of [
+      { label: "right-drag", button: 2, shiftKey: false },
+      { label: "middle-drag", button: 1, shiftKey: false },
+      { label: "shift-left-drag", button: 0, shiftKey: true },
+    ]) {
+      await vp.setCamera({ yaw: c.yaw, pitch: c.pitch, roll: c.roll, zoom: 1, pan: [0, 0] });
+      canvas.onpointerdown(makePointerEvent({ pointerId: 2, pointerType: "mouse", ...panInit, clientX: 200, clientY: 200 }));
+      canvas.onpointermove(makePointerEvent({ pointerId: 2, pointerType: "mouse", ...panInit, clientX: 240, clientY: 225 }));
+      canvas.onpointerup(makePointerEvent({ pointerId: 2, pointerType: "mouse", ...panInit }));
+
+      const after = buildCameraBasis(vp.getCamera(), W, H);
+      const [ndcX, ndcY] = after.projectNdc([0, 0, 0]);
+      const pxX = ndcX * (W / 2);
+      const pxY = -ndcY * (H / 2);
+      assert.ok(Math.abs(pxX - 40) < 1e-6, `${c.name} ${panInit.label}: expected +40px right, got ${pxX}`);
+      assert.ok(Math.abs(pxY - 25) < 1e-6, `${c.name} ${panInit.label}: expected +25px down, got ${pxY}`);
+    }
+
+    // 4. Mobile two-finger touch pan + pinch zoom under roll.
+    await vp.setCamera({ yaw: c.yaw, pitch: c.pitch, roll: c.roll, zoom: 1, pan: [0, 0] });
+    canvas.onpointerdown(makePointerEvent({ pointerId: 10, pointerType: "touch", clientX: 150, clientY: 200 }));
+    canvas.onpointerdown(makePointerEvent({ pointerId: 11, pointerType: "touch", clientX: 250, clientY: 200 }));
+    // Shift both fingers right (+30) and down (+20) while expanding spacing 100px -> 120px (1.2x zoom).
+    canvas.onpointermove(makePointerEvent({ pointerId: 10, pointerType: "touch", clientX: 170, clientY: 220 }));
+    canvas.onpointermove(makePointerEvent({ pointerId: 11, pointerType: "touch", clientX: 290, clientY: 220 }));
+    canvas.onpointerup(makePointerEvent({ pointerId: 10, pointerType: "touch" }));
+    canvas.onpointerup(makePointerEvent({ pointerId: 11, pointerType: "touch" }));
+
+    const afterTouch = vp.getCamera();
+    assert.ok(afterTouch.zoom > 1.15, `${c.name} two-finger pinch should zoom in, got ${afterTouch.zoom}`);
+    const afterTouchBasis = buildCameraBasis(afterTouch, W, H);
+    const [touchNdcX, touchNdcY] = afterTouchBasis.projectNdc([0, 0, 0]);
+    assert.ok(touchNdcX > 0.05, `${c.name} two-finger pan right should move model +x_ndc, got ${touchNdcX}`);
+    assert.ok(touchNdcY < -0.05, `${c.name} two-finger pan down should move model -y_ndc, got ${touchNdcY}`);
+  }
+});
+
+test("orbit mapping stays finite, bounded, and cleanly clamped near pitch poles (±1.35 and ±π/2)", async () => {
+  for (const pitch of [-Math.PI / 2, -1.35, 1.35, Math.PI / 2]) {
+    for (const roll of [-Math.PI, -Math.PI / 2, -Math.PI / 4, 0, Math.PI / 4, Math.PI / 2, Math.PI]) {
+      const [dYaw, dPitch] = mapScreenOrbitDelta(-0.1, 0.05, pitch, roll);
+      assert.ok(Number.isFinite(dYaw) && Number.isFinite(dPitch), `non-finite at pitch=${pitch}, roll=${roll}`);
+      assert.ok(Math.abs(dYaw) < 2.0 && Math.abs(dPitch) < 0.5, `unbounded at pitch=${pitch}, roll=${roll}`);
+    }
+  }
+  assert.deepEqual(mapScreenOrbitDelta(-0.1, 0.05, 0.2, Number.NaN), [-0.1, 0.05]);
+
+  // At roll = -π/2 and pitch = 1.35 (upper clamp), dragging right clamps pitch cleanly
+  // while dragging down still smoothly orbits yaw without NaN or inversion.
+  const { vp, canvas } = createViewport(400, 400);
+  await vp.setCamera({ yaw: 0.5, pitch: 1.35, roll: -Math.PI / 2, zoom: 1, pan: [0, 0] });
+  canvas.onpointerdown(makePointerEvent({ pointerId: 1, pointerType: "mouse", button: 0, clientX: 200, clientY: 200 }));
+  canvas.onpointermove(makePointerEvent({ pointerId: 1, pointerType: "mouse", button: 0, clientX: 250, clientY: 200 }));
+  assert.equal(vp.getCamera().pitch, 1.35);
+  canvas.onpointermove(makePointerEvent({ pointerId: 1, pointerType: "mouse", button: 0, clientX: 250, clientY: 230 }));
+  assert.ok(vp.getCamera().yaw > 0.5, "vertical drag at roll=-π/2 must still orbit yaw at clamped pitch");
+  assert.ok(Number.isFinite(vp.getCamera().yaw) && Number.isFinite(vp.getCamera().pitch));
+  canvas.onpointerup(makePointerEvent({ pointerId: 1, pointerType: "mouse", button: 0 }));
 });

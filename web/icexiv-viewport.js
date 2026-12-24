@@ -34,7 +34,30 @@ function parseHexRgb(raw, fallback = STUDIO_HEX) {
   return { hex: STUDIO_HEX, rgb: STUDIO_RGB.map(v => v / 255) };
 }
 const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+const MAX_PITCH = 1.35;
+const MIN_ORBIT_COS_PITCH = 0.1;
 const orbitDistance = (zoom, w, h) => 2.8 / zoom / Math.min(1, w / h);
+
+/**
+ * Map a screen-aligned orbit step `(screenRight, screenUp)` into `(dYaw, dPitch)`
+ * for a camera at `(pitch, roll)` so drags and arrow keys move along the rolled
+ * screen axes with zero off-axis drift, stay bounded near pitch = ±π/2, and
+ * remain bit-identical to `[screenRight, screenUp]` when `roll === 0`.
+ */
+export function mapScreenOrbitDelta(screenRight, screenUp, pitch = 0, roll = 0) {
+  if (!Number.isFinite(roll) || roll === 0) return [screenRight, screenUp];
+  const cosRoll = Math.cos(roll);
+  const sinRoll = Math.sin(roll);
+  const cos2 = cosRoll * cosRoll;
+  const sin2 = sinRoll * sinRoll;
+  const cosPitch = Number.isFinite(pitch) ? Math.max(MIN_ORBIT_COS_PITCH, Math.cos(pitch)) : 1;
+  const rx = screenRight * (cosPitch * cos2 + sin2);
+  const ry = screenUp * (cos2 + cosPitch * sin2);
+  return [
+    (rx * cosRoll - ry * sinRoll) / cosPitch,
+    rx * sinRoll + ry * cosRoll,
+  ];
+}
 function actionOwner(action, instances) {
   const available = instances.filter(n => n.asset.kind === "actor" || n.asset.kind === "weapon");
   if (action.target != null) return available.find(n => n.id === action.target);
@@ -586,14 +609,7 @@ export class IcexivViewport extends HTMLElement {
               changed = true;
             }
           }
-          const scale = this.#panScale(c);
-          const nextPanX = Math.max(-1.5, Math.min(1.5, this.#pan[0] - dcx * scale));
-          const nextPanY = Math.max(-1.5, Math.min(1.5, this.#pan[1] + dcy * scale));
-          if (nextPanX !== this.#pan[0] || nextPanY !== this.#pan[1]) {
-            this.#pan[0] = nextPanX;
-            this.#pan[1] = nextPanY;
-            changed = true;
-          }
+          if (this.#applyPanScreenDelta(c, dcx, dcy)) changed = true;
           this.#pinch = { dist, cx, cy };
           if (changed) {
             this.#emitCamera();
@@ -606,8 +622,10 @@ export class IcexivViewport extends HTMLElement {
       const dx = e.clientX - this.#drag.x;
       const dy = e.clientY - this.#drag.y;
       if (this.#drag.mode === "pan") {
-        const scale = this.#panScale(c);
-        this.#panBy(-dx * scale, dy * scale);
+        if (this.#applyPanScreenDelta(c, dx, dy)) {
+          this.#emitCamera();
+          this.frame();
+        }
       } else {
         this.#orbit(-dx * 0.01, dy * 0.01);
       }
@@ -629,13 +647,22 @@ export class IcexivViewport extends HTMLElement {
     this.dispatchEvent(new CustomEvent("camerachange", { bubbles: true, detail: this.getCamera() }));
   }
 
-  #orbit(y, p) { this.#yaw += y; this.#pitch = Math.max(-1.35, Math.min(1.35, this.#pitch + p)); this.#emitCamera(); this.frame(); }
-  #scale(f) { this.#zoom = Math.min(4.5, Math.max(0.35, this.#zoom * f)); this.#emitCamera(); this.frame(); }
-  #panBy(dx, dy) {
-    this.#pan[0] = Math.max(-1.5, Math.min(1.5, this.#pan[0] + dx));
-    this.#pan[1] = Math.max(-1.5, Math.min(1.5, this.#pan[1] + dy));
+  #orbit(screenRight, screenUp) {
+    const [dYaw, dPitch] = mapScreenOrbitDelta(screenRight, screenUp, this.#pitch, this.#roll);
+    this.#yaw += dYaw;
+    this.#pitch = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, this.#pitch + dPitch));
     this.#emitCamera();
     this.frame();
+  }
+  #scale(f) { this.#zoom = Math.min(4.5, Math.max(0.35, this.#zoom * f)); this.#emitCamera(); this.frame(); }
+  #applyPanScreenDelta(c, dx, dy) {
+    const scale = this.#panScale(c);
+    const nextPanX = Math.max(-1.5, Math.min(1.5, this.#pan[0] - dx * scale));
+    const nextPanY = Math.max(-1.5, Math.min(1.5, this.#pan[1] + dy * scale));
+    if (nextPanX === this.#pan[0] && nextPanY === this.#pan[1]) return false;
+    this.#pan[0] = nextPanX;
+    this.#pan[1] = nextPanY;
+    return true;
   }
 
   setZoom(zoom) { this.#zoom = Math.min(4.5, Math.max(0.35, Number(zoom) || 1)); this.#emitCamera(); this.frame(); }
@@ -646,7 +673,7 @@ export class IcexivViewport extends HTMLElement {
 
   async setCamera({ yaw, pitch, roll, zoom, pan } = {}) {
     if (Number.isFinite(yaw)) this.#yaw = yaw;
-    if (Number.isFinite(pitch)) this.#pitch = Math.max(-1.35, Math.min(1.35, pitch));
+    if (Number.isFinite(pitch)) this.#pitch = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, pitch));
     if (Number.isFinite(roll)) this.#roll = Math.max(-Math.PI, Math.min(Math.PI, roll));
     if (Number.isFinite(zoom)) this.#zoom = Math.min(4.5, Math.max(0.35, zoom));
     if (Array.isArray(pan) && pan.length >= 2) {

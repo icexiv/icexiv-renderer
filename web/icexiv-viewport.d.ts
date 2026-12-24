@@ -268,6 +268,13 @@ export function mountedScene(
   occupants: { id: string; seat: number; key: string; actor: SceneActor }[],
 ): SceneDocument;
 
+export function mapScreenOrbitDelta(
+  screenRight: number,
+  screenUp: number,
+  pitch?: number,
+  roll?: number,
+): [number, number];
+
 export class IcexivViewport extends HTMLElement {
   // ---- Primary Scene API ----
 

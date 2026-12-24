@@ -64,6 +64,8 @@ pub use vfx_attachments::{
 use context::*;
 use instance::*;
 pub(crate) use material::camera_uniform_and_vfx_view;
+#[cfg(all(feature = "inspector", not(target_arch = "wasm32")))]
+pub(crate) use material::screen_orbit_delta;
 use material::*;
 use options::*;
 use pipelines::*;

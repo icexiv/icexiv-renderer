@@ -491,8 +491,14 @@ impl Viewport {
         );
         let delta = r.drag_motion();
         if r.dragged_by(egui::PointerButton::Primary) {
-            self.camera.yaw -= delta.x * 0.009;
-            self.camera.pitch = (self.camera.pitch + delta.y * 0.009).clamp(-1.35, 1.35);
+            let [d_yaw, d_pitch] = crate::render::model::screen_orbit_delta(
+                -delta.x * 0.009,
+                delta.y * 0.009,
+                self.camera.pitch,
+                self.options.camera_roll,
+            );
+            self.camera.yaw += d_yaw;
+            self.camera.pitch = (self.camera.pitch + d_pitch).clamp(-1.35, 1.35);
         } else if r.dragged_by(egui::PointerButton::Secondary)
             || r.dragged_by(egui::PointerButton::Middle)
         {
