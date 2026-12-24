@@ -252,6 +252,111 @@ impl ActorAssets {
     }
 }
 
+/// Load any uncached partial SKLB candidate paths into `cache` and record their
+/// SKLB connection bone indices when present.
+async fn ensure_partial_candidates_loaded<R: crate::assets::AsyncResource>(
+    source: &R,
+    candidates: &[String],
+    cache: &mut HashMap<String, Option<ModelSkeleton>>,
+    connections: &mut HashMap<String, usize>,
+) -> Result<()> {
+    for p in candidates {
+        if cache.contains_key(p) {
+            continue;
+        }
+        let partial = match source.read(p).await {
+            Ok(bytes) => {
+                if matches!(bytes.get(..8), Some(b"blks0031" | b"blks1031"))
+                    && let Some(index) = bytes.get(16..18)
+                {
+                    connections.insert(
+                        p.clone(),
+                        usize::from(u16::from_le_bytes(index.try_into()?)),
+                    );
+                }
+                Some(
+                    crate::assets::load_skeleton_from_sklb_bytes(&bytes)
+                        .with_context(|| p.clone())?,
+                )
+            }
+            Err(crate::assets::resource::ResourceError::FileNotFound { .. }) => None,
+            Err(e) => return Err(e.into()),
+        };
+        cache.insert(p.clone(), partial);
+    }
+    Ok(())
+}
+
+fn match_partial_joint(
+    candidates: &[String],
+    cache: &HashMap<String, Option<ModelSkeleton>>,
+    name: &str,
+    path: &str,
+) -> Result<Option<String>> {
+    let mut matches = candidates
+        .iter()
+        .filter_map(|p| cache.get(p)?.as_ref()?.bone_index(name).map(|i| (p, i)));
+    let Some((p, i)) = matches.next() else {
+        return Ok(None);
+    };
+    ensure!(
+        matches.next().is_none(),
+        "ambiguous partial rig for {name} in {path}"
+    );
+    Ok(Some(partial::key(p, i)))
+}
+
+/// Safe base-skeleton anchor when an extra joint has no matching partial SKLB
+/// in retail SqPack or the active VFS snapshot (for example non-EST headgear,
+/// Viera/Hrothgar hats without a race-specific partial SKLB, or legacy hair/face
+/// bones). Keeps vertices rigidly attached to their anatomical parent bone
+/// instead of aborting the whole actor scene.
+fn fallback_actor_joint(name: &str, path: &str, base: &ModelSkeleton) -> Option<&'static str> {
+    let preferred: &[&str] = if name.starts_with("j_ex_met_")
+        || name.starts_with("j_ex_h")
+        || name.starts_with("j_f_")
+        || name.starts_with("j_zer")
+        || path.ends_with("_met.mdl")
+        || path.ends_with("_fac.mdl")
+        || path.ends_with("_hir.mdl")
+        || path.ends_with("_zer.mdl")
+    {
+        &["j_kao", "j_kubi", "n_root"]
+    } else if name.starts_with("j_ex_top_") || path.ends_with("_top.mdl") {
+        &["j_sebo_c", "j_sebo_b", "j_sebo_a", "j_kosi", "n_root"]
+    } else if name.starts_with("j_ex_glv_") || path.ends_with("_glv.mdl") {
+        if name.ends_with("_l") {
+            &["j_te_l", "j_ude_b_l", "j_sebo_c", "n_root"]
+        } else if name.ends_with("_r") {
+            &["j_te_r", "j_ude_b_r", "j_sebo_c", "n_root"]
+        } else {
+            &["j_sebo_c", "n_root"]
+        }
+    } else if name.starts_with("j_ex_dwn_")
+        || name.starts_with("n_sippo_")
+        || path.ends_with("_dwn.mdl")
+        || path.ends_with("_til.mdl")
+    {
+        &["j_kosi", "n_root"]
+    } else if name.starts_with("j_ex_sho_") || path.ends_with("_sho.mdl") {
+        if name.ends_with("_l") {
+            &["j_asi_d_l", "j_asi_c_l", "j_kosi", "n_root"]
+        } else if name.ends_with("_r") {
+            &["j_asi_d_r", "j_asi_c_r", "j_kosi", "n_root"]
+        } else {
+            &["j_kosi", "n_root"]
+        }
+    } else if name.starts_with("j_ex_") {
+        &["n_root"]
+    } else {
+        return None;
+    };
+    preferred
+        .iter()
+        .copied()
+        .find(|bone| base.bone_index(bone).is_some())
+}
+
 /// Qualify partial bone names by source SKLB. Base-only mesh names remain
 /// unchanged, even when a face or hair contains an identically named joint.
 pub(super) async fn bind_partial_rigs<R: crate::assets::AsyncResource>(
@@ -293,18 +398,38 @@ pub(super) async fn bind_partial_rigs<R: crate::assets::AsyncResource>(
                 }
             }
         }
+        let has_non_base_weighted = table.bone_names.iter().enumerate().any(|(slot, name)| {
+            used[slot]
+                && name
+                    .as_deref()
+                    .is_some_and(|n| base.bone_index(n).is_none())
+        });
         let path = mesh.path.split('#').next().unwrap_or("");
         let mut candidates = Vec::new();
+        let mut push_unique = |candidate: String| {
+            if !candidates.contains(&candidate) {
+                candidates.push(candidate);
+            }
+        };
         if let Some(rest) = path.strip_prefix("chara/equipment/e")
             && let Some((set, file)) = rest.split_once("/model/")
             && let Ok(set) = set.parse()
             && let Some(kind @ ("met" | "top")) =
                 file.strip_suffix(".mdl").and_then(|s| s.rsplit('_').next())
             && let Some(owner) = crate::assets::race_code_from_character_model_path(path)
-            && let Some(Some(p)) = templates.lookup(source, kind, owner, set).await?
         {
-            candidates.push(p);
+            if let Some(Some(p)) = templates.lookup(source, kind, owner, set).await? {
+                push_unique(p);
+            } else if has_non_base_weighted {
+                // Some retail equipment pieces (for example Estinien's c0501e9105_met)
+                // ship a direct partial SKLB without an entry in extra_met.est/extra_top.est.
+                let prefix = if kind == "met" { 'm' } else { 't' };
+                push_unique(format!(
+                    "chara/human/c{owner:04}/skeleton/{kind}/{prefix}{set:04}/skl_c{owner:04}{prefix}{set:04}.sklb"
+                ));
+            }
         }
+        let mut human_part_context: Option<(&str, &str, &str, &str)> = None;
         if let Some((root, rest)) = path.split_once("/obj/")
             && let Some(race) = root.strip_prefix("chara/human/")
             && let Some(owner) = crate::assets::race_code_from_character_model_path(path)
@@ -313,60 +438,74 @@ pub(super) async fn bind_partial_rigs<R: crate::assets::AsyncResource>(
             if let (Some(kind @ ("face" | "hair" | "zear" | "tail")), Some(id)) =
                 (parts.next(), parts.next())
             {
-                if kind == "zear" {
-                    candidates.extend(face_partial.clone());
+                human_part_context = Some((root, race, kind, id));
+                if kind == "zear"
+                    && let Some(fp) = &face_partial
+                {
+                    push_unique(fp.clone());
                 }
                 let id_path = |id: &str| format!("{root}/skeleton/{kind}/{id}/skl_{race}{id}.sklb");
                 let template = if let Some(set) = id.get(1..).and_then(|s| s.parse().ok()) {
                     templates.lookup(source, kind, owner, set).await?
-                } else { None };
-                if let Some(template) = template
-                {
-                    candidates.extend(template);
                 } else {
-                    candidates.push(id_path(id));
-                    // Hair model numbers and extra-skeleton numbers may differ.
-                    for extra in table.bone_names.iter().flatten().filter_map(|name| {
-                        name.strip_prefix("j_ex_").and_then(|s| s.split('_').next())
-                    }) {
-                        if extra.len() == 5
-                            && extra.as_bytes()[0].is_ascii_alphabetic()
-                            && extra.bytes().next() == id.bytes().next()
-                            && extra[1..].bytes().all(|b| b.is_ascii_digit())
-                            && !candidates.contains(&id_path(extra))
-                        {
-                            candidates.push(id_path(extra));
-                        }
-                    }
+                    None
+                };
+                if let Some(Some(p)) = template {
+                    push_unique(p);
+                } else {
+                    push_unique(id_path(id));
                 }
             }
         }
-        for p in &candidates {
-            if !cache.contains_key(p) {
-                let partial = match source.read(p).await {
-                    Ok(bytes) => {
-                        if matches!(bytes.get(..8), Some(b"blks0031" | b"blks1031"))
-                            && let Some(index) = bytes.get(16..18)
-                        {
-                            connections.insert(
-                                p.clone(),
-                                usize::from(u16::from_le_bytes(index.try_into()?)),
-                            );
-                        }
-                        Some(
-                            crate::assets::load_skeleton_from_sklb_bytes(&bytes)
-                                .with_context(|| p.clone())?,
-                        )
-                    }
-                    Err(crate::assets::resource::ResourceError::FileNotFound { .. }) => None,
-                    Err(e) => return Err(e.into()),
+        ensure_partial_candidates_loaded(source, &candidates, &mut cache, &mut connections).await?;
+        let mut extra_candidates = Vec::new();
+        // Hair model numbers and extra-skeleton numbers may differ, or a single
+        // hair mesh may reference joints from a secondary partial SKLB beyond
+        // its primary EST entry (e.g. c0501h0214 -> h0127, c0801h0204 -> h0167).
+        if let Some((root, race, kind, id)) = human_part_context {
+            let id_path = |id: &str| format!("{root}/skeleton/{kind}/{id}/skl_{race}{id}.sklb");
+            for (slot, name) in table.bone_names.iter().enumerate() {
+                if !used[slot] {
+                    continue;
+                }
+                let Some(name) = name.as_deref() else {
+                    continue;
                 };
-                cache.insert(p.clone(), partial);
+                if base.bone_index(name).is_some()
+                    || candidates.iter().any(|p| {
+                        cache
+                            .get(p)
+                            .and_then(Option::as_ref)
+                            .is_some_and(|sk| sk.bone_index(name).is_some())
+                    })
+                {
+                    continue;
+                }
+                if let Some(extra) = name.strip_prefix("j_ex_").and_then(|s| s.split('_').next())
+                    && extra.len() == 5
+                    && extra.as_bytes()[0].is_ascii_alphabetic()
+                    && extra.bytes().next() == id.bytes().next()
+                    && extra[1..].bytes().all(|b| b.is_ascii_digit())
+                {
+                    let candidate = id_path(extra);
+                    if !candidates.contains(&candidate) && !extra_candidates.contains(&candidate) {
+                        extra_candidates.push(candidate);
+                    }
+                }
+            }
+            if !extra_candidates.is_empty() {
+                ensure_partial_candidates_loaded(
+                    source,
+                    &extra_candidates,
+                    &mut cache,
+                    &mut connections,
+                )
+                .await?;
             }
         }
-        if !candidates.is_empty() {
+        if !candidates.is_empty() || !extra_candidates.is_empty() {
             let assigned = partials_by_model.entry(path.to_owned()).or_insert_with(Vec::new);
-            for candidate in &candidates {
+            for candidate in candidates.iter().chain(extra_candidates.iter()) {
                 if !assigned.contains(candidate) {
                     assigned.push(candidate.clone());
                 }
@@ -378,19 +517,41 @@ pub(super) async fn bind_partial_rigs<R: crate::assets::AsyncResource>(
                 continue;
             }
             let name = name.as_mut().context("weighted actor joint lacks name")?;
-            let mut matches = candidates
-                .iter()
-                .filter_map(|p| cache[p].as_ref()?.bone_index(name).map(|i| (p, i)));
-            if let Some((p, i)) = matches.next() {
-                ensure!(
-                    matches.next().is_none(),
-                    "ambiguous partial rig for {name} in {path}"
-                );
-                *name = partial::key(p, i);
+            if let Some(qualified) = match_partial_joint(&candidates, &cache, name, path)? {
+                *name = qualified;
                 continue;
             }
-            ensure!(
-                base.bone_index(name).is_some(),
+            if base.bone_index(name).is_some() {
+                continue;
+            }
+            if let Some(qualified) = match_partial_joint(&extra_candidates, &cache, name, path)? {
+                *name = qualified;
+                continue;
+            }
+            // Some retail MDLs retain Maya effector/control helper names (`e_*`, `c_*`)
+            // whose corresponding `j_*` joint lives in the partial or base skeleton.
+            if let Some(suffix) = name.strip_prefix("e_").or_else(|| name.strip_prefix("c_")) {
+                let alias = format!("j_{suffix}");
+                if let Some(qualified) = match_partial_joint(&candidates, &cache, &alias, path)? {
+                    *name = qualified;
+                    continue;
+                }
+                if base.bone_index(&alias).is_some() {
+                    *name = alias;
+                    continue;
+                }
+                if let Some(qualified) =
+                    match_partial_joint(&extra_candidates, &cache, &alias, path)?
+                {
+                    *name = qualified;
+                    continue;
+                }
+            }
+            if let Some(anchor) = fallback_actor_joint(name, path, base) {
+                *name = anchor.to_owned();
+                continue;
+            }
+            anyhow::bail!(
                 "unsupported weighted actor joint {name} in {path}: matching partial SKLB required"
             );
         }
@@ -443,4 +604,341 @@ pub(super) fn decode_actor_locals(sk: &ModelSkeleton, trs: &[f32]) -> Result<Ske
         pose.apply_body_scaling(sk, &scaling);
     }
     Ok(pose)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assets::{
+        BoneTransform, LoadedModel, ModelBoneTable, ModelMesh, ModelVertex,
+        model::{ModelBlendIndices, ModelBlendWeights, ModelMeshLod},
+        resource::{MemoryResource, Resource, ResourceError, SyncResource},
+    };
+    use std::sync::Mutex;
+
+    struct RecordingResource {
+        inner: Mutex<MemoryResource>,
+        reads: Mutex<Vec<String>>,
+    }
+
+    impl RecordingResource {
+        fn new(files: HashMap<String, Vec<u8>>) -> Self {
+            Self {
+                inner: Mutex::new(MemoryResource::new(files)),
+                reads: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn reads(&self) -> Vec<String> {
+            self.reads.lock().unwrap().clone()
+        }
+    }
+
+    impl Resource for &RecordingResource {
+        fn read(&mut self, path: &str) -> crate::assets::resource::Result<Vec<u8>> {
+            self.reads.lock().unwrap().push(path.to_owned());
+            self.inner.lock().unwrap().read(path)
+        }
+
+        fn exists(&mut self, path: &str) -> bool {
+            self.inner.lock().unwrap().exists(path)
+        }
+    }
+
+    fn base_skeleton() -> ModelSkeleton {
+        let names = [
+            "n_root",
+            "j_kosi",
+            "j_sebo_a",
+            "j_sebo_b",
+            "j_sebo_c",
+            "j_kubi",
+            "j_kao",
+            "j_ago",
+            "j_mimi_l",
+            "j_mimi_r",
+            "j_kami_f_l",
+            "j_kami_f_r",
+            "j_buki_kosi_l",
+            "j_ude_b_l",
+            "j_ude_b_r",
+            "j_te_l",
+            "j_te_r",
+            "j_asi_c_l",
+            "j_asi_c_r",
+            "j_asi_d_l",
+            "j_asi_d_r",
+        ];
+        ModelSkeleton {
+            bone_names: names.iter().map(|s| (*s).to_owned()).collect(),
+            parent_indices: (0..names.len())
+                .map(|i| if i == 0 { -1 } else { 0 })
+                .collect(),
+            rest_pose: vec![BoneTransform::IDENTITY; names.len()],
+            body_scaling: None,
+        }
+    }
+
+    fn weighted_mesh(path: &str, bones: &[&str]) -> LoadedModel {
+        let vertices = (0..bones.len())
+            .map(|i| ModelVertex {
+                position: [0.; 3],
+                normal: [0., 1., 0.],
+                uv0: [0.; 2],
+                uv1: [0.; 2],
+                uv2: [0.; 2],
+                uv3: [0.; 2],
+                texcoord2: None,
+                texcoord5: None,
+                bitangent: [1., 0., 0., 1.],
+                normal1: None,
+                bitangent1: None,
+                color: [1.; 4],
+                color1: None,
+                flow0: None,
+                flow1: None,
+                blend_weights: Some(ModelBlendWeights {
+                    values: [1., 0., 0., 0., 0., 0., 0., 0.],
+                    count: 4,
+                }),
+                blend_indices: Some(ModelBlendIndices {
+                    values: [i as u8, 0, 0, 0, 0, 0, 0, 0],
+                    count: 4,
+                }),
+            })
+            .collect();
+        let mesh = ModelMesh {
+            lod: ModelMeshLod::default(),
+            path: path.to_owned(),
+            part_index: 0,
+            mesh_category: None,
+            material_index: 0,
+            material_slot: 0,
+            material_name: String::new(),
+            color: [1.; 3],
+            vertices,
+            indices: vec![],
+            submesh: None,
+            shape_influences: vec![],
+            bone_table: Some(ModelBoneTable {
+                index: 0,
+                bone_count: bones.len() as u32,
+                bone_indices: (0..bones.len() as u16).collect(),
+                bone_names: bones.iter().map(|s| Some((*s).to_owned())).collect(),
+            }),
+            shape_targets: vec![],
+        };
+        let mut model = crate::scene::empty_model_data();
+        model.meshes = vec![mesh];
+        model.loaded_paths = vec![path.to_owned()];
+        model
+    }
+
+    fn est_bytes(entries: &[(u16, u16, u16)]) -> Vec<u8> {
+        let mut sorted: Vec<(u32, u16)> = entries
+            .iter()
+            .map(|&(race, set, id)| (((race as u32) << 16) | set as u32, id))
+            .collect();
+        sorted.sort_by_key(|&(k, _)| k);
+        let mut out = Vec::with_capacity(4 + 6 * sorted.len());
+        out.extend_from_slice(&(sorted.len() as u32).to_le_bytes());
+        for &(k, _) in &sorted {
+            out.extend_from_slice(&k.to_le_bytes());
+        }
+        for &(_, v) in &sorted {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn non_est_helmet_probes_direct_sklb_and_falls_back_to_head_when_missing() {
+        let recorder = RecordingResource::new(HashMap::from([(
+            "chara/xls/charadb/extra_met.est".into(),
+            est_bytes(&[]),
+        )]));
+        let source = SyncResource::new(&recorder);
+        let base = base_skeleton();
+        let mut model = weighted_mesh(
+            "chara/equipment/e9105/model/c0501e9105_met.mdl",
+            &["j_kao", "j_ex_met_va", "j_ex_met_vb"],
+        );
+        let (rigs, _) =
+            crate::assets::resource::block_on_ready(bind_partial_rigs(&source, &mut model, &base, 501))
+                .expect("missing direct partial SKLB should fall back cleanly");
+        assert!(rigs.is_empty());
+        assert!(
+            recorder
+                .reads()
+                .iter()
+                .any(|p| p == "chara/human/c0501/skeleton/met/m9105/skl_c0501m9105.sklb"),
+            "expected direct partial SKLB probe, got {:?}",
+            recorder.reads()
+        );
+        let names = &model.meshes[0].bone_table.as_ref().unwrap().bone_names;
+        assert_eq!(
+            names,
+            &vec![
+                Some("j_kao".to_owned()),
+                Some("j_kao".to_owned()),
+                Some("j_kao".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn base_only_equipment_without_est_makes_no_speculative_sklb_probe() {
+        let recorder = RecordingResource::new(HashMap::from([(
+            "chara/xls/charadb/extra_met.est".into(),
+            est_bytes(&[]),
+        )]));
+        let source = SyncResource::new(&recorder);
+        let base = base_skeleton();
+        let mut model = weighted_mesh(
+            "chara/equipment/e0001/model/c0101e0001_met.mdl",
+            &["j_kao", "j_kubi"],
+        );
+        let (rigs, _) =
+            crate::assets::resource::block_on_ready(bind_partial_rigs(&source, &mut model, &base, 101))
+                .unwrap();
+        assert!(rigs.is_empty());
+        assert!(
+            !recorder.reads().iter().any(|p| p.ends_with(".sklb")),
+            "unexpected speculative SKLB probe: {:?}",
+            recorder.reads()
+        );
+    }
+
+    #[test]
+    fn hair_probes_direct_id_when_missing_from_est_and_secondary_extra_sklb() {
+        // 1. Hair absent from EST must still probe its own id_path (previously dead code).
+        let rec1 = RecordingResource::new(HashMap::from([(
+            "chara/xls/charadb/hairSkeletonTemplate.est".into(),
+            est_bytes(&[]),
+        )]));
+        let src1 = SyncResource::new(&rec1);
+        let base = base_skeleton();
+        let mut m1 = weighted_mesh(
+            "chara/human/c0101/obj/hair/h0103/model/c0101h0103_hir.mdl",
+            &["j_kao", "j_ex_h002_ke_f"],
+        );
+        crate::assets::resource::block_on_ready(bind_partial_rigs(&src1, &mut m1, &base, 101))
+            .unwrap();
+        assert!(
+            rec1.reads()
+                .iter()
+                .any(|p| p == "chara/human/c0101/skeleton/hair/h0103/skl_c0101h0103.sklb"),
+            "missing direct hair SKLB probe: {:?}",
+            rec1.reads()
+        );
+
+        // 2. Hair with an EST entry that references a second extra skeleton (h0167) must probe both.
+        let rec2 = RecordingResource::new(HashMap::from([(
+            "chara/xls/charadb/hairSkeletonTemplate.est".into(),
+            est_bytes(&[(801, 204, 2)]),
+        )]));
+        let src2 = SyncResource::new(&rec2);
+        let mut m2 = weighted_mesh(
+            "chara/human/c0801/obj/hair/h0204/model/c0801h0204_hir.mdl",
+            &["j_kao", "j_ex_h0167_ke_b"],
+        );
+        crate::assets::resource::block_on_ready(bind_partial_rigs(&src2, &mut m2, &base, 801))
+            .unwrap();
+        let reads = rec2.reads();
+        assert!(reads.iter().any(|p| p == "chara/human/c0801/skeleton/hair/h0002/skl_c0801h0002.sklb"));
+        assert!(reads.iter().any(|p| p == "chara/human/c0801/skeleton/hair/h0167/skl_c0801h0167.sklb"));
+    }
+
+    #[test]
+    fn maya_effector_control_aliases_and_slot_fallbacks_resolve_cleanly() {
+        let base = base_skeleton();
+        let source = SyncResource::new(MemoryResource::new(HashMap::new()));
+        let cases: &[(&str, &[&str], &[&str])] = &[
+            (
+                "chara/equipment/e0495/model/c0301e0495_top.mdl",
+                &["e_buki_kosi_l", "j_ex_top_a"],
+                &["j_buki_kosi_l", "j_sebo_c"],
+            ),
+            (
+                "chara/equipment/e0880/model/c1401e0880_met.mdl",
+                &["c_kami_f_r", "c_mimi_l", "e_kao"],
+                &["j_kami_f_r", "j_mimi_l", "j_kao"],
+            ),
+            (
+                "chara/human/c0801/obj/hair/h0123/model/c0801h0123_hir.mdl",
+                &["skeleton"],
+                &["j_kao"],
+            ),
+            (
+                "chara/equipment/e0001/model/c0101e0001_glv.mdl",
+                &["j_ex_glv_a_l", "j_ex_glv_a_r"],
+                &["j_te_l", "j_te_r"],
+            ),
+            (
+                "chara/equipment/e0001/model/c0101e0001_dwn.mdl",
+                &["j_ex_dwn_a"],
+                &["j_kosi"],
+            ),
+            (
+                "chara/equipment/e0001/model/c0101e0001_sho.mdl",
+                &["j_ex_sho_a_l", "j_ex_sho_a_r"],
+                &["j_asi_d_l", "j_asi_d_r"],
+            ),
+        ];
+        for &(path, input, expected) in cases {
+            let mut model = weighted_mesh(path, input);
+            crate::assets::resource::block_on_ready(bind_partial_rigs(
+                &source, &mut model, &base, 101,
+            ))
+            .unwrap_or_else(|e| panic!("{path} failed: {e:#}"));
+            let got: Vec<&str> = model.meshes[0]
+                .bone_table
+                .as_ref()
+                .unwrap()
+                .bone_names
+                .iter()
+                .map(|n| n.as_deref().unwrap())
+                .collect();
+            assert_eq!(got, expected, "mismatch for {path}");
+        }
+
+        // Unrecognized non-character path with bogus bone still returns an error.
+        let mut bogus = weighted_mesh("custom/unknown_mesh.mdl", &["totally_bogus_joint"]);
+        let err = crate::assets::resource::block_on_ready(bind_partial_rigs(
+            &source, &mut bogus, &base, 101,
+        ))
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("matching partial SKLB required"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
+    fn non_not_found_resource_errors_still_propagate() {
+        struct BrokenResource;
+        impl Resource for BrokenResource {
+            fn read(&mut self, path: &str) -> crate::assets::resource::Result<Vec<u8>> {
+                if path.ends_with(".est") {
+                    Ok(est_bytes(&[]))
+                } else {
+                    Err(ResourceError::Io(std::io::Error::other("disk error")))
+                }
+            }
+            fn exists(&mut self, _path: &str) -> bool {
+                false
+            }
+        }
+        let source = SyncResource::new(BrokenResource);
+        let base = base_skeleton();
+        let mut model = weighted_mesh(
+            "chara/equipment/e9105/model/c0501e9105_met.mdl",
+            &["j_ex_met_vb"],
+        );
+        let err = crate::assets::resource::block_on_ready(bind_partial_rigs(
+            &source, &mut model, &base, 501,
+        ))
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("disk error"), "got: {err:#}");
+    }
 }
