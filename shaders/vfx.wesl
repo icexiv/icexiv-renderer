@@ -376,13 +376,23 @@ fn fill_output(
     return output;
 }
 
-// Apricot's Legacy and FixedIntervalNDC variants use offset / w and offset * w
-// respectively, then clamp positive-w vertices to the far clip plane.
+// FFXIV's Apricot shaders add DpOf / w (DOTy=0 Legacy) or DpOf * w (DOTy=1
+// FixedIntervalNDC) to clip.z under FFXIV's Reverse-Z projection (near = 0.1),
+// clamping positive-w vertices to the clip range. Because our Forward-Z preview
+// camera can use a smaller near plane (e.g. 0.01 for small-item close-ups),
+// scale the clip-space delta by B_r / 0.1 where B_r = near * far / (far - near)
+// = -(view_proj * vec4(camera_position, 1)).z, preserving exact world-space
+// depth equivalence with retail FFXIV, and clamp to [0, clip.w].
+const FFXIV_CAMERA_NEAR: f32 = 0.1;
+
 fn apply_depth_offset(clip: vec4<f32>, depth_offset: f32, offset_type: f32) -> vec4<f32> {
     var adjusted = clip;
     if (clip.w > 0.0) {
-        let delta = select(depth_offset / clip.w, depth_offset * clip.w, offset_type > 0.5);
-        adjusted.z = min(clip.w, clip.z + delta);
+        let eye_clip = camera.view_proj * vec4<f32>(camera.camera_position.xyz, 1.0);
+        let proj_b = -eye_clip.z;
+        let depth_scale = select(1.0, proj_b / FFXIV_CAMERA_NEAR, abs(eye_clip.w) < 0.5 && proj_b > 0.0);
+        let delta = select(depth_offset / clip.w, depth_offset * clip.w, offset_type > 0.5) * depth_scale;
+        adjusted.z = clamp(clip.z + delta, 0.0, clip.w);
     }
     return adjusted;
 }

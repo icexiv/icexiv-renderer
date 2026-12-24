@@ -1028,3 +1028,92 @@ fn directional_blur_uses_the_selected_documents_screen_mask() -> anyhow::Result<
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires explicit native GPU opt-in"]
+fn depth_offset_scales_to_ffxiv_near_and_preserves_untested_overlays() -> anyhow::Result<()> {
+    icexiv_renderer::render::test_support::require_gpu_test_opt_in()
+        .map_err(anyhow::Error::msg)?;
+
+    // Solid opaque wall at z = 0 spanning [-1, 1] x [-1, 1]; camera sits at +Z looking at origin.
+    let (mut owner, _, _, _) = particle_scene();
+    owner.materials = vec![serde_json::from_value(serde_json::json!({
+        "slot":0, "materialIndex":0, "name":"wall", "shaderPackageName":"bg.shpk",
+        "fallbackColor":[0.05,0.05,0.05], "diffuseColor":[0.05,0.05,0.05], "specularColor":[0.,0.,0.],
+        "emissiveColor":[0.02,0.02,0.02], "roughness":1.0, "metalness":0., "renderBackfaces":true
+    }))?];
+    let mesh = &mut owner.meshes[0];
+    let v0 = mesh.vertices[0].clone();
+    mesh.vertices = [[-1., -1., 0.], [1., -1., 0.], [1., 1., 0.], [-1., 1., 0.]]
+        .map(|pos| {
+            let mut v = v0.clone();
+            v.position = pos;
+            v
+        })
+        .to_vec();
+    mesh.indices = vec![0, 1, 2, 0, 2, 3];
+
+    let make_particle = |z: f32, depth_test: bool, depth_offset_type: i32, authored_dpof: f32| {
+        let mut q = quad(0.0);
+        q.position = [0.0, 0.0, z];
+        q.size = [0.4, 0.4];
+        q.color = [0.1, 1.0, 0.2, 1.0];
+        q.depth_test = depth_test;
+        q.depth_offset_type = depth_offset_type;
+        // Forward-Z convention from prepare_forward_depth: negate authored DpOf.
+        q.depth_offset = -authored_dpof;
+        q
+    };
+
+    for msaa in [1u32, 4u32] {
+        let render = |quads: &[VfxQuad]| -> anyhow::Result<[f32; 4]> {
+            let mut opts = ModelSnapshotOptions::new("depth offset scaling")
+                .with_camera(0.0, 0.0, 2.5, [0.0, 0.0])
+                .with_viewport(64, 64)
+                .with_render_options(icexiv_renderer::render::ModelRenderOptions {
+                    msaa_samples: msaa,
+                    ..Default::default()
+                })
+                .with_hdr_scene_capture();
+            if !quads.is_empty() {
+                opts = opts.with_vfx_quads(quads.to_vec());
+            }
+            let img = render_model_snapshot_with_options(opts, &owner)?
+                .hdr_scene_rgba
+                .unwrap();
+            Ok(img[32 * 64 + 32])
+        };
+
+        let wall = render(&[])?;
+        // 1. DOTy=0 DpOf=+0.04 at z=-0.65 (behind wall): FFXIV shifts by ~0.35m so it stays occluded.
+        //    Without the 0.1 near-plane scaling it jumped >1.3m forward and bled through the wall.
+        let occluded_doty0 = render(&[make_particle(-0.65, true, 0, 0.04)])?;
+        assert!(
+            (occluded_doty0[1] - wall[1]).abs() < 0.05,
+            "MSAA {msaa}x DOTy=0 DpOf=0.04 behind wall should be occluded: wall={wall:?} got={occluded_doty0:?}"
+        );
+
+        // 2. DOTy=1 DpOf=+0.002 at z=-0.65: under FFXIV near=0.1 it shifts ~0.32m and stays
+        //    occluded; without near-plane scaling it jumped >1.9m forward through the wall.
+        let occluded_doty1 = render(&[make_particle(-0.65, true, 1, 0.002)])?;
+        assert!(
+            (occluded_doty1[1] - wall[1]).abs() < 0.05,
+            "MSAA {msaa}x DOTy=1 DpOf=0.002 behind wall should be occluded: wall={wall:?} got={occluded_doty1:?}"
+        );
+
+        // 3. DsDt=false overlay at z=-0.65 MUST still render on top of the wall.
+        let overlay = render(&[make_particle(-0.65, false, 0, 0.0)])?;
+        assert!(
+            overlay[1] - wall[1] > 0.4,
+            "MSAA {msaa}x DsDt=false overlay must render over wall: wall={wall:?} got={overlay:?}"
+        );
+
+        // 4. Small legitimate Z-bias lift (DpOf=+0.004 at z=-0.015) MUST still lift in front of wall.
+        let lifted = render(&[make_particle(-0.015, true, 0, 0.004)])?;
+        assert!(
+            lifted[1] - wall[1] > 0.4,
+            "MSAA {msaa}x small DpOf=+0.004 should still lift in front of wall: wall={wall:?} got={lifted:?}"
+        );
+    }
+    Ok(())
+}

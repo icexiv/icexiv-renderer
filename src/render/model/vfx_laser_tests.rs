@@ -1208,3 +1208,135 @@ fn soft_particle_alpha(
     let fade = normalized_distance.min(1.0).powi(2);
     (base_alpha * fade).clamp(0.0, 1.0)
 }
+
+/// Mirror of `shaders/vfx.wesl::apply_depth_offset` for projective equivalence tests.
+fn apply_forward_depth_offset(
+    view_proj: Mat4,
+    camera_position: glam::Vec3,
+    clip: Vec4,
+    forward_depth_offset: f32,
+    offset_type: i32,
+) -> Vec4 {
+    const FFXIV_CAMERA_NEAR: f32 = 0.1;
+    let mut adjusted = clip;
+    if clip.w > 0.0 {
+        let eye_clip = view_proj * camera_position.extend(1.0);
+        let proj_b = -eye_clip.z;
+        let depth_scale = if eye_clip.w.abs() < 0.5 && proj_b > 0.0 {
+            proj_b / FFXIV_CAMERA_NEAR
+        } else {
+            1.0
+        };
+        let raw_delta = if offset_type > 0 {
+            forward_depth_offset * clip.w
+        } else {
+            forward_depth_offset / clip.w
+        };
+        adjusted.z = (clip.z + raw_delta * depth_scale).clamp(0.0, clip.w);
+    }
+    adjusted
+}
+
+#[test]
+fn forward_depth_offset_matches_retail_reverse_z_world_depth() {
+    let eye = glam::Vec3::new(1.5, 2.0, 3.0);
+    let target = glam::Vec3::new(0.0, 0.9, 0.0);
+    let view = Mat4::look_at_rh(eye, target, glam::Vec3::Y);
+    let forward_dir = (target - eye).normalize();
+
+    // Retail FFXIV uses Reverse-Z infinite projection with near = 0.1:
+    // z_ndc_rev = 0.1 / d, clip.z_rev = 0.1, clip.w = d.
+    let ffxiv_near = 0.1_f32;
+
+    for near in [0.01_f32, 0.05, 0.1] {
+        let far = 200.0_f32;
+        let proj = Mat4::perspective_rh(45.0_f32.to_radians(), 1.0, near, far);
+        let vp = proj * view;
+        let inv_vp = vp.inverse();
+
+        // Also verify planar-reflection mirror camera (`mirror * mirror = I`).
+        let mirror = Mat4::from_scale(glam::Vec3::new(1.0, -1.0, 1.0));
+        let mirror_vp = proj * view * mirror;
+        let mirror_eye = (mirror * eye.extend(1.0)).truncate();
+
+        for (case_vp, case_eye, transform) in [
+            (vp, eye, Mat4::IDENTITY),
+            (mirror_vp, mirror_eye, mirror),
+        ] {
+            let case_inv_vp = case_vp.inverse();
+            for offset_type in [0_i32, 1] {
+                for authored_dpof in [-0.05_f32, 0.0, 0.0004, 0.02, 0.04, 0.15] {
+                    for dist in [1.0_f32, 2.88, 8.0] {
+                        let world = (transform * (eye + forward_dir * dist).extend(1.0)).truncate();
+                        let clip = case_vp * world.extend(1.0);
+                        // prepare_forward_depth negates authored DpOf for Forward-Z.
+                        let adjusted = apply_forward_depth_offset(
+                            case_vp,
+                            case_eye,
+                            clip,
+                            -authored_dpof,
+                            offset_type,
+                        );
+                        let ndc = adjusted.truncate() / adjusted.w;
+                        let reconstructed = case_inv_vp * ndc.extend(1.0);
+                        let forward_shifted_dist =
+                            (reconstructed.truncate() / reconstructed.w).distance(case_eye);
+
+                        // Retail Reverse-Z calculation:
+                        let rev_delta = if offset_type > 0 {
+                            authored_dpof * dist
+                        } else {
+                            authored_dpof / dist
+                        };
+                        let rev_clip_z = (ffxiv_near + rev_delta).clamp(0.0, dist);
+                        let rev_ndc_z = rev_clip_z / dist;
+                        let retail_shifted_dist = if rev_ndc_z > 0.0 {
+                            ffxiv_near / rev_ndc_z
+                        } else {
+                            far
+                        };
+
+                        // Unclamped cases must match retail FFXIV shifted distance closely.
+                        if rev_clip_z > 0.0 && rev_clip_z < dist && adjusted.z > 0.0 && adjusted.z < clip.w {
+                            assert!(
+                                (forward_shifted_dist - retail_shifted_dist).abs() < 2.0e-3,
+                                "near={near} DOTy={offset_type} DpOf={authored_dpof} d={dist}: forward={forward_shifted_dist} retail={retail_shifted_dist}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let _ = inv_vp;
+    }
+}
+
+#[test]
+fn forward_depth_offset_occludes_omajinai_hands_behind_back_and_clamps_safely() {
+    let eye = glam::Vec3::new(0.0, 0.9, -2.5);
+    let view = Mat4::look_at_rh(eye, glam::Vec3::new(0.0, 0.9, 0.0), glam::Vec3::Y);
+    let proj = Mat4::perspective_rh(45.0_f32.to_radians(), 1.0, 0.01, 20.0);
+    let vp = proj * view;
+
+    // Back surface at d = 2.40m, hands VFX at d = 2.88m with em_omajinai0f.avfx DpOf = 0.0388.
+    let back_clip = vp * glam::Vec4::new(0.0, 0.9, -0.10, 1.0);
+    let hands_clip = vp * glam::Vec4::new(0.0, 0.9, 0.38, 1.0);
+    let adjusted_hands = apply_forward_depth_offset(vp, eye, hands_clip, -0.0388, 0);
+    let back_ndc_z = back_clip.z / back_clip.w;
+    let hands_ndc_z = adjusted_hands.z / adjusted_hands.w;
+    assert!(
+        hands_ndc_z > back_ndc_z,
+        "hands VFX ({hands_ndc_z}) must stay behind back torso ({back_ndc_z}) in Forward-Z"
+    );
+
+    // Extreme positive DpOf (e.g. em_om_shoot0f.avfx DpOf = 1.0) at close range clamps to near=0.0, never < 0.
+    let close_clip = vp * glam::Vec4::new(0.0, 0.9, -2.2, 1.0);
+    let clamped = apply_forward_depth_offset(vp, eye, close_clip, -1.0, 0);
+    assert!(clamped.z >= 0.0 && clamped.z <= clamped.w);
+
+    // Orthographic matrix has eye_clip.w == 1.0, so it falls back to depth_scale = 1.0.
+    let ortho = Mat4::orthographic_rh(-1.0, 1.0, -1.0, 1.0, 0.01, 20.0) * view;
+    let ortho_clip = ortho * glam::Vec4::new(0.0, 0.9, 0.0, 1.0);
+    let ortho_adj = apply_forward_depth_offset(ortho, eye, ortho_clip, -0.05, 0);
+    assert!((ortho_adj.z - (ortho_clip.z - 0.05 / ortho_clip.w)).abs() < 1.0e-6);
+}
