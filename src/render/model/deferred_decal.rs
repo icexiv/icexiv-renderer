@@ -223,9 +223,7 @@ impl MaterialDecalPass {
         );
         let resolver = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("decal material sample resolve"),
-            source: wgpu::ShaderSource::Wgsl(
-                include_str!(concat!(env!("OUT_DIR"), "/decal_material_resolve.wgsl")).into(),
-            ),
+            source: wgpu::ShaderSource::Wgsl(shaders::decal_material_resolve().into()),
         });
         let resolve = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("decal material sample resolve"),

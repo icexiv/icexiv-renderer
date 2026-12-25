@@ -29,9 +29,7 @@ impl VerticalFogPass {
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("verticalfog.shpk main view"),
-            source: wgpu::ShaderSource::Wgsl(
-                include_str!(concat!(env!("OUT_DIR"), "/vertical_fog.wgsl")).into(),
-            ),
+            source: wgpu::ShaderSource::Wgsl(shaders::vertical_fog().into()),
         });
         let depth_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

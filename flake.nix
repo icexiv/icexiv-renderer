@@ -100,8 +100,12 @@
                 // pkgs.lib.optionalAttrs (args ? CARGO_BUILD_TARGET) {
                   inherit (args) CARGO_BUILD_TARGET;
                 }
+                // pkgs.lib.optionalAttrs (args ? CARGO_PROFILE) {
+                  inherit (args) CARGO_PROFILE;
+                }
               );
-              buildPhaseCargoCommand = "cargo build --locked --release --lib -j4";
+              buildPhaseCargoCommand =
+                args.buildPhaseCargoCommand or "cargo build --locked --release --lib -j4";
               doCheck = false;
             }
           );
@@ -146,10 +150,16 @@
         };
         sdk = build {
           CARGO_BUILD_TARGET = "wasm32-unknown-unknown";
-          nativeBuildInputs = [ cli ];
+          CARGO_PROFILE = "wasm-release";
+          buildPhaseCargoCommand = "cargo build --locked --profile wasm-release --lib -j4";
+          nativeBuildInputs = [
+            cli
+            pkgs.binaryen
+          ];
           installPhaseCommand = ''
             mkdir -p $out
-            wasm-bindgen --target web --out-dir $out/pkg target/wasm32-unknown-unknown/release/icexiv_renderer.wasm
+            wasm-bindgen --target web --out-dir $out/pkg target/wasm32-unknown-unknown/wasm-release/icexiv_renderer.wasm
+            wasm-opt -O1 --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-multivalue --enable-reference-types -o $out/pkg/icexiv_renderer_bg.wasm $out/pkg/icexiv_renderer_bg.wasm
             cp package.json README.md $out/
             cp web/icexiv-viewport.js web/icexiv-viewport.d.ts web/scene-protocol.d.ts web/scene-recipes.js web/icexiv-controls.js web/icexiv-timeline.js web/effect-worker.js $out/pkg/
           '';
@@ -193,6 +203,7 @@
         devShells.default = craneLib.devShell {
           packages = [
             cli
+            pkgs.binaryen
             pkgs.just
             pkgs.miniserve
             pkgs.nodejs

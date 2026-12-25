@@ -22,24 +22,25 @@ required-features = ["assembly-audit"]
 
 [features]
 default = []
-assembly-audit = ["dep:clap", "dep:flate2", "dep:pollster", "dep:rquickjs", "dep:rusqlite", "dep:indexmap"]
+assembly-audit = ["dep:clap", "dep:pollster", "dep:rquickjs", "dep:rusqlite", "dep:indexmap", "dep:sha2"]
 gpu-tests = ["dep:image", "dep:pollster"]
 inspector = [
     "icexiv-data/local",
     "dep:clap",
     "dep:crc32fast",
     "dep:eframe",
-    "dep:flate2",
     "dep:rfd",
     "dep:tokio",
 ]
 
 [build-dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 wesl = { version = "0.4", default-features = false }
 
 [dependencies]
 anyhow = "1"
 bytemuck = { version = "1.22", features = ["derive"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 glam = "0.30"
 half = "2.7.1"
 icexiv-avfx = { path = "crates/avfx" }
@@ -48,18 +49,17 @@ self_cell = "1"
 symphonia = { version = "0.6.1", default-features = false, features = ["ogg", "vorbis"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
 thiserror = "2"
-wgpu = "29.0.3"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wgpu = "29.0.3"
+sha2 = { version = "0.10", optional = true }
 clap = { version = "4", features = ["derive"], optional = true }
 indexmap = { version = "2", optional = true }
 rquickjs = { version = "0.14", features = ["loader"], optional = true }
 rusqlite = { version = "0.40", features = ["bundled"], optional = true }
 crc32fast = { version = "1", optional = true }
 eframe = { version = "0.34.3", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11"], optional = true }
-flate2 = { version = "1", optional = true }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 pollster = { version = "0.4", optional = true }
 rfd = { version = "0.17", optional = true }
@@ -69,11 +69,21 @@ tokio = { version = "1", features = ["rt"], optional = true }
 futures-executor = "0.3"
 png = "0.17"
 pollster = "0.4"
+sha2 = "0.10"
 tempfile = "3"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "29.0.3", default-features = false, features = ["std", "webgpu", "wgsl"] }
 futures-channel = "0.3"
 js-sys = "0.3"
 wasm-bindgen = "=0.2.129"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["OffscreenCanvas", "console"] }
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

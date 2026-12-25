@@ -220,9 +220,7 @@ impl RefractionPass {
         });
         let depth_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("screen refraction depth resolve shader"),
-            source: wgpu::ShaderSource::Wgsl(
-                include_str!(concat!(env!("OUT_DIR"), "/refraction_depth.wgsl")).into(),
-            ),
+            source: wgpu::ShaderSource::Wgsl(shaders::refraction_depth().into()),
         });
         let depth_resolve_pipeline =
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
