@@ -20,6 +20,12 @@ struct DetailArraySample {
     secondary_tint: vec3<f32>,
     has_primary: f32,
     has_secondary: f32,
+    splat_active: f32,
+    splat_albedo: vec3<f32>,
+    splat_normal: vec3<f32>,
+    splat_roughness: f32,
+    splat_far_blend: f32,
+    splat_macro_strength: f32,
 };
 
 fn decode_scaled_array_normal(sampled: vec4<f32>, scale: f32) -> vec3<f32> {
@@ -135,6 +141,70 @@ fn neutral_detail_array() -> DetailArraySample {
     out.secondary_tint = vec3<f32>(1.0);
     out.has_primary = 0.0;
     out.has_secondary = 0.0;
+    out.splat_active = 0.0;
+    out.splat_albedo = vec3<f32>(1.0);
+    out.splat_normal = vec3<f32>(0.0, 0.0, 1.0);
+    out.splat_roughness = 0.5;
+    out.splat_far_blend = 0.0;
+    out.splat_macro_strength = 0.0;
+    return out;
+}
+
+@if(bg) fn resolve_terrain_splat(input: VertexOutput) -> DetailArraySample {
+    var out = neutral_detail_array();
+    let layer_count = max(u32(round(material.array_params.y)), 1u);
+    let splat_count = select(4u, 8u, material.detail_params.w > 4.5);
+    let active_layers = min(splat_count, layer_count);
+    let tile_uv = input.uv0 * max(abs(material.detail_color_uv_scale.xy), vec2<f32>(0.001));
+    // Compute derivatives in uniform control flow before per-layer weight gating.
+    let dx = dpdx(tile_uv);
+    let dy = dpdy(tile_uv);
+    let w_lo = max(input.color, vec4<f32>(0.0));
+    let w_hi = select(vec4<f32>(0.0), max(input.uv23, vec4<f32>(0.0)), splat_count > 4u);
+    let normal_scale = clamp(material.shader_params.z, 0.0, 4.0);
+
+    var albedo_acc = vec3<f32>(0.0);
+    var normal_acc = vec3<f32>(0.0);
+    var rough_acc = 0.0;
+    var w_total = 0.0;
+
+    for (var k = 0u; k < active_layers; k++) {
+        let wk = select(w_hi[k - 4u], w_lo[k], k < 4u);
+        if wk <= 1e-4 {
+            continue;
+        }
+        let col = textureSampleGrad(detail_diffuse_array, linear_repeat, tile_uv, i32(k), dx, dy);
+        let nrm = textureSampleGrad(detail_normal_array, linear_repeat, tile_uv, i32(k), dx, dy);
+        // Height-modulated splat weight (normal.a carries layer height; neutral 1.0 gives linear blend).
+        let eff = wk * (0.25 + 0.75 * saturate(nrm.a));
+        albedo_acc += col.rgb * eff;
+        normal_acc += decode_scaled_array_normal(nrm, normal_scale) * eff;
+        rough_acc += clamp(nrm.b, 0.08, 1.0) * eff;
+        w_total += eff;
+    }
+
+    if w_total <= 1e-5 {
+        let col0 = textureSampleGrad(detail_diffuse_array, linear_repeat, tile_uv, 0, dx, dy);
+        let nrm0 = textureSampleGrad(detail_normal_array, linear_repeat, tile_uv, 0, dx, dy);
+        albedo_acc = col0.rgb;
+        normal_acc = decode_scaled_array_normal(nrm0, normal_scale);
+        rough_acc = clamp(nrm0.b, 0.08, 1.0);
+        w_total = 1.0;
+    }
+
+    let depth = distance(camera.camera_position.xyz, input.world_position);
+    let far_near = material.detail_color_uv_scale.z;
+    let far_far = max(material.detail_color_uv_scale.w, far_near + 0.001);
+    let far_t = smoothstep(far_near, far_far, depth);
+    let n_len_sq = dot(normal_acc, normal_acc);
+
+    out.splat_active = 1.0;
+    out.splat_albedo = albedo_acc / w_total;
+    out.splat_normal = select(vec3<f32>(0.0, 0.0, 1.0), normal_acc * inverseSqrt(max(n_len_sq, 1e-8)), n_len_sq > 1e-8);
+    out.splat_roughness = clamp(rough_acc / w_total, 0.08, 1.0);
+    out.splat_far_blend = far_t;
+    out.splat_macro_strength = clamp(material.detail_color_strength.x, 0.0, 1.0);
+    out.has_primary = 1.0;
     return out;
 }
 
@@ -142,6 +212,9 @@ fn neutral_detail_array() -> DetailArraySample {
     var out = neutral_detail_array();
     if material.array_params.w <= 0.5 {
         return out;
+    }
+    if material.detail_params.w > 0.5 {
+        return resolve_terrain_splat(input);
     }
 
     let layer_count = max(round(material.array_params.y), 1.0);

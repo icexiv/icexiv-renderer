@@ -506,9 +506,9 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
         None
     };
     let vertex_color_emissive = composed_vertex_color_emissive(&semantics, family);
-    let bg_surface = shader_package_name
-        .eq_ignore_ascii_case("bg.shpk")
-        .then(|| composed_bg_surface(&semantics));
+    let bg_surface = (shader_package_name.eq_ignore_ascii_case("bg.shpk")
+        || shader_package_name.eq_ignore_ascii_case("terrain.shpk"))
+    .then(|| composed_bg_surface(&semantics));
     let shader_flags = parse_material_shader_flags(&bytes);
     let alpha_test = semantics.has_material_key(APPLY_ALPHA_TEST, APPLY_ALPHA_TEST_ON);
     let apply_vertex_color = semantics.has_material_key(APPLY_VERTEX_COLOR, APPLY_VERTEX_COLOR_ON);
@@ -688,6 +688,7 @@ async fn load_model_material_from_async_resource<R: AsyncResource + ?Sized>(
             glass_ior,
             glass_thickness_max,
             bg_surface,
+            terrain_splat: None,
             vertex_color_emissive,
             crystal_env_blend: semantics
                 .material_constant_first_f32(CRYSTAL_ENV_BLEND)
@@ -1247,6 +1248,7 @@ fn apply_alpha_test_material_key_applies(shader_package_name: &str) -> bool {
             | "bgcrestchange.shpk"
             | "bgprop.shpk"
             | "bguvscroll.shpk"
+            | "terrain.shpk"
             | "crystal.shpk"
             | "lightshaft.shpk"
     )

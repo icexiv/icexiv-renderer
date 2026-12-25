@@ -898,6 +898,9 @@ pub struct MaterialPackageFields {
     pub vertex_color_emissive: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bg_surface: Option<BgSurfaceParameters>,
+    /// Multi-layer terrain splat (4 or 8 vertex-weighted layers in detail arrays + macro normal).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terrain_splat: Option<TerrainSplatParams>,
     /// crystal.shpk material buffer byte 356 (0xEEF5665F).
     #[serde(default)]
     pub crystal_env_blend: f32,
@@ -1469,6 +1472,33 @@ impl MaterialShaderFamily {
     }
 }
 
+/// 4-layer (`COLOR0.rgba`) or 8-layer (`COLOR0.rgba` + `COLOR1.rgba`) terrain splat
+/// blending backed by `detail_diffuse_array` and `detail_normal_array`, combined with
+/// a plate-scale macro normal and far-field macro transition.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerrainSplatParams {
+    /// Active layer count: clamped to 4 or 8.
+    pub layer_count: u8,
+    /// UV repeat scale for tiled terrain layers.
+    pub tile_scale: f32,
+    /// RNM macro normal blend strength (0.0..=1.0).
+    pub macro_normal_strength: f32,
+    /// Camera distance range `[near, far]` (meters) fading fine layers into macro color/normal.
+    pub far_blend_range: [f32; 2],
+}
+
+impl Default for TerrainSplatParams {
+    fn default() -> Self {
+        Self {
+            layer_count: 4,
+            tile_scale: 4.0,
+            macro_normal_strength: 1.0,
+            far_blend_range: [50.0, 120.0],
+        }
+    }
+}
+
 pub fn material_shader_family(shader_package_name: Option<&str>) -> MaterialShaderFamily {
     let Some(shader_package_name) = shader_package_name else {
         return MaterialShaderFamily::Unknown;
@@ -1497,10 +1527,10 @@ pub fn material_shader_family(shader_package_name: Option<&str>) -> MaterialShad
         "characterscroll.shpk" => MaterialShaderFamily::CharacterScroll,
         "charactertattoo.shpk" => MaterialShaderFamily::CharacterTattoo,
         "characterocclusion.shpk" => MaterialShaderFamily::CharacterOcclusion,
-        // bgprop(家具/物件简单 PBR)与 bgcrestchange(纹章)按 MeddleTools
-        // 消费与 bg.shpk 相同的 PBR 通道(specmap.G→roughness、B→metallic),
+        // bgprop(家具/物件简单 PBR)、bgcrestchange(纹章)与 terrain.shpk(地形板块)
+        // 消费与 bg.shpk 相同的 PBR 通道(specmap.G→roughness、B→metallic)与双层/细节/宏观噪声管线,
         // 并入 Bg 家族走同一渲染路径。
-        "bg.shpk" | "bgcolorchange.shpk" | "bgprop.shpk" | "bgcrestchange.shpk" => {
+        "bg.shpk" | "bgcolorchange.shpk" | "bgprop.shpk" | "bgcrestchange.shpk" | "terrain.shpk" => {
             MaterialShaderFamily::Bg
         }
         "bguvscroll.shpk" => MaterialShaderFamily::BgUvScroll,

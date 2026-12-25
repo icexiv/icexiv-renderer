@@ -4,7 +4,7 @@ import package::crest::sample_equipment_crest;
 // Compiled for each selected material profile by build.rs.
 import package::alpha::{resolve_material_alpha};
 import package::arrays::{DetailArraySample, TileArraySample};
-import package::bindings::{housing_crest, reflection_catchlight, VertexOutput, base_color_sampler, base_color_texture, camera, color_table, face_decal_texture, linear_clamp, linear_repeat, mask_texture, material, underlay_base, underlay_normal, underlay_mask, wrinkle_mask, wrinkle_normal, whitecap_texture, scroll_catchlight, normal_texture, secondary_base_texture, secondary_normal_texture, secondary_specular_texture, sphere_array};
+import package::bindings::{housing_crest, reflection_catchlight, VertexOutput, base_color_sampler, base_color_texture, camera, color_table, face_decal_texture, linear_clamp, linear_repeat, mask_texture, material, underlay_base, underlay_normal, underlay_mask, wrinkle_mask, wrinkle_normal, whitecap_texture, scroll_catchlight, normal_texture, secondary_base_texture, secondary_normal_texture, secondary_specular_texture, specular_texture, sphere_array};
 import package::color_table::{ColorTableBlend, lookup_color_table, sample_color_table_base, sample_color_table_emissive, sample_color_table_specular};
 import package::crystal::{crystal_base_color, crystal_normal};
 import package::shading::{orient_geometric_normal_toward_viewer, resolve_character_family_base, resolve_emissive, resolve_lightshaft_color, resolve_shader_diffuse_tint, resolve_view_direction};
@@ -141,10 +141,10 @@ fn resolve_surface_samples(input: VertexOutput, pair: ColorTableBlend) -> Surfac
     let secondary_normal_uv = resolve_uv(input, material.uv_sources2.y, material.uv_scroll_masks2.y)
         * material.uv_scale_b.zw;
     let secondary_specular_uv = resolve_uv(input, material.uv_sources2.z, material.uv_scroll_masks2.z)
-        * material.uv_scale_c.zw;
+        * material.uv_scale_c.zw * select(vec2<f32>(1.), material.uv_scale_b.zw, material.bg_env_modes.x > 0.);
     let mask_uv = resolve_uv(input, material.uv_sources0.z, material.uv_scroll_masks0.z);
     let specular_uv = resolve_uv(input, material.uv_sources1.y, material.uv_scroll_masks1.y)
-        * material.uv_scale_c.xy;
+        * material.uv_scale_c.xy * select(vec2<f32>(1.), material.uv_scale_b.xy, material.bg_env_modes.x > 0.);
     let emissive_uv = resolve_uv(input, material.uv_sources1.z, material.uv_scroll_masks1.z);
     let mip_bias = resolve_texture_mip_bias();
 
@@ -201,6 +201,30 @@ fn resolve_surface_samples(input: VertexOutput, pair: ColorTableBlend) -> Surfac
         linear_repeat,
         secondary_specular_uv,
     ).rgb;
+    out.base = sample_color_table_base(base_uv, mip_bias, pair);
+    @if(housing) out.secondary_base = textureSample(housing_crest, linear_repeat, secondary_base_uv);
+    @if((bg && !housing) || shaft) out.secondary_base = textureSample(
+        secondary_base_texture,
+        linear_repeat,
+        secondary_base_uv,
+    );
+    let layers = u32(material.bg_env_modes.x);
+    let depth = dot(camera.camera_position.xyz - input.world_position, camera.view_dir.xyz);
+    @if(bg) if (layers & 1u) != 0u {
+        let uv = bg_noise_uv(normal_uv, depth, material.bg_noise_range.xy);
+        out.base = bg_noise_color(base_color_texture, base_color_sampler, uv, out.base);
+        out.specular = bg_noise_color(specular_texture, linear_repeat, uv, out.specular);
+        out.primary_noise_normal = bg_noise_normal(normal_texture, linear_repeat, uv,
+            out.normal.rg, material.shader_params.x);
+    }
+    @if(bg) if (layers & 2u) != 0u && material.secondary_map_params.w > 0.5 {
+        let uv = bg_noise_uv(secondary_normal_uv, depth, material.bg_noise_range.zw);
+        @if(housing) out.secondary_base = bg_noise_color(housing_crest, linear_repeat, uv, out.secondary_base);
+        @if(!housing) out.secondary_base = bg_noise_color(secondary_base_texture, linear_repeat, uv, out.secondary_base);
+        out.secondary_specular = bg_noise_color(secondary_specular_texture, linear_repeat, uv, vec4<f32>(out.secondary_specular, 1.0)).rgb;
+        out.secondary_noise_normal = bg_noise_normal(secondary_normal_texture, linear_repeat, uv,
+            out.secondary_normal.rg, material.shader_params.y);
+    }
     let effective_specular_sample = mix(
         out.specular.rgb,
         out.secondary_specular,
@@ -214,28 +238,6 @@ fn resolve_surface_samples(input: VertexOutput, pair: ColorTableBlend) -> Surfac
     if material.feature_params.w > 0.5 && has_bg_specular {
         out.properties.x = effective_specular_sample.b;
         out.properties.y = effective_specular_sample.g;
-    }
-    out.base = sample_color_table_base(base_uv, mip_bias, pair);
-    @if(housing) out.secondary_base = textureSample(housing_crest, linear_repeat, secondary_base_uv);
-    @if((bg && !housing) || shaft) out.secondary_base = textureSample(
-        secondary_base_texture,
-        linear_repeat,
-        secondary_base_uv,
-    );
-    let layers = u32(material.bg_env_modes.x);
-    let depth = dot(camera.camera_position.xyz - input.world_position, camera.view_dir.xyz);
-    @if(bg) if (layers & 1u) != 0u {
-        let uv = bg_noise_uv(normal_uv, depth, material.bg_noise_range.xy);
-        out.base = bg_noise_color(base_color_texture, base_color_sampler, uv, out.base);
-        out.primary_noise_normal = bg_noise_normal(normal_texture, linear_repeat, uv,
-            out.normal.rg, material.shader_params.x);
-    }
-    @if(bg) if (layers & 2u) != 0u && material.secondary_map_params.w > 0.5 {
-        let uv = bg_noise_uv(secondary_normal_uv, depth, material.bg_noise_range.zw);
-        @if(housing) out.secondary_base = bg_noise_color(housing_crest, linear_repeat, uv, out.secondary_base);
-        @if(!housing) out.secondary_base = bg_noise_color(secondary_base_texture, linear_repeat, uv, out.secondary_base);
-        out.secondary_noise_normal = bg_noise_normal(secondary_normal_texture, linear_repeat, uv,
-            out.secondary_normal.rg, material.shader_params.y);
     }
     out.emissive = sample_color_table_emissive(emissive_uv, pair);
     return out;
@@ -438,6 +440,12 @@ fn resolve_surface_state(
         material.secondary_map_params.w > 0.5,
     );
     out.base = family_base;
+    @if(bg) if detail_array.splat_active > 0.5 {
+        let macro_albedo = select(detail_array.splat_albedo, primary_texture, material.params.x > 0.5);
+        out.base = mix(detail_array.splat_albedo, macro_albedo, detail_array.splat_far_blend)
+            * material.diffuse_color.rgb;
+        out.properties.y = mix(detail_array.splat_roughness, out.properties.y, detail_array.splat_far_blend);
+    }
     var water_coverage = 1.;
     @if(water) if material.feature_params.y > 0.5 {
         let view = resolve_view_direction(input.world_position);
@@ -899,13 +907,29 @@ fn resolve_normal(
     ));
     if samples.primary_noise_normal.z > 0. && material.params.z > 0.5 { scaled_primary = samples.primary_noise_normal; }
     if samples.secondary_noise_normal.z > 0. && material.secondary_map_params.y > 0.5 { scaled_secondary = samples.secondary_noise_normal; }
-    if detail_array.has_primary > 0.5 {
-        scaled_primary = blend_rnm_normal(scaled_primary, detail_array.primary_normal);
+    @if(bg) if detail_array.splat_active > 0.5 {
+        // Macro normal (scaled_primary from plate normal/noise map) combined via RNM with
+        // the 4/8-layer terrain splat normal, fading toward pure macro normal at distance.
+        let macro_n = normalize(mix(vec3<f32>(0.0, 0.0, 1.0), scaled_primary, detail_array.splat_macro_strength));
+        let combined_n = blend_rnm_normal(macro_n, detail_array.splat_normal);
+        scaled_primary = normalize(mix(combined_n, macro_n, detail_array.splat_far_blend));
+    } else {
+        if detail_array.has_primary > 0.5 {
+            scaled_primary = blend_rnm_normal(scaled_primary, detail_array.primary_normal);
+        }
+        if detail_array.has_secondary > 0.5 {
+            scaled_secondary = blend_rnm_normal(scaled_secondary, detail_array.secondary_normal);
+        }
     }
-    if detail_array.has_secondary > 0.5 {
-        scaled_secondary = blend_rnm_normal(scaled_secondary, detail_array.secondary_normal);
+    @if(!bg) {
+        if detail_array.has_primary > 0.5 {
+            scaled_primary = blend_rnm_normal(scaled_primary, detail_array.primary_normal);
+        }
+        if detail_array.has_secondary > 0.5 {
+            scaled_secondary = blend_rnm_normal(scaled_secondary, detail_array.secondary_normal);
+        }
     }
-    let uses_secondary_maps = material.secondary_map_params.w > 0.5;
+    let uses_secondary_maps = material.secondary_map_params.w > 0.5 && detail_array.splat_active <= 0.5;
     @if(bg) if uses_secondary_maps {
         let secondary_geometric_normal = orient_geometric_normal_toward_viewer(input.normal1, view);
         let has_secondary_bitangent = dot(input.bitangent1.xyz, input.bitangent1.xyz) > 0.0001;

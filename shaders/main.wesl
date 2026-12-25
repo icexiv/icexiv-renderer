@@ -104,6 +104,10 @@ fn surface_vertex(input: VertexInput) -> VertexOutput {
     @if(!full) out.uv1 = input.texcoord0.zw;
     @if(full) out.uv1_texcoord2 = vec4<f32>(input.texcoord0.zw, input.texcoord2);
     @if(full) out.uv23 = input.texcoord1;
+    @if(bg) if material.detail_params.w > 4.5 {
+        // 8-layer terrain splat reuses uv23 (unused by terrain.shpk) for COLOR1.rgba weights (layers 4..7).
+        out.uv23 = input.color1;
+    }
     @if(debug_view) {
         let mode = camera.options.w;
         out.debug_attribute = select(input.color1.rgb, normalize(scene_normal(input.normal1)), mode == 25.);
