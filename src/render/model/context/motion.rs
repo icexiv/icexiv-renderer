@@ -1,4 +1,4 @@
-//! Main-view motion. Commit poses only after the prepass reads the prior submission.
+//! Main-view motion. Commit poses and wave fields only after the prepass reads the prior submission.
 use super::*;
 use wgpu::{TextureFormat as Format, TextureUsages as Usage};
 
@@ -17,6 +17,16 @@ pub(super) fn layout() -> Vec<wgpu::BindGroupLayoutEntry> {
         },
         count: None,
     });
+    entries.push(wgpu::BindGroupLayoutEntry {
+        binding: 15,
+        visibility: wgpu::ShaderStages::VERTEX,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    });
     entries
 }
 
@@ -29,6 +39,27 @@ struct Transform {
     wind: [f32; 4],
     bg_wind: [f32; 4],
     time: [f32; 4],
+    prev_wave_area: [f32; 4],
+    prev_wave_params: [f32; 4],
+}
+
+fn create_prev_wave(device: &wgpu::Device, size: wgpu::Extent3d) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("previous BG dynamic wave"),
+            size: wgpu::Extent3d {
+                width: size.width.max(1),
+                height: size.height.max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: Format::Rg16Float,
+            usage: Usage::TEXTURE_BINDING | Usage::COPY_DST,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
 }
 
 pub(super) struct MotionPass {
@@ -36,6 +67,7 @@ pub(super) struct MotionPass {
     pipelines: HashMap<MaterialLayoutKind, [wgpu::RenderPipeline; 2]>,
     transform: wgpu::Buffer,
     poses: Vec<wgpu::Buffer>,
+    prev_wave: wgpu::TextureView,
     pub velocity: wgpu::TextureView,
     pub expected: wgpu::TextureView,
     pub depth: wgpu::TextureView,
@@ -43,6 +75,8 @@ pub(super) struct MotionPass {
     wind: [f32; 4],
     bg_wind: [f32; 4],
     time: f32,
+    wave_area: [f32; 4],
+    wave_params: [f32; 4],
 }
 
 impl MotionPass {
@@ -89,9 +123,19 @@ impl MotionPass {
                 mapped_at_creation: false,
             }),
             poses: Vec::new(),
+            prev_wave: create_prev_wave(
+                device,
+                wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+            ),
             wind: [0.; 4],
             bg_wind: [0.; 4],
             time: 0.,
+            wave_area: [0.; 4],
+            wave_params: [0.; 4],
         }
     }
 
@@ -117,6 +161,10 @@ impl MotionPass {
                 entries.push(wgpu::BindGroupEntry {
                     binding: 13,
                     resource: pose.as_entire_binding(),
+                });
+                entries.push(wgpu::BindGroupEntry {
+                    binding: 15,
+                    resource: wgpu::BindingResource::TextureView(&self.prev_wave),
                 });
                 encoder.cache.bind(
                     &ctx.gpu.device,
@@ -153,6 +201,15 @@ impl MotionPass {
                 .raw
                 .copy_buffer_to_buffer(&m.joint_buffer, 0, prev, 0, prev.size());
         }
+        let cur_wave = ctx.targets.maps.wave_texture();
+        let prev_wave = self.prev_wave.texture();
+        if cur_wave.size() == prev_wave.size() {
+            encoder.raw.copy_texture_to_texture(
+                cur_wave.as_image_copy(),
+                prev_wave.as_image_copy(),
+                cur_wave.size(),
+            );
+        }
     }
 
     pub(super) fn finish(&self, encoder: &mut wgpu::CommandEncoder) {
@@ -186,6 +243,13 @@ pub(super) fn prepare(
             [t.width(), t.height()] == size && m.previous.is_some() == color
         })
         .unwrap_or_else(|| MotionPass::new(device, size, color));
+    let wave_size = ctx.targets.maps.wave_texture().size();
+    if motion.prev_wave.texture().size() != wave_size {
+        motion.prev_wave = create_prev_wave(device, wave_size);
+        // Prior wave field resized; disable stale previous-frame wave offset for this frame.
+        motion.wave_area = [0.; 4];
+        motion.wave_params = [0.; 4];
+    }
     motion.poses.truncate(models.len());
     for (i, (m, lod)) in models.iter().zip(lods).enumerate() {
         let bytes = JOINT_STORAGE_HEADER_SIZE + 64 * m.joint_count().max(1) as u64;
@@ -221,6 +285,8 @@ pub(super) fn prepare(
         wind: motion.wind,
         bg_wind: motion.bg_wind,
         time: [motion.time, 0., 0., 0.],
+        prev_wave_area: motion.wave_area,
+        prev_wave_params: motion.wave_params,
     };
     ctx.gpu
         .queue
@@ -233,6 +299,13 @@ pub(super) fn prepare(
         o.bg_wind_speed,
     ];
     motion.time = o.uv_scroll_time;
+    if let Some([area, params]) = ctx.frame.wave_field {
+        motion.wave_area = area;
+        motion.wave_params = params;
+    } else {
+        motion.wave_area = [0.; 4];
+        motion.wave_params = [0.; 4];
+    }
     ctx.targets.motion = Some(motion);
 }
 

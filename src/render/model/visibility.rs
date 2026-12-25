@@ -107,7 +107,7 @@ impl Maps {
             device,
             [1; 2],
             Format::Rg16Float,
-            Usage::TEXTURE_BINDING | Usage::COPY_DST,
+            Usage::TEXTURE_BINDING | Usage::COPY_DST | Usage::COPY_SRC,
             "empty RG",
         )
         .create_view(&Default::default());
@@ -131,6 +131,10 @@ impl Maps {
             linear: sampler(None),
             comparison: sampler(Some(wgpu::CompareFunction::LessEqual)),
         }
+    }
+
+    pub(super) fn wave_texture(&self) -> &wgpu::Texture {
+        self.wave.texture()
     }
 
     pub(super) fn caster_entries<'a>(
@@ -1084,7 +1088,7 @@ impl ModelRenderContext {
                 device,
                 [side; 2],
                 Format::Rg16Float,
-                Usage::TEXTURE_BINDING | Usage::COPY_DST,
+                Usage::TEXTURE_BINDING | Usage::COPY_DST | Usage::COPY_SRC,
                 "BG dynamic wave",
             )
             .create_view(&Default::default());
