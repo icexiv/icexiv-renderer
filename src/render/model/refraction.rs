@@ -23,7 +23,7 @@ pub(super) fn uses_screen_refraction(batch: &DrawBatch, options: ModelRenderOpti
 fn create_snapshot_targets(
     device: &wgpu::Device,
     viewport: [u32; 2],
-    planar: bool,
+    mirror_layers: u32,
 ) -> (wgpu::Texture, wgpu::TextureView, wgpu::TextureView) {
     let size = wgpu::Extent3d {
         width: viewport[0],
@@ -33,7 +33,7 @@ fn create_snapshot_targets(
     let color_texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("screen refraction color snapshot"),
         size: wgpu::Extent3d {
-            depth_or_array_layers: 1 + u32::from(planar),
+            depth_or_array_layers: 1 + mirror_layers.min(planar_reflection::MAX_PLANES as u32),
             ..size
         },
         mip_level_count: 1,
@@ -71,6 +71,7 @@ fn create_camera_bind_group(
     noise: &wgpu::Buffer,
     color_view: &wgpu::TextureView,
     depth_view: &wgpu::TextureView,
+    planes_buffer: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("screen refraction camera"),
@@ -85,6 +86,10 @@ fn create_camera_bind_group(
                 wgpu::BindGroupEntry {
                     binding: 4,
                     resource: wgpu::BindingResource::TextureView(depth_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 16,
+                    resource: planes_buffer.as_entire_binding(),
                 },
             ]);
             entries
@@ -127,6 +132,7 @@ pub(super) struct RefractionPass {
     color_texture: wgpu::Texture,
     color_view: wgpu::TextureView,
     depth_view: wgpu::TextureView,
+    planes_buffer: wgpu::Buffer,
     camera_layout: wgpu::BindGroupLayout,
     pub(super) camera_bind_group: wgpu::BindGroup,
     depth_input_layout: wgpu::BindGroupLayout,
@@ -161,12 +167,26 @@ pub(super) fn refraction_layout() -> Vec<wgpu::BindGroupLayoutEntry> {
             },
             count: None,
         },
+        wgpu::BindGroupLayoutEntry {
+            binding: 16,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
     ]);
     entries
 }
 
 impl RefractionPass {
-    pub(super) fn new(context: &ModelRenderContext, viewport: [u32; 2], planar: bool) -> Self {
+    pub(super) fn new(
+        context: &ModelRenderContext,
+        viewport: [u32; 2],
+        mirror_layers: u32,
+    ) -> Self {
         let device = &context.gpu.device;
         let samples = context.gpu.msaa_samples;
         let multisampled = samples > 1;
@@ -176,8 +196,13 @@ impl RefractionPass {
             label: Some("screen refraction camera layout"),
             entries: &refraction_layout(),
         });
+        let planes_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("multi-height water planes"),
+            contents: bytemuck::bytes_of(&planar_reflection::GpuWaterPlanes::from_planes(&[])),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
         let (color_texture, color_view, depth_view) =
-            create_snapshot_targets(device, viewport, planar);
+            create_snapshot_targets(device, viewport, mirror_layers);
         let camera_bind_group = create_camera_bind_group(
             device,
             &camera_layout,
@@ -186,6 +211,7 @@ impl RefractionPass {
             &context.gpu.bg_noise_table,
             &color_view,
             &depth_view,
+            &planes_buffer,
         );
 
         let neutral_volume = device
@@ -277,6 +303,7 @@ impl RefractionPass {
             color_texture,
             color_view,
             depth_view,
+            planes_buffer,
             camera_layout,
             camera_bind_group,
             depth_input_layout,
@@ -326,7 +353,13 @@ impl RefractionPass {
             &gpu.bg_noise_table,
             &self.color_view,
             &self.depth_view,
+            &self.planes_buffer,
         );
+    }
+
+    pub(super) fn upload_planes(&self, queue: &wgpu::Queue, planes: &[glam::Vec4]) {
+        let gpu = planar_reflection::GpuWaterPlanes::from_planes(planes);
+        queue.write_buffer(&self.planes_buffer, 0, bytemuck::bytes_of(&gpu));
     }
 
     pub(super) fn resize(
@@ -336,14 +369,14 @@ impl RefractionPass {
         maps: &visibility::Maps,
         noise: &wgpu::Buffer,
         viewport: [u32; 2],
-        planar: bool,
+        mirror_layers: u32,
     ) {
-        if self.viewport == viewport && (self.color_texture.depth_or_array_layers() == 2) == planar
-        {
+        let want_layers = 1 + mirror_layers.min(planar_reflection::MAX_PLANES as u32);
+        if self.viewport == viewport && self.color_texture.depth_or_array_layers() == want_layers {
             return;
         }
         let (color_texture, color_view, depth_view) =
-            create_snapshot_targets(device, viewport, planar);
+            create_snapshot_targets(device, viewport, mirror_layers);
         self.camera_bind_group = create_camera_bind_group(
             device,
             &self.camera_layout,
@@ -352,6 +385,7 @@ impl RefractionPass {
             noise,
             &color_view,
             &depth_view,
+            &self.planes_buffer,
         );
         self.color_texture = color_texture;
         self.color_view = color_view;
@@ -359,11 +393,11 @@ impl RefractionPass {
         self.viewport = viewport;
     }
 
-    pub(super) fn mirror_view(&self) -> wgpu::TextureView {
+    pub(super) fn mirror_view(&self, layer: u32) -> wgpu::TextureView {
         self.color_texture
             .create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(wgpu::TextureViewDimension::D2),
-                base_array_layer: 1,
+                base_array_layer: 1 + layer,
                 array_layer_count: Some(1),
                 ..Default::default()
             })
@@ -401,6 +435,10 @@ impl RefractionPass {
                     wgpu::BindGroupEntry {
                         binding: 4,
                         resource: context.frame.camera_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: self.planes_buffer.as_entire_binding(),
                     },
                 ],
             },
@@ -475,6 +513,16 @@ pub(super) fn depth_entries(multisampled: bool) -> Vec<wgpu::BindGroupLayoutEntr
         },
         wgpu::BindGroupLayoutEntry {
             binding: 4,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 5,
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,

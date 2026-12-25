@@ -7,6 +7,12 @@ import package::shading::SurfaceShadingResult;
 @group(0) @binding(3) var refraction_color: texture_2d_array<f32>;
 @group(0) @binding(4) var refraction_depth: texture_storage_2d<rg32uint, read>;
 
+struct WaterPlanes {
+    planes: array<vec4<f32>, 4>,
+    count: vec4<u32>,
+};
+@group(0) @binding(16) var<uniform> water_planes: WaterPlanes;
+
 struct RefractionTap {
     color: vec4<f32>,
     depth: f32,
@@ -260,14 +266,35 @@ fn apply_screen_refraction(
         let reflection_weight = clamp(material.water_optics.z, 0.0, 1.0)
             * (0.0204 + 0.9796 * pow(1.0 - shaded.normal_view, 5.0));
         var reflected = water_reflection(input.world_position, reflect(-shaded.view, shaded.normal), dims, shaded.reflected * camera.viewport.w);
-        if camera.water_plane.y > 0. {
-            let n = camera.water_plane.xyz;
-            let height = dot(camera.water_plane, vec4<f32>(input.world_position, 1.));
+        let plane_count = min(water_planes.count.x, 4u);
+        var best_plane = vec4<f32>(0.0);
+        var best_layer = -1;
+        var best_dist = 1e9;
+        if plane_count > 0u {
+            let wp = vec4<f32>(input.world_position, 1.0);
+            for (var k = 0u; k < plane_count; k++) {
+                let candidate = water_planes.planes[k];
+                if candidate.y > 0.0 {
+                    let dist = abs(dot(candidate, wp));
+                    if dist < best_dist {
+                        best_dist = dist;
+                        best_plane = candidate;
+                        best_layer = 1 + i32(k);
+                    }
+                }
+            }
+        } else if camera.water_plane.y > 0.0 {
+            best_plane = camera.water_plane;
+            best_layer = 1;
+        }
+        if best_layer > 0 {
+            let n = best_plane.xyz;
+            let height = dot(best_plane, vec4<f32>(input.world_position, 1.));
             let mirror_uv = project_world_to_uv(input.world_position - 2. * height * n).xy;
             let wave = shaded.normal - n;
             let offset = vec2<f32>(dot(camera.view_right.xyz, wave), -dot(camera.view_up.xyz, wave));
             let uv = mirror_uv + offset * 0.035;
-            let hit = textureSampleLevel(refraction_color, linear_clamp, uv, 1, 0.);
+            let hit = textureSampleLevel(refraction_color, linear_clamp, uv, best_layer, 0.);
             let edge = min(uv, 1. - uv);
             let fade = (1. - smoothstep(0.025, 0.12, abs(height))) * smoothstep(0., 0.015, min(edge.x, edge.y));
             reflected = reflected * (1. - hit.a * fade) + hit.rgb * fade;

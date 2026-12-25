@@ -286,7 +286,7 @@ impl ModelRenderContext {
         if let Some(snapshot) = refraction_pass.filter(|_| plan.active(Phase::Mirror)) {
             self.targets.mirror.as_ref().unwrap().draw(
                 encoder,
-                &snapshot.mirror_view(),
+                snapshot,
                 self,
                 batches,
                 groups.scene.as_ref(),
@@ -477,7 +477,7 @@ impl ModelRenderContext {
             .iter()
             .map(|instance| instance.select_lods(eye, options.lod_override))
             .collect();
-        let plane = planar_reflection::dominant(instances, &lods, options);
+        let planes = planar_reflection::clustered(instances, &lods, options);
         let has_water_decals = batches.iter().any(|b| {
             b.decal_draw_ranges
                 .iter()
@@ -567,7 +567,11 @@ impl ModelRenderContext {
             point_layers: 2 * shadows.iter().flatten().count() as u32,
             material: !material_draws.is_empty(),
             water: has_water_decals,
-            mirror: plane.is_some() && has_refraction,
+            mirror_layers: if has_refraction {
+                planes.len() as u32
+            } else {
+                0
+            },
             diffuse: scatter.diffuse,
             fur: scatter.fur,
             fog: has_fog,
@@ -595,7 +599,13 @@ impl ModelRenderContext {
                     },
                     diffuse: features.diffuse && (o.skin_screen_diffusion || o.material_diffusion),
                     fur: features.fur && o.fur_blur != FurBlurMode::Off,
-                    mirror: features.mirror && o.water_planar_reflections,
+                    mirror_layers: if !o.water_planar_reflections {
+                        0
+                    } else if o.quality_tier == QualityTier::Medium {
+                        features.mirror_layers.min(2)
+                    } else {
+                        features.mirror_layers
+                    },
                     ..features
                 },
                 &sorted_transparent.draws,
@@ -639,7 +649,12 @@ impl ModelRenderContext {
         }
         self.release_inactive(&plan, options, parallel);
         self.ledger = ledger;
-        if let Some(p) = plane.filter(|_| options.water_planar_reflections) {
+        let active_planes = if options.water_planar_reflections {
+            &planes[..planes.len().min(plan.mirror_layers as usize)]
+        } else {
+            &[]
+        };
+        if let Some(&p) = active_planes.first() {
             uniform.water_plane = p.to_array();
         }
         let stable_vp = uniform.view_proj;
@@ -703,6 +718,7 @@ impl ModelRenderContext {
             parallel_writer,
             &filters,
             &uniform,
+            active_planes,
             scatter_keys,
         );
         Ok(PreparedFrame {
@@ -780,6 +796,7 @@ impl ModelRenderContext {
         parallel_writer: Option<(usize, VfxDrawRange)>,
         filters: &[PostUniform],
         uniform: &CameraUniform,
+        water_planes: &[glam::Vec4],
         scatter_keys: Vec<(MaterialLayoutKind, bool, bool)>,
     ) -> Option<wgpu::TextureView> {
         let casters = || {
@@ -841,6 +858,11 @@ impl ModelRenderContext {
             self.targets.vertical_fog = Some(VerticalFogPass::new(self));
         }
         if plan.active(Phase::Refraction) {
+            let mirror_layers = if plan.active(Phase::Mirror) {
+                plan.mirror_layers.max(1)
+            } else {
+                0
+            };
             if let Some(refraction) = &mut self.targets.refraction {
                 refraction.resize(
                     &self.gpu.device,
@@ -848,15 +870,17 @@ impl ModelRenderContext {
                     &self.targets.maps,
                     &self.gpu.bg_noise_table,
                     viewport,
-                    plan.active(Phase::Mirror),
+                    mirror_layers,
                 );
             } else {
-                self.targets.refraction = Some(RefractionPass::new(
-                    self,
-                    viewport,
-                    plan.active(Phase::Mirror),
-                ));
+                self.targets.refraction =
+                    Some(RefractionPass::new(self, viewport, mirror_layers));
             }
+            self.targets
+                .refraction
+                .as_ref()
+                .unwrap()
+                .upload_planes(&self.gpu.queue, water_planes);
             self.frame.refraction_captures += 1;
         }
         if plan.active(Phase::WaterDepth) {
@@ -985,7 +1009,13 @@ impl ModelRenderContext {
         if plan.active(Phase::Mirror) {
             let old = self.targets.mirror.take();
             self.targets.mirror = Some(planar_reflection::Mirror::prepare(
-                self, old, viewport, uniform, instances, lods,
+                self,
+                old,
+                viewport,
+                uniform,
+                water_planes,
+                instances,
+                lods,
             ));
         }
         mask_target

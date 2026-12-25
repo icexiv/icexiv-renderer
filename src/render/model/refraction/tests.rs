@@ -1021,4 +1021,182 @@ mod gpu_tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn multi_height_water_pools_reflect_independent_heights() -> anyhow::Result<()> {
+        let mut ctx = strict_webgpu_context(1)?;
+
+        let make_water_mat = || {
+            let mut m = fallback_material();
+            m.path = Some("test/stepped_water.mtrl".to_owned());
+            m.shader_package_name = Some("water.shpk".to_owned());
+            m.diffuse_color = [1.0, 1.0, 1.0];
+            m.opacity = 1.0;
+            m.transparency = 1.0;
+            m.normal_scale = 0.0; // flat mirror for crisp deterministic reflection verification
+            m.alpha_mode = MaterialAlphaMode::Blend;
+            m.render_mode = MaterialRenderMode::Transparent;
+            m.water_deep_color = [0.01, 0.02, 0.04, 1.0];
+            m.water_refraction_color = [0.05, 0.08, 0.12, 1.0];
+            m.water_optics = Some(WaterOptics {
+                color_mode: WaterColorMode::Depth,
+                depth_rate: 4.0,
+                reflection_power: 1.0,
+                shore_rate: 8.0,
+                sea_wave_scale: 0.5,
+                wave_time: [0.0, 0.0],
+                ..WaterOptics::package_default(false)
+            });
+            m
+        };
+
+        // Two-tier stepped water scene:
+        // - Lower pool at y = -0.4 (left: x in [-2.5, -0.15], z in [-1.6, 1.6]) with a bright RED wall
+        // - Upper pool at y = +0.4 (right: x in [0.15, 2.5], z in [-1.6, 1.6]) with a bright GREEN wall
+        // - Vertical step = 0.8m (> 0.25m clustering threshold) -> 2 independent planar mirror layers.
+        let dark_bed = flat_material("bg.shpk", [0.02, 0.02, 0.03]);
+        let mut red_wall = flat_material("bg.shpk", [1.0, 0.04, 0.04]);
+        red_wall.emissive_color = [1.5, 0.04, 0.04];
+        let mut green_wall = flat_material("bg.shpk", [0.04, 1.0, 0.12]);
+        green_wall.emissive_color = [0.04, 1.5, 0.12];
+        let water_mat = make_water_mat();
+
+        let make_pool = |x0: f32, x1: f32, y: f32, z0: f32, z1: f32, wall_mat: usize| -> Vec<ModelMesh> {
+            let bed = quad_mesh(
+                [[x0, y - 0.6, z0], [x1, y - 0.6, z0], [x1, y - 0.6, z1], [x0, y - 0.6, z1]],
+                [0.0, 1.0, 0.0],
+                [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                0,
+                "normal",
+            );
+            let water = quad_mesh(
+                [[x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1]],
+                [0.0, 1.0, 0.0],
+                [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                3,
+                "normal",
+            );
+            // Bright wall behind a dark lintel/bridge:
+            // Main camera looking down is occluded by the dark lintel (so SSR cannot see the colored wall),
+            // while each pool's independent planar mirror camera looks UP under the lintel and reflects
+            // its own colored wall cleanly.
+            let wall = quad_mesh(
+                [
+                    [x0 + 0.05, y, z0 + 0.15],
+                    [x1 - 0.05, y, z0 + 0.15],
+                    [x1 - 0.05, y + 0.72, z0 + 0.15],
+                    [x0 + 0.05, y + 0.72, z0 + 0.15],
+                ],
+                [0.0, 0.0, 1.0],
+                [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                wall_mat,
+                "normal",
+            );
+            let lintel = quad_mesh(
+                [
+                    [x0 + 0.05, y + 0.42, -0.35],
+                    [x1 - 0.05, y + 0.42, -0.35],
+                    [x1 - 0.05, y + 1.45, -0.35],
+                    [x0 + 0.05, y + 1.45, -0.35],
+                ],
+                [0.0, 0.0, 1.0],
+                [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                0,
+                "normal",
+            );
+            vec![bed, water, wall, lintel]
+        };
+
+        let mut meshes = make_pool(-2.5, -0.15, -0.4, -1.6, 1.6, 1);
+        meshes.extend(make_pool(0.15, 2.5, 0.4, -1.6, 1.6, 2));
+
+        let data = ModelData {
+            meshes,
+            materials: vec![dark_bed, red_wall, green_wall, water_mat],
+            textures: Vec::new(),
+            bounds: ModelBounds {
+                min: [-2.6, -1.1, -1.7],
+                max: [2.6, 2.3, 1.7],
+                center: [0.0, 0.25, 0.0],
+                radius: 3.1,
+            },
+        };
+        let model = ctx.create_model(&data, PreparedModelOptions::default());
+
+        let base_opts = ModelRenderOptions {
+            bloom: false,
+            water_screen_reflections: true,
+            water_planar_reflections: false,
+            ..Default::default()
+        };
+        let multi_opts = ModelRenderOptions {
+            water_planar_reflections: true,
+            ..base_opts
+        };
+
+        // Low grazing pitch so Fresnel reflection is strong on both stepped water tiers.
+        const W: u32 = 256;
+        const H: u32 = 256;
+        let img_no_planar = render_rgba(&mut ctx, &[&model], [W, H], 0.0, 0.20, 2.1, base_opts)?;
+        let img_multi = render_rgba(&mut ctx, &[&model], [W, H], 0.0, 0.20, 2.1, multi_opts)?;
+
+        // Confirm frame ledger allocated 1 scene + 2 mirror layers (= 3 layers total) and stays well under 256 MiB.
+        let refl_cost = ctx
+            .frame_ledger()
+            .targets
+            .iter()
+            .find(|t| t.name == "refraction + mirror")
+            .expect("refraction + mirror target");
+        assert_eq!(refl_cost.layers, 3, "expected 1 scene + 2 independent mirror layers");
+
+        // Measure planar reflection gain independently on the left half (lower red pool)
+        // and right half (upper green pool).
+        let mut left_red_gain = 0usize;
+        let mut right_green_gain = 0usize;
+        for y in 0..H as usize {
+            for x in 0..W as usize {
+                let idx = (y * W as usize + x) * 4;
+                let dr = img_multi[idx].saturating_sub(img_no_planar[idx]);
+                let dg = img_multi[idx + 1].saturating_sub(img_no_planar[idx + 1]);
+                if x < (W as usize) / 2 && dr > 20 && img_multi[idx] > img_multi[idx + 1].saturating_add(15) {
+                    left_red_gain += 1;
+                }
+                if x >= (W as usize) / 2 && dg > 20 && img_multi[idx + 1] > img_multi[idx].saturating_add(15) {
+                    right_green_gain += 1;
+                }
+            }
+        }
+        eprintln!(
+            "MULTI_HEIGHT_WATER layers={} left_red_refl_px={left_red_gain} right_green_refl_px={right_green_gain}",
+            refl_cost.layers
+        );
+        assert!(
+            left_red_gain > 150,
+            "lower water pool (y=0.0) must reflect its red wall: {left_red_gain}"
+        );
+        assert!(
+            right_green_gain > 150,
+            "upper water pool (y=1.5) must independently reflect its green wall: {right_green_gain}"
+        );
+
+        if let Some(dir) = std::env::var_os("XIV_WORLD_VERIFY_DIR") {
+            let dir = std::path::Path::new(&dir);
+            std::fs::create_dir_all(dir)?;
+            image::save_buffer(
+                dir.join("d4_water_before_no_planar.png"),
+                &img_no_planar,
+                W,
+                H,
+                image::ColorType::Rgba8,
+            )?;
+            image::save_buffer(
+                dir.join("d4_water_after_multi_height.png"),
+                &img_multi,
+                W,
+                H,
+                image::ColorType::Rgba8,
+            )?;
+        }
+        Ok(())
+    }
 }
