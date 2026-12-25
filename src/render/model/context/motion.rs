@@ -33,7 +33,7 @@ struct Transform {
 
 pub(super) struct MotionPass {
     layout: wgpu::BindGroupLayout,
-    pipelines: HashMap<MaterialLayoutKind, [wgpu::RenderPipeline; 2]>,
+    pipelines: HashMap<(MaterialLayoutKind, bool), wgpu::RenderPipeline>,
     transform: wgpu::Buffer,
     poses: Vec<wgpu::Buffer>,
     pub velocity: wgpu::TextureView,
@@ -209,8 +209,9 @@ pub(super) fn prepare(
                     PreparedRenderPass::Opaque | PreparedRenderPass::Cutout
                 )
         }) {
-            motion.pipelines.entry(b.layout).or_insert_with(|| {
-                visibility::depth_pipelines(ctx, b.layout, Some(&motion.layout))
+            let cull = !b.render_backfaces();
+            motion.pipelines.entry((b.layout, cull)).or_insert_with(|| {
+                visibility::depth_pipeline(ctx, b.layout, Some(&motion.layout), cull)
             });
         }
     }

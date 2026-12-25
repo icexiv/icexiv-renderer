@@ -169,8 +169,10 @@ struct Uniform {
 
 pub(super) struct LensPass {
     multi: bool,
-    temporal: SurfacePipeline,
-    dof: SurfacePipeline,
+    shader: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
+    temporal: Option<SurfacePipeline>,
+    dof: Option<SurfacePipeline>,
     layout: wgpu::BindGroupLayout,
     uniform: wgpu::Buffer,
     history: Option<(wgpu::Texture, wgpu::TextureView)>,
@@ -192,18 +194,11 @@ impl LensPass {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let code = if multi {
-            include_str!(concat!(env!("OUT_DIR"), "/lens_4x.wgsl"))
-        } else {
-            include_str!(concat!(env!("OUT_DIR"), "/lens_1x.wgsl"))
-        };
+        let code = shaders::lens(multi);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("HDR lens"),
             source: wgpu::ShaderSource::Wgsl(code.into()),
         });
-        let pipeline = |entry| {
-            create_post_pipeline(device, &shader, &pipeline_layout, entry, entry, POST_FORMAT)
-        };
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("HDR lens parameters"),
             size: std::mem::size_of::<Uniform>() as _,
@@ -212,11 +207,40 @@ impl LensPass {
         });
         Self {
             multi,
-            temporal: pipeline("temporal_fs"),
-            dof: pipeline("dof_fs"),
+            shader,
+            pipeline_layout,
+            temporal: None,
+            dof: None,
             layout,
             uniform,
             history: None,
+        }
+    }
+    pub(super) fn prepare_pipelines(
+        &mut self,
+        device: &wgpu::Device,
+        taa_enabled: bool,
+        dof_enabled: bool,
+    ) {
+        if taa_enabled && self.temporal.is_none() {
+            self.temporal = Some(create_post_pipeline(
+                device,
+                &self.shader,
+                &self.pipeline_layout,
+                "temporal_fs",
+                "temporal_fs",
+                POST_FORMAT,
+            ));
+        }
+        if dof_enabled && self.dof.is_none() {
+            self.dof = Some(create_post_pipeline(
+                device,
+                &self.shader,
+                &self.pipeline_layout,
+                "dof_fs",
+                "dof_fs",
+                POST_FORMAT,
+            ));
         }
     }
     pub(super) fn prepare_history(&mut self, device: &wgpu::Device, post: &PostProcessState) {
@@ -271,8 +295,12 @@ impl LensPass {
         );
         use wgpu::BindingResource as R;
         let passes = [
-            options.taa_enabled.then_some((&self.temporal, true)),
-            options.depth_of_field.map(|_| (&self.dof, false)),
+            options
+                .taa_enabled
+                .then(|| (self.temporal.as_ref().expect("temporal pipeline prepared"), true)),
+            options
+                .depth_of_field
+                .map(|_| (self.dof.as_ref().expect("dof pipeline prepared"), false)),
         ];
         let count = passes.iter().flatten().count();
         for (i, (pipeline, temporal)) in passes.into_iter().flatten().enumerate() {

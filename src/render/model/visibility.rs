@@ -416,7 +416,7 @@ pub(super) fn depth_layers(texture: &wgpu::Texture) -> Vec<wgpu::TextureView> {
 pub(super) fn draw_depth(
     view: &wgpu::TextureView,
     encoder: &mut FrameEncoder,
-    pipelines: &HashMap<MaterialLayoutKind, [wgpu::RenderPipeline; 2]>,
+    pipelines: &HashMap<(MaterialLayoutKind, bool), wgpu::RenderPipeline>,
     cameras: &[wgpu::BindGroup],
     colors: &[Option<wgpu::RenderPassColorAttachment>],
     scene: &Casters,
@@ -453,7 +453,7 @@ pub(super) fn draw_depth(
         }) {
             state.set_pipeline(
                 &mut pass,
-                &pipelines[&batch.layout][usize::from(!shadow && !batch.render_backfaces())],
+                &pipelines[&(batch.layout, !shadow && !batch.render_backfaces())],
             );
             draw_model_batch_range_cached(
                 &mut pass,
@@ -530,12 +530,17 @@ pub(super) fn temporal_layout() -> Vec<LayoutEntry> {
     entries
 }
 
-fn ao_pipelines(device: &wgpu::Device, mode: AoMode) -> [wgpu::RenderPipeline; 4] {
+struct AoPipelines {
+    shader: wgpu::ShaderModule,
+    occlusion: wgpu::RenderPipeline,
+    bilateral: wgpu::RenderPipeline,
+    gtao_prefilter: Option<[wgpu::RenderPipeline; 2]>,
+}
+
+fn ao_pipelines(device: &wgpu::Device, mode: AoMode) -> AoPipelines {
     let ao_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("screen space ambient occlusion"),
-        source: wgpu::ShaderSource::Wgsl(
-            include_str!(concat!(env!("OUT_DIR"), "/ssao.wgsl")).into(),
-        ),
+        source: wgpu::ShaderSource::Wgsl(shaders::ssao().into()),
     });
     let fullscreen = |entry, format: Format| {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -560,12 +565,20 @@ fn ao_pipelines(device: &wgpu::Device, mode: AoMode) -> [wgpu::RenderPipeline; 4
             cache: None,
         })
     };
-    [
-        fullscreen("fs_occlusion", raw_format(mode)),
-        fullscreen("fs_bilateral", Format::Rg16Float),
-        fullscreen("fs_prefilter_depth0", Format::R16Float),
-        fullscreen("fs_prefilter_depth_mip", Format::R16Float),
-    ]
+    let occlusion = fullscreen("fs_occlusion", raw_format(mode));
+    let bilateral = fullscreen("fs_bilateral", Format::Rg16Float);
+    let gtao_prefilter = (mode == AoMode::Gtao).then(|| {
+        [
+            fullscreen("fs_prefilter_depth0", Format::R16Float),
+            fullscreen("fs_prefilter_depth_mip", Format::R16Float),
+        ]
+    });
+    AoPipelines {
+        shader: ao_shader,
+        occlusion,
+        bilateral,
+        gtao_prefilter,
+    }
 }
 
 struct TemporalAo {
@@ -574,7 +587,7 @@ struct TemporalAo {
     history: wgpu::TextureView,
 }
 impl TemporalAo {
-    fn new(device: &wgpu::Device, size: [u32; 2]) -> Self {
+    fn new(device: &wgpu::Device, shader: &wgpu::ShaderModule, size: [u32; 2]) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("temporal AO"),
             entries: &temporal_layout(),
@@ -584,15 +597,9 @@ impl TemporalAo {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("temporal AO"),
-            source: wgpu::ShaderSource::Wgsl(
-                include_str!(concat!(env!("OUT_DIR"), "/ssao.wgsl")).into(),
-            ),
-        });
         let pipeline = create_post_pipeline(
             device,
-            &shader,
+            shader,
             &pl,
             "temporal AO",
             "fs_temporal_ao",
@@ -680,20 +687,21 @@ pub(super) struct Casters<'a> {
 }
 
 pub(super) struct VisibilityPass {
-    pipelines: HashMap<MaterialLayoutKind, [wgpu::RenderPipeline; 2]>,
+    pipelines: HashMap<(MaterialLayoutKind, bool), wgpu::RenderPipeline>,
     scene_camera: wgpu::BindGroup,
     cameras: [(wgpu::Buffer, wgpu::BindGroup); 4],
-    ao_pipelines: Option<[wgpu::RenderPipeline; 4]>,
+    ao_pipelines: Option<AoPipelines>,
     shadow: Option<Vec<wgpu::TextureView>>,
     ambient: Option<AmbientTargets>,
     targets: Targets,
 }
 
-pub(super) fn depth_pipelines(
+pub(super) fn depth_pipeline(
     context: &ModelRenderContext,
     kind: MaterialLayoutKind,
     motion: Option<&wgpu::BindGroupLayout>,
-) -> [wgpu::RenderPipeline; 2] {
+    cull_backfaces: bool,
+) -> wgpu::RenderPipeline {
     let colors = [
         Some(Format::Rg16Float.into()),
         Some(Format::R16Float.into()),
@@ -710,45 +718,43 @@ pub(super) fn depth_pipelines(
             Some(&context.gpu.surface_overlay_bind_group_layout),
         ],
     });
-    [None, Some(wgpu::Face::Back)].map(|cull_mode| {
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("visibility depth"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: shader,
-                entry_point: Some(if motion.is_some() {
-                    "vs_motion"
-                } else {
-                    "vs_main"
-                }),
-                compilation_options: Default::default(),
-                buffers: &[GpuVertex::layout()],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: shader,
-                entry_point: Some(if motion.is_some() {
-                    "fs_motion"
-                } else {
-                    "fs_visibility_depth"
-                }),
-                compilation_options: Default::default(),
-                targets: if motion.is_some() { &colors } else { &[] },
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("visibility depth"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some(if motion.is_some() {
+                "vs_motion"
+            } else {
+                "vs_main"
             }),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: Format::Depth32Float,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
+            compilation_options: Default::default(),
+            buffers: &[GpuVertex::layout()],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(if motion.is_some() {
+                "fs_motion"
+            } else {
+                "fs_visibility_depth"
             }),
-            primitive: wgpu::PrimitiveState {
-                cull_mode,
-                ..Default::default()
-            },
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        })
+            compilation_options: Default::default(),
+            targets: if motion.is_some() { &colors } else { &[] },
+        }),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: Format::Depth32Float,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            cull_mode: cull_backfaces.then_some(wgpu::Face::Back),
+            ..Default::default()
+        },
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
     })
 }
 
@@ -757,12 +763,13 @@ impl VisibilityPass {
         &mut self,
         context: &ModelRenderContext,
         kind: MaterialLayoutKind,
+        cull_backfaces: bool,
     ) {
-        if self.pipelines.contains_key(&kind) {
+        if self.pipelines.contains_key(&(kind, cull_backfaces)) {
             return;
         }
-        let pipelines = depth_pipelines(context, kind, None);
-        self.pipelines.insert(kind, pipelines);
+        let pipeline = depth_pipeline(context, kind, None, cull_backfaces);
+        self.pipelines.insert((kind, cull_backfaces), pipeline);
     }
     fn new(context: &ModelRenderContext) -> Self {
         let device = &context.gpu.device;
@@ -863,11 +870,13 @@ impl VisibilityPass {
                         ],
                     })
                 };
-                let [occlusion, bilateral, prefilter0_pipe, prefilter_mip_pipe] = self
+                let ao_pipes = self
                     .ao_pipelines
                     .get_or_insert_with(|| ao_pipelines(device, targets.ao_mode));
                 let (pyramid_full, pyramid_mips, prefilter0, prefilter_mips) =
                     if targets.ao_mode == AoMode::Gtao {
+                        let [prefilter0_pipe, prefilter_mip_pipe] =
+                            ao_pipes.gtao_prefilter.as_ref().unwrap();
                         let levels = depth_pyramid_levels(size);
                         let pyramid_tex = device.create_texture(&wgpu::TextureDescriptor {
                             label: Some("AO depth pyramid"),
@@ -922,7 +931,7 @@ impl VisibilityPass {
                     };
                 let sample = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("AO occlusion inputs"),
-                    layout: &occlusion.get_bind_group_layout(0),
+                    layout: &ao_pipes.occlusion.get_bind_group_layout(0),
                     entries: &[
                         wgpu::BindGroupEntry {
                             binding: 0,
@@ -938,9 +947,11 @@ impl VisibilityPass {
                         },
                     ],
                 });
-                let blur = group(2, bilateral, &raw);
+                let blur = group(2, &ao_pipes.bilateral, &raw);
                 AmbientTargets {
-                    temporal: targets.temporal.then(|| TemporalAo::new(device, size)),
+                    temporal: targets
+                        .temporal
+                        .then(|| TemporalAo::new(device, &ao_pipes.shader, size)),
                     depth,
                     pyramid_mips,
                     prefilter0,
@@ -986,9 +997,10 @@ impl VisibilityPass {
                 &scene,
                 false,
             );
-            let [occlusion, bilateral, prefilter0_pipe, prefilter_mip_pipe] =
-                self.ao_pipelines.as_ref().unwrap();
+            let ao_pipes = self.ao_pipelines.as_ref().unwrap();
             if let Some(p0_group) = &ao.prefilter0 {
+                let [prefilter0_pipe, prefilter_mip_pipe] =
+                    ao_pipes.gtao_prefilter.as_ref().unwrap();
                 {
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("AO depth pyramid mip0"),
@@ -1011,8 +1023,8 @@ impl VisibilityPass {
                 }
             }
             for (pipeline, group, out) in [
-                (occlusion, &ao.sample, &ao.raw),
-                (bilateral, &ao.blur, &ao.output),
+                (&ao_pipes.occlusion, &ao.sample, &ao.raw),
+                (&ao_pipes.bilateral, &ao.blur, &ao.output),
             ] {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("screen visibility"),
