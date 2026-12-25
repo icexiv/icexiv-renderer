@@ -85,6 +85,7 @@ pub(crate) fn fallback_material() -> ModelMaterial {
             vertical_fog: None,
             vertex_color_emissive: false,
             bg_surface: None,
+            terrain_splat: None,
             crystal_env_blend: 0.0,
             multi_normal_scale: 1.0,
             detail_normal_scale: 1.0,
@@ -388,11 +389,15 @@ pub(crate) fn material_detail_params(
         prepared_material.shader_family,
         MaterialShaderFamily::Bg | MaterialShaderFamily::BgUvScroll
     );
+    let splat_layers = material
+        .terrain_splat
+        .filter(|_| matches!(prepared_material.shader_family, MaterialShaderFamily::Bg | MaterialShaderFamily::BgUvScroll))
+        .map_or(0.0, |s| if s.layer_count > 4 { 8.0 } else { 4.0 });
     [
         finite_or(material.detail_id, 0.0),
         finite_or(material.multi_detail_id, 0.0),
         if uses_multi_blend { 1.0 } else { 0.0 },
-        0.0,
+        splat_layers,
     ]
 }
 
@@ -405,6 +410,14 @@ pub(crate) fn material_multi_detail_color(material: &ModelMaterial) -> [f32; 4] 
 }
 
 pub(crate) fn material_detail_color_strength(material: &ModelMaterial) -> [f32; 4] {
+    if let Some(splat) = material.terrain_splat {
+        return [
+            finite_or(splat.macro_normal_strength, 1.0).clamp(0.0, 1.0),
+            0.3,
+            0.3,
+            0.3,
+        ];
+    }
     finite_vec4_or(material.detail_color_strength, [0.3; 4])
 }
 
@@ -432,7 +445,9 @@ pub(crate) fn material_specular_and_vertex_params(
     let is_bg = material
         .shader_package_name
         .as_deref()
-        .is_some_and(|name| name.eq_ignore_ascii_case("bg.shpk"));
+        .is_some_and(|name| {
+            name.eq_ignore_ascii_case("bg.shpk") || name.eq_ignore_ascii_case("terrain.shpk")
+        });
     let mut primary = [1., 1., 1., if is_bg { 1. } else { 0. }];
     let mut secondary = [1., 1., 1., vertex_mode];
     if is_bg && let Some(bg) = material.bg_surface {
@@ -545,6 +560,12 @@ pub(crate) fn material_surface_params(
 }
 
 pub(crate) fn material_detail_color_uv_scale(material: &ModelMaterial) -> [f32; 4] {
+    if let Some(splat) = material.terrain_splat {
+        let tile = finite_or(splat.tile_scale, 4.0).max(0.001);
+        let near = finite_or(splat.far_blend_range[0], 50.0).max(0.0);
+        let far = finite_or(splat.far_blend_range[1], 120.0).max(near + 0.001);
+        return [tile, tile, near, far];
+    }
     finite_vec4_or(material.detail_color_uv_scale, [4.0; 4])
 }
 

@@ -498,3 +498,362 @@ fn gpu_terrain_stream_neighbors() -> Result<()> {
     assert!(filled > 0);
     Ok(())
 }
+
+#[test]
+fn terrain_shpk_routes_to_bg_family_and_encodes_splat_params() {
+    use crate::assets::model::{
+        MaterialShaderFamily, TerrainSplatParams, material_shader_family,
+    };
+    assert_eq!(material_shader_family(Some("terrain.shpk")), MaterialShaderFamily::Bg);
+    assert_eq!(
+        material_shader_family(Some("shader/sm5/shpk/terrain.shpk")),
+        MaterialShaderFamily::Bg
+    );
+    let mut mat = crate::render::model::material::fallback_material();
+    mat.shader_package_name = Some("terrain.shpk".to_string());
+    assert_eq!(
+        MaterialLayoutKind::for_material(Some(&mat)),
+        MaterialLayoutKind::EnvironmentBg(BgMap::Secondary)
+    );
+    let prepared = crate::assets::model::prepare_model_for_render(&crate::assets::model::ModelData {
+        bounds: Default::default(),
+        materials: vec![mat.clone()],
+        textures: Vec::new(),
+        meshes: vec![test_mesh("normal", 1.0)],
+    })
+    .meshes[0]
+        .prepared_material;
+    assert_eq!(prepared.shader_family, MaterialShaderFamily::Bg);
+    assert_eq!(crate::render::model::material::material_detail_params(&mat, prepared)[3], 0.0);
+    mat.terrain_splat = Some(TerrainSplatParams {
+        layer_count: 4,
+        tile_scale: 6.0,
+        macro_normal_strength: 0.85,
+        far_blend_range: [40.0, 120.0],
+    });
+    assert_eq!(crate::render::model::material::material_detail_params(&mat, prepared)[3], 4.0);
+    assert_eq!(
+        crate::render::model::material::material_detail_color_uv_scale(&mat),
+        [6.0, 6.0, 40.0, 120.0]
+    );
+    assert!((crate::render::model::material::material_detail_color_strength(&mat)[0] - 0.85).abs() < 1e-6);
+    mat.terrain_splat.as_mut().unwrap().layer_count = 8;
+    assert_eq!(crate::render::model::material::material_detail_params(&mat, prepared)[3], 8.0);
+}
+
+#[test]
+fn gpu_terrain_multilayer_and_macro_normal_regression() -> Result<()> {
+    use crate::assets::model::{
+        ModelTexture, ModelTextureKind, ModelTextureTexelLayout, TerrainPlateEdges,
+        TerrainSplatParams,
+    };
+    test_support::require_gpu_test_opt_in().map_err(anyhow::Error::msg)?;
+    let mut game = SqPackResource::from_existing(std::env::var("XIV_GAME_DIR")?);
+
+    // 1. Load real retail c1w3 housing terrain chunk and verify terrain.shpk routing parity.
+    const C1W3_LND: &str = "bg/ffxiv/cos_c1/hou/c1w3/bgparts/c1w3_t0_lnd01.mdl";
+    let mut c1w3 = load_exact_model(&mut game, C1W3_LND.into(), Default::default(), 1)?;
+    for mat in &mut c1w3.materials {
+        if mat.shader_package_name.as_deref() == Some("bg.shpk") {
+            mat.shader_package_name = Some("terrain.shpk".to_string());
+        }
+    }
+    assert!(
+        c1w3.materials
+            .iter()
+            .any(|m| m.shader_package_name.as_deref() == Some("terrain.shpk"))
+    );
+
+    // 2. Load real retail r2f1 terrain plate (0186.mdl, with real TEXCOORD5 seam weights)
+    //    and attach an 8-layer detail diffuse/normal array + plate macro normal.
+    let mut plate = load_fixture(&mut game, PLATE)?;
+    plate.meshes.retain(|m| m.lod.level == 1 && m.part_index == 9);
+    assert!(!plate.meshes.is_empty());
+
+    // Build deterministic 8-layer 16x16 diffuse & normal texture arrays (height in normal.a,
+    // roughness in normal.b, distinct albedo hues and micro-normal slopes per layer).
+    const TEX_SIDE: u16 = 16;
+    const LAYERS: u16 = 8;
+    let layer_rgb: [[u8; 3]; 8] = [
+        [72, 138, 62],   // L0: meadow grass
+        [152, 128, 92],  // L1: dry dirt
+        [118, 122, 128], // L2: slate rock
+        [196, 178, 132], // L3: coastal sand
+        [218, 224, 232], // L4: alpine snow
+        [124, 84, 58],   // L5: wet mud
+        [86, 114, 96],   // L6: moss stone
+        [176, 108, 72],  // L7: ochre cliff
+    ];
+    let mut diffuse_bytes = Vec::with_capacity((TEX_SIDE as usize) * (TEX_SIDE as usize) * (LAYERS as usize) * 4);
+    let mut normal_bytes = Vec::with_capacity((TEX_SIDE as usize) * (TEX_SIDE as usize) * (LAYERS as usize) * 4);
+    for layer in 0..LAYERS as usize {
+        let rgb = layer_rgb[layer];
+        for y in 0..TEX_SIDE as u32 {
+            for x in 0..TEX_SIDE as u32 {
+                let checker = (((x / 4) + (y / 4) + layer as u32) & 1) as i16;
+                let shade = if checker == 0 { 10i16 } else { -10i16 };
+                diffuse_bytes.extend_from_slice(&[
+                    (rgb[0] as i16 + shade).clamp(0, 255) as u8,
+                    (rgb[1] as i16 + shade).clamp(0, 255) as u8,
+                    (rgb[2] as i16 + shade).clamp(0, 255) as u8,
+                    255,
+                ]);
+                let nx = (128 + ((layer as i32 % 4) - 1) * 18 + if checker == 0 { 12 } else { -12 }).clamp(16, 240) as u8;
+                let ny = (128 + ((layer as i32 / 4) * 2 - 1) * 18).clamp(16, 240) as u8;
+                let rough = (140 + (layer as u8) * 12).min(245);
+                let height = (150i16 + if checker == 0 { 60 } else { -30 }).clamp(32, 255) as u8;
+                normal_bytes.extend_from_slice(&[nx, ny, rough, height]);
+            }
+        }
+    }
+    // Plate-scale macro normal with low-frequency undulation across UV0.
+    let mut macro_normal_bytes = Vec::with_capacity((TEX_SIDE as usize) * (TEX_SIDE as usize) * 4);
+    for y in 0..TEX_SIDE as u32 {
+        for x in 0..TEX_SIDE as u32 {
+            let fx = (x as f32 / TEX_SIDE as f32) * std::f32::consts::TAU;
+            let fy = (y as f32 / TEX_SIDE as f32) * std::f32::consts::TAU;
+            let nx = (128.0 + 72.0 * fx.sin()).clamp(16.0, 240.0) as u8;
+            let ny = (128.0 + 72.0 * fy.cos()).clamp(16.0, 240.0) as u8;
+            macro_normal_bytes.extend_from_slice(&[nx, ny, 255, 255]);
+        }
+    }
+    let diff_tex = ModelTexture {
+        path: "synthetic/terrain_detail_diffuse_8layer.tex".into(),
+        kind: ModelTextureKind::DetailDiffuseArray,
+        texel_layout: ModelTextureTexelLayout::Standard,
+        width: TEX_SIDE,
+        height: TEX_SIDE * LAYERS,
+        array_size: LAYERS,
+        array_layer_height: TEX_SIDE,
+        cube_mips: Vec::new(),
+        rgba: diffuse_bytes,
+        rgba_f32: None,
+        bc: None,
+    };
+    let diff_idx = if let Some(idx) = plate
+        .textures
+        .iter()
+        .position(|t| t.kind == ModelTextureKind::DetailDiffuseArray)
+    {
+        plate.textures[idx] = diff_tex;
+        idx
+    } else {
+        let idx = plate.textures.len();
+        plate.textures.push(diff_tex);
+        idx
+    };
+    let norm_tex = ModelTexture {
+        path: "synthetic/terrain_detail_normal_8layer.tex".into(),
+        kind: ModelTextureKind::DetailNormalArray,
+        texel_layout: ModelTextureTexelLayout::Standard,
+        width: TEX_SIDE,
+        height: TEX_SIDE * LAYERS,
+        array_size: LAYERS,
+        array_layer_height: TEX_SIDE,
+        cube_mips: Vec::new(),
+        rgba: normal_bytes,
+        rgba_f32: None,
+        bc: None,
+    };
+    let norm_idx = if let Some(idx) = plate
+        .textures
+        .iter()
+        .position(|t| t.kind == ModelTextureKind::DetailNormalArray)
+    {
+        plate.textures[idx] = norm_tex;
+        idx
+    } else {
+        let idx = plate.textures.len();
+        plate.textures.push(norm_tex);
+        idx
+    };
+    let macro_idx = plate.textures.len();
+    plate.textures.push(ModelTexture {
+        path: "synthetic/terrain_macro_normal.tex".into(),
+        kind: ModelTextureKind::Normal,
+        texel_layout: ModelTextureTexelLayout::Standard,
+        width: TEX_SIDE,
+        height: TEX_SIDE,
+        array_size: 1,
+        array_layer_height: 0,
+        cube_mips: Vec::new(),
+        rgba: macro_normal_bytes,
+        rgba_f32: None,
+        bc: None,
+    });
+
+    // Paint smooth 8-layer vertex weights across the plate's world XZ span (COLOR0 = L0..3, COLOR1 = L4..7).
+    let (mut min_x, mut max_x, mut min_z, mut max_z) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+    for v in plate.meshes.iter().flat_map(|m| &m.vertices) {
+        min_x = min_x.min(v.position[0]);
+        max_x = max_x.max(v.position[0]);
+        min_z = min_z.min(v.position[2]);
+        max_z = max_z.max(v.position[2]);
+    }
+    let span_x = (max_x - min_x).max(1.0);
+    let span_z = (max_z - min_z).max(1.0);
+    for v in plate.meshes.iter_mut().flat_map(|m| &mut m.vertices) {
+        let u = ((v.position[0] - min_x) / span_x).clamp(0.0, 1.0);
+        let w = ((v.position[2] - min_z) / span_z).clamp(0.0, 1.0);
+        let band = (u * 3.0 + w * 4.0).clamp(0.0, 7.0);
+        let mut weights = [0.0f32; 8];
+        for (k, slot) in weights.iter_mut().enumerate() {
+            let d = (band - k as f32).abs();
+            *slot = (1.0 - d).max(0.0);
+        }
+        v.color = [weights[0], weights[1], weights[2], weights[3]];
+        v.color1 = Some([weights[4], weights[5], weights[6], weights[7]]);
+    }
+
+    let slot = plate.meshes[0].material_slot;
+    plate.materials[slot].shader_package_name = Some("terrain.shpk".into());
+    plate.materials[slot].normal_texture = Some(macro_idx);
+    plate.materials[slot].texture_arrays.detail_diffuse = Some(diff_idx);
+    plate.materials[slot].texture_arrays.detail_normal = Some(norm_idx);
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: ModelRenderContext::required_limits(adapter.limits()),
+        ..Default::default()
+    }))?;
+    const SIDE: u32 = 256;
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let target = test_support::create_target_texture(&device, SIDE, SIDE, format);
+    let view = target.create_view(&Default::default());
+    let depth =
+        test_support::create_depth_texture(&device, SIDE, SIDE, 1).create_view(&Default::default());
+    let mut ctx = ModelRenderContext::new(device, queue, format);
+
+    let mut render_plate = |model: &crate::assets::model::LoadedModel,
+                            edges: TerrainPlateEdges,
+                            zoom: f32|
+     -> Result<Vec<u8>> {
+        let mut gpu = ctx.create_model(
+            model,
+            PreparedModelOptions {
+                component_preview_layout: false,
+                ..Default::default()
+            },
+        );
+        gpu.set_terrain_plate_edges(&ctx, edges);
+        ctx.render_scene(
+            &[&gpu],
+            &view,
+            &depth,
+            [SIDE; 2],
+            0.4,
+            0.78,
+            zoom,
+            [0.0; 2],
+            ModelRenderOptions {
+                lod_override: Some(model.meshes[0].lod.level),
+                bloom: false,
+                ..Default::default()
+            },
+            None,
+            &[],
+            &[],
+        );
+        Ok(test_support::read_texture_rgba(&ctx, &target, SIDE, SIDE)?)
+    };
+
+    // Baseline single-layer (no splat) vs 4-layer vs 8-layer + macro normal vs no macro vs far blend vs seam shift.
+    let mut baseline_plate = plate.clone();
+    baseline_plate.materials[slot].terrain_splat = None;
+    let img_before = render_plate(&baseline_plate, TerrainPlateEdges::default(), 2.2)?;
+
+    let mut plate_4 = plate.clone();
+    plate_4.materials[slot].terrain_splat = Some(TerrainSplatParams {
+        layer_count: 4,
+        tile_scale: 4.0,
+        macro_normal_strength: 1.0,
+        far_blend_range: [200.0, 400.0],
+    });
+    let img_4 = render_plate(&plate_4, TerrainPlateEdges::default(), 2.2)?;
+
+    let mut plate_8 = plate.clone();
+    plate_8.materials[slot].terrain_splat = Some(TerrainSplatParams {
+        layer_count: 8,
+        tile_scale: 4.0,
+        macro_normal_strength: 1.0,
+        far_blend_range: [200.0, 400.0],
+    });
+    let img_8 = render_plate(&plate_8, TerrainPlateEdges::default(), 2.2)?;
+
+    let mut plate_8_nomacro = plate_8.clone();
+    plate_8_nomacro.materials[slot].terrain_splat.as_mut().unwrap().macro_normal_strength = 0.0;
+    let img_8_nomacro = render_plate(&plate_8_nomacro, TerrainPlateEdges::default(), 2.2)?;
+
+    let mut plate_8_far = plate_8.clone();
+    plate_8_far.materials[slot].terrain_splat.as_mut().unwrap().far_blend_range = [1.0, 3.0];
+    let img_8_far = render_plate(&plate_8_far, TerrainPlateEdges::default(), 2.2)?;
+
+    let img_8_seam = render_plate(
+        &plate_8,
+        TerrainPlateEdges {
+            x: [6.0, -6.0, 0.0, 0.0],
+            z: [0.0, 0.0, 6.0, -6.0],
+            normal_bias: 0.4,
+        },
+        2.2,
+    )?;
+
+    // Also render real retail c1w3 terrain.shpk chunk!
+    let img_c1w3_terrain = render_plate(&c1w3, TerrainPlateEdges::default(), 3.0)?;
+    let mut c1w3_unknown = c1w3.clone();
+    for mat in &mut c1w3_unknown.materials {
+        mat.shader_package_name = Some("unknown_legacy.shpk".into());
+    }
+    let img_c1w3_unknown = render_plate(&c1w3_unknown, TerrainPlateEdges::default(), 3.0)?;
+
+    let d_before_4 = changed(&img_before, &img_4);
+    let d_4_8 = changed(&img_4, &img_8);
+    let d_macro = changed(&img_8, &img_8_nomacro);
+    let d_far = changed(&img_8, &img_8_far);
+    let d_seam = changed(&img_8, &img_8_seam);
+    let d_c1w3 = changed(&img_c1w3_unknown, &img_c1w3_terrain);
+    eprintln!(
+        "TERRAIN_MULTILAYER before->4L={d_before_4} 4L->8L={d_4_8} macro_normal={d_macro} far_blend={d_far} texcoord5_seam={d_seam} c1w3_terrain_shpk={d_c1w3}"
+    );
+    assert!(d_before_4 > 500, "4-layer splat must visibly differentiate terrain: {d_before_4}");
+    assert!(d_4_8 > 500, "8-layer splat must visibly add upper 4 layers: {d_4_8}");
+    assert!(d_macro > 500, "macro normal RNM must visibly affect lighting: {d_macro}");
+    assert!(d_far > 500, "far-field blend must transition toward macro: {d_far}");
+    assert!(d_seam > 20, "TEXCOORD5 plate seam offset must remain active: {d_seam}");
+    assert!(d_c1w3 > 500, "c1w3 terrain.shpk must render via Bg pipeline: {d_c1w3}");
+
+    if let Some(dir) = std::env::var_os("XIV_WORLD_VERIFY_DIR") {
+        let dir = std::path::Path::new(&dir);
+        std::fs::create_dir_all(dir)?;
+        image::save_buffer(
+            dir.join("d2_terrain_before_single.png"),
+            &img_before,
+            SIDE,
+            SIDE,
+            image::ColorType::Rgba8,
+        )?;
+        image::save_buffer(
+            dir.join("d2_terrain_after_8layer_macro.png"),
+            &img_8,
+            SIDE,
+            SIDE,
+            image::ColorType::Rgba8,
+        )?;
+        image::save_buffer(
+            dir.join("d2_terrain_c1w3_before_unknown.png"),
+            &img_c1w3_unknown,
+            SIDE,
+            SIDE,
+            image::ColorType::Rgba8,
+        )?;
+        image::save_buffer(
+            dir.join("d2_terrain_c1w3_after_terrain_shpk.png"),
+            &img_c1w3_terrain,
+            SIDE,
+            SIDE,
+            image::ColorType::Rgba8,
+        )?;
+    }
+    Ok(())
+}

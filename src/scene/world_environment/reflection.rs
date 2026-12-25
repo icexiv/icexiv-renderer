@@ -9,6 +9,16 @@ use std::{collections::BTreeMap, sync::Arc};
 
 pub const STUDIO_PROBE: &str = "chara/common/texture/offscreen_reflection.tex";
 pub(crate) const LEVELS: u32 = 8;
+pub(crate) const MAX_PROBE_CUBES: usize = 16;
+pub(crate) const MAX_PROBE_VOLUMES: usize = 64;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ProbeVolumeEntry {
+    pub inverse: Mat4,
+    pub shape: Shape,
+    pub fade: f32,
+    pub layer: u32,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -199,8 +209,11 @@ impl ProbeMap {
 #[derive(Default)]
 pub(crate) struct ProbeState {
     world: Option<(Option<u32>, Option<String>, Vec<Candidate>)>,
+    cache: std::collections::HashMap<String, Arc<ProbeMap>>,
     pub maps: Option<[Arc<ProbeMap>; 2]>,
     pub blend: f32,
+    pub volume_maps: Vec<Arc<ProbeMap>>,
+    pub volumes: Vec<ProbeVolumeEntry>,
 }
 
 impl ProbeState {
@@ -240,6 +253,8 @@ impl ProbeState {
                 }
                 let Some((_, _, list)) = &self.world else {
                     self.maps = None;
+                    self.volume_maps.clear();
+                    self.volumes.clear();
                     return;
                 };
                 select(list, settings.position.into())
@@ -259,10 +274,16 @@ impl ProbeState {
             if loaded.first().is_some_and(|m| m.path == path) {
                 continue;
             }
-            let existing = self.maps.iter().flatten().find(|map| map.path == path);
+            let existing = self
+                .cache
+                .get(&path)
+                .cloned()
+                .or_else(|| self.maps.iter().flatten().find(|map| map.path == path).cloned());
             if let Some(map) = existing {
-                loaded.push(map.clone());
+                self.cache.insert(map.path.clone(), map.clone());
+                loaded.push(map);
             } else if let Some(map) = ProbeMap::load(source, path).await {
+                self.cache.insert(map.path.clone(), map.clone());
                 loaded.push(map);
             }
         }
@@ -272,6 +293,82 @@ impl ProbeState {
             [a] => Some([a.clone(), a.clone()]),
             _ => None,
         };
+        self.volume_maps.clear();
+        self.volumes.clear();
+        if settings.mode == EnvProbeMode::WorldProbe
+            && let Some([a, b]) = &self.maps
+            && let Some((_, _, list)) = &self.world
+        {
+            let anchor = Vec3::from(settings.position);
+            // Layer 0 and 1 preserve the anchor fallback pair so uncovered space
+            // and origin-centered previews stay consistent with the anchor selection.
+            let mut path_to_layer = BTreeMap::<String, u32>::new();
+            let mut volume_maps = Vec::with_capacity(MAX_PROBE_CUBES);
+            path_to_layer.insert(a.path.clone(), 0);
+            volume_maps.push(a.clone());
+            if b.path != a.path {
+                path_to_layer.insert(b.path.clone(), 1);
+                volume_maps.push(b.clone());
+            } else {
+                // Keep layer 1 populated with a duplicate so the 2-layer fallback always
+                // has a valid layer 1 when there are >= 2 cubes.
+                volume_maps.push(a.clone());
+            }
+
+            // Rank candidate paths with local volumes by proximity to the scene anchor.
+            let mut ranked_paths: Vec<(&str, f32)> = list
+                .iter()
+                .filter(|c| !c.volumes.is_empty())
+                .map(|c| (c.path.as_str(), c.center.distance_squared(anchor)))
+                .collect();
+            ranked_paths.sort_by(|x, y| x.1.total_cmp(&y.1).then_with(|| x.0.cmp(y.0)));
+            for (path, _) in ranked_paths {
+                if volume_maps.len() >= MAX_PROBE_CUBES {
+                    break;
+                }
+                if path_to_layer.contains_key(path) {
+                    continue;
+                }
+                let map = if let Some(cached) = self.cache.get(path) {
+                    Some(cached.clone())
+                } else {
+                    ProbeMap::load(source, path.to_owned()).await.inspect(|m| {
+                        self.cache.insert(m.path.clone(), m.clone());
+                    })
+                };
+                if let Some(map) = map {
+                    let layer = volume_maps.len() as u32;
+                    path_to_layer.insert(map.path.clone(), layer);
+                    volume_maps.push(map);
+                }
+            }
+
+            // Gather up to MAX_PROBE_VOLUMES local EnvLocation volumes sorted by proximity.
+            let mut entries: Vec<(f32, ProbeVolumeEntry)> = Vec::new();
+            for candidate in list {
+                let Some(&layer) = path_to_layer.get(&candidate.path) else {
+                    continue;
+                };
+                for v in &candidate.volumes {
+                    let dist_sq = candidate.center.distance_squared(anchor);
+                    entries.push((
+                        dist_sq,
+                        ProbeVolumeEntry {
+                            inverse: v.inverse,
+                            shape: v.shape,
+                            fade: v.fade,
+                            layer,
+                        },
+                    ));
+                }
+            }
+            if !entries.is_empty() {
+                entries.sort_by(|x, y| x.0.total_cmp(&y.0).then_with(|| x.1.layer.cmp(&y.1.layer)));
+                entries.truncate(MAX_PROBE_VOLUMES);
+                self.volume_maps = volume_maps;
+                self.volumes = entries.into_iter().map(|(_, e)| e).collect();
+            }
+        }
     }
 }
 

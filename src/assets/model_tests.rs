@@ -2469,6 +2469,7 @@ fn test_material() -> ModelMaterial {
             vertical_fog: None,
             vertex_color_emissive: false,
             bg_surface: None,
+            terrain_splat: None,
             crystal_env_blend: 0.0,
             multi_normal_scale: 1.0,
             detail_normal_scale: 1.0,

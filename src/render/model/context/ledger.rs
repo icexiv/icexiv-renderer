@@ -374,13 +374,12 @@ impl FramePlan {
             l.target("mirror depth", depth, size, 1, 1);
         }
         if self.active(Refraction) {
-            l.target(
-                "refraction + mirror",
-                hdr,
-                size,
-                1,
-                1 + u32::from(self.active(Mirror)),
-            );
+            let mirror_layers = if self.active(Mirror) {
+                self.mirror_layers.max(1)
+            } else {
+                0
+            };
+            l.target("refraction + mirror", hdr, size, 1, 1 + mirror_layers);
             l.target("packed depth", F::Rg32Uint, size, 1, 1);
         }
         if self.active(Accumulate) {
@@ -1002,5 +1001,101 @@ mod tests {
         assert_eq!(sw_low_ledger.tier, Low);
         assert_eq!(sw_low_ledger.effective_samples, 1);
         assert!(!sw_low.bloom && !sw_low.shadows_enabled && sw_low.ao_mode == AoMode::Off);
+    }
+
+    #[test]
+    fn multi_height_mirror_stays_within_256_mib_and_zero_when_absent() {
+        let caps = caps();
+        // 1. Character / non-water preview incurs zero refraction or mirror allocation.
+        let mut chara_plan = FramePlan::default();
+        chara_plan.add(Phase::Opaque, &[], &[]);
+        chara_plan.add(Phase::Compose, &[], &[]);
+        let chara_ledger = chara_plan.ledger(ModelRenderOptions::default(), HD, F::Rgba8UnormSrgb, false);
+        assert!(!chara_ledger.targets.iter().any(|t| t.name.contains("mirror") || t.name.contains("refraction")));
+
+        // 2. Single-plane water allocates exactly 2 layers (1 scene + 1 mirror), identical to v0.6.x.
+        let mut single_plan = FramePlan {
+            mirror_layers: 1,
+            ..Default::default()
+        };
+        single_plan.add(Phase::Mirror, &[], &[]);
+        single_plan.add(Phase::Opaque, &[], &[]);
+        single_plan.add(Phase::Refraction, &[], &[]);
+        single_plan.add(Phase::Compose, &[], &[]);
+        let single_ledger = single_plan.ledger(
+            ModelRenderOptions {
+                water_planar_reflections: true,
+                ..Default::default()
+            },
+            HD,
+            F::Rgba8UnormSrgb,
+            false,
+        );
+        let refl = single_ledger.targets.iter().find(|t| t.name == "refraction + mirror").unwrap();
+        assert_eq!(refl.layers, 2);
+
+        // 3. Multi-height water (3 and 4 planes) at 1080p full-enabled solves cleanly <= 256 MiB.
+        for planes in [2u32, 3, 4] {
+            let requested = ModelRenderOptions {
+                msaa_samples: 4,
+                shadows_enabled: true,
+                ao_mode: AoMode::Gtao,
+                ao_temporal: true,
+                taa_enabled: true,
+                bloom: true,
+                water_planar_reflections: true,
+                water_screen_reflections: true,
+                offscreen_budget_bytes: 256 << 20,
+                ..Default::default()
+            };
+            let (effective, _, ledger) = frame_plan::solve(&caps, requested, |o| {
+                let active_planes = if !o.water_planar_reflections {
+                    0
+                } else if o.quality_tier == QualityTier::Medium {
+                    planes.min(2)
+                } else {
+                    planes
+                };
+                let mut p = FramePlan {
+                    mirror_layers: active_planes,
+                    ..Default::default()
+                };
+                if o.shadows_enabled {
+                    p.add(Phase::Shadow, &[], &[]);
+                }
+                if o.needs_motion() {
+                    p.add(Phase::Motion, &[], &[]);
+                }
+                if o.ao_mode != AoMode::Off {
+                    p.add(Phase::AmbientOcclusion, &[], &[]);
+                }
+                if active_planes > 0 {
+                    p.add(Phase::Mirror, &[], &[]);
+                }
+                p.add(Phase::Opaque, &[], &[]);
+                p.add(Phase::Refraction, &[], &[]);
+                if o.bloom {
+                    p.add(Phase::Bloom, &[], &[]);
+                }
+                if o.taa_enabled {
+                    p.add(Phase::Lens, &[], &[]);
+                }
+                p.add(Phase::Compose, &[], &[]);
+                let l = p.ledger(o, HD, F::Rgba8UnormSrgb, false);
+                (p, l)
+            })
+            .unwrap();
+            eprintln!(
+                "MULTI_MIRROR_1080P planes={planes} tier={:?} msaa={} peak={:.2} MiB",
+                effective.quality_tier,
+                effective.msaa_samples,
+                ledger.peak_mib()
+            );
+            assert!(
+                ledger.peak_bytes <= 256 << 20,
+                "1080p multi-height mirror exceeded 256 MiB: {:.2} MiB",
+                ledger.peak_mib()
+            );
+        }
     }
 }

@@ -64,6 +64,14 @@ pub(super) fn camera_layout() -> Vec<LayoutEntry> {
                 multisampled: false,
             },
         ),
+        fragment(
+            14,
+            Type::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+        ),
         fragment(2, depth),
         fragment(6, depth),
         fragment(
@@ -81,6 +89,7 @@ pub(super) fn camera_layout() -> Vec<LayoutEntry> {
 
 pub(super) struct Maps {
     pub(super) probes: probes::ProbeArray,
+    pub(super) probe_volumes: wgpu::Buffer,
     empty_depth: wgpu::TextureView,
     empty_ao: wgpu::TextureView,
     directional: wgpu::TextureView,
@@ -98,7 +107,7 @@ impl Maps {
             device,
             [1; 2],
             Format::Rg16Float,
-            Usage::TEXTURE_BINDING | Usage::COPY_DST,
+            Usage::TEXTURE_BINDING | Usage::COPY_DST | Usage::COPY_SRC,
             "empty RG",
         )
         .create_view(&Default::default());
@@ -112,6 +121,7 @@ impl Maps {
         };
         Self {
             probes: probes::ProbeArray::empty(device),
+            probe_volumes: probes::create_volume_buffer(device),
             empty_depth: depth.clone(),
             empty_ao: neutral.clone(),
             directional: depth.clone(),
@@ -121,6 +131,10 @@ impl Maps {
             linear: sampler(None),
             comparison: sampler(Some(wgpu::CompareFunction::LessEqual)),
         }
+    }
+
+    pub(super) fn wave_texture(&self) -> &wgpu::Texture {
+        self.wave.texture()
     }
 
     pub(super) fn caster_entries<'a>(
@@ -166,6 +180,10 @@ impl Maps {
             wgpu::BindGroupEntry {
                 binding: 11,
                 resource: wgpu::BindingResource::TextureView(&self.probes.view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 14,
+                resource: self.probe_volumes.as_entire_binding(),
             },
             wgpu::BindGroupEntry {
                 binding: 5,
@@ -1082,7 +1100,7 @@ impl ModelRenderContext {
                 device,
                 [side; 2],
                 Format::Rg16Float,
-                Usage::TEXTURE_BINDING | Usage::COPY_DST,
+                Usage::TEXTURE_BINDING | Usage::COPY_DST | Usage::COPY_SRC,
                 "BG dynamic wave",
             )
             .create_view(&Default::default());

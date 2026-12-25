@@ -125,7 +125,7 @@ pub(super) struct Features {
     pub point_layers: u32,
     pub material: bool,
     pub water: bool,
-    pub mirror: bool,
+    pub mirror_layers: u32,
     pub diffuse: bool,
     pub fur: bool,
     pub fog: bool,
@@ -151,6 +151,7 @@ pub(super) struct Node {
 pub(super) struct FramePlan {
     pub nodes: Vec<Node>,
     pub point_layers: u32,
+    pub mirror_layers: u32,
 }
 
 impl FramePlan {
@@ -197,7 +198,7 @@ impl FramePlan {
             point_layers,
             material,
             water,
-            mirror,
+            mirror_layers,
             diffuse,
             fur,
             fog,
@@ -209,10 +210,12 @@ impl FramePlan {
             additive,
             dither,
         } = features;
+        let mirror = mirror_layers > 0;
         use Phase as P;
         use Resource::*;
         let mut plan = Self {
             point_layers,
+            mirror_layers: if refract { mirror_layers } else { 0 },
             ..Default::default()
         };
         let mut inputs = Vec::new();

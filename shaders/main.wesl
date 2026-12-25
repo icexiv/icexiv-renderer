@@ -38,18 +38,28 @@ fn vertex_wind(input: VertexInput) -> vec3<f32> {
 
 // bgprop VS14/18. The simulation supplies the time-varying RG vector;
 // the vertex program samples mip 0 and bends about the instance origin.
-fn prop_wave(position: vec3<f32>, weight: f32) -> vec3<f32> {
-    if camera.wave_area.z == 0. || material.bg_env_modes.y < 1.5 || weight <= 0. { return vec3<f32>(0.); }
-    let world = joint_data.world;
-    let sample_pos = mix(world[3].xz, position.xz, camera.wave_params.x);
-    let uv = (sample_pos - camera.wave_area.xy) * camera.wave_area.z * 0.5 + 0.5;
-    let rg = textureSampleLevel(bg_wave_field, wave_sampler, uv, 0.).rg;
+fn prop_wave_with(
+    world: mat4x4<f32>,
+    position: vec3<f32>,
+    weight: f32,
+    field: texture_2d<f32>,
+    area: vec4<f32>,
+    params: vec2<f32>,
+) -> vec3<f32> {
+    if area.z == 0. || material.bg_env_modes.y < 1.5 || weight <= 0. { return vec3<f32>(0.); }
+    let sample_pos = mix(world[3].xz, position.xz, params.x);
+    let uv = (sample_pos - area.xy) * area.z * 0.5 + 0.5;
+    let rg = textureSampleLevel(field, wave_sampler, uv, 0.).rg;
     let magnitude = length(rg);
-    let t = 1. - saturate(magnitude / camera.wave_area.w);
+    let t = 1. - saturate(magnitude / area.w);
     let angle = (1. - t*t) * 1.04719758;
     let xz = sin(angle) * rg / (magnitude + 0.00001);
     let scale = length(vec3<f32>(world[0].y, world[1].y, world[2].y));
-    return vec3<f32>(xz.x, cos(angle) - 1., xz.y) * (weight * scale * camera.wave_params.y);
+    return vec3<f32>(xz.x, cos(angle) - 1., xz.y) * (weight * scale * params.y);
+}
+
+fn prop_wave(position: vec3<f32>, weight: f32) -> vec3<f32> {
+    return prop_wave_with(joint_data.world, position, weight, bg_wave_field, camera.wave_area, camera.wave_params.xy);
 }
 
 fn surface_vertex(input: VertexInput) -> VertexOutput {
@@ -104,6 +114,10 @@ fn surface_vertex(input: VertexInput) -> VertexOutput {
     @if(!full) out.uv1 = input.texcoord0.zw;
     @if(full) out.uv1_texcoord2 = vec4<f32>(input.texcoord0.zw, input.texcoord2);
     @if(full) out.uv23 = input.texcoord1;
+    @if(bg) if material.detail_params.w > 4.5 {
+        // 8-layer terrain splat reuses uv23 (unused by terrain.shpk) for COLOR1.rgba weights (layers 4..7).
+        out.uv23 = input.color1;
+    }
     @if(debug_view) {
         let mode = camera.options.w;
         out.debug_attribute = select(input.color1.rgb, normalize(scene_normal(input.normal1)), mode == 25.);
@@ -338,9 +352,12 @@ struct MotionTransform {
     wind: vec4<f32>,
     bg_wind: vec4<f32>,
     time: vec4<f32>,
+    prev_wave_area: vec4<f32>,
+    prev_wave_params: vec4<f32>,
 }
 @group(0) @binding(12) var<uniform> motion: MotionTransform;
 @group(0) @binding(13) var<storage,read> prior: JointData;
+@group(0) @binding(15) var prev_bg_wave_field: texture_2d<f32>;
 
 @if(full)
 @vertex
@@ -366,7 +383,14 @@ fn vs_motion(input: VertexInput) -> MotionVertex {
     }
     var world = (prior.world * local).xyz;
     @if(bg) if input.color1.a >= 0. {
-        world += prop_wave(world,input.color1.r);
+        world += prop_wave_with(
+            prior.world,
+            world,
+            input.color1.r,
+            prev_bg_wave_field,
+            motion.prev_wave_area,
+            motion.prev_wave_params.xy,
+        );
     }
     world += wind_at(input,motion.wind.xyz,motion.bg_wind,prior.bg_environment,motion.time.x);
     out.previous_position = world;
