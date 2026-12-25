@@ -150,11 +150,40 @@ export interface MeshAnimation {
   record: string | number;
 }
 
+export type EquipmentSlotName =
+  | "met"
+  | "top"
+  | "glv"
+  | "dwn"
+  | "sho"
+  | "ear"
+  | "nek"
+  | "wrs"
+  | "rir"
+  | "ril"
+  | "facewear";
+
+export type EquipmentSlot = number | EquipmentSlotName;
+
+export type EquipmentSlotVariant = "rir" | "ril" | "facewear";
+
 export interface EquipmentPiece {
   itemId?: number;
   modelMain: string;
   modelSub?: string;
+  /**
+   * Wearable slot category: `3` (`met`), `4` (`top`), `5` (`glv`), `7` (`dwn`),
+   * `8` (`sho`), `9` (`ear`), `10` (`nek`), `11` (`wrs`), `12` (`rir`, default
+   * right ring), `24` (`ril`, left ring), `100` (`facewear`, independent 7.0
+   * glasses/facewear coexisting with headgear slot `3`).
+   */
   equipSlotCategory: number;
+  /**
+   * Optional slot disambiguator for EXD categories shared by multiple preview
+   * slots: `"rir"` / `"ril"` (with `equipSlotCategory: 12`) or `"facewear"`
+   * (with `equipSlotCategory: 3` or `100`).
+   */
+  slotVariant?: EquipmentSlotVariant;
   stainIds?: [number, number];
 }
 
@@ -342,4 +371,5 @@ export interface CompiledSceneGraph {
   variants: Record<string, EntityVariant[]>;
   selectedVariants: Record<string, string>;
   aliases: Record<string, string>;
+  wearSlots?: Record<string, number>;
 }

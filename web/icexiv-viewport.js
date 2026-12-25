@@ -5,12 +5,14 @@ import {
 } from "./scene-recipes.js";
 import {projectFfxivTimeline} from "./icexiv-timeline.js";
 export {
+  EQUIP_SLOT_CATEGORY,
   classifyWebGpuAdapter,
   computeCanvasPixelSize,
   heldAttachment,
   isSoftwareRendererText,
   mountedScene,
   probeWebGpuAdapter,
+  resolveEquipmentSlot,
 } from "./scene-recipes.js";
 const STUDIO_RGB=[37,44,49];
 const STUDIO_HEX="#252c31";

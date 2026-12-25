@@ -167,7 +167,8 @@ impl EntityBundle {
                         model_main: p.model_main.clone(),
                         model_sub: p.model_sub.clone(),
                         item_id: p.item_id.unwrap_or(0),
-                        equip_slot_category: p.equip_slot_category,
+                        equip_slot_category: p.resolved_slot_category(),
+                        slot_variant: p.slot_variant,
                         stain_ids: p.stain_ids.unwrap_or_default(),
                     })
                     .collect();
@@ -210,7 +211,7 @@ impl EntityBundle {
                 let spec = StandaloneSpec::Equipment {
                     model_main: piece.model_main.clone(),
                     model_sub: piece.model_sub.clone(),
-                    equip_slot_category: piece.equip_slot_category,
+                    equip_slot_category: piece.resolved_slot_category(),
                     race_id: race_id.unwrap_or(101),
                     stain_ids: piece.stain_ids.unwrap_or_default(),
                     item_id: piece.item_id.unwrap_or(0),
@@ -336,7 +337,14 @@ impl EntityBundle {
         .await?;
         let mut pieces = prepared.instances.into_iter();
         let mut root = pieces.next().context("standalone loader produced no model")?;
-        let visor = super::visor::load(source, &root.model).await?;
+        let visor = match spec {
+            StandaloneSpec::Equipment { equip_slot_category, .. }
+                if crate::assets::model::is_facewear_equip_slot_category(*equip_slot_category) =>
+            {
+                None
+            }
+            _ => super::visor::load(source, &root.model).await?,
+        };
         let mut partials = Vec::new();
         if let StandaloneSpec::Equipment { race_id, .. } = spec
             && visor.is_some_and(|entry| entry.degrees() != [0; 3])

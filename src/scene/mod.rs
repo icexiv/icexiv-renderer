@@ -31,7 +31,7 @@ pub use error::SceneError;
 pub use protocol::{
     ActorAppearanceSpec, AttachmentKind, BackgroundMode, CameraState, CompiledInstance,
     CompiledLink, CompiledSceneGraph, EntityAssetSpec, EntityMotionClip, EntityMotionSpec,
-    EntityVariantSpec, EquipmentPieceSpec, FurnitureKindSpec, LocalLight, LocalLightKind, LocalLights, Matrix4, MeshAnimationSpec,
+    EntityVariantSpec, EquipmentPieceSpec, EquipmentSlotVariant, FurnitureKindSpec, LocalLight, LocalLightKind, LocalLights, Matrix4, MeshAnimationSpec,
     MotionClockMode, RecordSelector, SceneAttachmentDoc, SceneBackground, SceneDocument,
     SceneEntityDoc, SceneEnvironment, SceneLighting, SceneSelection, StandaloneAnimationSpec,
     compile_scene_document,

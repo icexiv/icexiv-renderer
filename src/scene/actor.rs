@@ -20,6 +20,8 @@ pub struct ActorPiece {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_sub: Option<String>,
     pub equip_slot_category: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot_variant: Option<crate::scene::protocol::EquipmentSlotVariant>,
     #[serde(default)]
     pub item_id: u32,
     #[serde(default)]
@@ -55,7 +57,18 @@ impl ActorRequest {
                         .context("invalid packed modelSub")?,
                     item_id: p.item_id,
                     item_name: String::new(),
-                    equip_slot_category: p.equip_slot_category,
+                    equip_slot_category: match p.slot_variant {
+                        Some(crate::scene::protocol::EquipmentSlotVariant::Rir) => {
+                            crate::assets::model::EQUIP_SLOT_CATEGORY_RING_RIGHT
+                        }
+                        Some(crate::scene::protocol::EquipmentSlotVariant::Ril) => {
+                            crate::assets::model::EQUIP_SLOT_CATEGORY_RING_LEFT
+                        }
+                        Some(crate::scene::protocol::EquipmentSlotVariant::Facewear) => {
+                            crate::assets::model::EQUIP_SLOT_CATEGORY_FACEWEAR
+                        }
+                        None => p.equip_slot_category,
+                    },
                     stain_ids: p.stain_ids,
                 })
             })
@@ -227,8 +240,24 @@ impl ActorAssets {
                 Err(error) => vfx_mounts.diagnostics.push(format!("{error:#}")),
             }
         }
+        // Probe helmet /visor exclusively from slot 3 (headgear), never from
+        // independent 7.0 facewear (slot 100) which also uses `_met.mdl` paths.
+        let visor = if let Some(head_piece) = request
+            .equipment
+            .iter()
+            .find(|p| p.equip_slot_category == crate::assets::model::EQUIP_SLOT_CATEGORY_HEAD)
+        {
+            let set = crate::assets::PackedEquipmentModelId::from_raw(head_piece.model_main).set_id;
+            if set != 0 {
+                super::visor::load_set(source, set).await?
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         Ok(Self {
-            visor: super::visor::load(source, &data.model).await?,
+            visor,
             model: data.model,
             physics: super::physics::Physics::load(
                 source, crate::assets::character_skeleton_path(request.customize.race_code()),

@@ -7,6 +7,10 @@ import type {
   CameraState,
   DiagnosticEvent,
   EntityMotion,
+  EquipmentPiece,
+  EquipmentSlot,
+  EquipmentSlotName,
+  EquipmentSlotVariant,
   Matrix,
   RenderCapabilities,
   RenderSettingValue,
@@ -277,6 +281,10 @@ export interface RidingRecipe {
     riders: Record<string, { scale: number; motion: EntityMotion }>;
   }[];
 }
+
+export const EQUIP_SLOT_CATEGORY: Readonly<Record<EquipmentSlotName, number>>;
+
+export function resolveEquipmentSlot(slot: EquipmentSlot | string): number;
 
 export function heldAttachment(
   actor: { weaponBindings: { ranges: [number, string][]; drawn: Record<string, { anchor: string; offset: Matrix }> } },

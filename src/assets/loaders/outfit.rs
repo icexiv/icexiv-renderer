@@ -27,10 +27,10 @@ use crate::assets::imc::{
     ImcEntry, ImcFile, equipment_imc_path, imc_slot_offset, is_attribute_enabled_by_imc,
 };
 use crate::assets::model::{
-    EquipmentSlotInfo, LoadedModel, ModelBlendIndices, ModelBlendWeights, ModelBoneTable,
-    PackedEquipmentModelId, PackedModelId, ModelLoadCandidateStatus,
-    ModelLoadDiagnostic, ModelLoadRole, ModelMesh, calculate_model_bounds,
-    equipment_slot_info, is_weapon_equip_slot_category,
+    EQUIP_SLOT_CATEGORY_FACEWEAR, EquipmentSlotInfo, LoadedModel, ModelBlendIndices,
+    ModelBlendWeights, ModelBoneTable, ModelLoadCandidateStatus, ModelLoadDiagnostic,
+    ModelLoadRole, ModelMesh, PackedEquipmentModelId, PackedModelId, calculate_model_bounds,
+    equipment_slot_info, is_facewear_equip_slot_category, is_weapon_equip_slot_category,
     model_mesh_vertices_with_shape_mask,
 };
 use crate::assets::resource::{AsyncResource, SyncResource, block_on_ready};
@@ -529,7 +529,8 @@ pub(crate) async fn load_dressed_model<R: AsyncResource + ?Sized>(
             material_start: materials_before,
             material_end: materials.len(),
             imc_mask: imc_entry.map(|entry| entry.attribute_mask()),
-            eqp: if slot.is_accessory {
+            eqp: if slot.is_accessory || is_facewear_equip_slot_category(piece.equip_slot_category)
+            {
                 None
             } else {
                 eqp_table
@@ -1001,7 +1002,7 @@ async fn load_dressed_piece_from_async_resource<R: AsyncResource + ?Sized>(
         stain_ids: piece.stain_ids,
         imc_mask: imc_entry.map(|entry| entry.attribute_mask()),
         attach: None,
-        eqp: if slot.is_accessory {
+        eqp: if slot.is_accessory || is_facewear_equip_slot_category(piece.equip_slot_category) {
             None
         } else {
             context
@@ -1552,6 +1553,9 @@ fn plan_visibility(
         } else if !piece.is_accessory {
             match piece.equip_slot_category {
                 3 if top.is_some() && !body_show_head => Some("met:gear"),
+                EQUIP_SLOT_CATEGORY_FACEWEAR if top.is_some() && !body_show_head => {
+                    Some("facewear:gear")
+                }
                 5 if top.is_some() && !body_show_hand => Some("glv:gear"),
                 7 if top.is_some() && !body_show_leg => Some("dwn:gear"),
                 8 if (dwn.is_some() || top.is_some()) && !leg_show_foot => Some("sho:gear"),

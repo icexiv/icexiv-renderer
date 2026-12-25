@@ -2882,10 +2882,64 @@ fn equipment_slot_info_covers_model_slots_only() {
             is_accessory: true,
         })
     );
+    assert_eq!(
+        equipment_slot_info(EQUIP_SLOT_CATEGORY_RING_LEFT),
+        Some(EquipmentSlotInfo {
+            abbreviation: "ril",
+            is_accessory: true,
+        })
+    );
+    assert_eq!(
+        equipment_slot_info(EQUIP_SLOT_CATEGORY_FACEWEAR),
+        Some(EquipmentSlotInfo {
+            abbreviation: "met",
+            is_accessory: false,
+        })
+    );
+    assert!(is_facewear_equip_slot_category(EQUIP_SLOT_CATEGORY_FACEWEAR));
+    assert!(!is_facewear_equip_slot_category(3));
+    assert_eq!(equipment_slot_category_from_name("facewear"), Some(100));
+    assert_eq!(equipment_slot_category_from_name("glasses"), Some(100));
+    assert_eq!(equipment_slot_category_from_name("ril"), Some(24));
+    assert_eq!(equipment_slot_category_from_name("leftRing"), Some(24));
+    assert_eq!(equipment_slot_category_from_name("rir"), Some(12));
+    assert_eq!(equipment_slot_category_from_name("ring"), Some(12));
+    assert_eq!(equipment_slot_name(24), Some("ril"));
+    assert_eq!(equipment_slot_name(100), Some("facewear"));
     // 腰带没有模型，武器槽与组合槽位不走装备路径。
     assert_eq!(equipment_slot_info(6), None);
     assert_eq!(equipment_slot_info(1), None);
     assert_eq!(equipment_slot_info(16), None);
+}
+
+#[test]
+fn dual_ring_and_facewear_model_candidates_use_expected_paths() {
+    let ring = PackedEquipmentModelId::from_raw(55);
+    assert_eq!(
+        equipment_model_candidate_paths(
+            ring,
+            equipment_slot_info(EQUIP_SLOT_CATEGORY_RING_RIGHT).unwrap(),
+            101,
+        ),
+        vec!["chara/accessory/a0055/model/c0101a0055_rir.mdl".to_string()]
+    );
+    assert_eq!(
+        equipment_model_candidate_paths(
+            ring,
+            equipment_slot_info(EQUIP_SLOT_CATEGORY_RING_LEFT).unwrap(),
+            101,
+        ),
+        vec!["chara/accessory/a0055/model/c0101a0055_ril.mdl".to_string()]
+    );
+    let glasses = PackedEquipmentModelId::from_raw(6014);
+    assert_eq!(
+        equipment_model_candidate_paths(
+            glasses,
+            equipment_slot_info(EQUIP_SLOT_CATEGORY_FACEWEAR).unwrap(),
+            101,
+        ),
+        vec!["chara/equipment/e6014/model/c0101e6014_met.mdl".to_string()]
+    );
 }
 
 #[test]

@@ -15,7 +15,12 @@ pub use crate::assets::model::{
     StainingApplicationReport, ModelCatalogCounts, ModelCatalogItem, ModelCatalogPackage,
     calculate_model_bounds, equipment_material_candidate_paths,
     equipment_material_candidate_paths_with_version, equipment_model_candidate_paths,
-    equipment_slot_info, is_weapon_equip_slot_category, material_color,
+    equipment_slot_category_from_name, equipment_slot_info, equipment_slot_name,
+    is_facewear_equip_slot_category, is_weapon_equip_slot_category, material_color,
+    EQUIP_SLOT_CATEGORY_BODY, EQUIP_SLOT_CATEGORY_EARS, EQUIP_SLOT_CATEGORY_FACEWEAR,
+    EQUIP_SLOT_CATEGORY_FEET, EQUIP_SLOT_CATEGORY_HANDS, EQUIP_SLOT_CATEGORY_HEAD,
+    EQUIP_SLOT_CATEGORY_LEGS, EQUIP_SLOT_CATEGORY_NECK, EQUIP_SLOT_CATEGORY_RING_LEFT,
+    EQUIP_SLOT_CATEGORY_RING_RIGHT, EQUIP_SLOT_CATEGORY_WRISTS,
     mesh_draw_role_for_category, weapon_material_candidate_paths, weapon_model_candidate_paths,
     weapon_slot_label,
 };
