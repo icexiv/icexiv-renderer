@@ -64,6 +64,14 @@ pub(super) fn camera_layout() -> Vec<LayoutEntry> {
                 multisampled: false,
             },
         ),
+        fragment(
+            14,
+            Type::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+        ),
         fragment(2, depth),
         fragment(6, depth),
         fragment(
@@ -81,6 +89,7 @@ pub(super) fn camera_layout() -> Vec<LayoutEntry> {
 
 pub(super) struct Maps {
     pub(super) probes: probes::ProbeArray,
+    pub(super) probe_volumes: wgpu::Buffer,
     empty_depth: wgpu::TextureView,
     empty_ao: wgpu::TextureView,
     directional: wgpu::TextureView,
@@ -112,6 +121,7 @@ impl Maps {
         };
         Self {
             probes: probes::ProbeArray::empty(device),
+            probe_volumes: probes::create_volume_buffer(device),
             empty_depth: depth.clone(),
             empty_ao: neutral.clone(),
             directional: depth.clone(),
@@ -166,6 +176,10 @@ impl Maps {
             wgpu::BindGroupEntry {
                 binding: 11,
                 resource: wgpu::BindingResource::TextureView(&self.probes.view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 14,
+                resource: self.probe_volumes.as_entire_binding(),
             },
             wgpu::BindGroupEntry {
                 binding: 5,

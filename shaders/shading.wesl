@@ -419,7 +419,7 @@ fn resolve_surface_output(
         reflected = weather_sky(camera, reflection, roughness);
         refl_ambient = weather_sh(camera, reflection, 0.666667, 0.25) * camera.weather_fill.w + camera.weather_fill.rgb;
     }
-    reflected = probe_radiance(reflected, refl_ambient, reflection, roughness);
+    reflected = probe_radiance(reflected, refl_ambient, reflection, roughness, input.world_position);
     let ambient_diffuse = diffuse_weight
         * surface.base
         * ambient
@@ -543,7 +543,7 @@ fn resolve_surface_output(
             studio_environment(reflection, refl_rough),
             weather_sky(camera, reflection, refl_rough),
             world_active,
-        ), refl_ambient, reflection, refl_rough);
+        ), refl_ambient, reflection, refl_rough, input.world_position);
         let refl_env_spec = refl_env * environment_fresnel_weight(dot(normal, view), refl_f0, refl_rough) * light_factor;
         let sheen_luma = dot(surface.base, vec3<f32>(0.29891, 0.58661, 0.11448)) + 0.001;
         let sheen_tint = surface.base / sheen_luma;
