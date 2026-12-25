@@ -159,11 +159,40 @@ export interface MeshAnimation {
   record: string | number;
 }
 
+export type EquipmentSlotName =
+  | "met"
+  | "top"
+  | "glv"
+  | "dwn"
+  | "sho"
+  | "ear"
+  | "nek"
+  | "wrs"
+  | "rir"
+  | "ril"
+  | "facewear";
+
+export type EquipmentSlot = number | EquipmentSlotName;
+
+export type EquipmentSlotVariant = "rir" | "ril" | "facewear";
+
 export interface EquipmentPiece {
   itemId?: number;
   modelMain: string;
   modelSub?: string;
+  /**
+   * Wearable slot category: `3` (`met`), `4` (`top`), `5` (`glv`), `7` (`dwn`),
+   * `8` (`sho`), `9` (`ear`), `10` (`nek`), `11` (`wrs`), `12` (`rir`, default
+   * right ring), `24` (`ril`, left ring), `100` (`facewear`, independent 7.0
+   * glasses/facewear coexisting with headgear slot `3`).
+   */
   equipSlotCategory: number;
+  /**
+   * Optional slot disambiguator for EXD categories shared by multiple preview
+   * slots: `"rir"` / `"ril"` (with `equipSlotCategory: 12`) or `"facewear"`
+   * (with `equipSlotCategory: 3` or `100`).
+   */
+  slotVariant?: EquipmentSlotVariant;
   stainIds?: [number, number];
 }
 
@@ -351,6 +380,89 @@ export interface CompiledSceneGraph {
   variants: Record<string, EntityVariant[]>;
   selectedVariants: Record<string, string>;
   aliases: Record<string, string>;
+  wearSlots?: Record<string, number>;
+}
+
+// ---- Hot Wardrobe & Lifecycle Protocol (`v0.7.0`) ----
+
+export interface EquipmentStainResult {
+  updated: boolean;
+  entity: string;
+  slot: number | null;
+  stainIds: [number, number];
+}
+
+export interface ActorEquipmentSlotResult {
+  entity: string;
+  slot: number;
+  visorSupported: boolean;
+  residents: { entity: string; count: number; enabled: boolean }[];
+}
+
+export interface ParkResult {
+  parked: boolean;
+  releasedTransientBytes: number;
+  offscreenPeakBytes: number;
+}
+
+export interface ResourceCacheStats {
+  bytes: number;
+  maxBytes: number;
+  entries: number;
+  scopes: number;
+  hits: number;
+  misses: number;
+  evictions: number;
+  evictedBytes: number;
+}
+
+export interface IcexivHotWardrobeApi {
+  /**
+   * When `true` (or when the `keep-alive` HTML attribute is present), DOM
+   * disconnects park the viewport instead of destroying the Worker / GPUDevice.
+   */
+  keepAlive: boolean;
+  readonly parked: boolean;
+
+  /**
+   * Park an idle viewport: stop RAF, drain in-flight GPU work, and release
+   * regenerable transient RenderTargets while keeping compiled pipelines and
+   * bounded asset caches alive.
+   */
+  park(): Promise<ParkResult>;
+
+  /**
+   * Resume a parked viewport: re-attach observers, reconfigure surface, and
+   * render a clean first frame.
+   */
+  resume(): Promise<{ parked: boolean }>;
+
+  /**
+   * In-place dye stain update (`<16 ms`, zero scene/skeleton/mesh/texture rebuild).
+   * - 2-arg form: targets a standalone equipment/weapon entity (`"item"`, `"item:sub"`, `"item:off"`)
+   *   or a worn-attachment alias ID (`"gear:<slotKey>"`).
+   * - 3-arg form: targets a specific equipment slot on a dressed actor.
+   */
+  setEquipmentStain(
+    entity: string,
+    stainIds: readonly [number, number],
+  ): Promise<EquipmentStainResult>;
+  setEquipmentStain(
+    entity: string,
+    slot: EquipmentSlot,
+    stainIds: readonly [number, number],
+  ): Promise<EquipmentStainResult>;
+
+  /**
+   * In-place single-slot equip, replace, or unequip (`null`) on a dressed actor,
+   * reusing the base skeleton, body/face/hair, unchanged slots, and animation phase.
+   */
+  setActorEquipmentSlot(
+    entity: string,
+    slot: EquipmentSlot,
+    piece: EquipmentPiece | null,
+    options?: { signal?: AbortSignal },
+  ): Promise<ActorEquipmentSlotResult>;
 }
 "#
     .to_owned()

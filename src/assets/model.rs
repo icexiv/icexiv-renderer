@@ -1152,6 +1152,57 @@ pub enum SpecialParams<'a> {
 }
 
 impl ModelMaterial {
+    /// Remap all internal indices into `LoadedModel::textures` through `map`.
+    /// Used when merging modular actor body and equipment slot components into
+    /// a single deduplicated model texture table.
+    pub(crate) fn remap_texture_indices(&mut self, map: &[usize]) {
+        let remap = |slot: &mut Option<usize>| {
+            if let Some(index) = slot {
+                if let Some(&mapped) = map.get(*index) {
+                    *index = mapped;
+                }
+            }
+        };
+        for index in &mut self.texture_indices {
+            if let Some(&mapped) = map.get(*index) {
+                *index = mapped;
+            }
+        }
+        self.texture_indices.sort_unstable();
+        self.texture_indices.dedup();
+        remap(&mut self.base_color_texture);
+        remap(&mut self.normal_texture);
+        remap(&mut self.mask_texture);
+        remap(&mut self.specular_texture);
+        remap(&mut self.emissive_texture);
+        remap(&mut self.package.toon_ramp_texture);
+        remap(&mut self.package.crest_texture);
+        if let Some(colors) = &mut self.package.character_colors {
+            remap(&mut colors.decal_texture);
+        }
+        remap(&mut self.package.texture_arrays.tile_normal);
+        remap(&mut self.package.texture_arrays.tile_orb);
+        remap(&mut self.package.texture_arrays.detail_diffuse);
+        remap(&mut self.package.texture_arrays.detail_normal);
+        remap(&mut self.package.texture_arrays.sphere_map);
+        remap(&mut self.package.secondary_base_color_texture);
+        remap(&mut self.package.secondary_normal_texture);
+        remap(&mut self.package.skin_diffuse_texture);
+        remap(&mut self.package.skin_normal_texture);
+        remap(&mut self.package.skin_mask_texture);
+        remap(&mut self.package.material_map_texture);
+        remap(&mut self.package.multi_map_texture);
+        remap(&mut self.package.secondary_specular_texture);
+        remap(&mut self.package.environment_texture);
+        remap(&mut self.package.catchlight_texture);
+        remap(&mut self.package.index_texture);
+        remap(&mut self.package.water_wave_texture);
+        remap(&mut self.package.water_wave1_texture);
+        remap(&mut self.package.water_whitecap_texture);
+        remap(&mut self.package.water_caustics_texture);
+        remap(&mut self.package.wrinkle_mask_texture);
+    }
+
     pub fn kind(&self) -> MaterialKind<'_> {
         use CharacterShader as C;
         use MaterialShaderFamily as F;
@@ -4398,13 +4449,78 @@ impl PackedEquipmentModelId {
     }
 }
 
+/// Canonical numeric `equip_slot_category` values for wearable equipment models.
+///
+/// Values `3..=12` match retail FFXIV `EquipSlotCategory` EXD rows (`12` defaults to
+/// the right ring `rir` for backward compatibility). Independent left-ring (`24`, `ril`)
+/// and 7.0 Dawntrail facewear/glasses (`100`, `met` geometry mounted independently of
+/// headgear slot `3`) use dedicated non-overlapping categories above EXD row `23`.
+pub const EQUIP_SLOT_CATEGORY_HEAD: u32 = 3;
+pub const EQUIP_SLOT_CATEGORY_BODY: u32 = 4;
+pub const EQUIP_SLOT_CATEGORY_HANDS: u32 = 5;
+pub const EQUIP_SLOT_CATEGORY_LEGS: u32 = 7;
+pub const EQUIP_SLOT_CATEGORY_FEET: u32 = 8;
+pub const EQUIP_SLOT_CATEGORY_EARS: u32 = 9;
+pub const EQUIP_SLOT_CATEGORY_NECK: u32 = 10;
+pub const EQUIP_SLOT_CATEGORY_WRISTS: u32 = 11;
+pub const EQUIP_SLOT_CATEGORY_RING_RIGHT: u32 = 12;
+pub const EQUIP_SLOT_CATEGORY_RING_LEFT: u32 = 24;
+pub const EQUIP_SLOT_CATEGORY_FACEWEAR: u32 = 100;
+
+/// Returns `true` for the independent 7.0 facewear/glasses slot (`100`).
+pub fn is_facewear_equip_slot_category(category: u32) -> bool {
+    category == EQUIP_SLOT_CATEGORY_FACEWEAR
+}
+
+/// Resolve a canonical slot name or common alias (case-insensitive) into its
+/// numeric `equip_slot_category`.
+pub fn equipment_slot_category_from_name(name: &str) -> Option<u32> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "met" | "head" => Some(EQUIP_SLOT_CATEGORY_HEAD),
+        "top" | "body" => Some(EQUIP_SLOT_CATEGORY_BODY),
+        "glv" | "hands" | "hand" => Some(EQUIP_SLOT_CATEGORY_HANDS),
+        "dwn" | "legs" | "leg" => Some(EQUIP_SLOT_CATEGORY_LEGS),
+        "sho" | "feet" | "foot" => Some(EQUIP_SLOT_CATEGORY_FEET),
+        "ear" | "ears" | "earring" => Some(EQUIP_SLOT_CATEGORY_EARS),
+        "nek" | "neck" | "necklace" => Some(EQUIP_SLOT_CATEGORY_NECK),
+        "wrs" | "wrist" | "wrists" | "bracelet" => Some(EQUIP_SLOT_CATEGORY_WRISTS),
+        "rir" | "ring" | "rightring" | "right_ring" | "ringr" | "ring_r" => {
+            Some(EQUIP_SLOT_CATEGORY_RING_RIGHT)
+        }
+        "ril" | "leftring" | "left_ring" | "ringl" | "ring_l" => {
+            Some(EQUIP_SLOT_CATEGORY_RING_LEFT)
+        }
+        "facewear" | "glasses" => Some(EQUIP_SLOT_CATEGORY_FACEWEAR),
+        _ => None,
+    }
+}
+
+/// Canonical short slot key for a supported `equip_slot_category`.
+pub fn equipment_slot_name(category: u32) -> Option<&'static str> {
+    match category {
+        EQUIP_SLOT_CATEGORY_HEAD => Some("met"),
+        EQUIP_SLOT_CATEGORY_BODY => Some("top"),
+        EQUIP_SLOT_CATEGORY_HANDS => Some("glv"),
+        EQUIP_SLOT_CATEGORY_LEGS => Some("dwn"),
+        EQUIP_SLOT_CATEGORY_FEET => Some("sho"),
+        EQUIP_SLOT_CATEGORY_EARS => Some("ear"),
+        EQUIP_SLOT_CATEGORY_NECK => Some("nek"),
+        EQUIP_SLOT_CATEGORY_WRISTS => Some("wrs"),
+        EQUIP_SLOT_CATEGORY_RING_RIGHT => Some("rir"),
+        EQUIP_SLOT_CATEGORY_RING_LEFT => Some("ril"),
+        EQUIP_SLOT_CATEGORY_FACEWEAR => Some("facewear"),
+        _ => None,
+    }
+}
+
 /// 有 3D 模型的装备槽位：模型/材质文件名中的槽位缩写与路径根类型。
 ///
 /// 依据 xivModdingFramework `Mdl.SlotAbbreviationDictionary` 与
-/// `ItemType.GetItemRootFolder`：头/身/手/腿/脚在 `chara/equipment/e####` 下，
-/// 饰品在 `chara/accessory/a####` 下。腰带（6）自 6.0 起没有模型；组合槽位
-/// （15/16/18/20-23）覆盖多个槽位的模型，暂不支持；戒指不区分左右，统一用
-/// 右戒缩写 rir（左戒 ril 只是同模型的另一引用）。
+/// `ItemType.GetItemRootFolder`：头/身/手/腿/脚与 7.0 面饰（100）在
+/// `chara/equipment/e####` 下，饰品在 `chara/accessory/a####` 下。腰带（6）自
+/// 6.0 起没有模型；组合槽位（15/16/18/20-23）覆盖多个槽位的模型，暂不支持；
+/// 右手戒指使用 12（`rir`，默认兼容旧调用），左手戒指使用 24（`ril`），
+/// 7.0 面饰/眼镜使用 100（挂载 `_met.mdl` 但与头盔槽 3 互不冲突且不触发头部 EQP）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EquipmentSlotInfo {
     pub abbreviation: &'static str,
@@ -4413,15 +4529,16 @@ pub struct EquipmentSlotInfo {
 
 pub fn equipment_slot_info(category: u32) -> Option<EquipmentSlotInfo> {
     let (abbreviation, is_accessory) = match category {
-        3 => ("met", false),
-        4 => ("top", false),
-        5 => ("glv", false),
-        7 => ("dwn", false),
-        8 => ("sho", false),
-        9 => ("ear", true),
-        10 => ("nek", true),
-        11 => ("wrs", true),
-        12 => ("rir", true),
+        EQUIP_SLOT_CATEGORY_HEAD | EQUIP_SLOT_CATEGORY_FACEWEAR => ("met", false),
+        EQUIP_SLOT_CATEGORY_BODY => ("top", false),
+        EQUIP_SLOT_CATEGORY_HANDS => ("glv", false),
+        EQUIP_SLOT_CATEGORY_LEGS => ("dwn", false),
+        EQUIP_SLOT_CATEGORY_FEET => ("sho", false),
+        EQUIP_SLOT_CATEGORY_EARS => ("ear", true),
+        EQUIP_SLOT_CATEGORY_NECK => ("nek", true),
+        EQUIP_SLOT_CATEGORY_WRISTS => ("wrs", true),
+        EQUIP_SLOT_CATEGORY_RING_RIGHT => ("rir", true),
+        EQUIP_SLOT_CATEGORY_RING_LEFT => ("ril", true),
         _ => return None,
     };
     Some(EquipmentSlotInfo {

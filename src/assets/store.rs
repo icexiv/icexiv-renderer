@@ -880,12 +880,14 @@ fn hash_mesh(hasher: &mut FastHash256, mesh: &ModelMesh) {
     hasher.write_u32_slice(&mesh.indices);
 }
 
-/// Compute a deterministic 256-bit content hash for a [`ModelAsset`] together
-/// with each texture's payload fingerprint so downstream GPU texture caches
-/// never re-hash the same pixel buffers.
-pub(crate) fn model_asset_content_id_with_textures(
+/// Compute the exact same [`AssetId`] as [`model_asset_content_id_with_textures`]
+/// using already-hashed `texture_ids` to avoid re-hashing megabytes of unchanged
+/// pixel payloads during incremental slot swaps.
+pub(crate) fn model_asset_content_id_from_texture_ids(
     model: &ModelAsset,
-) -> (AssetId, Vec<AssetId>) {
+    texture_ids: &[AssetId],
+) -> AssetId {
+    debug_assert_eq!(model.textures.len(), texture_ids.len());
     let mut hasher = FastHash256::new();
     hash_bounds(&mut hasher, &model.bounds);
     hash_serialize(&mut hasher, &model.materials);
@@ -896,18 +898,26 @@ pub(crate) fn model_asset_content_id_with_textures(
     }
     hasher.write_u16_slice(&model.mesh_components);
 
-    let mut texture_ids = Vec::with_capacity(model.textures.len());
     hasher.write_usize(model.textures.len());
-    for texture in &model.textures {
-        let payload_id = texture_payload_id(texture);
-        texture_ids.push(payload_id);
+    for (texture, payload_id) in model.textures.iter().zip(texture_ids.iter()) {
         hasher.write_str(&texture.path);
         hash_serialize(&mut hasher, &texture.kind);
         hash_serialize(&mut hasher, &texture.texel_layout);
         hasher.update(payload_id.as_bytes());
     }
 
-    (AssetId(hasher.finalize()), texture_ids)
+    AssetId(hasher.finalize())
+}
+
+/// Compute a deterministic 256-bit content hash for a [`ModelAsset`] together
+/// with each texture's payload fingerprint so downstream GPU texture caches
+/// never re-hash the same pixel buffers.
+pub(crate) fn model_asset_content_id_with_textures(
+    model: &ModelAsset,
+) -> (AssetId, Vec<AssetId>) {
+    let texture_ids: Vec<AssetId> = model.textures.iter().map(texture_payload_id).collect();
+    let id = model_asset_content_id_from_texture_ids(model, &texture_ids);
+    (id, texture_ids)
 }
 
 /// Compute a deterministic content hash for a [`ModelAsset`] directly from
@@ -999,6 +1009,54 @@ impl Assets {
         self.models.insert(id, asset);
         self.model_texture_ids.insert(id, texture_ids);
         id
+    }
+
+    /// Insert a model using precomputed per-texture payload fingerprints,
+    /// producing the exact same visual [`AssetId`] without re-hashing texture pixels.
+    pub(crate) fn insert_model_with_precomputed_texture_ids(
+        &mut self,
+        model: impl Into<ModelAsset>,
+        texture_ids: Vec<AssetId>,
+    ) -> AssetId {
+        let asset = model.into();
+        let (id, texture_ids) = if texture_ids.len() == asset.textures.len() {
+            let id = model_asset_content_id_from_texture_ids(&asset, &texture_ids);
+            (id, texture_ids)
+        } else {
+            model_asset_content_id_with_textures(&asset)
+        };
+        self.models.insert(id, asset);
+        self.model_texture_ids.insert(id, texture_ids);
+        id
+    }
+
+    /// Mutate `id`'s materials in place without cloning vertices or textures,
+    /// re-keying the entry under a fast derived [`AssetId`] (O(materials)).
+    /// Caller must ensure no other live entity depends on the old `id`.
+    pub(crate) fn mutate_model_materials_in_place<F>(
+        &mut self,
+        id: AssetId,
+        mutate: F,
+    ) -> Result<AssetId, AssetError>
+    where
+        F: FnOnce(&mut [crate::assets::model::ModelMaterial]),
+    {
+        let mut asset = self
+            .models
+            .remove(&id)
+            .ok_or(AssetError::Missing { id, kind: "model" })?;
+        let texture_ids = self.model_texture_ids.remove(&id);
+        mutate(&mut asset.materials);
+        let mut hasher = FastHash256::new();
+        hasher.update(b"in-place-material-v1");
+        hasher.update(id.as_bytes());
+        hash_serialize(&mut hasher, &asset.materials);
+        let new_id = AssetId(hasher.finalize());
+        self.models.insert(new_id, asset);
+        if let Some(ids) = texture_ids {
+            self.model_texture_ids.insert(new_id, ids);
+        }
+        Ok(new_id)
     }
 
     /// Insert a [`LoadedModel`] and return both its visual [`AssetId`] and its

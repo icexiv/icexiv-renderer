@@ -1,5 +1,3 @@
-#[cfg(test)]
-use crate::assets::resource::{block_on_ready, SyncResource};
 use super::batch::ReadLayer;
 use super::material::push_loaded_path;
 use super::outfit::DressedCharacterData;
@@ -8,7 +6,7 @@ use crate::assets::model::{
     ColorTableRowColors, LoadedModel, ModelColorDyeTable, ModelMaterial, ModelStainingApplication,
     StainingApplicationReport,
 };
-use crate::assets::resource::AsyncResource;
+use crate::assets::resource::{AsyncResource, SyncResource, block_on_ready};
 use crate::assets::staining::{
     DAWNTRAIL_STAINING_TEMPLATE_PATH, LEGACY_STAINING_TEMPLATE_PATH, MAX_STAIN_ID,
     StainingTemplate, apply_staining_templates_to_rows,
@@ -98,6 +96,28 @@ pub(super) fn load_staining_templates_from_resource<R: crate::assets::resource::
         stain_ids,
         loaded_paths,
     ))
+}
+
+/// Load both legacy and Dawntrail STM templates once so callers can cache and
+/// reuse them across arbitrary in-place `setEquipmentStain` updates without
+/// repeating VFS reads.
+pub async fn load_staining_templates_all_async<R: AsyncResource + ?Sized>(
+    resource: &R,
+) -> StainingTemplates {
+    let mut loaded_paths = Vec::new();
+    let mut templates =
+        load_staining_templates_from_async_resource(resource, [1, 0], &mut loaded_paths).await;
+    templates.stain_ids = [0, 0];
+    templates
+}
+
+/// Synchronous wrapper around [`load_staining_templates_all_async`].
+pub fn load_staining_templates_all<R: crate::assets::resource::Resource>(
+    resource: &mut R,
+) -> StainingTemplates {
+    block_on_ready(load_staining_templates_all_async(&SyncResource::new(
+        resource,
+    )))
 }
 
 pub(super) async fn load_staining_templates_from_async_resource<
@@ -288,11 +308,13 @@ pub fn apply_model_stains(
 /// 运行时染色落地的材质区间版：从各材质的未染色基准色表（`color_table_rows`）
 /// 重新应用染色并更新 GPU 所需的行数据，仅作用于给定切片（着装装配的
 /// 单件增量染色用；整模型染色 = 全切片）。
-fn restain_materials_with_templates(
+/// 语义与 `material.rs` 加载期色表摘要完全一致，确保原地换染与整场景重建逐像素一致。
+pub(crate) fn restain_materials_with_templates(
     materials: &mut [ModelMaterial],
     stain_ids: [u8; 2],
     staining: &StainingTemplates,
 ) {
+    let stain_ids = normalize_stain_ids(stain_ids);
     for material in materials {
         let mut rows = material.color_table_rows.clone();
         material.staining_application = apply_staining_with_ids(
@@ -307,17 +329,26 @@ fn restain_materials_with_templates(
             continue;
         };
         let summary = summarize_material_colors(Some(rows), material.fallback_color);
-        material.diffuse_color = [1.0; 3];
+        let has_indexed_color_table = material.index_texture.is_some()
+            && (2..=32).contains(&rows.len())
+            && rows.len() % 2 == 0;
+        material.diffuse_color =
+            if material.base_color_texture.is_some() || material.index_texture.is_some() {
+                [1.0; 3]
+            } else {
+                summary.diffuse
+            };
         material.specular_color = summary.specular;
-        material.emissive_color = if material.emissive_texture.is_some() {
-            super::texture::preview_emissive_color(
-                summary.emissive,
-                true,
-                material.mask_texture.is_some(),
-            )
-        } else {
-            [0.0; 3]
-        };
+        material.emissive_color =
+            if has_indexed_color_table && material.emissive_texture.is_none() {
+                [0.0; 3]
+            } else {
+                super::texture::preview_emissive_color(
+                    summary.emissive,
+                    material.emissive_texture.is_some(),
+                    material.mask_texture.is_some(),
+                )
+            };
         material.roughness = summary.roughness;
         material.metalness = summary.metalness;
     }

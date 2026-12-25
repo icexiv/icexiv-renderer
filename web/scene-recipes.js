@@ -1,3 +1,63 @@
+/** Canonical numeric `equipSlotCategory` values, including independent left ring (`ril`) and 7.0 `facewear`. */
+export const EQUIP_SLOT_CATEGORY = Object.freeze({
+  met: 3,
+  top: 4,
+  glv: 5,
+  dwn: 7,
+  sho: 8,
+  ear: 9,
+  nek: 10,
+  wrs: 11,
+  rir: 12,
+  ril: 24,
+  facewear: 100,
+});
+
+const SLOT_ALIAS_TO_CATEGORY = Object.freeze({
+  ...EQUIP_SLOT_CATEGORY,
+  head: 3,
+  body: 4,
+  hands: 5,
+  hand: 5,
+  legs: 7,
+  leg: 7,
+  feet: 8,
+  foot: 8,
+  ears: 9,
+  earring: 9,
+  neck: 10,
+  necklace: 10,
+  wrist: 11,
+  wrists: 11,
+  bracelet: 11,
+  ring: 12,
+  rightring: 12,
+  right_ring: 12,
+  ringr: 12,
+  ring_r: 12,
+  leftring: 24,
+  left_ring: 24,
+  ringl: 24,
+  ring_l: 24,
+  glasses: 100,
+});
+
+const VALID_EQUIP_SLOT_CATEGORIES = new Set(Object.values(EQUIP_SLOT_CATEGORY));
+
+/** Normalize a numeric `equipSlotCategory` or canonical slot name/alias into its canonical numeric slot ID. */
+export function resolveEquipmentSlot(slot) {
+  if (typeof slot === "number" && Number.isInteger(slot) && VALID_EQUIP_SLOT_CATEGORIES.has(slot)) {
+    return slot;
+  }
+  if (typeof slot === "string") {
+    const key = slot.trim().toLowerCase();
+    if (Object.hasOwn(SLOT_ALIAS_TO_CATEGORY, key)) {
+      return SLOT_ALIAS_TO_CATEGORY[key];
+    }
+  }
+  throw Error(`Unsupported equipment slot: ${slot}`);
+}
+
 /** Resolve an exported drawn-state table for this actor, without a hand convention. */
 export function heldAttachment(actor,main){
   const table=actor.weaponBindings;

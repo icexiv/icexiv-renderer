@@ -29,13 +29,24 @@ pub(crate) struct MaterialBindings {
     layout: wgpu::BindGroupLayout,
     sources: Vec<(u32, MaterialBinding)>,
     pub(crate) separate_aura: bool,
+    pub(crate) material_slot: usize,
+    profile: MaterialLayoutKind,
+    uniform_buffer: wgpu::Buffer,
+    table_buffer: Option<wgpu::Buffer>,
+    base_uniform: Box<MaterialValues>,
 }
 
 impl MaterialBindings {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         separate_aura: bool,
+        material_slot: usize,
+        profile: MaterialLayoutKind,
+        uniform_buffer: wgpu::Buffer,
+        table_buffer: Option<wgpu::Buffer>,
+        base_uniform: MaterialValues,
         bindings: Vec<(u32, MaterialBinding)>,
     ) -> Self {
         let entries: Vec<_> = bindings
@@ -54,8 +65,43 @@ impl MaterialBindings {
             group,
             layout: layout.clone(),
             sources: if separate_aura { bindings } else { Vec::new() },
-
             separate_aura,
+            material_slot,
+            profile,
+            uniform_buffer,
+            table_buffer,
+            base_uniform: Box::new(base_uniform),
+        }
+    }
+
+    /// Update ColorTable and MaterialValues GPU uniform buffers in place via
+    /// `queue.write_buffer`, reusing the existing bind group and pipeline with
+    /// zero GPU object allocations.
+    pub(crate) fn write_stain_buffers(&self, queue: &wgpu::Queue, material: &ModelMaterial) {
+        let mut uniform = *self.base_uniform;
+        uniform.diffuse_color = [
+            material.diffuse_color[0],
+            material.diffuse_color[1],
+            material.diffuse_color[2],
+            material.opacity.clamp(0.0, 1.0),
+        ];
+        uniform.emissive_color = [
+            material.emissive_color[0],
+            material.emissive_color[1],
+            material.emissive_color[2],
+            f32::from(material.has_emission_map()),
+        ];
+        uniform.specular_color = [
+            material.specular_color[0],
+            material.specular_color[1],
+            material.specular_color[2],
+            material.roughness,
+        ];
+        uniform.params[1] = material.metalness;
+        queue.write_buffer(&self.uniform_buffer, 0, &uniform.pack(self.profile));
+        if let Some(table_buffer) = &self.table_buffer {
+            let rows = material.active_color_table().unwrap_or_default();
+            queue.write_buffer(table_buffer, 0, bytemuck::cast_slice(&gpu_color_table(rows)));
         }
     }
 
@@ -726,7 +772,7 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
     let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("model material uniform"),
         contents: &uniform.pack(profile),
-        usage: wgpu::BufferUsages::UNIFORM,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
     });
 
     let (base_color_key, base_color_label) = reflection_catchlight
@@ -1130,8 +1176,17 @@ fn create_material_bind_group<M: ModelRenderData + ?Sized>(
         };
         bindings.push((binding, resource));
     }
-    let material_bind_group =
-        MaterialBindings::new(device, layout, profile.bindings().contains(&31), bindings);
+    let material_bind_group = MaterialBindings::new(
+        device,
+        layout,
+        profile.bindings().contains(&31),
+        material_slot,
+        profile,
+        uniform_buffer,
+        has_table.then_some(table_buffer).flatten(),
+        uniform,
+        bindings,
+    );
     let overlay_bind_group = overlay_cache
         .entry(decal_key)
         .or_insert_with(|| {
@@ -1210,6 +1265,7 @@ pub(crate) fn sampler_filter_mode(filter: PreparedTextureFilter) -> wgpu::Filter
 include!(concat!(env!("OUT_DIR"), "/uniforms.rs"));
 
 // CPU inputs for generated family packers. Never uploaded as a block.
+#[derive(Clone, Copy)]
 struct MaterialValues {
     pub(crate) bg_alpha_multi: [f32; 4],
     pub(crate) specular_glare: [f32; 4],

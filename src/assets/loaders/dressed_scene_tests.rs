@@ -211,6 +211,55 @@ fn concealment_plan_without_equipment_hides_nothing() {
 }
 
 #[test]
+fn facewear_coexists_with_helmet_without_triggering_head_eqp_concealment() {
+    use EquipmentParameterEntry as E;
+    let body = piece_model(vec![
+        mesh_with_attributes(
+            "chara/human/c0101/obj/hair/h0001/h0001.mdl",
+            "b0001",
+            &["atr_top"],
+        ),
+        mesh_with_attributes(
+            "chara/human/c0101/obj/face/f0001/f0001.mdl",
+            "b0001",
+            &["atr_mim"],
+        ),
+    ]);
+    let helmet = piece(
+        3,
+        eqp_bits(&[E::HEAD_HIDE_SCALP]),
+        None,
+        vec![body_mesh("chara/equipment/e0001/model/c0101e0001_met.mdl", "met")],
+    );
+    let mut facewear = piece(
+        crate::assets::model::EQUIP_SLOT_CATEGORY_FACEWEAR,
+        0,
+        None,
+        vec![body_mesh("chara/equipment/e6014/model/c0101e6014_met.mdl", "fw")],
+    );
+    facewear.is_accessory = false;
+    facewear.eqp = None;
+
+    // Facewear alone never hides hair/ears.
+    let fw_only = plan_dressed_concealment(&customize(1), &body, std::slice::from_ref(&facewear));
+    assert!(fw_only.body_hidden_meshes.is_empty());
+    assert!(fw_only.body_hidden_attributes.is_empty());
+    assert!(fw_only.hidden_pieces.is_empty());
+
+    // Helmet + facewear coexist: helmet applies its own EQP without hiding facewear.
+    let both = plan_dressed_concealment(&customize(1), &body, &[helmet.clone(), facewear.clone()]);
+    assert!(both.body_hidden_attributes.contains(&"atr_top".to_string()));
+    assert!(both.hidden_pieces.is_empty());
+
+    // Full-head mascot body (BODY_SHOW_HEAD off) hides both met and facewear.
+    let mascot_top = piece(4, eqp_bits(&[E::BODY_SHOW_LEG]), None, vec![]);
+    let hidden = plan_dressed_concealment(&customize(1), &body, &[helmet, mascot_top, facewear]);
+    assert!(hidden.hidden_pieces.contains(&(3, 3)));
+    assert!(hidden.hidden_pieces.contains(&(100, 100)));
+    assert!(hidden.hidden_notes.contains(&"facewear:gear".to_string()));
+}
+
+#[test]
 fn concealment_plan_maps_imc_variant_bits_to_enabled_names() {
     // IMC 0x3FE (bit 0 = 0 -> atr_tv_a 隐藏, bit 1 = 1 -> atr_tv_b 启用)：
     // MDL 本地序把非变体位 atr_lod 放在 bit 0、atr_tv_b 放在 bit 1、atr_tv_a 放在 bit 2。

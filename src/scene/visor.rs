@@ -16,6 +16,13 @@ pub(super) async fn load(
     else {
         return Ok(None);
     };
+    load_set(source, set).await
+}
+
+pub(super) async fn load_set(
+    source: &impl AsyncResource,
+    set: u16,
+) -> anyhow::Result<Option<Gimmick>> {
     let raw = match source.read(PATH).await {
         Ok(b) => b,
         Err(crate::assets::resource::ResourceError::FileNotFound { .. }) => return Ok(None),

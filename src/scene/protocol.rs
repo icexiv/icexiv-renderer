@@ -223,6 +223,17 @@ pub struct MeshAnimationSpec {
     pub record: RecordSelector,
 }
 
+/// Optional slot disambiguator for `EquipmentPieceSpec` when using FFXIV EXD
+/// slot categories that map to multiple independent preview slots (e.g. `12`
+/// for `"rir"` vs `"ril"`, or `3` for `"facewear"`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EquipmentSlotVariant {
+    Rir,
+    Ril,
+    Facewear,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EquipmentPieceSpec {
@@ -233,7 +244,32 @@ pub struct EquipmentPieceSpec {
     pub model_sub: Option<String>,
     pub equip_slot_category: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot_variant: Option<EquipmentSlotVariant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stain_ids: Option<[u8; 2]>,
+}
+
+impl EquipmentPieceSpec {
+    /// Resolve the canonical `equip_slot_category`, applying `slot_variant`
+    /// disambiguation (`"rir"` -> 12, `"ril"` -> 24, `"facewear"` -> 100) while
+    /// preserving raw `equip_slot_category` (e.g. `12` -> `rir`, `24` -> `ril`,
+    /// `100` -> `facewear`) when `slot_variant` is absent.
+    pub fn resolved_slot_category(&self) -> u32 {
+        match self.slot_variant {
+            Some(EquipmentSlotVariant::Rir) => crate::assets::model::EQUIP_SLOT_CATEGORY_RING_RIGHT,
+            Some(EquipmentSlotVariant::Ril) => crate::assets::model::EQUIP_SLOT_CATEGORY_RING_LEFT,
+            Some(EquipmentSlotVariant::Facewear) => {
+                crate::assets::model::EQUIP_SLOT_CATEGORY_FACEWEAR
+            }
+            None => self.equip_slot_category,
+        }
+    }
+
+    pub fn normalized(&self) -> Self {
+        let mut out = self.clone();
+        out.equip_slot_category = self.resolved_slot_category();
+        out
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -515,6 +551,8 @@ pub struct CompiledSceneGraph {
     /// The resolved variant ID for each group, including its default.
     pub selected_variants: BTreeMap<String, String>,
     pub aliases: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub wear_slots: BTreeMap<String, u32>,
 }
 
 /// Validate a [`SceneDocument`], resolve active variants, topologically order
@@ -716,6 +754,7 @@ pub fn compile_scene_document(
 
     let mut wear_slots: HashMap<String, BTreeMap<u32, EquipmentPieceSpec>> = HashMap::new();
     let mut aliases: BTreeMap<String, String> = BTreeMap::new();
+    let mut wear_alias_slots: BTreeMap<String, u32> = BTreeMap::new();
     let mut instances: Vec<CompiledInstance> = Vec::with_capacity(ordered_ids.len());
 
     for id in &ordered_ids {
@@ -769,6 +808,7 @@ pub fn compile_scene_document(
                         .to_owned(),
                 });
             }
+            let piece = piece.normalized();
             let slots = wear_slots.entry(edge.parent.clone()).or_default();
             if slots.contains_key(&piece.equip_slot_category) {
                 return Err(SceneError::OccupiedEquipmentSlot {
@@ -777,6 +817,7 @@ pub fn compile_scene_document(
                     slot: piece.equip_slot_category,
                 });
             }
+            wear_alias_slots.insert(id.clone(), piece.equip_slot_category);
             slots.insert(piece.equip_slot_category, piece);
             aliases.insert(id.clone(), edge.parent.clone());
             continue;
@@ -815,11 +856,20 @@ pub fn compile_scene_document(
     }
 
     for inst in &mut instances {
-        if let Some(slots) = wear_slots.remove(&inst.id)
-            && let EntityAssetSpec::Actor { equipment, .. } = &mut inst.asset
-        {
-            equipment.retain(|piece| !slots.contains_key(&piece.equip_slot_category));
-            equipment.extend(slots.into_values());
+        match &mut inst.asset {
+            EntityAssetSpec::Actor { equipment, .. } => {
+                for piece in equipment.iter_mut() {
+                    piece.equip_slot_category = piece.resolved_slot_category();
+                }
+                if let Some(slots) = wear_slots.remove(&inst.id) {
+                    equipment.retain(|piece| !slots.contains_key(&piece.equip_slot_category));
+                    equipment.extend(slots.into_values());
+                }
+            }
+            EntityAssetSpec::Equipment { piece, .. } => {
+                piece.equip_slot_category = piece.resolved_slot_category();
+            }
+            _ => {}
         }
     }
 
@@ -829,6 +879,7 @@ pub fn compile_scene_document(
         variants,
         selected_variants,
         aliases,
+        wear_slots: wear_alias_slots,
     })
 }
 
@@ -931,6 +982,7 @@ mod tests {
                             model_main: "100".into(),
                             model_sub: None,
                             equip_slot_category: 4,
+                            slot_variant: None,
                             stain_ids: None,
                         },
                         model: None,
@@ -968,6 +1020,84 @@ mod tests {
             EntityAssetSpec::Actor { equipment, .. } => {
                 assert_eq!(equipment.len(), 1);
                 assert_eq!(equipment[0].equip_slot_category, 4);
+            }
+            other => panic!("expected actor, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn wear_attachments_allow_simultaneous_head_facewear_and_dual_rings() {
+        let eq = |id: &str, slot: u32, variant: Option<EquipmentSlotVariant>, model: &str| {
+            SceneEntityDoc {
+                optics: None,
+                id: id.into(),
+                transform: None,
+                motion: None,
+                asset: Some(EntityAssetSpec::Equipment {
+                    piece: EquipmentPieceSpec {
+                        item_id: Some(slot),
+                        model_main: model.into(),
+                        model_sub: None,
+                        equip_slot_category: slot,
+                        slot_variant: variant,
+                        stain_ids: None,
+                    },
+                    model: None,
+                    race_id: None,
+                }),
+                variants: None,
+            }
+        };
+        let wear = |child: &str| SceneAttachmentDoc {
+            parent: "actor".into(),
+            child: child.into(),
+            kind: Some(AttachmentKind::Wear),
+            anchor: None,
+            offset: None,
+            inherit_bone_scale: None,
+        };
+        let doc = SceneDocument {
+            entities: vec![
+                SceneEntityDoc {
+                    optics: None,
+                    id: "actor".into(),
+                    transform: None,
+                    motion: None,
+                    asset: Some(EntityAssetSpec::Actor {
+                        customize: vec![0; 26],
+                        equipment: vec![],
+                        sklb: "chara/human/c0101/skeleton/base/b0001/skl_c0101b0001.sklb".into(),
+                        pap: None,
+                        pose_sklb: None,
+                        record: None,
+                        appearance: None,
+                    }),
+                    variants: None,
+                },
+                eq("helmet", 3, None, "100"),
+                eq("facewear", 3, Some(EquipmentSlotVariant::Facewear), "6014"),
+                eq("ring_r", 12, Some(EquipmentSlotVariant::Rir), "55"),
+                eq("ring_l", 12, Some(EquipmentSlotVariant::Ril), "98"),
+            ],
+            attachments: vec![
+                wear("helmet"),
+                wear("facewear"),
+                wear("ring_r"),
+                wear("ring_l"),
+            ],
+            ..Default::default()
+        };
+        let compiled = compile_scene_document(&doc, None).unwrap();
+        assert_eq!(compiled.instances.len(), 1);
+        assert_eq!(compiled.wear_slots.get("helmet"), Some(&3));
+        assert_eq!(compiled.wear_slots.get("facewear"), Some(&100));
+        assert_eq!(compiled.wear_slots.get("ring_r"), Some(&12));
+        assert_eq!(compiled.wear_slots.get("ring_l"), Some(&24));
+        match &compiled.instances[0].asset {
+            EntityAssetSpec::Actor { equipment, .. } => {
+                let mut slots: Vec<u32> = equipment.iter().map(|p| p.equip_slot_category).collect();
+                slots.sort_unstable();
+                assert_eq!(slots, vec![3, 12, 24, 100]);
             }
             other => panic!("expected actor, got {other:?}"),
         }

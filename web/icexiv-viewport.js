@@ -2,15 +2,18 @@ import {
   actionClipLayers,
   computeCanvasPixelSize,
   probeWebGpuAdapter,
+  resolveEquipmentSlot,
 } from "./scene-recipes.js";
 import {projectFfxivTimeline} from "./icexiv-timeline.js";
 export {
+  EQUIP_SLOT_CATEGORY,
   classifyWebGpuAdapter,
   computeCanvasPixelSize,
   heldAttachment,
   isSoftwareRendererText,
   mountedScene,
   probeWebGpuAdapter,
+  resolveEquipmentSlot,
 } from "./scene-recipes.js";
 const STUDIO_RGB=[37,44,49];
 const STUDIO_HEX="#252c31";
@@ -129,40 +132,133 @@ const MAX_VIEWPORT_LOGS = 400;
 const MAX_DEP_RUNS = 24;
 const MAX_RECORDED_ABSENT_PATHS = 64;
 
-// Persist completed source bytes only while the host's resource identity is stable.
-class ResourceCache {
+// Persist completed source bytes only while the host's resource identity is stable,
+// enforcing bounded per-file + per-scope LRU eviction so single-instance sessions
+// cannot grow JS heap memory without bound.
+const DEFAULT_RESOURCE_CACHE_MAX_BYTES = 192 * 1024 * 1024;
+const MAX_RESOURCE_CACHE_GROUPS = 32;
+const MAX_RESOURCE_CACHE_FILES_PER_SCOPE = 16384;
+
+export class ResourceCache {
   groups = [];
   bytes = 0;
+  maxBytes;
+  hits = 0;
+  misses = 0;
+  evictions = 0;
+  evictedBytes = 0;
+
+  constructor(maxBytes = DEFAULT_RESOURCE_CACHE_MAX_BYTES) {
+    this.maxBytes = maxBytes;
+  }
+
+  setMaxBytes(maxBytes) {
+    if (!Number.isFinite(maxBytes) || maxBytes <= 0) {
+      throw Error("Expected positive resourceCacheBudgetBytes");
+    }
+    this.maxBytes = Math.floor(maxBytes);
+    this.trim();
+  }
 
   scope(root, identity) {
     if (identity == null) return undefined;
     const index = this.groups.findIndex(scope => scope.root === root && Object.is(scope.identity, identity));
     const scope = index < 0 ? {root, identity, files:new Map(), bytes:0} : this.groups.splice(index, 1)[0];
     this.groups.push(scope);
-    this.trim();
+    this.trim(scope);
     return scope;
+  }
+
+  get(scope, path) {
+    if (!scope || !scope.files.has(path)) {
+      this.misses++;
+      return undefined;
+    }
+    const value = scope.files.get(path);
+    // Promote both file and scope recency for true LRU behavior.
+    scope.files.delete(path);
+    scope.files.set(path, value);
+    const scopeIdx = this.groups.indexOf(scope);
+    if (scopeIdx >= 0 && scopeIdx !== this.groups.length - 1) {
+      this.groups.splice(scopeIdx, 1);
+      this.groups.push(scope);
+    }
+    this.hits++;
+    return value;
   }
 
   put(scope, path, value) {
     if (!scope || !this.groups.includes(scope)) return;
-    const difference = (value?.byteLength ?? 0) - (scope.files.get(path)?.byteLength ?? 0);
-    if (!scope.files.has(path) && scope.files.size >= 16384) {
-      const [oldPath,oldValue] = scope.files.entries().next().value;
+    const prev = scope.files.get(path);
+    const prevSize = prev?.byteLength ?? 0;
+    const nextSize = value?.byteLength ?? 0;
+    if (scope.files.has(path)) {
+      scope.files.delete(path);
+    } else if (scope.files.size >= MAX_RESOURCE_CACHE_FILES_PER_SCOPE) {
+      const [oldPath, oldValue] = scope.files.entries().next().value;
       scope.files.delete(oldPath);
       const size = oldValue?.byteLength ?? 0;
       scope.bytes -= size;
       this.bytes -= size;
+      this.evictions++;
+      this.evictedBytes += size;
     }
     scope.files.set(path, value);
-    scope.bytes += difference;
-    this.bytes += difference;
-    this.trim();
+    scope.bytes += nextSize - prevSize;
+    this.bytes += nextSize - prevSize;
+    this.trim(scope, path);
   }
 
-  trim() {
-    while (this.bytes > 192 * 1024 * 1024 || this.groups.length > 32) {
-      this.bytes -= this.groups.shift().bytes;
+  trim(protectedScope = null, protectedPath = null) {
+    while (this.groups.length > MAX_RESOURCE_CACHE_GROUPS) {
+      const dropped = this.groups.shift();
+      this.bytes -= dropped.bytes;
+      this.evictions += dropped.files.size;
+      this.evictedBytes += dropped.bytes;
     }
+    while (this.bytes > this.maxBytes && this.groups.length > 0) {
+      if (this.groups.length > 1) {
+        const oldest = this.groups.shift();
+        this.bytes -= oldest.bytes;
+        this.evictions += oldest.files.size;
+        this.evictedBytes += oldest.bytes;
+        continue;
+      }
+      // Single active scope (e.g. site-wide single-instance VFS): evict oldest individual files.
+      const only = this.groups[0];
+      let evictedOne = false;
+      for (const [candidatePath, candidateValue] of only.files) {
+        if (only === protectedScope && candidatePath === protectedPath && only.files.size > 1) {
+          continue;
+        }
+        only.files.delete(candidatePath);
+        const size = candidateValue?.byteLength ?? 0;
+        only.bytes -= size;
+        this.bytes -= size;
+        this.evictions++;
+        this.evictedBytes += size;
+        evictedOne = true;
+        break;
+      }
+      if (!evictedOne || (only === protectedScope && only.files.size <= 1)) {
+        break;
+      }
+    }
+  }
+
+  stats() {
+    let entries = 0;
+    for (const scope of this.groups) entries += scope.files.size;
+    return {
+      bytes: this.bytes,
+      maxBytes: this.maxBytes,
+      entries,
+      scopes: this.groups.length,
+      hits: this.hits,
+      misses: this.misses,
+      evictions: this.evictions,
+      evictedBytes: this.evictedBytes,
+    };
   }
 }
 
@@ -182,7 +278,7 @@ function resourceReads(source, groups, signal, cache, progress, onRecord) {
     if (state.files.has(path)) return state.files.get(path);
     if (state.files.size >= 16384) throw Error("Resource path budget exceeded");
     const promise = (async () => {
-      let value = state.scope?.files.get(path);
+      let value = state.scope ? cache.get(state.scope, path) : undefined;
       if (value === undefined) {
         try {
           value = await source.read(path, {root:state.root, signal});
@@ -193,6 +289,7 @@ function resourceReads(source, groups, signal, cache, progress, onRecord) {
           value = null;
         }
         signal.throwIfAborted();
+        cache.put(state.scope, path, value);
       }
       if (value === null) state.absent.add(path);
       else {
@@ -202,7 +299,6 @@ function resourceReads(source, groups, signal, cache, progress, onRecord) {
         if (value.byteLength > 64 << 20 || state.count > (territory ? 16384 : 1024)
           || state.bytes > (territory ? 256 << 20 : 128 << 20)) throw Error(`Resource budget exceeded: ${path}`);
       }
-      cache.put(state.scope, path, value);
       return value;
     })();
     state.files.set(path, promise);
@@ -292,6 +388,12 @@ export class IcexivViewport extends HTMLElement {
   #assembling = false;
   #actionTimelines=new Map(); #focus; #actionTimeline = null;
   #resourceCache = new ResourceCache();
+  #assetCacheBudgetBytes = null;
+  #keepAlive = false;
+  #parked = false;
+  #explicitlyParked = false;
+  #autoParked = false;
+  #observing = false;
   #logs=[]; #depRuns=[]; #lastGpuDiagnostics=null; #adapterProbe=null; #lastError=null; #deviceLoss=null;
   #pushLog(entry) {
     if (!entry) return;
@@ -348,6 +450,26 @@ export class IcexivViewport extends HTMLElement {
   }
 
   get paused() { return this.#paused; }
+  get parked() { return this.#parked; }
+  /**
+   * When `true` (or when `keep-alive` / `persist` attribute is present), DOM
+   * disconnects park the viewport without destroying the Worker or GPUDevice.
+   * Defaults to `false` (preserving legacy `disconnectedCallback -> dispose()`).
+   */
+  get keepAlive() {
+    return this.#keepAlive
+      || Boolean(this.hasAttribute?.("keep-alive"))
+      || Boolean(this.hasAttribute?.("persist"));
+  }
+  set keepAlive(value) {
+    const next = Boolean(value);
+    this.#keepAlive = next;
+    if (next) this.setAttribute?.("keep-alive", "");
+    else {
+      this.removeAttribute?.("keep-alive");
+      this.removeAttribute?.("persist");
+    }
+  }
   get currentTime() { return this.#currentTime; }
   get duration() { return this.#duration; }
   get timeline() { return this.#timeline; }
@@ -884,6 +1006,7 @@ export class IcexivViewport extends HTMLElement {
     await this.#send("openScene", {
       canvas,
       msaaSamples: this.#msaaSamples,
+      ...(this.#assetCacheBudgetBytes !== null ? { assetCacheBudgetBytes: this.#assetCacheBudgetBytes } : {}),
       ...(adapterProbe ? {
         isFallbackAdapter: adapterProbe.isFallbackAdapter,
         softwareFallback: adapterProbe.softwareFallback,
@@ -901,6 +1024,8 @@ export class IcexivViewport extends HTMLElement {
     this.frame();
   }
   #observeCanvas() {
+    if (this.#observing) return;
+    this.#observing = true;
     this.#observer = new ResizeObserver(() => this.frame());
     this.#observer.observe(this.shadowRoot.querySelector("canvas"));
     window.addEventListener("resize", this.frame);
@@ -908,6 +1033,111 @@ export class IcexivViewport extends HTMLElement {
     this.#visibility.observe(this);
     document.addEventListener("visibilitychange", this.#wake);
     this.#loaded = true;
+  }
+
+  #unobserveCanvas() {
+    if (!this.#observing) return;
+    this.#observing = false;
+    window.removeEventListener("resize", this.frame);
+    this.#observer?.disconnect();
+    this.#observer = undefined;
+    this.#visibility?.disconnect();
+    this.#visibility = undefined;
+    document.removeEventListener("visibilitychange", this.#wake);
+  }
+
+  /**
+   * Configure bounded LRU memory limits for GPU assets and JS VFS byte cache.
+   */
+  async setCacheBudgets({ assetCacheBudgetBytes, resourceCacheBudgetBytes } = {}) {
+    if (resourceCacheBudgetBytes !== undefined) {
+      this.#resourceCache.setMaxBytes(resourceCacheBudgetBytes);
+    }
+    if (assetCacheBudgetBytes !== undefined) {
+      if (!Number.isFinite(assetCacheBudgetBytes) || assetCacheBudgetBytes <= 0) {
+        throw Error("Expected positive assetCacheBudgetBytes");
+      }
+      const bytes = Math.floor(assetCacheBudgetBytes);
+      this.#assetCacheBudgetBytes = bytes;
+      if (this.#worker) {
+        await this.#loadTail;
+        await this.#send("setAssetCacheBudget", { bytes });
+      }
+    }
+  }
+
+  /**
+   * Park an idle viewport for site-wide single-instance reuse: stops RAF,
+   * drains in-flight GPU work, and releases regenerable transient offscreen
+   * RenderTargets (MSAA, history, shadow/AO, post-process) while preserving
+   * compiled pipelines, WASM instance, and bounded asset caches.
+   */
+  async park() {
+    this.#explicitlyParked = true;
+    this.#autoParked = false;
+    this.#parked = true;
+    cancelAnimationFrame(this.#raf);
+    this.#raf = 0;
+    this.#lastTime = undefined;
+    this.#dirty = false;
+    this.#unobserveCanvas();
+    let result = { parked: true, releasedTransientBytes: 0, offscreenPeakBytes: 0 };
+    if (this.#worker) {
+      await this.#loadTail;
+      if (this.#worker) {
+        result = await this.#send("park");
+      }
+    }
+    this.#emit("park", result);
+    return result;
+  }
+
+  /**
+   * Resume a parked viewport: re-activates canvas observers and renders a clean
+   * first frame with transient targets rebuilt on demand (0 black frames / 0 errors).
+   */
+  async resume() {
+    const wasParked = this.#parked;
+    this.#explicitlyParked = false;
+    this.#autoParked = false;
+    this.#parked = false;
+    this.#lastTime = undefined;
+    this.#onScreen = true;
+    let result = { parked: false };
+    if (this.#worker) {
+      this.#observeCanvas();
+      await this.#loadTail;
+      if (this.#worker) {
+        result = await this.#send("resume");
+        if (this.#loaded && !this.#assembling && this.#scene) {
+          await this.#renderFrame(0);
+        }
+      }
+      this.#wake();
+    }
+    if (wasParked) this.#emit("resume", result);
+    return result;
+  }
+
+  /**
+   * Detach the element from its current DOM container without tearing down the
+   * Worker or GPUDevice. Automatically enables `keepAlive` and parks transient VRAM.
+   */
+  async detach() {
+    this.keepAlive = true;
+    const result = await this.park();
+    this.remove?.();
+    return result;
+  }
+
+  /**
+   * Mount into `container` (if provided) and resume rendering cleanly.
+   */
+  async attach(container) {
+    if (container && typeof container.appendChild === "function" && this.parentNode !== container) {
+      container.appendChild(this);
+    }
+    return this.resume();
   }
 
   get sceneControls() {
@@ -1209,6 +1439,130 @@ export class IcexivViewport extends HTMLElement {
       visible: Boolean(visible),
     });
     this.frame();
+  }
+
+  /**
+   * Update dye stains in place (`<16 ms`, zero scene/skeleton/mesh/texture rebuild).
+   *
+   * Supports both:
+   * - `setEquipmentStain(entityId, [s1, s2])` for standalone equipment/weapon entities
+   *   (`"item"`, `"item:sub"`, `"item:off"`) or worn-attachment alias IDs (`"gear:body"`).
+   * - `setEquipmentStain(actorId, slot, [s1, s2])` for a specific slot on a dressed actor.
+   */
+  async setEquipmentStain(entity, slotOrStains, maybeStains) {
+    const isTwoArg = maybeStains === undefined
+      && (Array.isArray(slotOrStains) || ArrayBuffer.isView(slotOrStains));
+    const rawStains = isTwoArg ? slotOrStains : maybeStains;
+    if (!rawStains || rawStains.length !== 2) {
+      throw Error("Expected stainIds as a 2-element [stain1, stain2] array");
+    }
+    const stainIds = [Number(rawStains[0]), Number(rawStains[1])];
+    if (!stainIds.every(v => Number.isInteger(v) && v >= 0 && v <= 255)) {
+      throw Error(`Invalid stainIds: expected integers in 0..255, got ${JSON.stringify(rawStains)}`);
+    }
+    await this.#loadTail;
+    if (!this.#scene || !this.#compiled) throw Error("No scene loaded");
+    const target = this.#entityId(entity);
+    const inst = this.#compiled.instances.find(n => n.id === target);
+    if (!inst) throw Error(`Unknown entity: ${entity}`);
+
+    let slot;
+    if (isTwoArg) {
+      const wearSlots = this.#compiled.wearSlots;
+      if (wearSlots && Object.hasOwn(wearSlots, entity)) {
+        slot = wearSlots[entity];
+      }
+    } else {
+      slot = resolveEquipmentSlot(slotOrStains);
+    }
+
+    const payload = {
+      entity: target,
+      ...(slot !== undefined ? { slot } : {}),
+      stainIds,
+    };
+    const result = this.#source
+      ? await this.#withResources(
+          "setEquipmentStain",
+          payload,
+          new Map([["staining/staining", { root: "chara/base_material/stainingtemplate.stm", kind: "staining" }]]),
+          this.#source,
+          this.#loadAbort.signal,
+        )
+      : await this.#send("setEquipmentStain", payload);
+
+    if (inst.asset.kind === "actor" && slot !== undefined && Array.isArray(inst.asset.equipment)) {
+      const piece = inst.asset.equipment.find(p => {
+        const cat = p.slotVariant ? resolveEquipmentSlot(p.slotVariant) : p.equipSlotCategory;
+        return cat === slot;
+      });
+      if (piece) piece.stainIds = [...stainIds];
+    } else if (inst.asset.kind === "equipment" || inst.asset.kind === "weapon") {
+      inst.asset.stainIds = [...stainIds];
+    }
+    this.frame();
+    return result;
+  }
+
+  /**
+   * Equip, replace, or unequip (`null`) a single equipment slot on a live dressed
+   * actor in place, reusing the loaded base skeleton, body/face/hair, unchanged
+   * equipment slots, and current animation timeline phase.
+   */
+  async setActorEquipmentSlot(entity, slot, piece, { signal } = {}) {
+    signal?.throwIfAborted();
+    await this.#loadTail;
+    signal?.throwIfAborted();
+    if (!this.#scene || !this.#compiled || !this.#source) throw Error("No scene loaded");
+    const target = this.#entityId(entity);
+    const inst = this.#compiled.instances.find(n => n.id === target);
+    if (!inst || inst.asset.kind !== "actor") throw Error(`Unknown actor entity: ${entity}`);
+
+    const resolvedSlot = resolveEquipmentSlot(slot);
+    let normalizedPiece = null;
+    if (piece !== null && piece !== undefined) {
+      if (typeof piece !== "object" || typeof piece.modelMain !== "string" || !piece.modelMain) {
+        throw Error("Expected an EquipmentPiece with non-empty modelMain, or null to unequip");
+      }
+      normalizedPiece = {
+        ...(piece.itemId !== undefined ? { itemId: piece.itemId } : {}),
+        modelMain: piece.modelMain,
+        ...(piece.modelSub !== undefined ? { modelSub: piece.modelSub } : {}),
+        equipSlotCategory: resolvedSlot,
+        ...(piece.slotVariant !== undefined ? { slotVariant: piece.slotVariant } : {}),
+        ...(piece.stainIds !== undefined ? { stainIds: [Number(piece.stainIds[0]), Number(piece.stainIds[1])] } : {}),
+      };
+    }
+
+    const signals = [];
+    if (this.#loadAbort) signals.push(this.#loadAbort.signal);
+    if (signal) signals.push(signal);
+    const active = signals.length > 1 ? AbortSignal.any(signals) : (signals[0] ?? new AbortController().signal);
+    const groups = new Map([["actorEquipment/" + target, { root: inst.asset.sklb, kind: "actor" }]]);
+    const result = await this.#withResources(
+      "setActorEquipmentSlot",
+      { entity: target, slot: resolvedSlot, piece: normalizedPiece },
+      groups,
+      this.#source,
+      active,
+    );
+
+    if (Array.isArray(inst.asset.equipment)) {
+      inst.asset.equipment = inst.asset.equipment.filter(p => {
+        const cat = p.slotVariant ? resolveEquipmentSlot(p.slotVariant) : p.equipSlotCategory;
+        return cat !== resolvedSlot;
+      });
+      if (normalizedPiece) inst.asset.equipment.push(normalizedPiece);
+    }
+    if (Array.isArray(result?.residents)) {
+      this.#residents = result.residents;
+      this.#hasResidents = this.#residents.length > 0;
+      this.#residentPlaying = this.#residents.some(r => r.enabled);
+      this.#rebuildTimeline();
+    }
+    this.frame();
+    this.#emit("scenechange", this.sceneControls);
+    return result;
   }
 
   async setActorClip(entity, options) {
@@ -1617,12 +1971,13 @@ export class IcexivViewport extends HTMLElement {
   };
 
   #scheduleFrame() {
+    if (this.#parked) return;
     if (this.#busy) { this.#dirty = true; return; }
     if (this.#assembling || !this.#worker || !this.#loaded || this.#raf) return;
     this.#raf = requestAnimationFrame(async (now) => {
       const epoch = this.#epoch;
       this.#raf = 0;
-      if (this.hidden || document.hidden || !this.#onScreen) { this.#lastTime = undefined; return; }
+      if (this.#parked || this.hidden || document.hidden || !this.#onScreen) { this.#lastTime = undefined; return; }
       this.#busy = true;
       this.#dirty = false;
       try {
@@ -1701,12 +2056,16 @@ export class IcexivViewport extends HTMLElement {
     return {
       loaded: this.#loaded,
       workerActive: Boolean(this.#worker),
+      parked: this.#parked,
+      keepAlive: this.keepAlive,
       isFallbackAdapter,
       softwareFallback,
       deviceLoss: this.#deviceLoss ?? null,
       lastError: this.#lastError ? { ...this.#lastError } : null,
       gpu,
+      resourceCache: this.#resourceCache.stats(),
       warnings: [...this.#warnings],
+      events: workerSnap?.events ?? [],
       playback: {
         paused: this.#paused,
         currentTime: this.#currentTime,
@@ -1752,7 +2111,10 @@ export class IcexivViewport extends HTMLElement {
   }
 
   #release() {
-    this.#resourceCache = new ResourceCache();
+    this.#resourceCache = new ResourceCache(this.#resourceCache.maxBytes);
+    this.#parked = false;
+    this.#explicitlyParked = false;
+    this.#autoParked = false;
     this.#actionTimelines.clear();this.#focus=undefined;this.#actionTimeline=null;
     this.#assembling=false;
     this.#compiled=undefined;this.#animations.clear();
@@ -1775,7 +2137,6 @@ export class IcexivViewport extends HTMLElement {
     this.#pendingSeek = null;
     cancelAnimationFrame(this.#raf);
     this.#raf = 0;
-    window.removeEventListener("resize", this.frame);
     if (this.#windowWheel) {
       window.removeEventListener("wheel", this.#windowWheel, { passive: false });
       this.#windowWheel = null;
@@ -1783,9 +2144,7 @@ export class IcexivViewport extends HTMLElement {
     this.#pointers.clear();
     this.#pinch = null;
     this.#pinchEnded = false;
-    this.#observer?.disconnect();
-    this.#visibility?.disconnect();
-    document.removeEventListener("visibilitychange", this.#wake);
+    this.#unobserveCanvas();
     this.#worker?.terminate();
     this.#worker = undefined;
     if (this.#canvasUsed) {
@@ -1803,7 +2162,30 @@ export class IcexivViewport extends HTMLElement {
     this.#emit("emptied");
   }
 
-  disconnectedCallback() { this.dispose(); }
+  connectedCallback() {
+    if (this.#worker && this.#autoParked && !this.#explicitlyParked) {
+      this.resume().catch(error => this.#emit("error", error));
+    }
+  }
+
+  disconnectedCallback() {
+    if (this.keepAlive) {
+      if (!this.#parked) {
+        this.#autoParked = true;
+        this.#parked = true;
+        cancelAnimationFrame(this.#raf);
+        this.#raf = 0;
+        this.#lastTime = undefined;
+        this.#dirty = false;
+        this.#unobserveCanvas();
+        if (this.#worker) {
+          this.#send("park").catch(() => {});
+        }
+      }
+      return;
+    }
+    this.dispose();
+  }
 }
 
 if (!customElements.get("icexiv-viewport")) customElements.define("icexiv-viewport", IcexivViewport);

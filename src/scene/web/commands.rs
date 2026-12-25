@@ -61,6 +61,18 @@ pub(super) enum Command {
         #[serde(default)]
         generation: Option<u64>,
     },
+    SetEquipmentStain {
+        entity: String,
+        #[serde(default)]
+        slot: Option<u32>,
+        stain_ids: [u8; 2],
+    },
+    SetActorEquipmentSlot {
+        entity: String,
+        slot: u32,
+        #[serde(default)]
+        piece: Option<crate::scene::protocol::EquipmentPieceSpec>,
+    },
     SetTerrainPlateEdges {
         entity: String,
         edges: crate::assets::model::TerrainPlateEdges,
@@ -168,6 +180,9 @@ pub(super) enum Command {
     SetRenderSetting {
         setting: String,
         value: RenderSettingValue,
+    },
+    SetAssetCacheBudget {
+        bytes: u64,
     },
 }
 
@@ -398,6 +413,55 @@ impl SceneViewportEngine {
                     )
                     .await;
             }
+            Command::SetEquipmentStain {
+                entity,
+                slot,
+                stain_ids,
+            } => {
+                let id = self.world.id(&entity)?;
+                let staining = self.ensure_staining_templates(read.as_ref()).await?;
+                let updated = self.world.scene.set_equipment_stain(
+                    &mut self.world.assets,
+                    id,
+                    slot,
+                    stain_ids,
+                    &staining,
+                )?;
+                if let Some(slot_cat) = slot
+                    && let Some(wardrobe) = self.world.actor_wardrobes.get_mut(&id)
+                {
+                    wardrobe.update_slot_stain(slot_cat, stain_ids, &staining);
+                }
+                return Ok(json!({
+                    "updated": updated,
+                    "entity": entity,
+                    "slot": slot,
+                    "stainIds": stain_ids,
+                }));
+            }
+            Command::SetActorEquipmentSlot {
+                entity,
+                slot,
+                piece,
+            } => {
+                let read = read.context("setActorEquipmentSlot requires a resource reader")?;
+                if let Some(staining) = self.staining_templates.as_ref()
+                    && let Ok(id) = self.world.id(&entity)
+                    && let Some(wardrobe) = self.world.actor_wardrobes.get_mut(&id)
+                {
+                    wardrobe.seed_staining_templates(staining.clone());
+                }
+                let result = self
+                    .world
+                    .set_actor_equipment_slot(&entity, slot, piece, &read)
+                    .await?;
+                if self.staining_templates.is_none()
+                    && let Some(staining) = self.world.cached_staining_templates()
+                {
+                    self.staining_templates = Some(staining.clone());
+                }
+                return Ok(result);
+            }
             Command::SetTerrainPlateEdges { entity, edges } => {
                 let id = world.id(&entity)?;
                 world.scene.entity_mut(id).unwrap().terrain_plate_edges = edges;
@@ -595,8 +659,31 @@ impl SceneViewportEngine {
             Command::SetRenderSetting { setting, value } => {
                 self.renderer.set_setting(&setting, value)?
             }
+            Command::SetAssetCacheBudget { bytes } => {
+                self.renderer.set_asset_cache_budget_bytes(bytes)?;
+            }
         }
         Ok(Value::Null)
+    }
+
+    async fn ensure_staining_templates(
+        &mut self,
+        read: Option<&Function>,
+    ) -> Result<crate::assets::StainingTemplates> {
+        if let Some(cached) = self.staining_templates.as_ref() {
+            return Ok(cached.clone());
+        }
+        if let Some(cached) = self.world.cached_staining_templates() {
+            let cloned = cached.clone();
+            self.staining_templates = Some(cloned.clone());
+            return Ok(cloned);
+        }
+        let read = read.context("setEquipmentStain requires a resource reader on first call")?;
+        let source = GroupResource::new("staining", read);
+        let loaded = crate::assets::load_staining_templates_all_async(&source).await;
+        source.confirm().await?;
+        self.staining_templates = Some(loaded.clone());
+        Ok(loaded)
     }
 
     fn player_mut(&mut self, entity: &str) -> Result<&mut ActionPlayer> {

@@ -1781,6 +1781,26 @@ impl ModelInstance {
             .any(|batch| batch.accepts_aura_target(path))
     }
 
+    /// Update ColorTable and MaterialValues GPU uniform buffers in place for
+    /// `material_range`, reusing existing bind groups, textures, and geometry.
+    pub(crate) fn update_material_buffers_in_place<M: ModelRenderData + ?Sized>(
+        &self,
+        context: &ModelRenderContext,
+        model: &M,
+        material_range: std::ops::Range<usize>,
+    ) -> usize {
+        let mut updated = 0;
+        for binding in &self.asset.material_bind_groups {
+            if material_range.contains(&binding.material_slot)
+                && let Some(material) = model.materials().get(binding.material_slot)
+            {
+                binding.write_stain_buffers(&context.gpu.queue, material);
+                updated += 1;
+            }
+        }
+        updated
+    }
+
     /// Rebuild material bindings for a changed appearance while retaining the
     /// shared geometry buffers. Other instances of the old asset are unaffected.
     pub fn update_materials<M: ModelRenderData + ?Sized>(

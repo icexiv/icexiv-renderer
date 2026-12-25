@@ -15,7 +15,12 @@ pub use crate::assets::model::{
     StainingApplicationReport, ModelCatalogCounts, ModelCatalogItem, ModelCatalogPackage,
     calculate_model_bounds, equipment_material_candidate_paths,
     equipment_material_candidate_paths_with_version, equipment_model_candidate_paths,
-    equipment_slot_info, is_weapon_equip_slot_category, material_color,
+    equipment_slot_category_from_name, equipment_slot_info, equipment_slot_name,
+    is_facewear_equip_slot_category, is_weapon_equip_slot_category, material_color,
+    EQUIP_SLOT_CATEGORY_BODY, EQUIP_SLOT_CATEGORY_EARS, EQUIP_SLOT_CATEGORY_FACEWEAR,
+    EQUIP_SLOT_CATEGORY_FEET, EQUIP_SLOT_CATEGORY_HANDS, EQUIP_SLOT_CATEGORY_HEAD,
+    EQUIP_SLOT_CATEGORY_LEGS, EQUIP_SLOT_CATEGORY_NECK, EQUIP_SLOT_CATEGORY_RING_LEFT,
+    EQUIP_SLOT_CATEGORY_RING_RIGHT, EQUIP_SLOT_CATEGORY_WRISTS,
     mesh_draw_role_for_category, weapon_material_candidate_paths, weapon_model_candidate_paths,
     weapon_slot_label,
 };
@@ -39,8 +44,11 @@ pub use equipment::{
     EquipmentModelLoadRequest, load_equipment_model_from_async_resource,
     load_equipment_model_from_resource,
 };
-pub use staining::apply_dressed_piece_stains;
-pub use staining::{StainingTemplates, apply_model_stains};
+pub use staining::{
+    StainingTemplates, apply_dressed_piece_stains, apply_model_stains,
+    load_staining_templates_all, load_staining_templates_all_async,
+};
+pub(crate) use staining::restain_materials_with_templates;
 pub use model_load::ModelLoadRequest;
 pub use weapon::{
     load_weapon_model_from_async_resource, load_weapon_model_from_resource,
@@ -89,7 +97,11 @@ pub use chara::{
 };
 
 pub(crate) use chara::bake_assembly_race_deforms_from_async_resource;
-pub(crate) use outfit::{DressedBindSpace, load_dressed_model};
+pub(crate) use outfit::{
+    DressedBindSpace, RawActorBody, RawEquipmentPiece, SharedMaterialArrayCache,
+    load_dressed_model, load_raw_actor_body_async, load_raw_equipment_piece_async,
+    merge_raw_dressed_model_async,
+};
 mod outfit;
 #[cfg(not(target_arch = "wasm32"))]
 pub use outfit::load_dressed_character_from_game_dir;

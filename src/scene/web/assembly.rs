@@ -65,6 +65,7 @@ pub(super) struct ViewportScene {
     pub(super) assets: Assets,
     pub(super) scene: Scene,
     actor_rigs: HashMap<InstanceId, ActorRigMeta>,
+    pub(super) actor_wardrobes: HashMap<InstanceId, crate::scene::actor::ActorWardrobe>,
     actor_clips: HashMap<InstanceId, ActorPlayback>,
     actor_clip_generations: HashMap<InstanceId, u64>,
     follow: HashMap<InstanceId, FollowRecords>,
@@ -73,7 +74,11 @@ pub(super) struct ViewportScene {
 }
 
 impl ViewportScene {
-    pub(super) async fn build(plan: ScenePlan, read: &js_sys::Function) -> Result<Self> {
+    pub(super) async fn build(
+        plan: ScenePlan,
+        read: &js_sys::Function,
+        cached_staining: Option<&crate::assets::StainingTemplates>,
+    ) -> Result<Self> {
         ensure!(
             !plan.instances.is_empty() && plan.instances.len() <= MAX_SCENE_ENTITIES,
             "invalid compiled scene entity count"
@@ -89,10 +94,16 @@ impl ViewportScene {
             world.scene.set_environment_async(env, &GroupResource::new("",read)).await;
         }
         for n in plan.instances {
-            world.add_instance(n, read).await?;
+            world.add_instance(n, read, cached_staining).await?;
         }
         world.scene.advance(&world.assets, 0.)?;
         Ok(world)
+    }
+
+    pub(super) fn cached_staining_templates(&self) -> Option<&crate::assets::StainingTemplates> {
+        self.actor_wardrobes
+            .values()
+            .find_map(crate::scene::actor::ActorWardrobe::staining_templates)
     }
 
     pub(super) fn id(&self, name: &str) -> Result<InstanceId> {
@@ -103,7 +114,12 @@ impl ViewportScene {
             .id)
     }
 
-    async fn add_instance(&mut self, mut n: CompiledInstance, read: &js_sys::Function) -> Result<()> {
+    async fn add_instance(
+        &mut self,
+        mut n: CompiledInstance,
+        read: &js_sys::Function,
+        cached_staining: Option<&crate::assets::StainingTemplates>,
+    ) -> Result<()> {
         let name = n.id;
         let source = GroupResource::new(&name, read);
         let parent = n.link.parent.as_deref().map(|p| self.id(p)).transpose()?;
@@ -132,7 +148,27 @@ impl ViewportScene {
         {
             *sklb = Some(clip_sklb);
         }
-        let bundle = EntityBundle::load_async(&source, &n.asset, motion_clip.as_ref()).await?;
+        let (bundle, mut actor_wardrobe) = if let EntityAssetSpec::Actor {
+            ref customize,
+            ref equipment,
+            ref appearance,
+            ..
+        } = n.asset
+        {
+            let request =
+                EntityBundle::dressed_actor_request(customize, equipment, appearance.as_ref())?;
+            let (mut wardrobe, actor) =
+                crate::scene::actor::ActorWardrobe::load_async(&source, &request).await?;
+            if let Some(staining) = cached_staining {
+                wardrobe.seed_staining_templates(staining.clone());
+            }
+            (EntityBundle::from(actor), Some(wardrobe))
+        } else {
+            (
+                EntityBundle::load_async(&source, &n.asset, motion_clip.as_ref()).await?,
+                None,
+            )
+        };
         let actor_rig_info = if let EntityAssetSpec::Actor {
             sklb,
             pap,
@@ -149,6 +185,9 @@ impl ViewportScene {
             None
         };
         let id = self.scene.spawn(&mut self.assets, spec, bundle)?;
+        if let Some(wardrobe) = actor_wardrobe.take() {
+            self.actor_wardrobes.insert(id, wardrobe);
+        }
         if let Some((names, rest, sklb, pap, pose_sklb, record)) = actor_rig_info {
             self.actor_rigs.insert(id, ActorRigMeta { sklb: sklb.clone() });
             let (pap, record, rig) = if let Some(clip) = motion.clip {
@@ -263,6 +302,58 @@ impl ViewportScene {
             }
         }
         Ok(json!({"animations":animations,"residents":self.residents()}))
+    }
+
+    pub(super) async fn set_actor_equipment_slot(
+        &mut self,
+        entity: &str,
+        slot: u32,
+        piece: Option<EquipmentPieceSpec>,
+        read: &js_sys::Function,
+    ) -> Result<Value> {
+        ensure!(
+            crate::assets::equipment_slot_info(slot).is_some(),
+            "unsupported dressed-actor slot {slot}"
+        );
+        let id = self.id(entity)?;
+        let dressed_piece = match piece {
+            Some(p) => Some(crate::assets::DressedEquipmentPiece {
+                model_main: p.model_main.parse().context("invalid packed modelMain")?,
+                model_sub: p
+                    .model_sub
+                    .as_deref()
+                    .unwrap_or("0")
+                    .parse()
+                    .context("invalid packed modelSub")?,
+                item_id: p.item_id.unwrap_or(0),
+                item_name: String::new(),
+                equip_slot_category: slot,
+                stain_ids: p.stain_ids.unwrap_or_default(),
+            }),
+            None => None,
+        };
+        let source = GroupResource::new(entity, read);
+        let wardrobe = self
+            .actor_wardrobes
+            .get_mut(&id)
+            .with_context(|| format!("entity {entity} is not a dressed actor"))?;
+        let actor_assets = wardrobe.set_slot_async(&source, slot, dressed_piece).await?;
+        source.confirm().await?;
+        let head_slot_changed = slot == crate::assets::model::EQUIP_SLOT_CATEGORY_HEAD;
+        self.scene
+            .replace_actor_equipment(&mut self.assets, id, actor_assets, head_slot_changed)?;
+        self.scene.advance(&self.assets, 0.)?;
+        let visor_supported = self
+            .scene
+            .entity(id)
+            .and_then(|e| e.visor_state())
+            .is_some();
+        Ok(json!({
+            "entity": entity,
+            "slot": slot,
+            "visorSupported": visor_supported,
+            "residents": self.residents(),
+        }))
     }
 
     #[allow(clippy::too_many_arguments)]
