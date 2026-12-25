@@ -12,7 +12,7 @@ pub(crate) mod motion;
 mod action;
 mod action_surfaces;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -136,6 +136,11 @@ pub struct Entity {
     collision: Option<crate::assets::furniture::collision::CollisionMesh>,
     actor: Option<actor::ActorRig>,
     visor: Option<super::visor::Visor>,
+    pub equipment_material_ranges: Vec<crate::assets::EquipmentMaterialRange>,
+    /// Bounded history of in-place material-buffer updates (`old_asset -> new_asset`)
+    /// so [`Renderer`](crate::render::Renderer) can update uniform/ColorTable buffers
+    /// via `queue.write_buffer` without rebuilding GPU meshes or bind groups.
+    pub(crate) in_place_stain_chain: VecDeque<(AssetId, AssetId, Vec<std::ops::Range<usize>>)>,
 }
 
 enum SceneWeather {
@@ -455,6 +460,8 @@ impl Scene {
             collision: None,
             actor: None,
             visor: None,
+            equipment_material_ranges: Vec::new(),
+            in_place_stain_chain: VecDeque::new(),
         });
         self.surface_revision += 1;
         self.revision += 1;
@@ -506,7 +513,132 @@ impl Scene {
         let mut model = assets.model(entity.model)?.clone();
         model.set_company_crest(texture, equipment_material_slots);
         entity.model = assets.insert_model(model);
+        entity.in_place_stain_chain.clear();
         Ok(())
+    }
+
+    /// Update dye stains on a live entity in place without rebuilding its scene,
+    /// skeleton, meshes, or textures.
+    ///
+    /// - When `slot` is `Some(equip_slot_category)`, updates only the materials
+    ///   owned by that equipment slot on `id`.
+    /// - When `slot` is `None`, updates all materials on `id` (and any owned
+    ///   `assembly_piece` sub-entities), supporting standalone equipment and
+    ///   weapon entities directly.
+    ///
+    /// Returns `Ok(true)` if at least one material was updated, or `Ok(false)`
+    /// if the requested slot is not equipped or has no materials.
+    pub fn set_equipment_stain(
+        &mut self,
+        assets: &mut Assets,
+        id: InstanceId,
+        slot: Option<u32>,
+        stain_ids: [u8; 2],
+        staining: &crate::assets::StainingTemplates,
+    ) -> Result<bool, SceneError> {
+        let targets: Vec<(InstanceId, Vec<std::ops::Range<usize>>)> = {
+            let entity = self
+                .entity(id)
+                .ok_or_else(|| SceneError::UnknownEntity {
+                    id: id.0.to_string(),
+                })?;
+            match slot {
+                Some(slot_cat) => {
+                    let ranges: Vec<_> = entity
+                        .equipment_material_ranges
+                        .iter()
+                        .filter(|r| r.equip_slot_category == slot_cat && r.material_start < r.material_end)
+                        .map(|r| r.material_start..r.material_end)
+                        .collect();
+                    if ranges.is_empty() {
+                        return Ok(false);
+                    }
+                    vec![(id, ranges)]
+                }
+                None => {
+                    let mut list = Vec::new();
+                    let root_len = assets.model(entity.model)?.materials.len();
+                    if root_len > 0 {
+                        list.push((id, vec![0..root_len]));
+                    }
+                    for child in self
+                        .entities
+                        .iter()
+                        .filter(|e| e.parent == Some(id) && e.assembly_piece)
+                    {
+                        let len = assets.model(child.model)?.materials.len();
+                        if len > 0 {
+                            list.push((child.id, vec![0..len]));
+                        }
+                    }
+                    if list.is_empty() {
+                        return Ok(false);
+                    }
+                    list
+                }
+            }
+        };
+
+        let mut updated_any = false;
+        for (target_id, ranges) in targets {
+            let old_model = self.entity(target_id).unwrap().model;
+            let shared = self
+                .entities
+                .iter()
+                .filter(|e| e.model == old_model)
+                .count()
+                > 1;
+            let new_model = if !shared {
+                assets.mutate_model_materials_in_place(old_model, |materials| {
+                    for range in &ranges {
+                        if range.end <= materials.len() {
+                            crate::assets::restain_materials_with_templates(
+                                &mut materials[range.clone()],
+                                stain_ids,
+                                staining,
+                            );
+                        }
+                    }
+                })?
+            } else {
+                let mut cloned = assets.model(old_model)?.clone();
+                let precomputed = assets.model_texture_ids(old_model).map(|ids| ids.to_vec());
+                for range in &ranges {
+                    if range.end <= cloned.materials.len() {
+                        crate::assets::restain_materials_with_templates(
+                            &mut cloned.materials[range.clone()],
+                            stain_ids,
+                            staining,
+                        );
+                    }
+                }
+                if let Some(ids) = precomputed {
+                    assets.insert_model_with_precomputed_texture_ids(cloned, ids)
+                } else {
+                    assets.insert_model(cloned)
+                }
+            };
+            let entity = self.entities.get_mut(self.indices[&target_id]).unwrap();
+            entity.model = new_model;
+            if !shared {
+                if new_model != old_model {
+                    if entity.in_place_stain_chain.len() >= 64 {
+                        entity.in_place_stain_chain.pop_front();
+                    }
+                    entity
+                        .in_place_stain_chain
+                        .push_back((old_model, new_model, ranges));
+                }
+            } else {
+                entity.in_place_stain_chain.clear();
+            }
+            updated_any = true;
+        }
+        if updated_any {
+            self.history_epoch += 1;
+            self.revision += 1;
+        }
+        Ok(updated_any)
     }
 
     pub fn set_transform(&mut self, id: InstanceId, transform: Mat4) -> Result<(), SceneError> {

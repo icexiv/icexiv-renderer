@@ -428,6 +428,18 @@ async function dispatch(m) {
         value = await command(payload, read);
         break;
       }
+      case "setEquipmentStain": {
+        const read = remoteResources(m.id, "staining");
+        const {id, ...payload} = m;
+        value = await command(payload, read);
+        break;
+      }
+      case "setActorEquipmentSlot": {
+        const read = remoteResources(m.id, "actorEquipment");
+        const {id, ...payload} = m;
+        value = await command(payload, read);
+        break;
+      }
       case "frame": {
         await drainSubmitted();
         value = draw(m);

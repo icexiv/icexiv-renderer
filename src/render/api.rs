@@ -704,6 +704,8 @@ impl Renderer {
             if self.instances.get(&state_key).is_some_and(|state| state.key == key) {
                 self.stats.asset_cache_hits += 1;
                 self.touch(&key);
+            } else if self.try_in_place_stain_update(state_key, &key, entity, assets)? {
+                // Uniform / ColorTable buffers updated in place via queue.write_buffer.
             } else {
                 // An evicted entry may still be in use by another live entity.
                 let asset = self.asset_cache.get(&key).cloned()
@@ -773,6 +775,65 @@ impl Renderer {
             }
         }
         Ok(())
+    }
+
+    fn try_in_place_stain_update(
+        &mut self,
+        state_key: (SceneId, InstanceId),
+        new_key: &ModelCacheKey,
+        entity: &crate::scene::Entity,
+        assets: &Assets,
+    ) -> Result<bool, RenderError> {
+        if entity.in_place_stain_chain.is_empty() || self.asset_cache.contains_key(new_key) {
+            return Ok(false);
+        }
+        let Some(state) = self.instances.get(&state_key) else {
+            return Ok(false);
+        };
+        if state.key.prepared != new_key.prepared || state.key.skeleton != new_key.skeleton {
+            return Ok(false);
+        }
+        let mut cursor = state.key.asset;
+        let mut dirty_ranges = Vec::new();
+        for (from, to, ranges) in &entity.in_place_stain_chain {
+            if *from == cursor {
+                dirty_ranges.extend(ranges.iter().cloned());
+                cursor = *to;
+                if cursor == new_key.asset {
+                    break;
+                }
+            }
+        }
+        if cursor != new_key.asset || dirty_ranges.is_empty() {
+            return Ok(false);
+        }
+        let shared_with_other_instance = self.instances.iter().any(|(&k, other)| {
+            k != state_key
+                && std::sync::Arc::ptr_eq(
+                    other.instance.shared_asset(),
+                    state.instance.shared_asset(),
+                )
+        });
+        if shared_with_other_instance {
+            return Ok(false);
+        }
+        let model = assets.model(new_key.asset)?;
+        for range in dirty_ranges {
+            state
+                .instance
+                .update_material_buffers_in_place(&self.context, model, range);
+        }
+        let old_key = state.key.clone();
+        if let Some(cached) = self.asset_cache.remove(&old_key) {
+            if let Some(pos) = self.lru.iter().position(|k| k == &old_key) {
+                self.lru.remove(pos);
+            }
+            self.asset_cache.insert(new_key.clone(), cached);
+            self.lru.push_back(new_key.clone());
+        }
+        self.instances.get_mut(&state_key).unwrap().key = new_key.clone();
+        self.stats.asset_cache_hits += 1;
+        Ok(true)
     }
 
     fn touch(&mut self, key: &ModelCacheKey) {

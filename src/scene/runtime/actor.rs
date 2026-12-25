@@ -300,7 +300,16 @@ impl Scene {
                 spec.animation = Some(motion.into_binding(assets, sk_id));
             }
         }
-        let (model, mut diagnostics) = assets.insert_loaded_model(bundle.model);
+        let (model, mut diagnostics) = match bundle.texture_ids {
+            Some(ids) => {
+                let notes = bundle.model.diagnostic_events();
+                (
+                    assets.insert_model_with_precomputed_texture_ids(bundle.model, ids),
+                    notes,
+                )
+            }
+            None => assets.insert_loaded_model(bundle.model),
+        };
         spec.optics.race_id = spec.optics.race_id.or(bundle.race_id);
         spec.model = model;
         spec.prepared_options = bundle.options.with_component_preview_layout(false);
@@ -318,6 +327,8 @@ impl Scene {
             entity.bind_points = bundle.bind_points.into();
             entity.damage_bounds = bundle.damage_bounds.map(std::sync::Arc::new);
             entity.hidden_attributes = bundle.hidden_attributes;
+            entity.equipment_material_ranges = bundle.equipment_material_ranges;
+            entity.in_place_stain_chain.clear();
             entity.update_visor(assets, tick, true)?;
         }
         for piece in bundle.sub_pieces {
@@ -350,11 +361,47 @@ impl Scene {
         id: InstanceId,
         bundle: impl Into<EntityBundle>,
     ) -> Result<(), SceneError> {
-        let bundle = bundle.into();
+        self.replace_inner(assets, id, bundle.into(), true)
+    }
+
+    /// Replace a live actor's assembled wardrobe bundle in place after a single-slot
+    /// equipment change (`setActorEquipmentSlot`). Preserves the entity's animation
+    /// timeline clock, base skeleton, pose overrides, matching partial rigs, and
+    /// `/visor` toggle when the headgear slot (`3`) did not change, and reclaims
+    /// the superseded CPU model asset when no other entity references it.
+    pub fn replace_actor_equipment(
+        &mut self,
+        assets: &mut Assets,
+        id: InstanceId,
+        bundle: impl Into<EntityBundle>,
+        head_slot_changed: bool,
+    ) -> Result<(), SceneError> {
+        let old_model = self
+            .entity(id)
+            .ok_or_else(|| SceneError::UnknownEntity {
+                id: id.0.to_string(),
+            })?
+            .model;
+        self.replace_inner(assets, id, bundle.into(), head_slot_changed)?;
+        if !self.entities().iter().any(|e| e.model == old_model) {
+            assets.remove_model(old_model);
+        }
+        Ok(())
+    }
+
+    fn replace_inner(
+        &mut self,
+        assets: &mut Assets,
+        id: InstanceId,
+        bundle: EntityBundle,
+        reset_visor: bool,
+    ) -> Result<(), SceneError> {
         let tick = self.clock.host_tick;
         let entity = self.entity(id).ok_or_else(|| SceneError::UnknownEntity {
             id: id.0.to_string(),
         })?;
+        let prev_visor_enabled = entity.optics.visor_enabled;
+        let prev_visor = entity.visor;
         for child in self
             .entities()
             .iter()
@@ -407,7 +454,9 @@ impl Scene {
                         .find(|r| r.path == rig.path && r.skeleton == rig.skeleton)
                     {
                         *rig = prev.clone();
-                        rig.set_visor_angles([0.; 3]).map_err(actor_error)?;
+                        if reset_visor {
+                            rig.set_visor_angles([0.; 3]).map_err(actor_error)?;
+                        }
                     }
                 }
             }
@@ -426,7 +475,16 @@ impl Scene {
         }
 
         let skeleton_id = bundle.skeleton.map(|sk| assets.intern_skeleton(sk));
-        let (model, mut diagnostics) = assets.insert_loaded_model(bundle.model);
+        let (model, mut diagnostics) = match bundle.texture_ids {
+            Some(ids) => {
+                let notes = bundle.model.diagnostic_events();
+                (
+                    assets.insert_model_with_precomputed_texture_ids(bundle.model, ids),
+                    notes,
+                )
+            }
+            None => assets.insert_loaded_model(bundle.model),
+        };
         let default_animation = bundle.default_motion.and_then(|motion| {
             skeleton_id.map(|sk_id| super::AnimationState {
                 binding: motion.into_binding(assets, sk_id),
@@ -446,8 +504,14 @@ impl Scene {
                 entity.pose_revision += 1;
             }
             entity.actor = next_actor;
-            entity.optics.visor_enabled = false;
-            entity.visor = bundle.visor.map(|entry| crate::scene::visor::Visor::new(entry, tick));
+            if reset_visor {
+                entity.optics.visor_enabled = false;
+                entity.visor = bundle.visor.map(|entry| crate::scene::visor::Visor::new(entry, tick));
+            } else {
+                entity.optics.visor_enabled = prev_visor_enabled;
+                entity.visor = prev_visor
+                    .or_else(|| bundle.visor.map(|entry| crate::scene::visor::Visor::new(entry, tick)));
+            }
             entity.action_pose_mode = bundle.action_pose_mode;
             entity.center_on_target_ring = bundle.center_on_target_ring;
             if let Some(anim) = default_animation {
@@ -460,6 +524,8 @@ impl Scene {
             entity.bind_points = bundle.bind_points.into();
             entity.damage_bounds = bundle.damage_bounds.map(std::sync::Arc::new);
             entity.hidden_attributes = bundle.hidden_attributes;
+            entity.equipment_material_ranges = bundle.equipment_material_ranges;
+            entity.in_place_stain_chain.clear();
             entity.update_visor(assets, tick, true)?;
         }
         for piece in bundle.sub_pieces {
@@ -744,6 +810,8 @@ mod tests {
                     bind_points: vec![],
                     damage_bounds: Default::default(),
                     vfx_mounts: Default::default(),
+                    equipment_material_ranges: vec![],
+                    texture_ids: None,
                 },
             )
             .unwrap();
@@ -784,6 +852,8 @@ mod tests {
                 bind_points: vec![],
                 damage_bounds: Default::default(),
                 vfx_mounts: Default::default(),
+                equipment_material_ranges: vec![],
+                texture_ids: None,
             }
         };
         let mut assets = Assets::new();
@@ -891,6 +961,8 @@ mod tests {
             center_on_target_ring: true,
             action_pose_mode: ActionPoseMode::RootTransform,
             hidden_attributes: Default::default(),
+            equipment_material_ranges: Vec::new(),
+            texture_ids: None,
         };
         let mut assets = Assets::new();
         let mut scene = Scene::new();

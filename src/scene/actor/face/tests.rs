@@ -97,6 +97,8 @@ fn retail_additive_windows_match_raw_pap_joint_matrices() -> Result<()> {
             damage_bounds: Default::default(),
             bind_points: vec![],
             vfx_mounts: Default::default(),
+            equipment_material_ranges: vec![],
+            texture_ids: None,
         },
     )?;
     let keys: Vec<_> = (0..sk.bone_count())

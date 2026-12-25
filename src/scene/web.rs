@@ -215,6 +215,7 @@ pub struct SceneViewportEngine {
     world: ViewportScene,
     frame: RenderFrame,
     playing: bool,
+    staining_templates: Option<crate::assets::StainingTemplates>,
 }
 
 fn deserialize_some<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -340,6 +341,7 @@ impl SceneViewportEngine {
             world: Default::default(),
             frame: Default::default(),
             playing: false,
+            staining_templates: None,
             surface: gpu.surface,
             device: gpu.device,
             config: gpu.config,
@@ -363,7 +365,14 @@ impl SceneViewportEngine {
     ) -> Result<String, JsError> {
         let mut plan: assembly::ScenePlan = parse(plan)?;
         let actions = std::mem::take(&mut plan.actions);
-        let next = ViewportScene::build(plan, &read).await.map_err(err)?;
+        let next = ViewportScene::build(plan, &read, self.staining_templates.as_ref())
+            .await
+            .map_err(err)?;
+        if self.staining_templates.is_none()
+            && let Some(staining) = next.cached_staining_templates()
+        {
+            self.staining_templates = Some(staining.clone());
+        }
         let snapshot = next.snapshot().map_err(err)?;
         let old_frame = self.frame;
         let old_world = std::mem::replace(&mut self.world, next);

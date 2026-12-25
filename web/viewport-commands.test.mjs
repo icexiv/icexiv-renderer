@@ -80,7 +80,14 @@ const {
   probeWebGpuAdapter,
 } = await import("./icexiv-viewport.js");
 
-function createMockWorker({ onSetActorClip, onSelectAnimation, onSetAttributeVisible, onFrame } = {}) {
+function createMockWorker({
+  onSetActorClip,
+  onSelectAnimation,
+  onSetAttributeVisible,
+  onSetEquipmentStain,
+  onSetActorEquipmentSlot,
+  onFrame,
+} = {}) {
   const sent = [];
   let nextBatchId = 1;
   const batchWaiters = new Map();
@@ -127,7 +134,8 @@ function createMockWorker({ onSetActorClip, onSelectAnimation, onSetAttributeVis
           ],
           variants: {},
           selectedVariants: {},
-          aliases: { chest: "wearer" },
+          aliases: { chest: "wearer", "gear:body": "wearer", "gear:ringLeft": "wearer", "gear:facewear": "wearer" },
+          wearSlots: { chest: 4, "gear:body": 4, "gear:ringLeft": 24, "gear:facewear": 100 },
         });
         break;
       case "applyScene":
@@ -167,6 +175,22 @@ function createMockWorker({ onSetActorClip, onSelectAnimation, onSetAttributeVis
           loopRecord: msg.record ?? "0",
           loopDuration: 2.5,
           hasIntro: Boolean(msg.intro),
+        }).then(reply, (e) => fail(String(e)));
+        break;
+      case "setEquipmentStain":
+        Promise.resolve(onSetEquipmentStain ? onSetEquipmentStain(msg, readBatch) : {
+          updated: true,
+          entity: msg.entity,
+          slot: msg.slot ?? null,
+          stainIds: msg.stainIds,
+        }).then(reply, (e) => fail(String(e)));
+        break;
+      case "setActorEquipmentSlot":
+        Promise.resolve(onSetActorEquipmentSlot ? onSetActorEquipmentSlot(msg, readBatch) : {
+          entity: msg.entity,
+          slot: msg.slot,
+          visorSupported: msg.slot === 3 && msg.piece !== null,
+          residents: [],
         }).then(reply, (e) => fail(String(e)));
         break;
       default:
@@ -974,4 +998,143 @@ test("effect-worker probes navigator.gpu fallback metadata and forwards adapter 
     if (prevNavigatorDesc) Object.defineProperty(globalThis, "navigator", prevNavigatorDesc);
     else delete globalThis.navigator;
   }
+});
+
+test("effect-worker routes setEquipmentStain and setActorEquipmentSlot commands", () => {
+  const workerSource = readFileSync(new URL("./effect-worker.js", import.meta.url), "utf8");
+  assert.match(workerSource, /case\s+"setEquipmentStain"\s*:/);
+  assert.match(workerSource, /case\s+"setActorEquipmentSlot"\s*:/);
+  assert.match(workerSource, /remoteResources\(m\.id,\s*"staining"\)/);
+  assert.match(workerSource, /remoteResources\(m\.id,\s*"actorEquipment"\)/);
+});
+
+test("setEquipmentStain supports 2-arg wear alias, 2-arg standalone entity, and 3-arg actor slot with 0 repeated fetches", async () => {
+  const stainCalls = [];
+  let stmFetchCount = 0;
+  let stmCachedInWorker = false;
+  createMockWorker({
+    onSetEquipmentStain: async (msg, readBatch) => {
+      stainCalls.push(msg);
+      if (!stmCachedInWorker) {
+        await readBatch("staining/staining", [
+          { path: "chara/base_material/stainingtemplate.stm", optional: true },
+        ]);
+        stmCachedInWorker = true;
+      }
+      return {
+        updated: true,
+        entity: msg.entity,
+        slot: msg.slot ?? null,
+        stainIds: msg.stainIds,
+      };
+    },
+  });
+
+  const viewport = new IcexivViewport();
+  const source = {
+    identityFor: (root) => root,
+    read: async () => {
+      stmFetchCount++;
+      return new Uint8Array([1, 2, 3]);
+    },
+  };
+  await viewport.loadScene(
+    { entities: [{ id: "wearer", asset: { kind: "actor", customize: [], equipment: [], sklb: "skl" } }] },
+    { source },
+  );
+
+  // 2-arg wear alias (`gear:body` -> wearer slot 4)
+  const r1 = await viewport.setEquipmentStain("gear:body", [10, 20]);
+  // 2-arg wear alias for left ring (`gear:ringLeft` -> wearer slot 24)
+  const r2 = await viewport.setEquipmentStain("gear:ringLeft", [33, 0]);
+  // 2-arg standalone weapon/equipment (`item` -> slot omitted)
+  const r3 = await viewport.setEquipmentStain("item", [5, 7]);
+  // 3-arg actor + canonical slot name (`facewear` -> 100)
+  const r4 = await viewport.setEquipmentStain("wearer", "facewear", [12, 14]);
+  // 3-arg actor + numeric slot (`3` -> met)
+  const r5 = await viewport.setEquipmentStain("wearer", 3, [0, 0]);
+
+  assert.deepEqual(
+    stainCalls.map(({ entity, slot, stainIds }) => ({ entity, slot: slot ?? null, stainIds })),
+    [
+      { entity: "wearer", slot: 4, stainIds: [10, 20] },
+      { entity: "wearer", slot: 24, stainIds: [33, 0] },
+      { entity: "item", slot: null, stainIds: [5, 7] },
+      { entity: "wearer", slot: 100, stainIds: [12, 14] },
+      { entity: "wearer", slot: 3, stainIds: [0, 0] },
+    ],
+  );
+  assert.equal(r1.updated, true);
+  assert.equal(r2.slot, 24);
+  assert.equal(r3.slot, null);
+  assert.equal(r4.slot, 100);
+  assert.deepEqual(r5.stainIds, [0, 0]);
+  assert.equal(stmFetchCount, 1, "STM template fetched at most once across repeated stain edits");
+
+  await assert.rejects(() => viewport.setEquipmentStain("wearer", [256, 0]), /Invalid stainIds/);
+  await assert.rejects(() => viewport.setEquipmentStain("wearer", "top", [1]), /2-element/);
+  viewport.dispose();
+});
+
+test("setActorEquipmentSlot equips, replaces, and unequips slots while preserving animation phase", async () => {
+  const slotCalls = [];
+  const readRoots = [];
+  createMockWorker({
+    onSetActorEquipmentSlot: async (msg, readBatch) => {
+      slotCalls.push(msg);
+      if (msg.piece) {
+        await readBatch("actorEquipment/" + msg.entity, [
+          { path: "chara/equipment/e0001/model/c1401e0001_top.mdl", optional: false },
+        ]);
+      }
+      return {
+        entity: msg.entity,
+        slot: msg.slot,
+        visorSupported: msg.slot === 3 && msg.piece !== null,
+        residents: msg.piece ? [{ entity: msg.entity, count: 2, enabled: true }] : [],
+      };
+    },
+    onFrame: () => ({ standaloneTime: 1.25 }),
+  });
+
+  const viewport = new IcexivViewport();
+  const source = {
+    identityFor: (root) => root,
+    read: async (path, { root }) => {
+      readRoots.push({ path, root });
+      return new Uint8Array([1, 2, 3]);
+    },
+  };
+  await viewport.loadScene(
+    { entities: [{ id: "wearer", asset: { kind: "actor", customize: [], equipment: [], sklb: "skl" } }] },
+    { source },
+  );
+  await viewport.stepScene(1);
+  assert.equal(viewport.currentTime, 1.25);
+
+  const equipRes = await viewport.setActorEquipmentSlot("wearer", "facewear", {
+    modelMain: "6014, 1, 0, 0",
+    equipSlotCategory: 100,
+    stainIds: [1, 2],
+  });
+  assert.equal(equipRes.slot, 100);
+  assert.equal(viewport.currentTime, 1.25, "animation timeline phase must be preserved");
+  assert.equal(viewport.sceneControls.residents.length, 1);
+  assert.equal(readRoots.at(-1).root, "chara/human/c1401/skeleton/base/b0001/skl_c1401b0001.sklb");
+
+  const ringRes = await viewport.setActorEquipmentSlot("wearer", "ril", {
+    modelMain: "98, 1, 0, 0",
+    equipSlotCategory: 12,
+    slotVariant: "ril",
+  });
+  assert.equal(ringRes.slot, 24);
+  assert.equal(slotCalls[1].piece.equipSlotCategory, 24);
+
+  const unequipRes = await viewport.setActorEquipmentSlot("wearer", "facewear", null);
+  assert.equal(unequipRes.slot, 100);
+  assert.equal(slotCalls[2].piece, null);
+  assert.equal(viewport.currentTime, 1.25);
+
+  await assert.rejects(() => viewport.setActorEquipmentSlot("item", "top", null), /Unknown actor entity/);
+  viewport.dispose();
 });

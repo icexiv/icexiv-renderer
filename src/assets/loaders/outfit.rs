@@ -5,7 +5,7 @@ use super::chara::{
     chara_probe_failure_is_absent, load_character_assembly_with_skeleton_from_async_resource,
     load_character_decal_texture_from_async_resource, load_optional_skeleton_from_async_resource,
 };
-use super::material::push_loaded_path;
+use super::material::{merge_texture_kind, push_loaded_path};
 use super::mesh::{
     CharacterModelPathContext, EquipmentModelPathContext, ModelPathContext,
     load_model_meshes_from_async_resource,
@@ -1785,4 +1785,460 @@ pub(super) fn apply_dressed_visibility(
     let mut flags = dropped.into_iter();
     meshes.retain(|_| !flags.next().unwrap());
     plan.scene.hidden_notes
+}
+
+/// Unfiltered base body component of a dressed actor (face, hair, base body,
+/// tail, zear) retained by [`crate::scene::actor::ActorWardrobe`] so single-slot
+/// equipment swaps never re-read or re-decode body meshes/textures.
+pub(crate) struct RawActorBody {
+    pub(crate) materials: Vec<crate::assets::model::ModelMaterial>,
+    pub(crate) textures: Vec<crate::assets::model::ModelTexture>,
+    pub(crate) texture_ids: Vec<crate::assets::AssetId>,
+    pub(crate) meshes: Vec<ModelMesh>,
+    pub(crate) loaded_paths: Vec<String>,
+    pub(crate) load_diagnostics: Vec<ModelLoadDiagnostic>,
+    pub(crate) skeleton: Option<ModelSkeleton>,
+    pub(crate) eqp_table: Option<EquipmentParameterTable>,
+}
+
+/// Unfiltered single equipment slot component retained by
+/// [`crate::scene::actor::ActorWardrobe`] so swapping one slot reuses every
+/// other slot's decoded geometry, materials, and texture payload fingerprints.
+pub(crate) struct RawEquipmentPiece {
+    pub(crate) piece: DressedEquipmentPiece,
+    pub(crate) is_accessory: bool,
+    pub(crate) materials: Vec<crate::assets::model::ModelMaterial>,
+    pub(crate) textures: Vec<crate::assets::model::ModelTexture>,
+    pub(crate) texture_ids: Vec<crate::assets::AssetId>,
+    pub(crate) meshes: Vec<ModelMesh>,
+    pub(crate) imc_mask: Option<u16>,
+    pub(crate) eqp: Option<EquipmentParameterEntry>,
+    pub(crate) loaded_paths: Vec<String>,
+    pub(crate) load_diagnostics: Vec<ModelLoadDiagnostic>,
+}
+
+/// Decoded shared material texture arrays cached across incremental slot swaps
+/// (`tile_norm_array`, `tile_orb_array`, `sphere_map_array`, etc.).
+#[derive(Default)]
+pub(crate) struct SharedMaterialArrayCache {
+    entries: HashMap<String, (crate::assets::model::ModelTexture, crate::assets::AssetId)>,
+}
+
+pub(crate) async fn load_raw_actor_body_async<R: AsyncResource + ?Sized>(
+    resource: &R,
+    customize: &CharacterCustomize,
+    name: &str,
+    appearance: Option<&CharacterAppearanceColors>,
+) -> anyhow::Result<RawActorBody> {
+    let mut load_diagnostics = Vec::new();
+    let mut loaded_paths = Vec::new();
+    let mut materials = Vec::new();
+    let mut textures = Vec::new();
+    let mut meshes = Vec::new();
+    let mut color_table_sources = HashMap::new();
+    let staining = StainingTemplates::disabled([0, 0]);
+
+    let parts = character_part_paths(customize);
+    let geometry =
+        ReadLayer::fetch(resource, parts.iter().map(|part| part.model_path.clone())).await;
+    let body_res = &geometry;
+    for part in parts {
+        let mut model_candidates = vec![part.model_path.clone()];
+        model_candidates.extend(part.alternate_model_paths.clone());
+        let context = ModelPathContext::Character(CharacterModelPathContext {
+            customize: *customize,
+            part: part.kind,
+            model_candidates,
+        });
+        let materials_before = materials.len();
+        let result = load_model_meshes_from_async_resource(
+            body_res,
+            context,
+            &staining,
+            &mut loaded_paths,
+            &mut materials,
+            &mut textures,
+            &mut meshes,
+            &mut color_table_sources,
+        )
+        .await;
+        match (part.required, result) {
+            (true, Err(failure)) => return Err(failure.into_error()),
+            (false, Err(failure)) => {
+                if !chara_probe_failure_is_absent(&failure) {
+                    load_diagnostics.push(failure.into_diagnostic(ModelLoadRole::Secondary));
+                }
+            }
+            (_, Ok(())) => {
+                if let Some(appearance) = appearance {
+                    let decal_texture = load_character_decal_texture_from_async_resource(
+                        body_res,
+                        customize.face_paint,
+                        part.kind,
+                        &mut textures,
+                        &mut loaded_paths,
+                    )
+                    .await;
+                    apply_character_appearance_to_materials(
+                        &mut materials[materials_before..],
+                        appearance,
+                        decal_texture,
+                    );
+                }
+            }
+        }
+    }
+
+    let eqp_table = load_equipment_parameter_table_from_async_resource(
+        resource,
+        &mut loaded_paths,
+        &mut load_diagnostics,
+    )
+    .await;
+    let mut skeleton = load_optional_skeleton_from_async_resource(
+        resource,
+        &character_skeleton_path(customize.race_code()),
+        name,
+    )
+    .await;
+    if let Some(skeleton) = &mut skeleton {
+        attach_body_scaling_from_async_resource(resource, customize, skeleton).await;
+    }
+
+    let texture_ids = textures
+        .iter()
+        .map(crate::assets::store::texture_payload_id)
+        .collect();
+    Ok(RawActorBody {
+        materials,
+        textures,
+        texture_ids,
+        meshes,
+        loaded_paths,
+        load_diagnostics,
+        skeleton,
+        eqp_table,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn load_raw_equipment_piece_async<R: AsyncResource + ?Sized>(
+    resource: &R,
+    piece: &DressedEquipmentPiece,
+    race_code: u16,
+    appearance: Option<&CharacterAppearanceColors>,
+    staining: &StainingTemplates,
+    eqp_table: Option<&EquipmentParameterTable>,
+) -> anyhow::Result<RawEquipmentPiece> {
+    let Some(slot) = equipment_slot_info(piece.equip_slot_category) else {
+        anyhow::bail!(
+            "equip slot category {} has no equipment model",
+            piece.equip_slot_category
+        );
+    };
+    let model_main = PackedEquipmentModelId::from_raw(piece.model_main);
+    anyhow::ensure!(
+        model_main.set_id != 0,
+        "equipment modelMain {} has zero set id",
+        piece.model_main
+    );
+
+    let mut load_diagnostics = Vec::new();
+    let mut loaded_paths = Vec::new();
+    let mut materials = Vec::new();
+    let mut textures = Vec::new();
+    let mut meshes = Vec::new();
+    let mut color_table_sources = HashMap::new();
+    let mut imc_cache = HashMap::new();
+
+    let imc_entry = load_imc_entry_from_async_resource(
+        resource,
+        &mut imc_cache,
+        model_main,
+        slot,
+        &mut loaded_paths,
+        &mut load_diagnostics,
+        true,
+    )
+    .await;
+    let piece_staining = staining_templates_for_piece(staining, piece.stain_ids);
+    let result = load_model_meshes_from_async_resource(
+        resource,
+        ModelPathContext::Equipment(EquipmentModelPathContext {
+            model: model_main,
+            slot,
+            race_id: race_code,
+            imc_entry,
+            strip_embedded_human_skin: false,
+        }),
+        &piece_staining,
+        &mut loaded_paths,
+        &mut materials,
+        &mut textures,
+        &mut meshes,
+        &mut color_table_sources,
+    )
+    .await;
+    if let Err(failure) = result {
+        return Err(failure.into_error());
+    }
+    if let Some(model_sub) =
+        (piece.model_sub != 0).then(|| PackedEquipmentModelId::from_raw(piece.model_sub))
+        && model_sub.raw != model_main.raw
+    {
+        let sub_entry = load_imc_entry_from_async_resource(
+            resource,
+            &mut imc_cache,
+            model_sub,
+            slot,
+            &mut loaded_paths,
+            &mut load_diagnostics,
+            true,
+        )
+        .await;
+        if let Err(failure) = load_model_meshes_from_async_resource(
+            resource,
+            ModelPathContext::Equipment(EquipmentModelPathContext {
+                model: model_sub,
+                slot,
+                race_id: race_code,
+                imc_entry: sub_entry,
+                strip_embedded_human_skin: false,
+            }),
+            &piece_staining,
+            &mut loaded_paths,
+            &mut materials,
+            &mut textures,
+            &mut meshes,
+            &mut color_table_sources,
+        )
+        .await
+        {
+            load_diagnostics.push(failure.into_diagnostic(ModelLoadRole::Secondary));
+        }
+    }
+    if let Some(appearance) = appearance {
+        apply_character_appearance_to_materials(&mut materials, appearance, None);
+    }
+
+    let texture_ids = textures
+        .iter()
+        .map(crate::assets::store::texture_payload_id)
+        .collect();
+    let mut stored_piece = piece.clone();
+    stored_piece.stain_ids = normalize_stain_ids(piece.stain_ids);
+    Ok(RawEquipmentPiece {
+        piece: stored_piece,
+        is_accessory: slot.is_accessory,
+        materials,
+        textures,
+        texture_ids,
+        meshes,
+        imc_mask: imc_entry.map(|entry| entry.attribute_mask()),
+        eqp: if slot.is_accessory || is_facewear_equip_slot_category(piece.equip_slot_category) {
+            None
+        } else {
+            eqp_table.and_then(|table| table.entry(model_main.set_id))
+        },
+        loaded_paths,
+        load_diagnostics,
+    })
+}
+
+/// Merge a cached [`RawActorBody`] and an ordered list of [`RawEquipmentPiece`]s
+/// into a [`DressedCharacterData`] plus precomputed per-texture [`AssetId`]s,
+/// matching [`load_dressed_model`] (`DressedBindSpace::Model`) identically while
+/// skipping all body and unchanged-slot decoding and texture hashing.
+pub(crate) async fn merge_raw_dressed_model_async<R: AsyncResource + ?Sized>(
+    resource: &R,
+    customize: &CharacterCustomize,
+    name: &str,
+    body: &RawActorBody,
+    pieces: &[&RawEquipmentPiece],
+    shared_arrays: &mut SharedMaterialArrayCache,
+) -> anyhow::Result<(DressedCharacterData, Vec<crate::assets::AssetId>)> {
+    let mut load_diagnostics = body.load_diagnostics.clone();
+    let mut loaded_paths = body.loaded_paths.clone();
+    let mut materials = body.materials.clone();
+    let mut textures = body.textures.clone();
+    let mut texture_ids = body.texture_ids.clone();
+    let mut meshes = body.meshes.clone();
+    let body_mesh_count = meshes.len();
+
+    let mut path_to_texture: HashMap<String, usize> = textures
+        .iter()
+        .enumerate()
+        .map(|(i, tex)| (tex.path.clone(), i))
+        .collect();
+
+    let mut loaded_pieces = Vec::with_capacity(pieces.len());
+    for raw in pieces {
+        for path in &raw.loaded_paths {
+            push_loaded_path(&mut loaded_paths, path.clone());
+        }
+        load_diagnostics.extend(raw.load_diagnostics.iter().cloned());
+
+        let mut tex_map = Vec::with_capacity(raw.textures.len());
+        for (tex, &tex_id) in raw.textures.iter().zip(raw.texture_ids.iter()) {
+            if let Some(&existing_index) = path_to_texture.get(&tex.path)
+                && (textures[existing_index].cube_mips.is_empty()
+                    || tex.kind == crate::assets::model::ModelTextureKind::Environment)
+            {
+                textures[existing_index].kind =
+                    merge_texture_kind(textures[existing_index].kind, tex.kind, false);
+                tex_map.push(existing_index);
+            } else {
+                let index = textures.len();
+                path_to_texture.entry(tex.path.clone()).or_insert(index);
+                textures.push(tex.clone());
+                texture_ids.push(tex_id);
+                tex_map.push(index);
+            }
+        }
+
+        let material_start = materials.len();
+        for mat in &raw.materials {
+            let mut remapped = mat.clone();
+            remapped.slot = materials.len();
+            remapped.remap_texture_indices(&tex_map);
+            materials.push(remapped);
+        }
+        let material_end = materials.len();
+
+        let mesh_start = meshes.len();
+        for mesh in &raw.meshes {
+            let mut remapped = mesh.clone();
+            remapped.material_slot += material_start;
+            meshes.push(remapped);
+        }
+        let mesh_end = meshes.len();
+
+        loaded_pieces.push(DressedPieceLoad {
+            item_id: raw.piece.item_id,
+            equip_slot_category: raw.piece.equip_slot_category,
+            is_accessory: raw.is_accessory,
+            mesh_start,
+            mesh_end,
+            material_start,
+            material_end,
+            imc_mask: raw.imc_mask,
+            eqp: raw.eqp,
+        });
+    }
+
+    // Pre-seed any previously decoded shared arrays (tile_norm_array, tile_orb_array,
+    // sphere_map_array) so `attach_shared_material_arrays_from_async_resource` hits
+    // in-memory textures without VFS I/O or TEX decoding.
+    let pre_array_len = textures.len();
+    for (path, (tex, tex_id)) in &shared_arrays.entries {
+        if !path_to_texture.contains_key(path) {
+            let index = textures.len();
+            path_to_texture.insert(path.clone(), index);
+            textures.push(tex.clone());
+            texture_ids.push(*tex_id);
+        }
+    }
+    let before_attach = textures.len();
+    attach_shared_material_arrays_from_async_resource(
+        resource,
+        &mut materials,
+        &mut textures,
+        &mut loaded_paths,
+    )
+    .await;
+    for tex in &textures[before_attach..] {
+        let id = crate::assets::store::texture_payload_id(tex);
+        texture_ids.push(id);
+        shared_arrays
+            .entries
+            .entry(tex.path.clone())
+            .or_insert_with(|| (tex.clone(), id));
+    }
+    // Trim any pre-seeded shared arrays not referenced by any material so the
+    // texture array stays identical to a fresh `load_dressed_model`.
+    if textures.len() > pre_array_len {
+        let mut referenced = vec![false; textures.len()];
+        for index in 0..pre_array_len {
+            referenced[index] = true;
+        }
+        for mat in &materials {
+            for &idx in &mat.texture_indices {
+                if let Some(flag) = referenced.get_mut(idx) {
+                    *flag = true;
+                }
+            }
+            for opt in [
+                mat.texture_arrays.tile_normal,
+                mat.texture_arrays.tile_orb,
+                mat.texture_arrays.detail_diffuse,
+                mat.texture_arrays.detail_normal,
+                mat.texture_arrays.sphere_map,
+            ] {
+                if let Some(idx) = opt
+                    && let Some(flag) = referenced.get_mut(idx)
+                {
+                    *flag = true;
+                }
+            }
+        }
+        if referenced.iter().any(|&used| !used) {
+            let mut remap = vec![0usize; textures.len()];
+            let mut new_textures = Vec::with_capacity(textures.len());
+            let mut new_ids = Vec::with_capacity(texture_ids.len());
+            for (old_idx, (tex, id)) in textures.into_iter().zip(texture_ids).enumerate() {
+                if referenced[old_idx] {
+                    remap[old_idx] = new_textures.len();
+                    new_textures.push(tex);
+                    new_ids.push(id);
+                }
+            }
+            for mat in &mut materials {
+                mat.remap_texture_indices(&remap);
+            }
+            textures = new_textures;
+            texture_ids = new_ids;
+        }
+    }
+
+    if meshes.is_empty() {
+        return Err(anyhow::anyhow!("{name} has no renderable model meshes"));
+    }
+
+    let hidden_body_attributes = apply_dressed_visibility(
+        &mut meshes,
+        body_mesh_count,
+        &loaded_pieces,
+        customize,
+    );
+
+    let equipment_material_ranges = loaded_pieces
+        .iter()
+        .map(|piece| EquipmentMaterialRange {
+            item_id: piece.item_id,
+            equip_slot_category: piece.equip_slot_category,
+            material_start: piece.material_start,
+            material_end: piece.material_end,
+        })
+        .collect();
+
+    Ok((
+        DressedCharacterData {
+            model: LoadedModel {
+                item_id: 0,
+                item_name: name.to_owned(),
+                model_main: PackedModelId::from_raw(u64::from(customize.race_code())),
+                model_sub: None,
+                stain_ids: [0, 0],
+                load_diagnostics,
+                loaded_paths,
+                bounds: calculate_model_bounds(&meshes),
+                materials,
+                textures,
+                meshes,
+            },
+            equipment_material_ranges,
+            hidden_body_attributes,
+        },
+        texture_ids,
+    ))
 }

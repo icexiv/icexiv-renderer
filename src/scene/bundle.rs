@@ -59,6 +59,8 @@ pub struct EntityBundle {
     pub center_on_target_ring: bool,
     pub action_pose_mode: ActionPoseMode,
     pub(super) hidden_attributes: std::collections::BTreeSet<String>,
+    pub equipment_material_ranges: Vec<crate::assets::EquipmentMaterialRange>,
+    pub(crate) texture_ids: Option<Vec<crate::assets::AssetId>>,
 }
 
 impl From<ActorAssets> for EntityBundle {
@@ -80,6 +82,8 @@ impl From<ActorAssets> for EntityBundle {
             race_id: data.race_id,
             action_pose_mode: ActionPoseMode::SkeletonLocals,
             hidden_attributes: Default::default(),
+            equipment_material_ranges: data.equipment_material_ranges,
+            texture_ids: data.texture_ids,
         }
     }
 }
@@ -103,11 +107,63 @@ impl From<PropAssets> for EntityBundle {
             race_id: None,
             action_pose_mode: ActionPoseMode::RootTransform,
             hidden_attributes: Default::default(),
+            equipment_material_ranges: Vec::new(),
+            texture_ids: None,
         }
     }
 }
 
 impl EntityBundle {
+    pub(crate) fn dressed_actor_request(
+        customize: &[u8],
+        equipment: &[crate::scene::protocol::EquipmentPieceSpec],
+        appearance: Option<&ActorAppearanceSpec>,
+    ) -> Result<crate::assets::DressedCharacterLoadRequest> {
+        let mut customize: [u8; 26] = customize
+            .to_vec()
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("expected 26 ActorCustomize bytes"))?;
+        match appearance {
+            Some(ActorAppearanceSpec::Hair {
+                feature,
+                color,
+                highlight,
+            }) => {
+                customize[6] = *feature;
+                if let Some(color) = color {
+                    customize[10] = *color;
+                }
+                customize[7] = if highlight.is_some() { 0x80 } else { 0 };
+                customize[11] = highlight.unwrap_or(0);
+            }
+            Some(ActorAppearanceSpec::FacePaint {
+                feature,
+                color,
+                flip,
+            }) => {
+                customize[24] = (feature & 0x7f) | if *flip { 0x80 } else { 0 };
+                customize[25] = *color;
+            }
+            None => {}
+        }
+        let equipment = equipment
+            .iter()
+            .map(|p| ActorPiece {
+                model_main: p.model_main.clone(),
+                model_sub: p.model_sub.clone(),
+                item_id: p.item_id.unwrap_or(0),
+                equip_slot_category: p.resolved_slot_category(),
+                slot_variant: p.slot_variant,
+                stain_ids: p.stain_ids.unwrap_or_default(),
+            })
+            .collect();
+        ActorRequest {
+            customize,
+            equipment,
+        }
+        .dressed()
+    }
+
     /// Load any declarative [`EntityAssetSpec`] from a synchronous [`Resource`].
     pub fn load<R: Resource>(
         source: &mut R,
@@ -134,53 +190,9 @@ impl EntityBundle {
                 appearance,
                 ..
             } => {
-                let mut customize: [u8; 26] = customize
-                    .clone()
-                    .try_into()
-                    .map_err(|_| anyhow::anyhow!("expected 26 ActorCustomize bytes"))?;
-                match appearance {
-                    Some(ActorAppearanceSpec::Hair {
-                        feature,
-                        color,
-                        highlight,
-                    }) => {
-                        customize[6] = *feature;
-                        if let Some(color) = color {
-                            customize[10] = *color;
-                        }
-                        customize[7] = if highlight.is_some() { 0x80 } else { 0 };
-                        customize[11] = highlight.unwrap_or(0);
-                    }
-                    Some(ActorAppearanceSpec::FacePaint {
-                        feature,
-                        color,
-                        flip,
-                    }) => {
-                        customize[24] = (feature & 0x7f) | if *flip { 0x80 } else { 0 };
-                        customize[25] = *color;
-                    }
-                    None => {}
-                }
-                let equipment = equipment
-                    .iter()
-                    .map(|p| ActorPiece {
-                        model_main: p.model_main.clone(),
-                        model_sub: p.model_sub.clone(),
-                        item_id: p.item_id.unwrap_or(0),
-                        equip_slot_category: p.resolved_slot_category(),
-                        slot_variant: p.slot_variant,
-                        stain_ids: p.stain_ids.unwrap_or_default(),
-                    })
-                    .collect();
-                let actor = ActorAssets::load_async(
-                    source,
-                    &ActorRequest {
-                        customize,
-                        equipment,
-                    }
-                    .dressed()?,
-                )
-                .await?;
+                let request =
+                    Self::dressed_actor_request(customize, equipment, appearance.as_ref())?;
+                let actor = ActorAssets::load_async(source, &request).await?;
                 Ok(actor.into())
             }
             EntityAssetSpec::Weapon {
@@ -374,6 +386,29 @@ impl EntityBundle {
             } => hidden_attributes.iter().cloned().collect(),
             _ => Default::default(),
         };
+        let equipment_material_ranges = match spec {
+            StandaloneSpec::Equipment {
+                equip_slot_category,
+                item_id,
+                ..
+            } if !root.model.materials.is_empty() => {
+                vec![crate::assets::EquipmentMaterialRange {
+                    item_id: *item_id,
+                    equip_slot_category: *equip_slot_category,
+                    material_start: 0,
+                    material_end: root.model.materials.len(),
+                }]
+            }
+            StandaloneSpec::Weapon { item_id, .. } if !root.model.materials.is_empty() => {
+                vec![crate::assets::EquipmentMaterialRange {
+                    item_id: *item_id,
+                    equip_slot_category: 1,
+                    material_start: 0,
+                    material_end: root.model.materials.len(),
+                }]
+            }
+            _ => Vec::new(),
+        };
         Ok(Self {
             model: root.model,
             options: root.options,
@@ -391,6 +426,8 @@ impl EntityBundle {
             race_id: None,
             action_pose_mode: ActionPoseMode::RootTransform,
             hidden_attributes,
+            equipment_material_ranges,
+            texture_ids: None,
         })
     }
 }

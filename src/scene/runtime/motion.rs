@@ -852,6 +852,8 @@ mod tests {
                     bind_points: Vec::new(),
                     damage_bounds: Default::default(),
                     vfx_mounts: Default::default(),
+                    equipment_material_ranges: Vec::new(),
+                    texture_ids: None,
                 },
             )
             .unwrap();
@@ -1050,6 +1052,8 @@ mod tests {
                     bind_points: Vec::new(),
                     damage_bounds: Default::default(),
                     vfx_mounts: Default::default(),
+                    equipment_material_ranges: Vec::new(),
+                    texture_ids: None,
                 },
             )
             .unwrap();

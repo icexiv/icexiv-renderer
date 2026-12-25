@@ -44,8 +44,11 @@ pub use equipment::{
     EquipmentModelLoadRequest, load_equipment_model_from_async_resource,
     load_equipment_model_from_resource,
 };
-pub use staining::apply_dressed_piece_stains;
-pub use staining::{StainingTemplates, apply_model_stains};
+pub use staining::{
+    StainingTemplates, apply_dressed_piece_stains, apply_model_stains,
+    load_staining_templates_all, load_staining_templates_all_async,
+};
+pub(crate) use staining::restain_materials_with_templates;
 pub use model_load::ModelLoadRequest;
 pub use weapon::{
     load_weapon_model_from_async_resource, load_weapon_model_from_resource,
@@ -94,7 +97,11 @@ pub use chara::{
 };
 
 pub(crate) use chara::bake_assembly_race_deforms_from_async_resource;
-pub(crate) use outfit::{DressedBindSpace, load_dressed_model};
+pub(crate) use outfit::{
+    DressedBindSpace, RawActorBody, RawEquipmentPiece, SharedMaterialArrayCache,
+    load_dressed_model, load_raw_actor_body_async, load_raw_equipment_piece_async,
+    merge_raw_dressed_model_async,
+};
 mod outfit;
 #[cfg(not(target_arch = "wasm32"))]
 pub use outfit::load_dressed_character_from_game_dir;

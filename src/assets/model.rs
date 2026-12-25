@@ -1152,6 +1152,57 @@ pub enum SpecialParams<'a> {
 }
 
 impl ModelMaterial {
+    /// Remap all internal indices into `LoadedModel::textures` through `map`.
+    /// Used when merging modular actor body and equipment slot components into
+    /// a single deduplicated model texture table.
+    pub(crate) fn remap_texture_indices(&mut self, map: &[usize]) {
+        let remap = |slot: &mut Option<usize>| {
+            if let Some(index) = slot {
+                if let Some(&mapped) = map.get(*index) {
+                    *index = mapped;
+                }
+            }
+        };
+        for index in &mut self.texture_indices {
+            if let Some(&mapped) = map.get(*index) {
+                *index = mapped;
+            }
+        }
+        self.texture_indices.sort_unstable();
+        self.texture_indices.dedup();
+        remap(&mut self.base_color_texture);
+        remap(&mut self.normal_texture);
+        remap(&mut self.mask_texture);
+        remap(&mut self.specular_texture);
+        remap(&mut self.emissive_texture);
+        remap(&mut self.package.toon_ramp_texture);
+        remap(&mut self.package.crest_texture);
+        if let Some(colors) = &mut self.package.character_colors {
+            remap(&mut colors.decal_texture);
+        }
+        remap(&mut self.package.texture_arrays.tile_normal);
+        remap(&mut self.package.texture_arrays.tile_orb);
+        remap(&mut self.package.texture_arrays.detail_diffuse);
+        remap(&mut self.package.texture_arrays.detail_normal);
+        remap(&mut self.package.texture_arrays.sphere_map);
+        remap(&mut self.package.secondary_base_color_texture);
+        remap(&mut self.package.secondary_normal_texture);
+        remap(&mut self.package.skin_diffuse_texture);
+        remap(&mut self.package.skin_normal_texture);
+        remap(&mut self.package.skin_mask_texture);
+        remap(&mut self.package.material_map_texture);
+        remap(&mut self.package.multi_map_texture);
+        remap(&mut self.package.secondary_specular_texture);
+        remap(&mut self.package.environment_texture);
+        remap(&mut self.package.catchlight_texture);
+        remap(&mut self.package.index_texture);
+        remap(&mut self.package.water_wave_texture);
+        remap(&mut self.package.water_wave1_texture);
+        remap(&mut self.package.water_whitecap_texture);
+        remap(&mut self.package.water_caustics_texture);
+        remap(&mut self.package.wrinkle_mask_texture);
+    }
+
     pub fn kind(&self) -> MaterialKind<'_> {
         use CharacterShader as C;
         use MaterialShaderFamily as F;

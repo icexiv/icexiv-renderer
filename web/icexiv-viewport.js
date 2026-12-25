@@ -2,6 +2,7 @@ import {
   actionClipLayers,
   computeCanvasPixelSize,
   probeWebGpuAdapter,
+  resolveEquipmentSlot,
 } from "./scene-recipes.js";
 import {projectFfxivTimeline} from "./icexiv-timeline.js";
 export {
@@ -1211,6 +1212,130 @@ export class IcexivViewport extends HTMLElement {
       visible: Boolean(visible),
     });
     this.frame();
+  }
+
+  /**
+   * Update dye stains in place (`<16 ms`, zero scene/skeleton/mesh/texture rebuild).
+   *
+   * Supports both:
+   * - `setEquipmentStain(entityId, [s1, s2])` for standalone equipment/weapon entities
+   *   (`"item"`, `"item:sub"`, `"item:off"`) or worn-attachment alias IDs (`"gear:body"`).
+   * - `setEquipmentStain(actorId, slot, [s1, s2])` for a specific slot on a dressed actor.
+   */
+  async setEquipmentStain(entity, slotOrStains, maybeStains) {
+    const isTwoArg = maybeStains === undefined
+      && (Array.isArray(slotOrStains) || ArrayBuffer.isView(slotOrStains));
+    const rawStains = isTwoArg ? slotOrStains : maybeStains;
+    if (!rawStains || rawStains.length !== 2) {
+      throw Error("Expected stainIds as a 2-element [stain1, stain2] array");
+    }
+    const stainIds = [Number(rawStains[0]), Number(rawStains[1])];
+    if (!stainIds.every(v => Number.isInteger(v) && v >= 0 && v <= 255)) {
+      throw Error(`Invalid stainIds: expected integers in 0..255, got ${JSON.stringify(rawStains)}`);
+    }
+    await this.#loadTail;
+    if (!this.#scene || !this.#compiled) throw Error("No scene loaded");
+    const target = this.#entityId(entity);
+    const inst = this.#compiled.instances.find(n => n.id === target);
+    if (!inst) throw Error(`Unknown entity: ${entity}`);
+
+    let slot;
+    if (isTwoArg) {
+      const wearSlots = this.#compiled.wearSlots;
+      if (wearSlots && Object.hasOwn(wearSlots, entity)) {
+        slot = wearSlots[entity];
+      }
+    } else {
+      slot = resolveEquipmentSlot(slotOrStains);
+    }
+
+    const payload = {
+      entity: target,
+      ...(slot !== undefined ? { slot } : {}),
+      stainIds,
+    };
+    const result = this.#source
+      ? await this.#withResources(
+          "setEquipmentStain",
+          payload,
+          new Map([["staining/staining", { root: "chara/base_material/stainingtemplate.stm", kind: "staining" }]]),
+          this.#source,
+          this.#loadAbort.signal,
+        )
+      : await this.#send("setEquipmentStain", payload);
+
+    if (inst.asset.kind === "actor" && slot !== undefined && Array.isArray(inst.asset.equipment)) {
+      const piece = inst.asset.equipment.find(p => {
+        const cat = p.slotVariant ? resolveEquipmentSlot(p.slotVariant) : p.equipSlotCategory;
+        return cat === slot;
+      });
+      if (piece) piece.stainIds = [...stainIds];
+    } else if (inst.asset.kind === "equipment" || inst.asset.kind === "weapon") {
+      inst.asset.stainIds = [...stainIds];
+    }
+    this.frame();
+    return result;
+  }
+
+  /**
+   * Equip, replace, or unequip (`null`) a single equipment slot on a live dressed
+   * actor in place, reusing the loaded base skeleton, body/face/hair, unchanged
+   * equipment slots, and current animation timeline phase.
+   */
+  async setActorEquipmentSlot(entity, slot, piece, { signal } = {}) {
+    signal?.throwIfAborted();
+    await this.#loadTail;
+    signal?.throwIfAborted();
+    if (!this.#scene || !this.#compiled || !this.#source) throw Error("No scene loaded");
+    const target = this.#entityId(entity);
+    const inst = this.#compiled.instances.find(n => n.id === target);
+    if (!inst || inst.asset.kind !== "actor") throw Error(`Unknown actor entity: ${entity}`);
+
+    const resolvedSlot = resolveEquipmentSlot(slot);
+    let normalizedPiece = null;
+    if (piece !== null && piece !== undefined) {
+      if (typeof piece !== "object" || typeof piece.modelMain !== "string" || !piece.modelMain) {
+        throw Error("Expected an EquipmentPiece with non-empty modelMain, or null to unequip");
+      }
+      normalizedPiece = {
+        ...(piece.itemId !== undefined ? { itemId: piece.itemId } : {}),
+        modelMain: piece.modelMain,
+        ...(piece.modelSub !== undefined ? { modelSub: piece.modelSub } : {}),
+        equipSlotCategory: resolvedSlot,
+        ...(piece.slotVariant !== undefined ? { slotVariant: piece.slotVariant } : {}),
+        ...(piece.stainIds !== undefined ? { stainIds: [Number(piece.stainIds[0]), Number(piece.stainIds[1])] } : {}),
+      };
+    }
+
+    const signals = [];
+    if (this.#loadAbort) signals.push(this.#loadAbort.signal);
+    if (signal) signals.push(signal);
+    const active = signals.length > 1 ? AbortSignal.any(signals) : (signals[0] ?? new AbortController().signal);
+    const groups = new Map([["actorEquipment/" + target, { root: inst.asset.sklb, kind: "actor" }]]);
+    const result = await this.#withResources(
+      "setActorEquipmentSlot",
+      { entity: target, slot: resolvedSlot, piece: normalizedPiece },
+      groups,
+      this.#source,
+      active,
+    );
+
+    if (Array.isArray(inst.asset.equipment)) {
+      inst.asset.equipment = inst.asset.equipment.filter(p => {
+        const cat = p.slotVariant ? resolveEquipmentSlot(p.slotVariant) : p.equipSlotCategory;
+        return cat !== resolvedSlot;
+      });
+      if (normalizedPiece) inst.asset.equipment.push(normalizedPiece);
+    }
+    if (Array.isArray(result?.residents)) {
+      this.#residents = result.residents;
+      this.#hasResidents = this.#residents.length > 0;
+      this.#residentPlaying = this.#residents.some(r => r.enabled);
+      this.#rebuildTimeline();
+    }
+    this.frame();
+    this.#emit("scenechange", this.sceneControls);
+    return result;
   }
 
   async setActorClip(entity, options) {

@@ -11,7 +11,9 @@ use std::collections::{HashMap, HashSet};
 mod est;
 pub mod face;
 pub(super) mod partial;
+mod wardrobe;
 use partial::PartialRig;
+pub use wardrobe::ActorWardrobe;
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -92,6 +94,8 @@ pub struct ActorAssets {
     pub(super) damage_bounds: super::damage_circle::DamageCircleRig,
     pub(super) bind_points: Vec<crate::assets::avfx::VfxBindPoint>,
     pub(super) vfx_mounts: ModelVfxAttachments,
+    pub equipment_material_ranges: Vec<crate::assets::EquipmentMaterialRange>,
+    pub(crate) texture_ids: Option<Vec<crate::assets::AssetId>>,
 }
 
 #[inline(never)]
@@ -272,6 +276,8 @@ impl ActorAssets {
             options: PreparedModelOptions::default()
                 .with_component_preview_layout(false)
                 .with_enabled_attribute_names(visible),
+            equipment_material_ranges: data.equipment_material_ranges,
+            texture_ids: None,
         })
     }
 

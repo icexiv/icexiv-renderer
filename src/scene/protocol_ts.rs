@@ -382,6 +382,51 @@ export interface CompiledSceneGraph {
   aliases: Record<string, string>;
   wearSlots?: Record<string, number>;
 }
+
+// ---- Hot Wardrobe & Lifecycle Protocol (`v0.7.0`) ----
+
+export interface EquipmentStainResult {
+  updated: boolean;
+  entity: string;
+  slot: number | null;
+  stainIds: [number, number];
+}
+
+export interface ActorEquipmentSlotResult {
+  entity: string;
+  slot: number;
+  visorSupported: boolean;
+  residents: { entity: string; count: number; enabled: boolean }[];
+}
+
+export interface IcexivHotWardrobeApi {
+  /**
+   * In-place dye stain update (`<16 ms`, zero scene/skeleton/mesh/texture rebuild).
+   * - 2-arg form: targets a standalone equipment/weapon entity (`"item"`, `"item:sub"`, `"item:off"`)
+   *   or a worn-attachment alias ID (`"gear:<slotKey>"`).
+   * - 3-arg form: targets a specific equipment slot on a dressed actor.
+   */
+  setEquipmentStain(
+    entity: string,
+    stainIds: readonly [number, number],
+  ): Promise<EquipmentStainResult>;
+  setEquipmentStain(
+    entity: string,
+    slot: EquipmentSlot,
+    stainIds: readonly [number, number],
+  ): Promise<EquipmentStainResult>;
+
+  /**
+   * In-place single-slot equip, replace, or unequip (`null`) on a dressed actor,
+   * reusing the base skeleton, body/face/hair, unchanged slots, and animation phase.
+   */
+  setActorEquipmentSlot(
+    entity: string,
+    slot: EquipmentSlot,
+    piece: EquipmentPiece | null,
+    options?: { signal?: AbortSignal },
+  ): Promise<ActorEquipmentSlotResult>;
+}
 "#
     .to_owned()
 }

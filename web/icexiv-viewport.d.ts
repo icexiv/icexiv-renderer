@@ -2,6 +2,7 @@ export * from "./scene-protocol.js";
 
 import type {
   ActorClipSource,
+  ActorEquipmentSlotResult,
   BackgroundMode,
   Basis,
   CameraState,
@@ -11,6 +12,7 @@ import type {
   EquipmentSlot,
   EquipmentSlotName,
   EquipmentSlotVariant,
+  EquipmentStainResult,
   Matrix,
   RenderCapabilities,
   RenderSettingValue,
@@ -378,6 +380,24 @@ export class IcexivViewport extends HTMLElement {
   /** Show or hide submeshes matching an MDL attribute name (e.g. `"atr_arrow"`), preserving unrelated hidden mesh indices. */
   setVisor(entity: string, enabled: boolean, immediate?: boolean): Promise<void>;
   setAttributeVisible(entity: string, attribute: string, visible: boolean): Promise<void>;
+  /**
+   * In-place dye stain update (`<16 ms`, zero scene/skeleton/mesh/texture rebuild).
+   * - 2-arg form: targets a standalone equipment/weapon entity (`"item"`, `"item:sub"`, `"item:off"`)
+   *   or a worn-attachment alias ID (`"gear:<slotKey>"`).
+   * - 3-arg form: targets a specific equipment slot on a dressed actor.
+   */
+  setEquipmentStain(entity: string, stainIds: readonly [number, number]): Promise<EquipmentStainResult>;
+  setEquipmentStain(entity: string, slot: EquipmentSlot, stainIds: readonly [number, number]): Promise<EquipmentStainResult>;
+  /**
+   * In-place single-slot equip, replace, or unequip (`null`) on a dressed actor,
+   * reusing the base skeleton, body/face/hair, unchanged slots, and animation phase.
+   */
+  setActorEquipmentSlot(
+    entity: string,
+    slot: EquipmentSlot,
+    piece: EquipmentPiece | null,
+    options?: { signal?: AbortSignal },
+  ): Promise<ActorEquipmentSlotResult>;
   setTransportEntity(entity: string): Promise<void>;
   entityWorld(entity: string, bone?: string): Promise<Float32Array>;
   entityState(entity: string): Promise<{ world: Float32Array; weaponAnimations: {occurrence: number; target: number; animation: number; localSeconds: number}[]; visible: boolean; time: number; actionTime: number | null; actionId: string | null; actionClip: {name: string; start: number; end: number; occurrence: number} | null; finished: boolean | null }>;
