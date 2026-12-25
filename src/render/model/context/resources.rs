@@ -54,6 +54,8 @@ pub(super) struct PipelineCache {
     pub(super) vfx_soft_pipelines: HashMap<VfxSoftPipelineKey, wgpu::RenderPipeline>,
     pub(super) vfx_decal_shader: Option<wgpu::ShaderModule>,
     pub(super) vfx_decal_pipelines: HashMap<VfxBlendMode, wgpu::RenderPipeline>,
+    pub(super) scatter_pipelines: sss::ScatterPipelines,
+    pub(super) oit_pipeline: Option<wgpu::RenderPipeline>,
 }
 pub(super) struct RenderTargets {
     pub(super) maps: visibility::Maps,

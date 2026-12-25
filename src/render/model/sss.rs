@@ -78,12 +78,6 @@ impl Layer {
     }
 }
 
-struct Filters {
-    scratch: wgpu::TextureView,
-    pipelines: [wgpu::RenderPipeline; 2],
-    layout: wgpu::BindGroupLayout,
-}
-
 pub(super) fn entries(fur: bool, samples: u32) -> Vec<wgpu::BindGroupLayoutEntry> {
     let mut list: Vec<_> = (0..=5)
         .filter(|&binding| match binding {
@@ -128,93 +122,120 @@ pub(super) fn entries(fur: bool, samples: u32) -> Vec<wgpu::BindGroupLayoutEntry
     list
 }
 
-impl Filters {
-    fn new(ctx: &ModelRenderContext, size: [u32; 2], fur: bool) -> Self {
-        let device = &ctx.gpu.device;
-        let samples = ctx.gpu.msaa_samples;
-        let code = match (fur, samples == 4) {
-            (true, false) => include_str!(concat!(env!("OUT_DIR"), "/fur_1x.wgsl")),
-            (true, true) => include_str!(concat!(env!("OUT_DIR"), "/fur_4x.wgsl")),
-            (false, false) => include_str!(concat!(env!("OUT_DIR"), "/sss_1x.wgsl")),
-            (false, true) => include_str!(concat!(env!("OUT_DIR"), "/sss_4x.wgsl")),
-        };
-        let label = if fur {
-            "fur scene snapshot"
-        } else {
-            "horizontal diffusion"
-        };
+#[derive(Default)]
+pub(super) struct ScatterPipelines {
+    fur_shader: Option<wgpu::ShaderModule>,
+    fur_layout: Option<(wgpu::BindGroupLayout, wgpu::PipelineLayout)>,
+    fur_directional: Option<wgpu::RenderPipeline>,
+    fur_finish: Option<wgpu::RenderPipeline>,
+    diffusion_layout: Option<wgpu::BindGroupLayout>,
+    diffusion_pipelines: Option<[wgpu::RenderPipeline; 2]>,
+    surfaces: HashMap<(MaterialLayoutKind, bool, bool), SurfacePipeline>,
+}
+
+impl ScatterPipelines {
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    fn create_filter_pipeline(
+        device: &wgpu::Device,
+        module: &wgpu::ShaderModule,
+        pipeline_layout: &wgpu::PipelineLayout,
+        entry: &str,
+        samples: u32,
+    ) -> wgpu::RenderPipeline {
+        let mut target: wgpu::ColorTargetState = POST_FORMAT.into();
+        if entry == "fs_y" {
+            target.blend = Some(wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent::REPLACE,
+            });
+            target.write_mask = wgpu::ColorWrites::COLOR;
+        }
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(entry),
+            layout: Some(pipeline_layout),
+            vertex: wgpu::VertexState {
+                module,
+                entry_point: Some("vs_filter"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some(entry),
+                targets: &[Some(target)],
+                compilation_options: Default::default(),
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState {
+                count: if entry == "fs_x" { 1 } else { samples },
+                ..Default::default()
+            },
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    fn ensure_fur(&mut self, device: &wgpu::Device, samples: u32, need_finish: bool) {
+        let label = "fur scene snapshot";
+        let module = self.fur_shader.get_or_insert_with(|| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(shaders::fur(samples == 4).into()),
+            })
+        });
+        let (_, pipeline_layout) = self.fur_layout.get_or_insert_with(|| {
+            let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries: &entries(true, samples),
+            });
+            let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                immediate_size: 0,
+                bind_group_layouts: &[Some(&layout)],
+            });
+            (layout, pl)
+        });
+        self.fur_directional.get_or_insert_with(|| {
+            Self::create_filter_pipeline(device, module, pipeline_layout, "fs_directional", samples)
+        });
+        if need_finish {
+            self.fur_finish.get_or_insert_with(|| {
+                Self::create_filter_pipeline(device, module, pipeline_layout, "fs_finish", samples)
+            });
+        }
+    }
+
+    fn ensure_diffusion(&mut self, device: &wgpu::Device, samples: u32) {
+        if self.diffusion_pipelines.is_some() {
+            return;
+        }
+        let label = "horizontal diffusion";
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(label),
-            source: wgpu::ShaderSource::Wgsl(code.into()),
+            source: wgpu::ShaderSource::Wgsl(shaders::sss(samples == 4).into()),
         });
-        let scratch = texture(
-            device,
-            label,
-            size,
-            1,
-            if fur {
-                wgpu::TextureUsages::COPY_DST
-            } else {
-                wgpu::TextureUsages::RENDER_ATTACHMENT
-            },
-        );
-        let entries = if fur {
-            ["fs_directional", "fs_finish"]
-        } else {
-            ["fs_x", "fs_y"]
-        };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some(label),
-            entries: &self::entries(fur, samples),
+            entries: &entries(false, samples),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some(label),
             immediate_size: 0,
             bind_group_layouts: &[Some(&layout)],
         });
-        let pipelines = entries.map(|entry| {
-            let mut target: wgpu::ColorTargetState = POST_FORMAT.into();
-            if entry == "fs_y" {
-                target.blend = Some(wgpu::BlendState {
-                    color: wgpu::BlendComponent {
-                        src_factor: wgpu::BlendFactor::One,
-                        dst_factor: wgpu::BlendFactor::One,
-                        operation: wgpu::BlendOperation::Add,
-                    },
-                    alpha: wgpu::BlendComponent::REPLACE,
-                });
-                target.write_mask = wgpu::ColorWrites::COLOR;
-            }
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(entry),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("vs_filter"),
-                    buffers: &[],
-                    compilation_options: Default::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some(entry),
-                    targets: &[Some(target)],
-                    compilation_options: Default::default(),
-                }),
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState {
-                    count: if entry == "fs_x" { 1 } else { samples },
-                    ..Default::default()
-                },
-                multiview_mask: None,
-                cache: None,
-            })
+        let pipelines = ["fs_x", "fs_y"].map(|entry| {
+            Self::create_filter_pipeline(device, &module, &pipeline_layout, entry, samples)
         });
-        Self {
-            scratch,
-            pipelines,
-            layout,
-        }
+        self.diffusion_layout = Some(layout);
+        self.diffusion_pipelines = Some(pipelines);
     }
 }
 
@@ -222,109 +243,137 @@ pub(super) struct ScatterPass {
     viewport: [u32; 2],
     guide: Layer,
     light: Layer,
-    fur: Option<Filters>,
-    diffusion: Option<Filters>,
-    surfaces: HashMap<(MaterialLayoutKind, bool, bool), SurfacePipeline>,
+    fur_scratch: Option<wgpu::TextureView>,
+    diffusion_scratch: Option<wgpu::TextureView>,
 }
 
 impl ScatterPass {
     pub(super) fn release_inactive(&mut self, plan: &FramePlan) {
         if !plan.active(Phase::Diffusion) {
-            self.diffusion = None;
+            self.diffusion_scratch = None;
         }
         if !plan.active(Phase::FurSnapshot) {
-            self.fur = None;
+            self.fur_scratch = None;
         }
     }
 
     pub(super) fn prepare(
-        ctx: &ModelRenderContext,
+        ctx: &mut ModelRenderContext,
         old: Option<Self>,
         viewport: [u32; 2],
         plan: &FramePlan,
         keys: Vec<(MaterialLayoutKind, bool, bool)>,
     ) -> Self {
-        let device = &ctx.gpu.device;
         let samples = ctx.gpu.msaa_samples;
-        let layer = |name| {
-            let make = |n| {
-                texture(
-                    device,
-                    name,
-                    viewport,
-                    n,
-                    wgpu::TextureUsages::RENDER_ATTACHMENT,
-                )
-            };
-            Layer {
-                resolved: make(1),
-                msaa: (samples > 1).then(|| make(samples)),
-            }
-        };
         let mut result = old
             .filter(|p| p.viewport == viewport)
-            .unwrap_or_else(|| Self {
-                viewport,
-                guide: layer("scatter guide"),
-                light: layer("scatter light and depth"),
-                fur: None,
-                diffusion: None,
-                surfaces: HashMap::new(),
+            .unwrap_or_else(|| {
+                let device = &ctx.gpu.device;
+                let layer = |name| {
+                    let make = |n| {
+                        texture(
+                            device,
+                            name,
+                            viewport,
+                            n,
+                            wgpu::TextureUsages::RENDER_ATTACHMENT,
+                        )
+                    };
+                    Layer {
+                        resolved: make(1),
+                        msaa: (samples > 1).then(|| make(samples)),
+                    }
+                };
+                Self {
+                    viewport,
+                    guide: layer("scatter guide"),
+                    light: layer("scatter light and depth"),
+                    fur_scratch: None,
+                    diffusion_scratch: None,
+                }
             });
         if plan.active(Phase::FurSnapshot) {
-            result
-                .fur
-                .get_or_insert_with(|| Filters::new(ctx, viewport, true));
+            ctx.pipelines.scatter_pipelines.ensure_fur(
+                &ctx.gpu.device,
+                samples,
+                plan.active(Phase::FurFinish),
+            );
+            result.fur_scratch.get_or_insert_with(|| {
+                texture(
+                    &ctx.gpu.device,
+                    "fur scene snapshot",
+                    viewport,
+                    1,
+                    wgpu::TextureUsages::COPY_DST,
+                )
+            });
         }
         if plan.active(Phase::Diffusion) {
-            result
-                .diffusion
-                .get_or_insert_with(|| Filters::new(ctx, viewport, false));
+            ctx.pipelines
+                .scatter_pipelines
+                .ensure_diffusion(&ctx.gpu.device, samples);
+            result.diffusion_scratch.get_or_insert_with(|| {
+                texture(
+                    &ctx.gpu.device,
+                    "horizontal diffusion",
+                    viewport,
+                    1,
+                    wgpu::TextureUsages::RENDER_ATTACHMENT,
+                )
+            });
         }
         for (layout, cull, receiver) in keys {
             let decal = receiver && plan.active(Phase::DecalSeed);
-            result
+            if ctx
+                .pipelines
+                .scatter_pipelines
                 .surfaces
-                .entry((layout, cull, decal))
-                .or_insert_with(|| {
-                    let projected;
-                    let pipeline_layout = if decal {
-                        projected =
-                            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                                label: Some("projected scattering surface"),
-                                immediate_size: 0,
-                                bind_group_layouts: &[
-                                    Some(
-                                        &ctx.targets
-                                            .material_decals
-                                            .as_ref()
-                                            .unwrap()
-                                            .camera_layout,
-                                    ),
-                                    Some(&ctx.gpu.material_bind_group_layout[&layout]),
-                                    Some(&ctx.gpu.joint_bind_group_layout),
-                                    Some(&ctx.gpu.surface_overlay_bind_group_layout),
-                                ],
-                            });
-                        &projected
-                    } else {
-                        &ctx.gpu.model_pipeline_layout[&layout]
-                    };
-                    create_model_pipeline_with_fragment_entry(
-                        device,
-                        ctx.model_shader(layout, false),
-                        pipeline_layout,
-                        "scattering MRT",
-                        ModelPipelineBlend::Opaque,
-                        if decal {
-                            "fs_scatter_decal"
-                        } else {
-                            "fs_scatter"
-                        },
-                        cull,
-                        samples,
-                    )
+                .contains_key(&(layout, cull, decal))
+            {
+                continue;
+            }
+            let shader = ctx.model_shader(layout, false).clone();
+            let device = &ctx.gpu.device;
+            let projected;
+            let pipeline_layout = if decal {
+                projected = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("projected scattering surface"),
+                    immediate_size: 0,
+                    bind_group_layouts: &[
+                        Some(
+                            &ctx.targets
+                                .material_decals
+                                .as_ref()
+                                .unwrap()
+                                .camera_layout,
+                        ),
+                        Some(&ctx.gpu.material_bind_group_layout[&layout]),
+                        Some(&ctx.gpu.joint_bind_group_layout),
+                        Some(&ctx.gpu.surface_overlay_bind_group_layout),
+                    ],
                 });
+                &projected
+            } else {
+                &ctx.gpu.model_pipeline_layout[&layout]
+            };
+            let pipeline = create_model_pipeline_with_fragment_entry(
+                device,
+                &shader,
+                pipeline_layout,
+                "scattering MRT",
+                ModelPipelineBlend::Opaque,
+                if decal {
+                    "fs_scatter_decal"
+                } else {
+                    "fs_scatter"
+                },
+                cull,
+                samples,
+            );
+            ctx.pipelines
+                .scatter_pipelines
+                .surfaces
+                .insert((layout, cull, decal), pipeline);
         }
         result
     }
@@ -388,7 +437,9 @@ impl ScatterPass {
                 );
                 state.set_vertex_buffer(&mut pass, &m.asset.vertex_buffer);
                 state.set_index_buffer(&mut pass, &m.asset.index_buffer);
-                self.surfaces[&(b.layout, !b.render_backfaces(), decal.is_some())].draw_cached(
+                ctx.pipelines.scatter_pipelines.surfaces
+                    [&(b.layout, !b.render_backfaces(), decal.is_some())]
+                .draw_cached(
                     &mut pass,
                     &mut state,
                     (i, m),
@@ -411,27 +462,38 @@ impl ScatterPass {
         resolve: bool,
     ) {
         if phase == Phase::FurSnapshot {
-            target.snapshot_scene(encoder, self.fur.as_ref().unwrap().scratch.texture());
+            target.snapshot_scene(encoder, self.fur_scratch.as_ref().unwrap().texture());
             encoder.stats.fur_copy_bytes +=
                 u64::from(self.viewport[0]) * u64::from(self.viewport[1]) * 8;
             return;
         }
         let diffuse = phase == Phase::Diffusion;
-        let filters = if diffuse {
-            self.diffusion.as_ref()
-        } else {
-            self.fur.as_ref()
-        }
-        .unwrap();
-        for (i, pipeline) in filters.pipelines.iter().enumerate() {
-            if !diffuse && (i == 1) != (phase == Phase::FurFinish) {
-                continue;
-            }
-            let horizontal = diffuse && i == 0;
+        let sp = &ctx.pipelines.scatter_pipelines;
+        let (scratch, layout, steps): (&wgpu::TextureView, &wgpu::BindGroupLayout, Vec<(&wgpu::RenderPipeline, bool)>) =
+            if diffuse {
+                let pipes = sp.diffusion_pipelines.as_ref().unwrap();
+                (
+                    self.diffusion_scratch.as_ref().unwrap(),
+                    sp.diffusion_layout.as_ref().unwrap(),
+                    vec![(&pipes[0], true), (&pipes[1], false)],
+                )
+            } else {
+                let pipe = if phase == Phase::FurFinish {
+                    sp.fur_finish.as_ref().unwrap()
+                } else {
+                    sp.fur_directional.as_ref().unwrap()
+                };
+                (
+                    self.fur_scratch.as_ref().unwrap(),
+                    &sp.fur_layout.as_ref().unwrap().0,
+                    vec![(pipe, false)],
+                )
+            };
+        for (pipeline, horizontal) in steps {
             let source = if horizontal {
                 &self.light.resolved
             } else {
-                &filters.scratch
+                scratch
             };
             let mut views = vec![&self.guide.resolved, &self.light.resolved, source];
             views.extend(self.guide.msaa.iter());
@@ -462,7 +524,7 @@ impl ScatterPass {
                 &ctx.gpu.device,
                 &wgpu::BindGroupDescriptor {
                     label: Some("scatter filter inputs"),
-                    layout: &filters.layout,
+                    layout,
                     entries: &entries,
                 },
             );
@@ -470,7 +532,7 @@ impl ScatterPass {
                 target.post_process_write(
                     encoder,
                     "horizontal diffusion",
-                    &filters.scratch,
+                    scratch,
                     wgpu::Color::TRANSPARENT,
                 )
             } else {
@@ -508,11 +570,11 @@ impl ModelRenderContext {
             ("light", p.light.resolved.texture()),
             ("guide", p.guide.resolved.texture()),
         ];
-        if let Some(d) = &p.diffusion {
-            out.push(("horizontal", d.scratch.texture()));
+        if let Some(d) = &p.diffusion_scratch {
+            out.push(("horizontal", d.texture()));
         }
-        if let Some(f) = &p.fur {
-            out.push(("fur", f.scratch.texture()));
+        if let Some(f) = &p.fur_scratch {
+            out.push(("fur", f.texture()));
         }
         out
     }

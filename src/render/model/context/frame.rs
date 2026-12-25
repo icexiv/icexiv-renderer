@@ -792,6 +792,8 @@ impl ModelRenderContext {
         if (plan.active(Phase::Shadow) || plan.active(Phase::AmbientOcclusion))
             && let Some(mut pass) = self.targets.visibility.take()
         {
+            let has_shadow = plan.active(Phase::Shadow);
+            let has_ao = plan.active(Phase::AmbientOcclusion);
             for b in casters().filter(|b| {
                 b.draw_role.renders_in_main_pass()
                     && matches!(
@@ -799,7 +801,12 @@ impl ModelRenderContext {
                         PreparedRenderPass::Opaque | PreparedRenderPass::Cutout
                     )
             }) {
-                pass.prepare_layout(self, b.layout);
+                if has_shadow {
+                    pass.prepare_layout(self, b.layout, false);
+                }
+                if has_ao {
+                    pass.prepare_layout(self, b.layout, !b.render_backfaces());
+                }
             }
             self.targets.visibility = Some(pass);
         }
@@ -832,6 +839,7 @@ impl ModelRenderContext {
         if plan.active(Phase::Accumulate) {
             oit::Oit::prepare(
                 &mut self.targets.oit,
+                &mut self.pipelines.oit_pipeline,
                 &self.gpu.device,
                 viewport,
                 self.gpu.msaa_samples,
@@ -929,8 +937,16 @@ impl ModelRenderContext {
                 filters,
             );
         }
-        if plan.active(Phase::Lens) && self.targets.lens.is_none() {
-            self.targets.lens = Some(lens::LensPass::new(&self.gpu.device, self.gpu.msaa_samples));
+        if plan.active(Phase::Lens) {
+            let lens = self
+                .targets
+                .lens
+                .get_or_insert_with(|| lens::LensPass::new(&self.gpu.device, self.gpu.msaa_samples));
+            lens.prepare_pipelines(
+                &self.gpu.device,
+                options.taa_enabled,
+                options.depth_of_field.is_some(),
+            );
         }
         if options.taa_enabled {
             self.targets.lens.as_mut().unwrap().prepare_history(

@@ -30,6 +30,7 @@ mod grading;
 pub use grading::ColorLut;
 mod pipelines;
 mod postprocess;
+pub(crate) mod shaders;
 pub(crate) mod document;
 mod scene_effects;
 mod vfx;

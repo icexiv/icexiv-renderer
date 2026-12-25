@@ -2,8 +2,9 @@
 # Build the unified WebGPU SDK (single WASM + static JS copies).
 build:
 	rm -rf pkg
-	cargo build --locked --release -j4 --target wasm32-unknown-unknown
-	wasm-bindgen --target web --out-dir pkg "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/icexiv_renderer.wasm"
+	cargo build --locked --profile wasm-release --lib -j4 --target wasm32-unknown-unknown
+	wasm-bindgen --target web --out-dir pkg "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/wasm-release/icexiv_renderer.wasm"
+	wasm-opt -O1 --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-multivalue --enable-reference-types -o pkg/icexiv_renderer_bg.wasm pkg/icexiv_renderer_bg.wasm
 	cp web/icexiv-viewport.js web/icexiv-viewport.d.ts web/scene-protocol.d.ts web/scene-recipes.js web/icexiv-controls.js web/icexiv-timeline.js web/effect-worker.js pkg/
 
 # Validate all compiled OUT_DIR/*.wgsl modules against real Chromium WebGPU (Dawn/Tint).

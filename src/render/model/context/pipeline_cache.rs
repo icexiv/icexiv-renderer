@@ -19,9 +19,7 @@ impl ModelRenderContext {
             self.pipelines.post_shader = Some(self.gpu.device.create_shader_module(
                 wgpu::ShaderModuleDescriptor {
                     label: Some("model postprocess shader"),
-                    source: wgpu::ShaderSource::Wgsl(
-                        include_str!(concat!(env!("OUT_DIR"), "/postprocess.wgsl")).into(),
-                    ),
+                    source: wgpu::ShaderSource::Wgsl(shaders::postprocess().into()),
                 },
             ));
         }
@@ -100,9 +98,7 @@ impl ModelRenderContext {
                     .device
                     .create_shader_module(wgpu::ShaderModuleDescriptor {
                         label: Some("environment sky"),
-                        source: wgpu::ShaderSource::Wgsl(
-                            include_str!(concat!(env!("OUT_DIR"), "/sky.wgsl")).into(),
-                        ),
+                        source: wgpu::ShaderSource::Wgsl(shaders::sky().into()),
                     })
             })
             .clone();
@@ -326,9 +322,7 @@ impl ModelRenderContext {
             self.pipelines.vfx_shader = Some(self.gpu.device.create_shader_module(
                 wgpu::ShaderModuleDescriptor {
                     label: Some("model vfx particle shader"),
-                    source: wgpu::ShaderSource::Wgsl(
-                        include_str!(concat!(env!("OUT_DIR"), "/vfx.wgsl")).into(),
-                    ),
+                    source: wgpu::ShaderSource::Wgsl(shaders::vfx().into()),
                 },
             ));
         }
@@ -478,11 +472,7 @@ impl ModelRenderContext {
         }
         if !decals.is_empty() {
             if self.pipelines.vfx_decal_shader.is_none() {
-                let src = if self.gpu.msaa_samples > 1 {
-                    include_str!(concat!(env!("OUT_DIR"), "/vfx_decal_4x.wgsl"))
-                } else {
-                    include_str!(concat!(env!("OUT_DIR"), "/vfx_decal_1x.wgsl"))
-                };
+                let src = shaders::vfx_decal(self.gpu.msaa_samples > 1);
                 self.pipelines.vfx_decal_shader = Some(self.gpu.device.create_shader_module(
                     wgpu::ShaderModuleDescriptor {
                         label: Some("model vfx decal shader"),
