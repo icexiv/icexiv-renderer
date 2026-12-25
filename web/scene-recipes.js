@@ -166,3 +166,79 @@ export function applyActionSequenceTiming(payload, timing) {
   }
   return payload;
 }
+
+const SOFTWARE_RENDERER_PATTERNS = [
+  "swiftshader",
+  "llvmpipe",
+  "lavapipe",
+  "software",
+  "microsoft basic render",
+];
+const WARP_TOKEN_PATTERN = /(?:^|[^a-z0-9])warp(?:[^a-z0-9]|$)/i;
+
+/** Return true when a GPU adapter metadata string names a known CPU/software renderer. */
+export function isSoftwareRendererText(text) {
+  if (typeof text !== "string" || !text) return false;
+  const lower = text.toLowerCase();
+  if (SOFTWARE_RENDERER_PATTERNS.some(pattern => lower.includes(pattern))) return true;
+  return WARP_TOKEN_PATTERN.test(lower);
+}
+
+/** Normalize browser WebGPU adapter metadata and classify software fallback renderers. */
+export function classifyWebGpuAdapter(adapter, info = adapter?.info) {
+  const rawInfo = info && typeof info === "object" ? info : null;
+  const normalizedInfo = rawInfo ? {
+    vendor: typeof rawInfo.vendor === "string" ? rawInfo.vendor : "",
+    architecture: typeof rawInfo.architecture === "string" ? rawInfo.architecture : "",
+    device: typeof rawInfo.device === "string" ? rawInfo.device : "",
+    description: typeof rawInfo.description === "string" ? rawInfo.description : "",
+  } : null;
+  const isFallbackAdapter = Boolean(
+    adapter?.isFallbackAdapter === true || rawInfo?.isFallbackAdapter === true,
+  );
+  const softwareByInfo = normalizedInfo
+    ? [
+        normalizedInfo.vendor,
+        normalizedInfo.architecture,
+        normalizedInfo.device,
+        normalizedInfo.description,
+      ].some(isSoftwareRendererText)
+    : false;
+  return {
+    isFallbackAdapter,
+    softwareFallback: isFallbackAdapter || softwareByInfo,
+    info: normalizedInfo,
+  };
+}
+
+/** Probe navigator.gpu once for fallback-adapter and adapter info metadata. */
+export async function probeWebGpuAdapter(gpu = globalThis.navigator?.gpu) {
+  if (!gpu || typeof gpu.requestAdapter !== "function") return null;
+  try {
+    const adapter = await gpu.requestAdapter();
+    if (!adapter) return null;
+    let info = adapter.info ?? null;
+    if (!info && typeof adapter.requestAdapterInfo === "function") {
+      try { info = await adapter.requestAdapterInfo(); } catch {}
+    }
+    return classifyWebGpuAdapter(adapter, info);
+  } catch {
+    return null;
+  }
+}
+
+/** Compute canvas backing pixel dimensions; clamp auto-tier DPR to <= 1.0 on software fallback adapters. */
+export function computeCanvasPixelSize(
+  cssWidth,
+  cssHeight,
+  dpr = 1,
+  { softwareFallback = false, qualityTier = "auto" } = {},
+) {
+  const width = Number.isFinite(cssWidth) && cssWidth > 0 ? cssWidth : 0;
+  const height = Number.isFinite(cssHeight) && cssHeight > 0 ? cssHeight : 0;
+  const rawDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+  const autoTier = !qualityTier || qualityTier === "auto";
+  const maxDpr = softwareFallback && autoTier ? 1 : 2.5;
+  const ratio = Math.min(rawDpr, maxDpr, 2560 / Math.max(1, width, height));
+  return [Math.max(1, Math.round(width * ratio)), Math.max(1, Math.round(height * ratio))];
+}

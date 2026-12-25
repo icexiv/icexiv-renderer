@@ -1,6 +1,17 @@
-import {actionClipLayers} from "./scene-recipes.js";
+import {
+  actionClipLayers,
+  computeCanvasPixelSize,
+  probeWebGpuAdapter,
+} from "./scene-recipes.js";
 import {projectFfxivTimeline} from "./icexiv-timeline.js";
-export {heldAttachment, mountedScene} from "./scene-recipes.js";
+export {
+  classifyWebGpuAdapter,
+  computeCanvasPixelSize,
+  heldAttachment,
+  isSoftwareRendererText,
+  mountedScene,
+  probeWebGpuAdapter,
+} from "./scene-recipes.js";
 const STUDIO_RGB=[37,44,49];
 const STUDIO_HEX="#252c31";
 
@@ -281,7 +292,7 @@ export class IcexivViewport extends HTMLElement {
   #assembling = false;
   #actionTimelines=new Map(); #focus; #actionTimeline = null;
   #resourceCache = new ResourceCache();
-  #logs=[]; #depRuns=[]; #lastGpuDiagnostics=null; #lastError=null; #deviceLoss=null;
+  #logs=[]; #depRuns=[]; #lastGpuDiagnostics=null; #adapterProbe=null; #lastError=null; #deviceLoss=null;
   #pushLog(entry) {
     if (!entry) return;
     if (this.#logs.length >= MAX_VIEWPORT_LOGS) this.#logs.shift();
@@ -342,6 +353,22 @@ export class IcexivViewport extends HTMLElement {
   get timeline() { return this.#timeline; }
   get zoom() { return this.#zoom; }
   get residentEnabled() { return this.#residentPlaying; }
+  get isFallbackAdapter() {
+    return Boolean(
+      this.#lastGpuDiagnostics?.isFallbackAdapter
+      || this.#lastGpuDiagnostics?.adapter?.isFallbackAdapter
+      || this.#adapterProbe?.isFallbackAdapter
+    );
+  }
+  get softwareFallback() {
+    return Boolean(
+      this.#lastGpuDiagnostics?.softwareFallback
+      || this.#lastGpuDiagnostics?.adapter?.softwareFallback
+      || this.#lastGpuDiagnostics?.deviceCapabilities?.softwareFallback
+      || this.#adapterProbe?.softwareFallback
+      || this.isFallbackAdapter
+    );
+  }
   get shadowsEnabled() { return this.#lightingEffects.shadowsEnabled; }
   get ssaoEnabled() { return this.#lightingEffects.ssaoEnabled; }
   setShadowsEnabled(value) { return this.#setVisibility("shadowsEnabled", value); }
@@ -765,8 +792,10 @@ export class IcexivViewport extends HTMLElement {
 
   #resize() {
     const c = this.shadowRoot.querySelector("canvas"), box = c.getBoundingClientRect();
-    const ratio = Math.min(devicePixelRatio || 1, 2.5, 2560 / Math.max(1, box.width, box.height));
-    return [Math.max(1, Math.round(box.width * ratio)), Math.max(1, Math.round(box.height * ratio))];
+    return computeCanvasPixelSize(box.width, box.height, globalThis.devicePixelRatio || 1, {
+      softwareFallback: this.softwareFallback,
+      qualityTier: this.#frameOptions?.qualityTier,
+    });
   }
 
   async #withResources(type, args, groups, source, signal) {
@@ -804,6 +833,8 @@ export class IcexivViewport extends HTMLElement {
     this.#canvasUsed = true;
     const worker = this.#worker = new Worker(new URL("./effect-worker.js" + sdkSearch, import.meta.url), { type: "module" });
     this.#deviceLoss = null;
+    this.#lastGpuDiagnostics = null;
+    this.#adapterProbe = null;
     worker.onmessage = ({ data }) => {
       if (data.readBatch) {
         const {id, batch, group, requests} = data.readBatch;
@@ -840,13 +871,25 @@ export class IcexivViewport extends HTMLElement {
       this.#pending.clear();
       this.#emit("error", error);
     };
-    const capabilities = await this.getRenderCapabilities();
+    const [capabilities, adapterProbe] = await Promise.all([
+      this.getRenderCapabilities(),
+      probeWebGpuAdapter(),
+    ]);
+    this.#adapterProbe = adapterProbe;
     if (this.#msaaSamples === null) {
       const msaa = capabilities.settings.find(setting => setting.id === "msaa");
       if (!msaa) throw Error("Renderer did not advertise MSAA settings");
       this.#msaaSamples = msaa.default;
     }
-    await this.#send("openScene", {canvas, msaaSamples: this.#msaaSamples}, [canvas]);
+    await this.#send("openScene", {
+      canvas,
+      msaaSamples: this.#msaaSamples,
+      ...(adapterProbe ? {
+        isFallbackAdapter: adapterProbe.isFallbackAdapter,
+        softwareFallback: adapterProbe.softwareFallback,
+        adapterInfo: adapterProbe.info,
+      } : {}),
+    }, [canvas]);
     if (this.#lens) await this.#send("setDepthOfField", {lens: this.#lens});
     if (this.#colorLut) await this.#send("setColorLut", this.#colorLut);
     for (const [setting, value] of Object.entries(this.#lightingEffects)) {
@@ -1632,15 +1675,34 @@ export class IcexivViewport extends HTMLElement {
       if (workerSnap?.gpu) this.#lastGpuDiagnostics = workerSnap.gpu;
       if (workerSnap?.deviceLoss) this.#deviceLoss = workerSnap.deviceLoss;
     }
+    const isFallbackAdapter = this.isFallbackAdapter;
+    const softwareFallback = this.softwareFallback;
     const gpu = this.#lastGpuDiagnostics
       ? {
           ...this.#lastGpuDiagnostics,
+          isFallbackAdapter,
+          softwareFallback,
           panics: workerSnap?.panics?.length ? workerSnap.panics : (this.#lastGpuDiagnostics.panics ?? []),
         }
-      : (workerSnap?.panics?.length ? { panics: workerSnap.panics } : null);
+      : (workerSnap?.panics?.length || this.#adapterProbe
+          ? {
+              isFallbackAdapter,
+              softwareFallback,
+              ...(this.#adapterProbe?.info ? {
+                adapter: {
+                  webgpuInfo: { ...this.#adapterProbe.info },
+                  isFallbackAdapter,
+                  softwareFallback,
+                },
+              } : {}),
+              panics: workerSnap?.panics ?? [],
+            }
+          : null);
     return {
       loaded: this.#loaded,
       workerActive: Boolean(this.#worker),
+      isFallbackAdapter,
+      softwareFallback,
       deviceLoss: this.#deviceLoss ?? null,
       lastError: this.#lastError ? { ...this.#lastError } : null,
       gpu,

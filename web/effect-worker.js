@@ -2,7 +2,12 @@ import init, {
   SceneViewportEngine, SkeletonClip,
   c010_windows, c198_windows, compile_scene_document, render_capabilities, wasm_panics,
 } from "./icexiv_renderer.js";
-import {applyActionSequenceTiming, createActionPoseSampler} from "./scene-recipes.js";
+import {
+  applyActionSequenceTiming,
+  classifyWebGpuAdapter,
+  createActionPoseSampler,
+  probeWebGpuAdapter,
+} from "./scene-recipes.js";
 
 const MAX_WORKER_LOGS = 250;
 const workerLogs = [];
@@ -137,7 +142,20 @@ function freeSequences() {
 async function open(m) {
   await initWasm();
   await drainSubmitted({ ignoreErrors: true });
-  const next = await SceneViewportEngine.create_with_options(m.canvas, metadata({msaaSamples: m.msaaSamples ?? 4}));
+  const hasHint = m.isFallbackAdapter !== undefined || m.softwareFallback !== undefined || m.adapterInfo !== undefined;
+  const probed = hasHint
+    ? classifyWebGpuAdapter({ isFallbackAdapter: m.isFallbackAdapter }, m.adapterInfo)
+    : await probeWebGpuAdapter();
+  const isFallbackAdapter = m.isFallbackAdapter ?? probed?.isFallbackAdapter;
+  const softwareFallback = m.softwareFallback ?? probed?.softwareFallback;
+  const adapterInfo = probed?.info ?? m.adapterInfo;
+  const engineOptions = {
+    msaaSamples: m.msaaSamples ?? 4,
+    ...(isFallbackAdapter !== undefined ? { isFallbackAdapter } : {}),
+    ...(softwareFallback !== undefined ? { softwareFallback } : {}),
+    ...(adapterInfo ? { adapterInfo } : {}),
+  };
+  const next = await SceneViewportEngine.create_with_options(m.canvas, metadata(engineOptions));
   canvas = m.canvas;
   viewer?.free();
   freeSequences();

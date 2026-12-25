@@ -52,6 +52,12 @@ pub struct RendererOptions {
     /// Budget for cached geometry and unique material textures. The newest model
     /// stays cached even when it exceeds the budget. Live instances retain their assets.
     pub asset_cache_budget_bytes: u64,
+    /// Whether the underlying adapter is a CPU/software fallback renderer
+    /// (for example WebGPU `isFallbackAdapter`, SwiftShader, llvmpipe, lavapipe,
+    /// WARP, or `wgpu::DeviceType::Cpu`). When true, `QualityTier::Auto` resolves
+    /// directly to `QualityTier::Low` with 1x MSAA while explicit `High`/`Medium`/`Low`
+    /// overrides remain active.
+    pub software_fallback: bool,
 }
 
 impl Default for RendererOptions {
@@ -62,7 +68,16 @@ impl Default for RendererOptions {
             // 2 GiB keeps several recent items resident without making Web
             // hosts accept an unnecessarily large default.
             asset_cache_budget_bytes: 2 * 1024 * 1024 * 1024,
+            software_fallback: false,
         }
+    }
+}
+
+impl RendererOptions {
+    /// Mark `software_fallback` when `wgpu::AdapterInfo` identifies a CPU/software adapter.
+    pub fn with_adapter_info(mut self, info: &wgpu::AdapterInfo) -> Self {
+        self.software_fallback |= super::DeviceCapabilities::is_software_adapter(info);
+        self
     }
 }
 
@@ -231,12 +246,13 @@ impl Renderer {
             || limits.max_color_attachment_bytes_per_sample < 16 {
             return Err(RenderError::InsufficientLimits);
         }
-        let context = ModelRenderContext::new_with_msaa(
+        let mut context = ModelRenderContext::new_with_msaa(
             device.clone(),
             queue.clone(),
             format,
             options.msaa_samples,
         );
+        context.set_software_fallback(options.software_fallback);
         Ok(Self {
             device,
             queue,
@@ -300,6 +316,7 @@ impl Renderer {
             self.format,
             samples,
         );
+        self.context.set_software_fallback(self.options.software_fallback);
         self.context.capture_surface_draws(capture);
         self.context.set_color_lut(self.custom_lut.clone());
         self.context.set_vision_luts(self.vision_luts.clone());
@@ -845,7 +862,48 @@ mod tests {
         assert!(frame.camera.yaw.is_finite());
         assert_eq!(frame.options.msaa_samples, 1);
         assert!(RendererOptions::default().asset_cache_budget_bytes > 0);
+        assert!(!RendererOptions::default().software_fallback);
         assert_eq!(Renderer::capabilities().version, 1);
+    }
+
+    #[test]
+    fn renderer_options_with_adapter_info_flags_software_adapters() {
+        let base = wgpu::AdapterInfo {
+            name: String::new(),
+            vendor: 0,
+            device: 0,
+            device_type: wgpu::DeviceType::Other,
+            device_pci_bus_id: String::new(),
+            driver: String::new(),
+            driver_info: String::new(),
+            backend: wgpu::Backend::Vulkan,
+            subgroup_min_size: 4,
+            subgroup_max_size: 128,
+            transient_saves_memory: false,
+        };
+        let discrete = wgpu::AdapterInfo {
+            name: "NVIDIA GeForce RTX 4070 Ti SUPER".into(),
+            vendor: 0x10de,
+            device: 0x2705,
+            device_type: wgpu::DeviceType::DiscreteGpu,
+            driver: "NVIDIA".into(),
+            ..base.clone()
+        };
+        assert!(!RendererOptions::default().with_adapter_info(&discrete).software_fallback);
+
+        let cpu = wgpu::AdapterInfo {
+            device_type: wgpu::DeviceType::Cpu,
+            ..base.clone()
+        };
+        assert!(RendererOptions::default().with_adapter_info(&cpu).software_fallback);
+
+        let llvmpipe = wgpu::AdapterInfo {
+            name: "llvmpipe (LLVM 19.1.0, 256 bits)".into(),
+            vendor: 0x10005,
+            driver: "llvmpipe".into(),
+            ..base
+        };
+        assert!(RendererOptions::default().with_adapter_info(&llvmpipe).software_fallback);
     }
 }
 

@@ -491,7 +491,7 @@ pub(super) fn solve<T>(
 ) -> Result<(ModelRenderOptions, T, FrameResourceLedger), crate::render::RenderError> {
     use QualityTier::*;
     if o.quality_tier == Auto {
-        o.quality_tier = High;
+        o.quality_tier = if caps.software_fallback { Low } else { High };
     }
     o.msaa_samples = o.msaa_samples();
     if !caps.sample_counts.contains(&o.msaa_samples) {

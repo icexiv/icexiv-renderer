@@ -171,10 +171,31 @@ async fn open_webgpu(canvas: &OffscreenCanvas) -> Result<OpenedWebGpu, JsError> 
     })
 }
 
+#[derive(Default, Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WebGpuAdapterInfoHint {
+    #[serde(default)]
+    vendor: String,
+    #[serde(default)]
+    architecture: String,
+    #[serde(default)]
+    device: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default, skip_serializing)]
+    is_fallback_adapter: Option<bool>,
+}
+
 #[derive(Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WebEngineOptions {
     msaa_samples: Option<u32>,
+    #[serde(default)]
+    is_fallback_adapter: Option<bool>,
+    #[serde(default)]
+    software_fallback: Option<bool>,
+    #[serde(default)]
+    adapter_info: Option<WebGpuAdapterInfoHint>,
 }
 
 #[wasm_bindgen]
@@ -184,6 +205,9 @@ pub struct SceneViewportEngine {
     config: w::SurfaceConfiguration,
     device: w::Device,
     adapter_info: w::AdapterInfo,
+    webgpu_adapter_info: Option<WebGpuAdapterInfoHint>,
+    is_fallback_adapter: bool,
+    software_fallback: bool,
     adapter_features: w::Features,
     adapter_limits: w::Limits,
     uncaptured_errors: std::sync::Arc<std::sync::Mutex<DiagnosticErrorLog>>,
@@ -274,12 +298,38 @@ impl SceneViewportEngine {
             .map_err(err)?
             .unwrap_or_default();
         let gpu = open_webgpu(&canvas).await?;
+        let js_is_fallback = match (
+            opts.is_fallback_adapter,
+            opts.adapter_info
+                .as_ref()
+                .and_then(|info| info.is_fallback_adapter),
+        ) {
+            (Some(a), Some(b)) => Some(a || b),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        };
+        let js_fields = opts.adapter_info.as_ref().map(|info| {
+            [
+                info.vendor.as_str(),
+                info.architecture.as_str(),
+                info.device.as_str(),
+                info.description.as_str(),
+            ]
+        });
+        let (is_fallback_adapter, software_fallback) =
+            crate::render::DeviceCapabilities::classify_software_adapter(
+                &gpu.adapter_info,
+                js_is_fallback,
+                opts.software_fallback.unwrap_or(false),
+                js_fields.as_ref().map_or(&[], |fields| fields.as_slice()),
+            );
         let renderer = Renderer::new(
             gpu.device.clone(),
             gpu.queue,
             gpu.format,
             RendererOptions {
                 msaa_samples: opts.msaa_samples.unwrap_or(4),
+                software_fallback,
                 ..Default::default()
             },
         )
@@ -294,6 +344,9 @@ impl SceneViewportEngine {
             device: gpu.device,
             config: gpu.config,
             adapter_info: gpu.adapter_info,
+            webgpu_adapter_info: opts.adapter_info,
+            is_fallback_adapter,
+            software_fallback,
             adapter_features: gpu.adapter_features,
             adapter_limits: gpu.adapter_limits,
             uncaptured_errors: gpu.uncaptured_errors,
@@ -483,7 +536,12 @@ impl SceneViewportEngine {
                 "driver": info.driver,
                 "driverInfo": info.driver_info,
                 "backend": format!("{:?}", info.backend),
+                "isFallbackAdapter": self.is_fallback_adapter,
+                "softwareFallback": self.software_fallback,
+                "webgpuInfo": self.webgpu_adapter_info,
             },
+            "isFallbackAdapter": self.is_fallback_adapter,
+            "softwareFallback": self.software_fallback,
             "surfaceFormat": format!("{:?}", self.config.format),
             "canvasSize": [self.config.width, self.config.height],
             "msaaSamples": self.renderer.msaa_samples(),

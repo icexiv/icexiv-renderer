@@ -72,7 +72,13 @@ function installDomGlobals() {
 }
 
 const dom = installDomGlobals();
-const { IcexivViewport } = await import("./icexiv-viewport.js");
+const {
+  IcexivViewport,
+  classifyWebGpuAdapter,
+  computeCanvasPixelSize,
+  isSoftwareRendererText,
+  probeWebGpuAdapter,
+} = await import("./icexiv-viewport.js");
 
 function createMockWorker({ onSetActorClip, onSelectAnimation, onSetAttributeVisible, onFrame } = {}) {
   const sent = [];
@@ -655,5 +661,317 @@ test("effect-worker supersedes stale queued applyScene commands and viewport swa
     viewport.dispose();
   } finally {
     console.error = origError;
+  }
+});
+
+test("WebGPU adapter classifier detects isFallbackAdapter and software renderer keywords without false positives", async () => {
+  // Exact Chromium 156 / Linux Vivaldi SwiftShader fallback shape with discrete-GPU-like limits.
+  const swiftshader = classifyWebGpuAdapter({
+    isFallbackAdapter: true,
+    info: { vendor: "google", architecture: "swiftshader", device: "", description: "" },
+    limits: { maxBufferSize: 1073741824, maxTextureDimension2D: 8192 },
+  });
+  assert.deepEqual(swiftshader, {
+    isFallbackAdapter: true,
+    softwareFallback: true,
+    info: { vendor: "google", architecture: "swiftshader", device: "", description: "" },
+  });
+
+  // Newer WebGPU spec exposes isFallbackAdapter on adapter.info.
+  const infoFallback = classifyWebGpuAdapter({
+    info: { vendor: "", architecture: "", device: "", description: "", isFallbackAdapter: true },
+  });
+  assert.equal(infoFallback.isFallbackAdapter, true);
+  assert.equal(infoFallback.softwareFallback, true);
+
+  // Known software renderers are detected even when isFallbackAdapter is false.
+  for (const info of [
+    { vendor: "google", architecture: "swiftshader", device: "", description: "" },
+    { vendor: "mesa", architecture: "", device: "llvmpipe", description: "llvmpipe (LLVM 19.1.0, 256 bits)" },
+    { vendor: "mesa", architecture: "", device: "lavapipe", description: "" },
+    { vendor: "", architecture: "", device: "", description: "Software Rasterizer" },
+    { vendor: "microsoft", architecture: "", device: "", description: "Microsoft Basic Render Driver" },
+    { vendor: "microsoft", architecture: "", device: "WARP", description: "D3D12 WARP" },
+    { vendor: "", architecture: "d3d12_warp", device: "", description: "" },
+  ]) {
+    const res = classifyWebGpuAdapter({ isFallbackAdapter: false, info });
+    assert.equal(res.isFallbackAdapter, false);
+    assert.equal(res.softwareFallback, true, `expected softwareFallback for ${JSON.stringify(info)}`);
+  }
+
+  // Real discrete/integrated GPUs and unrelated substrings must not match.
+  const nvidia = classifyWebGpuAdapter({
+    isFallbackAdapter: false,
+    info: { vendor: "nvidia", architecture: "ada", device: "", description: "NVIDIA GeForce RTX 4070 Ti SUPER" },
+  });
+  assert.equal(nvidia.isFallbackAdapter, false);
+  assert.equal(nvidia.softwareFallback, false);
+  assert.equal(isSoftwareRendererText("Dwarf GPU"), false);
+  assert.equal(isSoftwareRendererText("Apple M3 Max"), false);
+
+  // probeWebGpuAdapter supports both adapter.info and legacy requestAdapterInfo().
+  const legacyProbe = await probeWebGpuAdapter({
+    async requestAdapter() {
+      return {
+        isFallbackAdapter: false,
+        async requestAdapterInfo() {
+          return { vendor: "mesa", architecture: "", device: "llvmpipe", description: "" };
+        },
+      };
+    },
+  });
+  assert.equal(legacyProbe.softwareFallback, true);
+  assert.equal(legacyProbe.info.device, "llvmpipe");
+});
+
+test("computeCanvasPixelSize caps auto-tier DPR to <= 1.0 on software fallback and preserves manual overrides", () => {
+  // Diagnostic report canvas (854x496 @ dpr=1.06667): auto software fallback clamps to <= 1.0.
+  assert.deepEqual(
+    computeCanvasPixelSize(854, 496, 1.0666667222976685, { softwareFallback: true, qualityTier: "auto" }),
+    [854, 496],
+  );
+  assert.deepEqual(
+    computeCanvasPixelSize(854, 496, 2.0, { softwareFallback: true }),
+    [854, 496],
+  );
+  // Sub-1.0 browser zoom stays <= 1.0.
+  assert.deepEqual(
+    computeCanvasPixelSize(800, 600, 0.75, { softwareFallback: true, qualityTier: "auto" }),
+    [600, 450],
+  );
+  // Manual qualityTier overrides restore full DPR scaling even on software fallback.
+  assert.deepEqual(
+    computeCanvasPixelSize(854, 496, 1.0666667222976685, { softwareFallback: true, qualityTier: "high" }),
+    [911, 529],
+  );
+  assert.deepEqual(
+    computeCanvasPixelSize(320, 240, 2.0, { softwareFallback: true, qualityTier: "medium" }),
+    [640, 480],
+  );
+  // Hardware GPU keeps standard up-to-2.5x DPR scaling in auto mode.
+  assert.deepEqual(
+    computeCanvasPixelSize(320, 240, 2.0, { softwareFallback: false, qualityTier: "auto" }),
+    [640, 480],
+  );
+});
+
+test("IcexivViewport forwards fallback adapter probe, clamps auto DPR, exposes diagnostics, and honors manual tier override", async () => {
+  const prevDpr = globalThis.devicePixelRatio;
+  const prevNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const setNavigator = (value) => Object.defineProperty(globalThis, "navigator", {
+    value,
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    globalThis.devicePixelRatio = 2;
+    setNavigator({
+      gpu: {
+        async requestAdapter() {
+          return {
+            isFallbackAdapter: true,
+            info: { vendor: "google", architecture: "swiftshader", device: "", description: "" },
+          };
+        },
+      },
+    });
+
+    const frames = [];
+    const { sent } = createMockWorker({
+      onFrame: (msg) => {
+        frames.push({ w: msg.w, h: msg.h, frameOptions: msg.frameOptions });
+        return { standaloneTime: 0 };
+      },
+    });
+
+    const viewport = new IcexivViewport();
+    const source = { read: async () => new Uint8Array([1]) };
+    await viewport.loadScene(
+      { entities: [{ id: "wearer", asset: { kind: "actor", customize: [], equipment: [], sklb: "skl" } }] },
+      { source },
+    );
+
+    const openMsg = sent.find((m) => m.type === "openScene");
+    assert.equal(openMsg.isFallbackAdapter, true);
+    assert.equal(openMsg.softwareFallback, true);
+    assert.deepEqual(openMsg.adapterInfo, {
+      vendor: "google",
+      architecture: "swiftshader",
+      device: "",
+      description: "",
+    });
+    assert.equal(viewport.isFallbackAdapter, true);
+    assert.equal(viewport.softwareFallback, true);
+    // FakeCanvas is 320x240 and devicePixelRatio=2; auto mode must clamp DPR to 1.0 -> 320x240.
+    assert.deepEqual(frames[0], { w: 320, h: 240, frameOptions: {} });
+
+    const diag = await viewport.getDiagnostics();
+    assert.equal(diag.isFallbackAdapter, true);
+    assert.equal(diag.softwareFallback, true);
+    assert.equal(diag.gpu.isFallbackAdapter, true);
+    assert.equal(diag.gpu.softwareFallback, true);
+
+    // User manually switches qualityTier to "high" -> DPR override restores 640x480.
+    viewport.frameOptions = { qualityTier: "high" };
+    await viewport.stepScene(1);
+    assert.deepEqual(frames.at(-1), { w: 640, h: 480, frameOptions: { qualityTier: "high" } });
+
+    // Switching back to "auto" re-clamps DPR to 320x240.
+    viewport.frameOptions = { qualityTier: "auto" };
+    await viewport.stepScene(1);
+    assert.deepEqual(frames.at(-1), { w: 320, h: 240, frameOptions: { qualityTier: "auto" } });
+
+    viewport.dispose();
+
+    // When main thread has no navigator.gpu, worker-reported gpuDiagnostics (e.g. wgpu Cpu) also engages fallback.
+    setNavigator({});
+    const cpuFrames = [];
+    dom.setWorkerFactory((worker) => (msg) => {
+      const reply = (value) => worker.onmessage?.({ data: { id: msg.id, value } });
+      switch (msg.type) {
+        case "renderCapabilities":
+          reply({ version: 1, settings: [{ id: "msaa", default: 4, type: "enum", runtimeSwitchable: true, getter: "msaaSamples", setter: "setMsaaSamples", values: [{ value: 1 }, { value: 4 }] }] });
+          break;
+        case "openScene":
+          worker.onmessage?.({
+            data: {
+              gpuDiagnostics: {
+                adapter: { deviceType: "Cpu", isFallbackAdapter: true, softwareFallback: true },
+                isFallbackAdapter: true,
+                softwareFallback: true,
+                effectiveTier: "low",
+                effectiveSamples: 1,
+              },
+            },
+          });
+          reply(undefined);
+          break;
+        case "compileScene":
+          reply({
+            instances: [{ id: "wearer", asset: { kind: "actor", sklb: "skl", customize: [], equipment: [] }, link: { id: "wearer", rigidAnchor: false, parentClock: false } }],
+            variants: {},
+            selectedVariants: {},
+            aliases: {},
+          });
+          break;
+        case "applyScene":
+          reply({ animations: {}, residents: [], warnings: [] });
+          break;
+        case "frame":
+          cpuFrames.push({ w: msg.w, h: msg.h });
+          reply({ standaloneTime: 0 });
+          break;
+        case "collectDiagnostics":
+          reply({
+            deviceLoss: null,
+            gpu: { isFallbackAdapter: true, softwareFallback: true, effectiveTier: "low", effectiveSamples: 1 },
+            events: [],
+            panics: [],
+            logs: [],
+          });
+          break;
+        default:
+          reply(null);
+      }
+    });
+
+    const cpuViewport = new IcexivViewport();
+    await cpuViewport.loadScene(
+      { entities: [{ id: "wearer", asset: { kind: "actor", customize: [], equipment: [], sklb: "skl" } }] },
+      { source },
+    );
+    assert.equal(cpuViewport.isFallbackAdapter, true);
+    assert.equal(cpuViewport.softwareFallback, true);
+    assert.deepEqual(cpuFrames[0], { w: 320, h: 240 });
+    const cpuDiag = await cpuViewport.getDiagnostics();
+    assert.equal(cpuDiag.gpu.effectiveTier, "low");
+    assert.equal(cpuDiag.gpu.effectiveSamples, 1);
+    assert.equal(cpuDiag.gpu.softwareFallback, true);
+    cpuViewport.dispose();
+  } finally {
+    globalThis.devicePixelRatio = prevDpr;
+    if (prevNavigatorDesc) Object.defineProperty(globalThis, "navigator", prevNavigatorDesc);
+    else delete globalThis.navigator;
+  }
+});
+
+test("effect-worker probes navigator.gpu fallback metadata and forwards adapter hints to WASM engine", async () => {
+  const prevNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  let requestAdapterCalls = 0;
+  const receivedOptions = [];
+  Object.defineProperty(globalThis, "navigator", {
+    value: {
+      gpu: {
+        async requestAdapter() {
+          requestAdapterCalls++;
+          return {
+            isFallbackAdapter: true,
+            info: { vendor: "google", architecture: "swiftshader", device: "", description: "" },
+          };
+        },
+      },
+    },
+    configurable: true,
+    writable: true,
+  });
+
+  const harness = await loadRealWorkerHarness({
+    SceneViewportEngine: {
+      async create_with_options(_canvas, optionsJson) {
+        const parsed = JSON.parse(optionsJson);
+        receivedOptions.push(parsed);
+        return {
+          diagnostics: () => JSON.stringify({
+            gpu: {
+              isFallbackAdapter: Boolean(parsed.isFallbackAdapter),
+              softwareFallback: Boolean(parsed.softwareFallback),
+              effectiveTier: parsed.softwareFallback ? "low" : "high",
+              effectiveSamples: parsed.softwareFallback ? 1 : 4,
+            },
+            events: [],
+          }),
+          device_lost: () => new Promise(() => {}),
+          submitted: () => Promise.resolve(),
+          free() {},
+        };
+      },
+    },
+  });
+
+  try {
+    // Without hints from viewport, worker probes navigator.gpu directly.
+    harness.send({ id: 21, type: "openScene", canvas: {}, msaaSamples: 4 });
+    const r1 = await harness.waitReply(21);
+    assert.equal(r1.error, undefined);
+    assert.equal(requestAdapterCalls, 1);
+    assert.deepEqual(receivedOptions[0], {
+      msaaSamples: 4,
+      isFallbackAdapter: true,
+      softwareFallback: true,
+      adapterInfo: { vendor: "google", architecture: "swiftshader", device: "", description: "" },
+    });
+
+    // With explicit adapterInfo hint (e.g. llvmpipe), worker classifies without re-probing navigator.gpu.
+    harness.send({
+      id: 22,
+      type: "openScene",
+      canvas: {},
+      msaaSamples: 4,
+      adapterInfo: { vendor: "mesa", architecture: "", device: "llvmpipe", description: "" },
+    });
+    const r2 = await harness.waitReply(22);
+    assert.equal(r2.error, undefined);
+    assert.equal(requestAdapterCalls, 1);
+    assert.deepEqual(receivedOptions[1], {
+      msaaSamples: 4,
+      isFallbackAdapter: false,
+      softwareFallback: true,
+      adapterInfo: { vendor: "mesa", architecture: "", device: "llvmpipe", description: "" },
+    });
+  } finally {
+    harness.cleanup();
+    if (prevNavigatorDesc) Object.defineProperty(globalThis, "navigator", prevNavigatorDesc);
+    else delete globalThis.navigator;
   }
 });

@@ -1123,6 +1123,13 @@ impl ModelRenderContext {
         &self.capabilities
     }
 
+    /// Inform the context whether the backing adapter is a CPU/software fallback
+    /// renderer so `QualityTier::Auto` resolves directly to `QualityTier::Low`
+    /// with 1x MSAA while preserving explicit manual tier overrides.
+    pub fn set_software_fallback(&mut self, software_fallback: bool) {
+        self.capabilities.software_fallback = software_fallback;
+    }
+
     pub fn frame_ledger(&self) -> &FrameResourceLedger {
         &self.ledger
     }

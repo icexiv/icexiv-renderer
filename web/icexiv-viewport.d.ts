@@ -170,6 +170,19 @@ export interface DependencyRunSummary {
   error?: string;
 }
 
+export interface WebGpuAdapterInfo {
+  vendor: string;
+  architecture: string;
+  device: string;
+  description: string;
+}
+
+export interface WebGpuAdapterProbe {
+  isFallbackAdapter: boolean;
+  softwareFallback: boolean;
+  info: WebGpuAdapterInfo | null;
+}
+
 export interface GpuDiagnostics {
   uploadedTextureBytes?: number;
   textureCacheHits?: number;
@@ -177,14 +190,19 @@ export interface GpuDiagnostics {
   liveTextures?: number;
   liveTextureBytes?: number;
   adapter?: {
-    name: string;
-    vendor: number;
-    device: number;
-    deviceType: string;
-    driver: string;
-    driverInfo: string;
-    backend: string;
+    name?: string;
+    vendor?: number;
+    device?: number;
+    deviceType?: string;
+    driver?: string;
+    driverInfo?: string;
+    backend?: string;
+    isFallbackAdapter?: boolean;
+    softwareFallback?: boolean;
+    webgpuInfo?: WebGpuAdapterInfo | null;
   };
+  isFallbackAdapter?: boolean;
+  softwareFallback?: boolean;
   surfaceFormat?: string;
   canvasSize?: [number, number];
   msaaSamples?: 1 | 4;
@@ -196,6 +214,7 @@ export interface GpuDiagnostics {
     colorBytesPerSample: number;
     sampleCounts: number[];
     compute: boolean;
+    softwareFallback?: boolean;
   };
   effectiveSamples?: 0 | 1 | 4;
   effectiveTier?: "auto" | "high" | "medium" | "low";
@@ -213,6 +232,8 @@ export interface GpuDiagnostics {
 export interface ViewportDiagnostics {
   loaded: boolean;
   workerActive: boolean;
+  isFallbackAdapter: boolean;
+  softwareFallback: boolean;
   deviceLoss: string | null;
   lastError: { t: number; message: string } | null;
   gpu: GpuDiagnostics | null;
@@ -268,6 +289,24 @@ export function mountedScene(
   occupants: { id: string; seat: number; key: string; actor: SceneActor }[],
 ): SceneDocument;
 
+export function isSoftwareRendererText(text: string): boolean;
+
+export function classifyWebGpuAdapter(
+  adapter?: { isFallbackAdapter?: boolean; info?: Partial<WebGpuAdapterInfo> & { isFallbackAdapter?: boolean } | null } | null,
+  info?: (Partial<WebGpuAdapterInfo> & { isFallbackAdapter?: boolean }) | null,
+): WebGpuAdapterProbe;
+
+export function probeWebGpuAdapter(
+  gpu?: { requestAdapter?: () => Promise<unknown> } | null,
+): Promise<WebGpuAdapterProbe | null>;
+
+export function computeCanvasPixelSize(
+  cssWidth: number,
+  cssHeight: number,
+  dpr?: number,
+  options?: { softwareFallback?: boolean; qualityTier?: "auto" | "high" | "medium" | "low" },
+): [number, number];
+
 export function mapScreenOrbitDelta(
   screenRight: number,
   screenUp: number,
@@ -280,6 +319,8 @@ export class IcexivViewport extends HTMLElement {
 
   readonly sceneControls: SceneControls;
   readonly residentEnabled: boolean;
+  readonly isFallbackAdapter: boolean;
+  readonly softwareFallback: boolean;
   readonly paused: boolean;
   readonly currentTime: number;
   readonly duration: number;

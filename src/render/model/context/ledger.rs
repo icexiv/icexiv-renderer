@@ -14,6 +14,7 @@ pub struct DeviceCapabilities {
     pub color_bytes_per_sample: u32,
     pub sample_counts: Vec<u32>,
     pub compute: bool,
+    pub software_fallback: bool,
 }
 
 impl DeviceCapabilities {
@@ -47,7 +48,63 @@ impl DeviceCapabilities {
             ]
             .into_iter()
             .all(|v| v > 0),
+            software_fallback: false,
         }
+    }
+
+    /// Mark whether the backing adapter is a CPU/software fallback renderer.
+    pub fn with_software_fallback(mut self, software_fallback: bool) -> Self {
+        self.software_fallback = software_fallback;
+        self
+    }
+
+    /// Return true when an adapter metadata field names a known CPU/software rasterizer.
+    pub fn is_software_renderer_text(text: &str) -> bool {
+        if text.is_empty() {
+            return false;
+        }
+        let lower = text.to_ascii_lowercase();
+        if [
+            "swiftshader",
+            "llvmpipe",
+            "lavapipe",
+            "software",
+            "microsoft basic render",
+        ]
+        .iter()
+        .any(|needle| lower.contains(needle))
+        {
+            return true;
+        }
+        lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|token| token == "warp")
+    }
+
+    /// Detect software/CPU adapters from `wgpu::AdapterInfo`.
+    pub fn is_software_adapter(info: &wgpu::AdapterInfo) -> bool {
+        info.device_type == wgpu::DeviceType::Cpu
+            || Self::is_software_renderer_text(&info.name)
+            || Self::is_software_renderer_text(&info.driver)
+            || Self::is_software_renderer_text(&info.driver_info)
+    }
+
+    /// Combine `wgpu::AdapterInfo` with browser WebGPU adapter probe hints into
+    /// `(is_fallback_adapter, software_fallback)`.
+    pub fn classify_software_adapter(
+        info: &wgpu::AdapterInfo,
+        js_is_fallback_adapter: Option<bool>,
+        js_software_fallback: bool,
+        js_info_fields: &[&str],
+    ) -> (bool, bool) {
+        let js_flag = js_is_fallback_adapter.unwrap_or(false);
+        let js_text = js_info_fields
+            .iter()
+            .any(|field| Self::is_software_renderer_text(field));
+        let wgpu_software = Self::is_software_adapter(info);
+        let is_fallback_adapter = js_flag || info.device_type == wgpu::DeviceType::Cpu;
+        let software_fallback = js_software_fallback || js_flag || js_text || wgpu_software;
+        (is_fallback_adapter, software_fallback)
     }
 }
 
@@ -712,5 +769,238 @@ mod tests {
         );
         assert_eq!(std::mem::size_of::<CameraUniform>(), 3232);
         assert_eq!(std::mem::size_of::<PostUniform>(), 48);
+    }
+
+    #[test]
+    fn software_adapter_detection_covers_fallback_flag_names_and_cpu() {
+        let blank_other = wgpu::AdapterInfo {
+            name: String::new(),
+            vendor: 0,
+            device: 0,
+            device_type: wgpu::DeviceType::Other,
+            device_pci_bus_id: String::new(),
+            driver: String::new(),
+            driver_info: String::new(),
+            backend: wgpu::Backend::BrowserWebGpu,
+            subgroup_min_size: 4,
+            subgroup_max_size: 128,
+            transient_saves_memory: false,
+        };
+        assert!(!DeviceCapabilities::is_software_adapter(&blank_other));
+
+        // Exact Chromium/Vivaldi Linux SwiftShader report: blank wgpu fields + JS fallback & swiftshader.
+        assert_eq!(
+            DeviceCapabilities::classify_software_adapter(
+                &blank_other,
+                Some(true),
+                true,
+                &["google", "swiftshader", "", ""],
+            ),
+            (true, true)
+        );
+        // isFallbackAdapter=true alone must trigger fallback even with empty info strings.
+        assert_eq!(
+            DeviceCapabilities::classify_software_adapter(&blank_other, Some(true), false, &[]),
+            (true, true)
+        );
+
+        // Software renderer names in JS info fields trigger softwareFallback even if isFallbackAdapter is false.
+        for fields in [
+            ["google", "swiftshader", "", ""],
+            ["mesa", "", "llvmpipe", "llvmpipe (LLVM 19.1.0, 256 bits)"],
+            ["mesa", "", "lavapipe", ""],
+            ["", "", "", "Software Adapter"],
+            ["microsoft", "", "", "Microsoft Basic Render Driver"],
+            ["microsoft", "", "WARP", "D3D12 WARP"],
+            ["", "", "d3d12_warp", ""],
+        ] {
+            assert_eq!(
+                DeviceCapabilities::classify_software_adapter(
+                    &blank_other,
+                    Some(false),
+                    false,
+                    &fields,
+                ),
+                (false, true),
+                "expected software fallback for {fields:?}"
+            );
+        }
+
+        // wgpu DeviceType::Cpu triggers both is_fallback_adapter and software_fallback.
+        let cpu_info = wgpu::AdapterInfo {
+            device_type: wgpu::DeviceType::Cpu,
+            ..blank_other.clone()
+        };
+        assert!(DeviceCapabilities::is_software_adapter(&cpu_info));
+        assert_eq!(
+            DeviceCapabilities::classify_software_adapter(&cpu_info, None, false, &[]),
+            (true, true)
+        );
+        assert_eq!(
+            DeviceCapabilities::classify_software_adapter(&cpu_info, Some(false), false, &[]),
+            (true, true)
+        );
+
+        // wgpu adapter name/driver/driver_info software keywords are also detected.
+        for info in [
+            wgpu::AdapterInfo { name: "llvmpipe (LLVM 19)".into(), ..blank_other.clone() },
+            wgpu::AdapterInfo { driver: "lavapipe".into(), ..blank_other.clone() },
+            wgpu::AdapterInfo { driver_info: "Google SwiftShader".into(), ..blank_other.clone() },
+            wgpu::AdapterInfo { name: "Microsoft Basic Render Driver".into(), ..blank_other.clone() },
+            wgpu::AdapterInfo { name: "Microsoft WARP".into(), ..blank_other.clone() },
+        ] {
+            assert!(DeviceCapabilities::is_software_adapter(&info), "expected software for {info:?}");
+        }
+
+        // Real hardware GPUs and non-matching words must not trigger false positives.
+        let discrete = wgpu::AdapterInfo {
+            name: "NVIDIA GeForce RTX 4070 Ti SUPER".into(),
+            vendor: 0x10de,
+            device: 0x2705,
+            device_type: wgpu::DeviceType::DiscreteGpu,
+            driver: "NVIDIA".into(),
+            driver_info: "570.0".into(),
+            backend: wgpu::Backend::Vulkan,
+            ..blank_other.clone()
+        };
+        assert!(!DeviceCapabilities::is_software_adapter(&discrete));
+        assert_eq!(
+            DeviceCapabilities::classify_software_adapter(
+                &discrete,
+                Some(false),
+                false,
+                &["nvidia", "ada", "", "NVIDIA GeForce RTX 4070 Ti SUPER"],
+            ),
+            (false, false)
+        );
+        assert!(!DeviceCapabilities::is_software_renderer_text("Dwarf GPU"));
+        assert!(!DeviceCapabilities::is_software_renderer_text("Apple M3 Max"));
+        assert!(!DeviceCapabilities::is_software_renderer_text("Intel(R) Arc(TM) Graphics"));
+    }
+
+    #[test]
+    fn software_fallback_auto_tier_downgrades_to_low_and_preserves_manual_overrides() {
+        use QualityTier::*;
+        // Simulate SwiftShader advertising discrete-GPU-like limits (1 GiB buffers, BC, 4x MSAA, compute).
+        let mut high_end_limits = wgpu::Limits::default();
+        high_end_limits.max_texture_dimension_2d = 8192;
+        high_end_limits.max_buffer_size = 1 << 30;
+        high_end_limits.max_storage_buffer_binding_size = 1 << 30;
+        high_end_limits.max_color_attachments = 8;
+        let hw_caps = DeviceCapabilities::new(high_end_limits.clone(), wgpu::Features::TEXTURE_COMPRESSION_BC);
+        let sw_caps = hw_caps.clone().with_software_fallback(true);
+        assert_eq!(sw_caps.sample_counts, [1, 4]);
+        assert!(sw_caps.compute);
+        assert!(sw_caps.software_fallback);
+        assert_eq!(
+            serde_json::to_value(&sw_caps).unwrap()["softwareFallback"],
+            serde_json::Value::Bool(true)
+        );
+
+        let evaluate = |o: ModelRenderOptions| {
+            let mut p = FramePlan::default();
+            if o.shadows_enabled {
+                p.add(Phase::Shadow, &[], &[]);
+            }
+            if o.ao_mode != AoMode::Off {
+                p.add(Phase::AmbientOcclusion, &[], &[]);
+            }
+            p.add(Phase::Opaque, &[], &[]);
+            if o.skin_screen_diffusion || o.material_diffusion {
+                p.add(Phase::ScatterMrt, &[], &[]);
+                p.add(Phase::Diffusion, &[], &[]);
+            }
+            if o.bloom {
+                p.add(Phase::Bloom, &[], &[]);
+            }
+            if o.chromatic_stars() {
+                p.add(Phase::StarBlur, &[], &[]);
+            }
+            if o.taa_enabled || o.depth_of_field.is_some() {
+                p.add(Phase::Lens, &[], &[]);
+            }
+            p.add(Phase::Compose, &[], &[]);
+            let ledger = p.ledger(o, [911, 529], F::Rgba8Unorm, false);
+            (p, ledger)
+        };
+
+        let requested = ModelRenderOptions {
+            quality_tier: Auto,
+            msaa_samples: 4,
+            bloom: true,
+            shadows_enabled: true,
+            ao_mode: AoMode::Ssao,
+            skin_screen_diffusion: true,
+            material_diffusion: true,
+            fur_blur: FurBlurMode::TwoPass,
+            water_planar_reflections: true,
+            weighted_oit: true,
+            depth_of_field: Some(DepthOfField::default()),
+            star_blur: StarBlurMode::Chromatic,
+            offscreen_budget_bytes: 256 << 20,
+            ..Default::default()
+        };
+
+        // Hardware GPU in Auto stays High with 4x MSAA.
+        let (hw_effective, _, hw_ledger) = frame_plan::solve(&hw_caps, requested, evaluate).unwrap();
+        assert_eq!(hw_effective.quality_tier, High);
+        assert_eq!(hw_ledger.tier, High);
+        assert_eq!(hw_ledger.effective_samples, 4);
+        assert!(hw_effective.bloom && hw_effective.shadows_enabled && hw_effective.ao_mode == AoMode::Ssao);
+
+        // Software fallback in Auto must downgrade directly to Low + 1x MSAA with high-cost features off.
+        let (sw_auto, _, sw_auto_ledger) = frame_plan::solve(&sw_caps, requested, evaluate).unwrap();
+        assert_eq!(sw_auto.quality_tier, Low);
+        assert_eq!(sw_auto_ledger.tier, Low);
+        assert_eq!(sw_auto.msaa_samples, 1);
+        assert_eq!(sw_auto_ledger.effective_samples, 1);
+        assert_eq!(sw_auto_ledger.ao_size, None);
+        assert!(!sw_auto.bloom);
+        assert!(!sw_auto.shadows_enabled);
+        assert_eq!(sw_auto.ao_mode, AoMode::Off);
+        assert!(!sw_auto.ao_temporal);
+        assert!(!sw_auto.taa_enabled);
+        assert!(!sw_auto.skin_screen_diffusion);
+        assert!(!sw_auto.material_diffusion);
+        assert_eq!(sw_auto.fur_blur, FurBlurMode::Off);
+        assert!(!sw_auto.water_planar_reflections);
+        assert!(!sw_auto.weighted_oit);
+        assert!(sw_auto.depth_of_field.is_none());
+        assert_eq!(sw_auto.star_mode(), StarBlurMode::Off);
+        assert!(sw_auto_ledger.peak_bytes < hw_ledger.peak_bytes / 4);
+
+        // Manual overrides (High / Medium / Low) remain respected on software fallback adapters.
+        let (sw_high, _, sw_high_ledger) = frame_plan::solve(
+            &sw_caps,
+            ModelRenderOptions { quality_tier: High, ..requested },
+            evaluate,
+        )
+        .unwrap();
+        assert_eq!(sw_high.quality_tier, High);
+        assert_eq!(sw_high_ledger.tier, High);
+        assert_eq!(sw_high_ledger.effective_samples, 4);
+        assert!(sw_high.bloom && sw_high.shadows_enabled && sw_high.ao_mode == AoMode::Ssao);
+
+        let (sw_medium, _, sw_medium_ledger) = frame_plan::solve(
+            &sw_caps,
+            ModelRenderOptions { quality_tier: Medium, ..requested },
+            evaluate,
+        )
+        .unwrap();
+        assert_eq!(sw_medium.quality_tier, Medium);
+        assert_eq!(sw_medium_ledger.tier, Medium);
+        assert_eq!(sw_medium_ledger.effective_samples, 1);
+        assert!(sw_medium.bloom && sw_medium.shadows_enabled && sw_medium.ao_mode == AoMode::Ssao);
+
+        let (sw_low, _, sw_low_ledger) = frame_plan::solve(
+            &sw_caps,
+            ModelRenderOptions { quality_tier: Low, ..requested },
+            evaluate,
+        )
+        .unwrap();
+        assert_eq!(sw_low.quality_tier, Low);
+        assert_eq!(sw_low_ledger.tier, Low);
+        assert_eq!(sw_low_ledger.effective_samples, 1);
+        assert!(!sw_low.bloom && !sw_low.shadows_enabled && sw_low.ao_mode == AoMode::Off);
     }
 }
