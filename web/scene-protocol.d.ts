@@ -390,7 +390,44 @@ export interface ActorEquipmentSlotResult {
   residents: { entity: string; count: number; enabled: boolean }[];
 }
 
+export interface ParkResult {
+  parked: boolean;
+  releasedTransientBytes: number;
+  offscreenPeakBytes: number;
+}
+
+export interface ResourceCacheStats {
+  bytes: number;
+  maxBytes: number;
+  entries: number;
+  scopes: number;
+  hits: number;
+  misses: number;
+  evictions: number;
+  evictedBytes: number;
+}
+
 export interface IcexivHotWardrobeApi {
+  /**
+   * When `true` (or when the `keep-alive` HTML attribute is present), DOM
+   * disconnects park the viewport instead of destroying the Worker / GPUDevice.
+   */
+  keepAlive: boolean;
+  readonly parked: boolean;
+
+  /**
+   * Park an idle viewport: stop RAF, drain in-flight GPU work, and release
+   * regenerable transient RenderTargets while keeping compiled pipelines and
+   * bounded asset caches alive.
+   */
+  park(): Promise<ParkResult>;
+
+  /**
+   * Resume a parked viewport: re-attach observers, reconfigure surface, and
+   * render a clean first frame.
+   */
+  resume(): Promise<{ parked: boolean }>;
+
   /**
    * In-place dye stain update (`<16 ms`, zero scene/skeleton/mesh/texture rebuild).
    * - 2-arg form: targets a standalone equipment/weapon entity (`"item"`, `"item:sub"`, `"item:off"`)

@@ -379,6 +379,26 @@ impl Renderer {
         self.context.reset_temporal_history();
     }
 
+    /// Release regenerable transient offscreen RenderTargets, MSAA buffers,
+    /// temporal history, and shadow/AO maps while retaining compiled GPU
+    /// pipelines and the bounded model/texture caches. Returns the previously
+    /// accounted offscreen peak bytes released.
+    pub fn park(&mut self) -> u64 {
+        self.history_clock = None;
+        self.context.release_transient_targets()
+    }
+
+    /// Update the bounded GPU model/texture LRU budget at runtime and
+    /// immediately evict least-recently-used cached models down to the new cap.
+    pub fn set_asset_cache_budget_bytes(&mut self, budget_bytes: u64) -> Result<(), RenderError> {
+        if budget_bytes == 0 {
+            return Err(RenderError::InvalidCacheBudget);
+        }
+        self.options.asset_cache_budget_bytes = budget_bytes;
+        self.evict_asset_cache_to_budget();
+        Ok(())
+    }
+
     /// Read a renderer-owned runtime setting advertised by [`Renderer::capabilities`].
     pub fn get_setting(&self, id: &str) -> Result<RenderSettingValue, RenderError> {
         match id {
@@ -855,7 +875,11 @@ impl Renderer {
         }
         self.lru.push_back(key.clone());
         self.asset_cache.insert(key, asset);
+        self.evict_asset_cache_to_budget();
+    }
 
+    fn evict_asset_cache_to_budget(&mut self) {
+        let mut evicted = false;
         while self.stats.cached_gpu_bytes > self.options.asset_cache_budget_bytes && self.lru.len() > 1 {
             let oldest = self.lru.pop_front().unwrap();
             let asset = self.asset_cache.remove(&oldest).unwrap();
@@ -870,6 +894,10 @@ impl Renderer {
                 }
             }
             self.stats.asset_cache_evictions += 1;
+            evicted = true;
+        }
+        if evicted {
+            self.context.gpu.material_textures.lock().unwrap().prune();
         }
     }
 }

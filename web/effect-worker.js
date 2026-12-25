@@ -104,7 +104,7 @@ const ACTION_COMMANDS = new Set([
 const DIRECT_COMMANDS = new Set([
   "setResidentEnabled", "replayResident", "reparent", "setEntityVisible", "setVisor", "setAttributeVisible", "setTerrainPlateEdges", "entityWorld",
   "randomState", "actorClothState", "setActorCloth", "actorPartialRigs", "actorPartialSkeleton", "setActorPartialPose",
-  "clearActorPartial", "selectAnimation", "seekMotion", "setRenderSetting", "sceneEnvironment", "setColorLut", "setDepthOfField", "resetTemporalHistory",
+  "clearActorPartial", "selectAnimation", "seekMotion", "setRenderSetting", "setAssetCacheBudget", "sceneEnvironment", "setColorLut", "setDepthOfField", "resetTemporalHistory",
 ]);
 
 let nextBatch = 0;
@@ -151,6 +151,9 @@ async function open(m) {
   const adapterInfo = probed?.info ?? m.adapterInfo;
   const engineOptions = {
     msaaSamples: m.msaaSamples ?? 4,
+    ...(Number.isFinite(m.assetCacheBudgetBytes) && m.assetCacheBudgetBytes > 0
+      ? { assetCacheBudgetBytes: Math.floor(m.assetCacheBudgetBytes) }
+      : {}),
     ...(isFallbackAdapter !== undefined ? { isFallbackAdapter } : {}),
     ...(softwareFallback !== undefined ? { softwareFallback } : {}),
     ...(adapterInfo ? { adapterInfo } : {}),
@@ -378,6 +381,15 @@ async function dispatch(m) {
         break;
       case "openScene":
         await open(m);
+        break;
+      case "park":
+        await drainSubmitted();
+        value = viewer
+          ? JSON.parse(viewer.park())
+          : { parked: true, releasedTransientBytes: 0, offscreenPeakBytes: 0 };
+        break;
+      case "resume":
+        value = viewer ? JSON.parse(viewer.resume()) : { parked: false };
         break;
       case "applyScene":
         if (m.id !== latestApplySceneId) {

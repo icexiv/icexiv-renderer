@@ -23,6 +23,8 @@ function installDomGlobals() {
   class FakeHTMLElement extends EventTarget {
     style = { setProperty() {}, removeProperty() {} };
     hidden = false;
+    #attrs = new Map();
+    parentNode = null;
     attachShadow() {
       const canvas = new FakeCanvas();
       this.shadowRoot = {
@@ -31,8 +33,15 @@ function installDomGlobals() {
       };
       return this.shadowRoot;
     }
-    setAttribute() {}
-    removeAttribute() {}
+    setAttribute(name, value = "") { this.#attrs.set(String(name), String(value)); }
+    removeAttribute(name) { this.#attrs.delete(String(name)); }
+    hasAttribute(name) { return this.#attrs.has(String(name)); }
+    remove() {
+      if (this.parentNode) {
+        this.parentNode = null;
+        this.disconnectedCallback?.();
+      }
+    }
   }
 
   let workerFactory = null;
@@ -74,6 +83,7 @@ function installDomGlobals() {
 const dom = installDomGlobals();
 const {
   IcexivViewport,
+  ResourceCache,
   classifyWebGpuAdapter,
   computeCanvasPixelSize,
   isSoftwareRendererText,
@@ -86,13 +96,18 @@ function createMockWorker({
   onSetAttributeVisible,
   onSetEquipmentStain,
   onSetActorEquipmentSlot,
+  onPark,
+  onResume,
   onFrame,
 } = {}) {
   const sent = [];
+  const workers = [];
   let nextBatchId = 1;
   const batchWaiters = new Map();
 
-  dom.setWorkerFactory((worker) => (msg) => {
+  dom.setWorkerFactory((worker) => {
+    workers.push(worker);
+    return (msg) => {
     if (msg.resourceBatch !== undefined) {
       const waiter = batchWaiters.get(msg.resourceBatch);
       if (waiter) {
@@ -193,12 +208,39 @@ function createMockWorker({
           residents: [],
         }).then(reply, (e) => fail(String(e)));
         break;
+      case "park":
+        Promise.resolve(onPark ? onPark(msg) : {
+          parked: true,
+          releasedTransientBytes: 32 * 1024 * 1024,
+          offscreenPeakBytes: 0,
+        }).then(reply, (e) => fail(String(e)));
+        break;
+      case "resume":
+        Promise.resolve(onResume ? onResume(msg) : { parked: false }).then(reply, (e) => fail(String(e)));
+        break;
+      case "collectDiagnostics":
+        reply({
+          deviceLoss: null,
+          gpu: {
+            assetCacheHits: 5,
+            assetCacheMisses: 2,
+            assetCacheEvictions: 1,
+            assetCacheBudgetBytes: 256 * 1024 * 1024,
+            cachedGpuBytes: 12 * 1024 * 1024,
+            offscreenPeakBytes: 0,
+          },
+          events: [],
+          panics: [],
+          logs: [],
+        });
+        break;
       default:
         reply(null);
     }
+  };
   });
 
-  return { sent };
+  return { sent, workers };
 }
 
 test("effect-worker routes setAttributeVisible and setActorClip commands", () => {
@@ -1137,4 +1179,158 @@ test("setActorEquipmentSlot equips, replaces, and unequips slots while preservin
 
   await assert.rejects(() => viewport.setActorEquipmentSlot("item", "top", null), /Unknown actor entity/);
   viewport.dispose();
+});
+
+test("park/resume drains in-flight work in worker and keepAlive protects DOM remount while default disconnectedCallback disposes", async () => {
+  // 1) Worker-level park drains submitted frame before releasing transient targets.
+  const events = [];
+  let releaseSubmit;
+  const harness = await loadRealWorkerHarness({
+    SceneViewportEngine: {
+      async create_with_options() {
+        return {
+          diagnostics: () => JSON.stringify({ gpu: { parked: false }, events: [] }),
+          device_lost: () => new Promise(() => {}),
+          step_and_render: () => {
+            events.push("draw");
+            return JSON.stringify({ standaloneTime: 0 });
+          },
+          submitted: () => {
+            events.push("submitted:start");
+            return new Promise((r) => {
+              releaseSubmit = () => {
+                events.push("submitted:done");
+                r();
+              };
+            });
+          },
+          park: () => {
+            events.push("park");
+            return JSON.stringify({ parked: true, releasedTransientBytes: 64 << 20, offscreenPeakBytes: 0 });
+          },
+          resume: () => {
+            events.push("resume");
+            return JSON.stringify({ parked: false });
+          },
+          free() {},
+        };
+      },
+    },
+  });
+  try {
+    harness.send({ id: 30, type: "openScene", canvas: {}, msaaSamples: 4 });
+    await harness.waitReply(30);
+    harness.send({ id: 31, type: "frame", w: 320, h: 240, yaw: 0, pitch: 0, roll: 0, distance: 2, pan: [0, 0], dt: 0 });
+    await harness.waitReply(31);
+    harness.send({ id: 32, type: "park" });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(events, ["draw", "submitted:start"], "park must wait for in-flight submit");
+    releaseSubmit();
+    const parkReply = await harness.waitReply(32);
+    assert.equal(parkReply.value.parked, true);
+    assert.equal(parkReply.value.releasedTransientBytes, 64 << 20);
+    harness.send({ id: 33, type: "resume" });
+    const resumeReply = await harness.waitReply(33);
+    assert.equal(resumeReply.value.parked, false);
+    assert.deepEqual(events, ["draw", "submitted:start", "submitted:done", "park", "resume"]);
+  } finally {
+    harness.cleanup();
+  }
+
+  // 2) Default mode (keepAlive === false): disconnectedCallback disposes worker (100% backward compatible).
+  {
+    const { workers } = createMockWorker();
+    const vp = new IcexivViewport();
+    assert.equal(vp.keepAlive, false);
+    await vp.loadScene(
+      { entities: [{ id: "wearer", asset: { kind: "actor", customize: [], equipment: [], sklb: "skl" } }] },
+      { source: { read: async () => new Uint8Array([1]) } },
+    );
+    const worker = workers.at(-1);
+    assert.equal(worker.terminated, false);
+    vp.disconnectedCallback();
+    assert.equal(worker.terminated, true, "default disconnectedCallback must destroy worker");
+  }
+
+  // 3) keepAlive === true (or keep-alive attribute): DOM move / detach+attach preserves worker & GPUDevice.
+  {
+    const { sent, workers } = createMockWorker();
+    const vp = new IcexivViewport();
+    vp.keepAlive = true;
+    assert.equal(vp.hasAttribute("keep-alive"), true);
+    await vp.loadScene(
+      { entities: [{ id: "wearer", asset: { kind: "actor", customize: [], equipment: [], sklb: "skl" } }] },
+      { source: { read: async () => new Uint8Array([1]) } },
+    );
+    const worker = workers.at(-1);
+    const frameCountBefore = sent.filter((m) => m.type === "frame").length;
+
+    // Simulate Astro transition:persist move from .stage -> #icexiv-viewport-park -> .stage
+    vp.disconnectedCallback();
+    assert.equal(worker.terminated, false, "keepAlive disconnect must NOT terminate worker");
+    assert.equal(vp.parked, true);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(sent.filter((m) => m.type === "park").length, 1);
+
+    vp.connectedCallback();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(vp.parked, false);
+    assert.equal(sent.filter((m) => m.type === "resume").length, 1);
+    assert.ok(sent.filter((m) => m.type === "frame").length > frameCountBefore, "resume renders clean first frame");
+
+    // Explicit detach() + attach(container) + setCacheBudgets + diagnostics
+    const container = {
+      children: [],
+      appendChild(el) {
+        this.children.push(el);
+        el.parentNode = this;
+        el.connectedCallback?.();
+      },
+    };
+    vp.parentNode = container;
+    await vp.detach();
+    assert.equal(vp.parked, true);
+    assert.equal(worker.terminated, false);
+    await vp.attach(container);
+    assert.equal(vp.parked, false);
+    assert.equal(container.children.includes(vp), true);
+
+    await vp.setCacheBudgets({ assetCacheBudgetBytes: 64 << 20, resourceCacheBudgetBytes: 8 << 20 });
+    assert.equal(sent.filter((m) => m.type === "setAssetCacheBudget").at(-1).bytes, 64 << 20);
+    const diag = await vp.getDiagnostics();
+    assert.equal(diag.keepAlive, true);
+    assert.equal(diag.parked, false);
+    assert.equal(diag.resourceCache.maxBytes, 8 << 20);
+    assert.equal(diag.gpu.assetCacheEvictions, 1);
+
+    // Explicit dispose() ALWAYS terminates even when keepAlive is true.
+    vp.dispose();
+    assert.equal(worker.terminated, true);
+  }
+});
+
+test("ResourceCache enforces per-file LRU eviction inside a single active VFS scope", () => {
+  const cache = new ResourceCache(100);
+  const scope = cache.scope("site-vfs", "v1");
+  cache.put(scope, "a.tex", new Uint8Array(40));
+  cache.put(scope, "b.tex", new Uint8Array(40));
+  // Promote a.tex so b.tex becomes least-recently-used.
+  assert.equal(cache.get(scope, "a.tex")?.byteLength, 40);
+  // Adding c.tex (40B -> total 120B > 100B) must evict b.tex, keeping a.tex and c.tex.
+  cache.put(scope, "c.tex", new Uint8Array(40));
+  assert.equal(cache.bytes, 80);
+  assert.equal(cache.get(scope, "b.tex"), undefined, "LRU file b.tex must be evicted");
+  assert.equal(cache.get(scope, "a.tex")?.byteLength, 40, "promoted a.tex must survive");
+  assert.equal(cache.get(scope, "c.tex")?.byteLength, 40, "newly inserted c.tex must survive");
+  const stats = cache.stats();
+  assert.equal(stats.scopes, 1);
+  assert.equal(stats.entries, 2);
+  assert.equal(stats.evictions, 1);
+  assert.equal(stats.evictedBytes, 40);
+  assert.ok(stats.bytes <= stats.maxBytes);
+
+  // Lowering maxBytes immediately evicts down to the new cap.
+  cache.setMaxBytes(50);
+  assert.ok(cache.bytes <= 50);
+  assert.equal(cache.stats().evictions, 2);
 });

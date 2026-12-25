@@ -181,6 +181,9 @@ pub(super) enum Command {
         setting: String,
         value: RenderSettingValue,
     },
+    SetAssetCacheBudget {
+        bytes: u64,
+    },
 }
 
 #[derive(Deserialize)]
@@ -655,6 +658,9 @@ impl SceneViewportEngine {
             }
             Command::SetRenderSetting { setting, value } => {
                 self.renderer.set_setting(&setting, value)?
+            }
+            Command::SetAssetCacheBudget { bytes } => {
+                self.renderer.set_asset_cache_budget_bytes(bytes)?;
             }
         }
         Ok(Value::Null)

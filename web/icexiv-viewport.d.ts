@@ -14,8 +14,10 @@ import type {
   EquipmentSlotVariant,
   EquipmentStainResult,
   Matrix,
+  ParkResult,
   RenderCapabilities,
   RenderSettingValue,
+  ResourceCacheStats,
   SceneActor,
   SceneDocument,
   SceneBackground,
@@ -190,6 +192,14 @@ export interface WebGpuAdapterProbe {
 }
 
 export interface GpuDiagnostics {
+  assetCacheHits?: number;
+  assetCacheMisses?: number;
+  assetCacheEvictions?: number;
+  assetCacheBudgetBytes?: number;
+  cachedGpuBytes?: number;
+  uploadedBytes?: number;
+  liveInstances?: number;
+  parked?: boolean;
   uploadedTextureBytes?: number;
   textureCacheHits?: number;
   textureCacheMisses?: number;
@@ -238,11 +248,14 @@ export interface GpuDiagnostics {
 export interface ViewportDiagnostics {
   loaded: boolean;
   workerActive: boolean;
+  parked: boolean;
+  keepAlive: boolean;
   isFallbackAdapter: boolean;
   softwareFallback: boolean;
   deviceLoss: string | null;
   lastError: { t: number; message: string } | null;
   gpu: GpuDiagnostics | null;
+  resourceCache: ResourceCacheStats;
   warnings: string[];
   events?: DiagnosticEvent[];
   playback: {
@@ -332,6 +345,13 @@ export class IcexivViewport extends HTMLElement {
   readonly isFallbackAdapter: boolean;
   readonly softwareFallback: boolean;
   readonly paused: boolean;
+  readonly parked: boolean;
+  /**
+   * When `true` (or when `keep-alive` / `persist` attribute is set), DOM
+   * disconnects park transient targets instead of destroying the Worker / GPUDevice.
+   * Defaults to `false`.
+   */
+  keepAlive: boolean;
   readonly currentTime: number;
   readonly duration: number;
   readonly zoom: number;
@@ -370,6 +390,16 @@ export class IcexivViewport extends HTMLElement {
     scene: SceneDocument,
     options: { source: SceneSource; signal?: AbortSignal; selection?: SceneSelection },
   ): Promise<SceneControls>;
+  /** Stop RAF, drain in-flight GPU work, and release regenerable transient RenderTargets while keeping pipelines & caches alive. */
+  park(): Promise<ParkResult>;
+  /** Re-activate canvas observers, reconfigure surface, and render a clean first frame. */
+  resume(): Promise<{ parked: boolean }>;
+  /** Enable `keepAlive`, park transient targets, and detach from the current DOM parent without terminating the Worker. */
+  detach(): Promise<ParkResult>;
+  /** Mount into `container` (if supplied) and resume rendering cleanly. */
+  attach(container?: Node | null): Promise<{ parked: boolean }>;
+  /** Configure bounded LRU memory limits for GPU assets and JS VFS byte cache. */
+  setCacheBudgets(budgets: { assetCacheBudgetBytes?: number; resourceCacheBudgetBytes?: number }): Promise<void>;
   dispose(): void;
 
   /** Entity variants, attachments, animations, actions, and resident VFX. */

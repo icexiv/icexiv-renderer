@@ -186,10 +186,17 @@ struct WebGpuAdapterInfoHint {
     is_fallback_adapter: Option<bool>,
 }
 
+/// Bounded WebGPU GPU model/texture cache default for long-lived single-instance
+/// browser viewports (256 MiB). Can be tuned at creation or runtime via
+/// `assetCacheBudgetBytes` / `setCacheBudgets`.
+const DEFAULT_WEB_ASSET_CACHE_BUDGET_BYTES: u64 = 256 * 1024 * 1024;
+
 #[derive(Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WebEngineOptions {
     msaa_samples: Option<u32>,
+    #[serde(default)]
+    asset_cache_budget_bytes: Option<u64>,
     #[serde(default)]
     is_fallback_adapter: Option<bool>,
     #[serde(default)]
@@ -215,6 +222,7 @@ pub struct SceneViewportEngine {
     world: ViewportScene,
     frame: RenderFrame,
     playing: bool,
+    parked: bool,
     staining_templates: Option<crate::assets::StainingTemplates>,
 }
 
@@ -330,8 +338,10 @@ impl SceneViewportEngine {
             gpu.format,
             RendererOptions {
                 msaa_samples: opts.msaa_samples.unwrap_or(4),
+                asset_cache_budget_bytes: opts
+                    .asset_cache_budget_bytes
+                    .unwrap_or(DEFAULT_WEB_ASSET_CACHE_BUDGET_BYTES),
                 software_fallback,
-                ..Default::default()
             },
         )
         .map_err(err)?;
@@ -341,6 +351,7 @@ impl SceneViewportEngine {
             world: Default::default(),
             frame: Default::default(),
             playing: false,
+            parked: false,
             staining_templates: None,
             surface: gpu.surface,
             device: gpu.device,
@@ -451,7 +462,36 @@ impl SceneViewportEngine {
         Ok(result.to_string())
     }
 
+    /// Release regenerable transient offscreen RenderTargets (MSAA, history,
+    /// shadow/AO, post-process) while preserving compiled GPU pipelines, WASM
+    /// state, and bounded asset caches.
+    pub fn park(&mut self) -> Result<String, JsError> {
+        let released = self.renderer.park();
+        self.parked = true;
+        Ok(json!({
+            "parked": true,
+            "releasedTransientBytes": released,
+            "offscreenPeakBytes": self.renderer.frame_ledger().peak_bytes,
+        })
+        .to_string())
+    }
+
+    /// Exit parked mode and reconfigure the surface cleanly so the next frame
+    /// rebuilds transient targets on demand without black frames or validation
+    /// errors.
+    pub fn resume(&mut self) -> Result<String, JsError> {
+        self.parked = false;
+        self.surface.configure(&self.device, &self.config);
+        self.renderer.reset_temporal_history();
+        Ok(json!({ "parked": false }).to_string())
+    }
+
     pub fn step_and_render(&mut self, frame: &str) -> Result<String, JsError> {
+        if self.parked {
+            self.parked = false;
+            self.surface.configure(&self.device, &self.config);
+            self.renderer.reset_temporal_history();
+        }
         let input: FrameInput = parse(frame)?;
         let viewport = [input.w.max(1), input.h.max(1)];
         if viewport != [self.config.width, self.config.height] {
@@ -532,6 +572,14 @@ impl SceneViewportEngine {
             .unwrap_or_default();
         let stats = self.renderer.stats();
         let report = serde_json::json!({
+            "assetCacheHits": stats.asset_cache_hits,
+            "assetCacheMisses": stats.asset_cache_misses,
+            "assetCacheEvictions": stats.asset_cache_evictions,
+            "assetCacheBudgetBytes": self.renderer.options().asset_cache_budget_bytes,
+            "cachedGpuBytes": stats.cached_gpu_bytes,
+            "uploadedBytes": stats.uploaded_bytes,
+            "liveInstances": stats.live_instances,
+            "parked": self.parked,
             "uploadedTextureBytes": stats.uploaded_texture_bytes,
             "textureCacheHits": stats.texture_cache_hits,
             "textureCacheMisses": stats.texture_cache_misses,

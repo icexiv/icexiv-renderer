@@ -18,6 +18,32 @@ impl ModelRenderContext {
     pub(crate) fn frame_stats(&self) -> &FrameExecutionStats {
         &self.frame.stats
     }
+
+    /// Release regenerable offscreen / MSAA / history / shadow / AO / lens
+    /// render targets while keeping compiled `RenderPipeline`s, shader modules,
+    /// and GPU asset caches intact.
+    pub(crate) fn release_transient_targets(&mut self) -> u64 {
+        let released = self.ledger.peak_bytes;
+        self.depth = None;
+        let t = &mut self.targets;
+        t.post_process = None;
+        t.motion = None;
+        t.lens = None;
+        t.oit = None;
+        t.vertical_fog = None;
+        t.scattering = None;
+        t.mirror = None;
+        t.refraction = None;
+        t.water_receiver = None;
+        t.material_decals = None;
+        t.bindings = Default::default();
+        t.history_valid = false;
+        t.temporal = Default::default();
+        visibility::release_inactive(self, ModelRenderOptions::default(), false);
+        self.ledger = FrameResourceLedger::default();
+        self.gpu.material_textures.lock().unwrap().prune();
+        released
+    }
     /// Merge document draw ranges from independently uploaded resource tables.
     /// Screen copies and soft/decal pass boundaries follow global draw order.
     ///
