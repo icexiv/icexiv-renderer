@@ -28,7 +28,9 @@ impl ModelRenderContext {
         let t = &mut self.targets;
         t.post_process = None;
         t.motion = None;
-        t.lens = None;
+        if let Some(lens) = &mut t.lens {
+            lens.release_history();
+        }
         t.oit = None;
         t.vertical_fog = None;
         t.scattering = None;
@@ -785,8 +787,10 @@ impl ModelRenderContext {
         if !plan.active(Phase::DecalSeed) {
             t.material_decals = None;
         }
-        if !plan.active(Phase::Lens) {
-            t.lens = None;
+        if !plan.active(Phase::Lens)
+            && let Some(l) = &mut t.lens
+        {
+            l.release_history();
         }
         if !o.taa_enabled
             && let Some(l) = &mut t.lens
@@ -900,6 +904,7 @@ impl ModelRenderContext {
             if let Some(refraction) = &mut self.targets.refraction {
                 refraction.resize(
                     &self.gpu.device,
+                    self.pipelines.refraction_pipelines.camera_layout(),
                     &self.frame.camera_buffer,
                     &self.targets.maps,
                     &self.gpu.bg_noise_table,

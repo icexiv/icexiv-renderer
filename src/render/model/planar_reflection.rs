@@ -154,12 +154,34 @@ struct MirrorLayer {
     depth_row: [f32; 4],
 }
 
+#[derive(Default)]
+pub(super) struct MirrorPipelines {
+    pipelines: HashMap<(MaterialLayoutKind, bool), SurfacePipeline>,
+    alpha: HashMap<(MaterialLayoutKind, bool), SurfacePipeline>,
+}
+
+#[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+impl MirrorPipelines {
+    pub(super) fn pipeline_ids(&self) -> Vec<String> {
+        let mut ids: Vec<_> = self
+            .pipelines
+            .iter()
+            .map(|(k, p)| format!("mirror_opaque_{k:?}:{:?}", p.gpu))
+            .chain(
+                self.alpha
+                    .iter()
+                    .map(|(k, p)| format!("mirror_alpha_{k:?}:{:?}", p.gpu)),
+            )
+            .collect();
+        ids.sort();
+        ids
+    }
+}
+
 pub(super) struct Mirror {
     layers: Vec<MirrorLayer>,
     depth: wgpu::TextureView,
     viewport: [u32; 2],
-    pipelines: HashMap<(MaterialLayoutKind, bool), SurfacePipeline>,
-    alpha: HashMap<(MaterialLayoutKind, bool), SurfacePipeline>,
     indices: Option<wgpu::Buffer>,
 }
 
@@ -177,7 +199,7 @@ impl Mirror {
     }
 
     pub(super) fn prepare(
-        ctx: &ModelRenderContext,
+        ctx: &mut ModelRenderContext,
         old: Option<Self>,
         viewport: [u32; 2],
         uniform: &CameraUniform,
@@ -185,8 +207,7 @@ impl Mirror {
         instances: &[&ModelInstance],
         lods: &[FrameLod],
     ) -> Self {
-        let device = &ctx.gpu.device;
-        let depth = || {
+        let make_depth = |device: &wgpu::Device| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: Some("planar depth"),
@@ -206,18 +227,17 @@ impl Mirror {
         };
         let mut pass = old.unwrap_or_else(|| Self {
             layers: Vec::new(),
-            depth: depth(),
+            depth: make_depth(&ctx.gpu.device),
             viewport,
-            pipelines: HashMap::new(),
-            alpha: HashMap::new(),
             indices: None,
         });
         if pass.viewport != viewport {
-            pass.depth = depth();
+            pass.depth = make_depth(&ctx.gpu.device);
             pass.viewport = viewport;
         }
         let plane_count = planes.len().min(MAX_PLANES);
         while pass.layers.len() < plane_count {
+            let device = &ctx.gpu.device;
             let camera = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("mirror camera"),
                 size: std::mem::size_of::<CameraUniform>() as u64,
@@ -284,18 +304,20 @@ impl Mirror {
                     continue;
                 }
                 let cull = !b.render_backfaces();
-                pass.alpha.entry((b.layout, cull)).or_insert_with(|| {
-                    create_model_pipeline_with_fragment_entry(
-                        device,
-                        ctx.model_shader(b.layout, false),
+                if !ctx.pipelines.mirror_pipelines.alpha.contains_key(&(b.layout, cull)) {
+                    let shader = ctx.model_shader(b.layout, false).clone();
+                    let pipe = create_model_pipeline_with_fragment_entry(
+                        &ctx.gpu.device,
+                        &shader,
                         &ctx.gpu.model_pipeline_layout[&b.layout],
                         "mirror alpha",
                         ModelPipelineBlend::Alpha,
                         "fs_mirror_alpha",
                         cull,
                         1,
-                    )
-                });
+                    );
+                    ctx.pipelines.mirror_pipelines.alpha.insert((b.layout, cull), pipe);
+                }
                 let start = draw.index_start as usize;
                 draw.index_start = indices.len() as u32;
                 indices.extend_from_slice(
@@ -314,7 +336,7 @@ impl Mirror {
                 .as_ref()
                 .is_none_or(|b| b.size() < bytes.len() as u64)
             {
-                pass.indices = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                pass.indices = Some(ctx.gpu.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("mirror transparent indices"),
                     size: bytes.len() as u64,
                     usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
@@ -332,18 +354,23 @@ impl Mirror {
         {
             for b in m.batches_for_lod(lod).filter(|b| receiver(b)) {
                 let cull = !b.render_backfaces();
-                pass.pipelines.entry((b.layout, cull)).or_insert_with(|| {
-                    create_model_pipeline_with_fragment_entry(
-                        device,
-                        ctx.model_shader(b.layout, false),
+                if !ctx.pipelines.mirror_pipelines.pipelines.contains_key(&(b.layout, cull)) {
+                    let shader = ctx.model_shader(b.layout, false).clone();
+                    let pipe = create_model_pipeline_with_fragment_entry(
+                        &ctx.gpu.device,
+                        &shader,
                         &ctx.gpu.model_pipeline_layout[&b.layout],
                         "planar mirror",
                         ModelPipelineBlend::Opaque,
                         "fs_mirror",
                         cull,
                         1,
-                    )
-                });
+                    );
+                    ctx.pipelines
+                        .mirror_pipelines
+                        .pipelines
+                        .insert((b.layout, cull), pipe);
+                }
             }
         }
         pass
@@ -394,7 +421,8 @@ impl Mirror {
                 for b in view::solid_batches(m, &lods[i]).filter(|b| receiver(b)) {
                     state.set_vertex_buffer(&mut pass, &m.asset.vertex_buffer);
                     state.set_index_buffer(&mut pass, &m.asset.index_buffer);
-                    self.pipelines[&(b.layout, !b.render_backfaces())].draw_cached(
+                    ctx.pipelines.mirror_pipelines.pipelines[&(b.layout, !b.render_backfaces())]
+                        .draw_cached(
                         &mut pass,
                         &mut state,
                         (i, m),
@@ -411,7 +439,8 @@ impl Mirror {
                 let b = &m.asset.draw_batches[d.batch_index];
                 state.set_vertex_buffer(&mut pass, &m.asset.vertex_buffer);
                 state.set_index_buffer(&mut pass, self.indices.as_ref().unwrap());
-                self.alpha[&(b.layout, !b.render_backfaces())].draw_cached(
+                ctx.pipelines.mirror_pipelines.alpha[&(b.layout, !b.render_backfaces())]
+                    .draw_cached(
                     &mut pass,
                     &mut state,
                     (d.instance_index, m),

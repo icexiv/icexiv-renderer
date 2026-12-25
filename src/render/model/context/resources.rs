@@ -56,6 +56,9 @@ pub(super) struct PipelineCache {
     pub(super) vfx_decal_pipelines: HashMap<VfxBlendMode, wgpu::RenderPipeline>,
     pub(super) scatter_pipelines: sss::ScatterPipelines,
     pub(super) oit_pipeline: Option<wgpu::RenderPipeline>,
+    pub(super) motion_pipelines: motion::MotionPipelines,
+    pub(super) mirror_pipelines: planar_reflection::MirrorPipelines,
+    pub(super) refraction_pipelines: refraction::RefractionPipelines,
 }
 pub(super) struct RenderTargets {
     pub(super) maps: visibility::Maps,

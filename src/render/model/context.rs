@@ -1504,9 +1504,7 @@ impl ModelRenderContext {
 
     #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
     pub(crate) fn cached_refraction_pipeline_count(&self) -> usize {
-        self.targets.refraction
-            .as_ref()
-            .map_or(0, RefractionPass::cached_pipeline_count)
+        self.pipelines.refraction_pipelines.cached_pipeline_count()
     }
 }
 

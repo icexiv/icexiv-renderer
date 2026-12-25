@@ -342,6 +342,9 @@ impl ModelRenderContext {
                 vfx_decal_pipelines: HashMap::new(),
                 scatter_pipelines: Default::default(),
                 oit_pipeline: None,
+                motion_pipelines: Default::default(),
+                mirror_pipelines: Default::default(),
+                refraction_pipelines: Default::default(),
             },
             targets: RenderTargets {
                 maps,
@@ -565,6 +568,7 @@ impl ModelRenderContext {
         p.vfx_decal_pipelines.clear();
         p.scatter_pipelines.clear();
         p.oit_pipeline = None;
+        p.refraction_pipelines.clear();
         let t = &mut self.targets;
         t.bindings = Default::default();
         t.oit = None;

@@ -433,8 +433,10 @@ impl ModelRenderContext {
             let pipeline = if last_pipe_key == Some(pipe_key) {
                 last_pipeline.unwrap()
             } else {
-                let resolved = if let Some(refraction) = refract {
-                    refraction.pipeline_for(batch, dithered, sample_count)
+                let resolved = if refract.is_some() {
+                    self.pipelines
+                        .refraction_pipelines
+                        .pipeline_for(batch, dithered, sample_count)
                 } else {
                     let key = Self::transparent_pipeline_key(batch, options, dithered, sample_count);
                     &self.pipelines.model_pipelines[&key]

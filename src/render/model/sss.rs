@@ -137,6 +137,26 @@ impl ScatterPipelines {
     pub(super) fn clear(&mut self) {
         *self = Self::default();
     }
+    #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+    pub(super) fn pipeline_ids(&self) -> Vec<String> {
+        let mut ids = Vec::new();
+        if let Some(p) = &self.fur_directional {
+            ids.push(format!("fur_dir:{p:?}"));
+        }
+        if let Some(p) = &self.fur_finish {
+            ids.push(format!("fur_fin:{p:?}"));
+        }
+        if let Some(ps) = &self.diffusion_pipelines {
+            for (i, p) in ps.iter().enumerate() {
+                ids.push(format!("sss_{i}:{p:?}"));
+            }
+        }
+        for (k, p) in &self.surfaces {
+            ids.push(format!("scatter_surface_{k:?}:{:?}", p.gpu));
+        }
+        ids.sort();
+        ids
+    }
 
     fn create_filter_pipeline(
         device: &wgpu::Device,

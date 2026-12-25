@@ -296,11 +296,13 @@ impl ModelRenderContext {
             let dithered = options.dither_depth_prepass && batch.uses_dither_depth_prepass();
             if has_refraction && refraction::uses_screen_refraction(batch, options) {
                 let shader = self.model_shader(batch.layout, false).clone();
-                self.targets
-                    .refraction
-                    .as_mut()
-                    .expect("refraction pass initialized")
-                    .ensure_pipeline(&self.gpu.device, &shader, batch, dithered, sample_count);
+                self.pipelines.refraction_pipelines.ensure_pipeline(
+                    &self.gpu.device,
+                    &shader,
+                    batch,
+                    dithered,
+                    sample_count,
+                );
             } else {
                 let key = Self::transparent_pipeline_key(batch, options, dithered, sample_count);
                 self.ensure_model_pipeline(key);

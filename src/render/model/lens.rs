@@ -182,6 +182,21 @@ impl LensPass {
     pub(super) fn release_history(&mut self) {
         self.history = None;
     }
+    #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+    pub(super) fn has_history(&self) -> bool {
+        self.history.is_some()
+    }
+    #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+    pub(super) fn pipeline_ids(&self) -> Vec<String> {
+        let mut ids = Vec::new();
+        if let Some(p) = &self.temporal {
+            ids.push(format!("lens_taa:{:?}", p.gpu));
+        }
+        if let Some(p) = &self.dof {
+            ids.push(format!("lens_dof:{:?}", p.gpu));
+        }
+        ids
+    }
     pub(super) fn new(device: &wgpu::Device, samples: u32) -> Self {
         let multi = samples > 1;
         let entries = entries(multi);

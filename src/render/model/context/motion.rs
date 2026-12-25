@@ -62,9 +62,26 @@ fn create_prev_wave(device: &wgpu::Device, size: wgpu::Extent3d) -> wgpu::Textur
         .create_view(&Default::default())
 }
 
-pub(super) struct MotionPass {
-    layout: wgpu::BindGroupLayout,
+#[derive(Default)]
+pub(super) struct MotionPipelines {
+    layout: Option<wgpu::BindGroupLayout>,
     pipelines: HashMap<(MaterialLayoutKind, bool), wgpu::RenderPipeline>,
+}
+
+#[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+impl MotionPipelines {
+    pub(super) fn pipeline_ids(&self) -> Vec<String> {
+        let mut ids: Vec<_> = self
+            .pipelines
+            .iter()
+            .map(|(k, p)| format!("motion_{k:?}:{p:?}"))
+            .collect();
+        ids.sort();
+        ids
+    }
+}
+
+pub(super) struct MotionPass {
     transform: wgpu::Buffer,
     poses: Vec<wgpu::Buffer>,
     prev_wave: wgpu::TextureView,
@@ -111,11 +128,6 @@ impl MotionPass {
                     Usage::COPY_DST,
                 )
             }),
-            layout: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("motion"),
-                entries: &layout(),
-            }),
-            pipelines: HashMap::new(),
             transform: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("motion transforms"),
                 size: std::mem::size_of::<Transform>() as u64,
@@ -166,11 +178,17 @@ impl MotionPass {
                     binding: 15,
                     resource: wgpu::BindingResource::TextureView(&self.prev_wave),
                 });
+                let motion_layout = ctx
+                    .pipelines
+                    .motion_pipelines
+                    .layout
+                    .as_ref()
+                    .expect("motion layout prepared");
                 encoder.cache.bind(
                     &ctx.gpu.device,
                     &wgpu::BindGroupDescriptor {
                         label: Some("motion pose"),
-                        layout: &self.layout,
+                        layout: motion_layout,
                         entries: &entries,
                     },
                 )
@@ -190,7 +208,7 @@ impl MotionPass {
         visibility::draw_depth(
             &self.depth,
             encoder,
-            &self.pipelines,
+            &ctx.pipelines.motion_pipelines.pipelines,
             &groups,
             &colors,
             &scene,
@@ -232,6 +250,19 @@ pub(super) fn prepare(
     previous: Option<(glam::Mat4, f32)>,
     o: ModelRenderOptions,
 ) {
+    let motion_layout = ctx
+        .pipelines
+        .motion_pipelines
+        .layout
+        .get_or_insert_with(|| {
+            ctx.gpu
+                .device
+                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("motion"),
+                    entries: &layout(),
+                })
+        })
+        .clone();
     let device = &ctx.gpu.device;
     let color = o.taa_enabled && !o.taa_camera_only;
     let mut motion = ctx
@@ -254,7 +285,7 @@ pub(super) fn prepare(
     for (i, (m, lod)) in models.iter().zip(lods).enumerate() {
         let bytes = JOINT_STORAGE_HEADER_SIZE + 64 * m.joint_count().max(1) as u64;
         if motion.poses.get(i).is_none_or(|p| p.size() != bytes) {
-            let prev = device.create_buffer(&wgpu::BufferDescriptor {
+            let prev = ctx.gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("previous world and joints"),
                 size: bytes,
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
@@ -274,9 +305,18 @@ pub(super) fn prepare(
                 )
         }) {
             let cull = !b.render_backfaces();
-            motion.pipelines.entry((b.layout, cull)).or_insert_with(|| {
-                visibility::depth_pipeline(ctx, b.layout, Some(&motion.layout), cull)
-            });
+            if !ctx
+                .pipelines
+                .motion_pipelines
+                .pipelines
+                .contains_key(&(b.layout, cull))
+            {
+                let pipeline = visibility::depth_pipeline(ctx, b.layout, Some(&motion_layout), cull);
+                ctx.pipelines
+                    .motion_pipelines
+                    .pipelines
+                    .insert((b.layout, cull), pipeline);
+            }
         }
     }
     motion.wind[3] = f32::from(previous.is_some());

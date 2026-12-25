@@ -1199,4 +1199,240 @@ mod gpu_tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn park_releases_track_d_transients_preserves_track_b_pipelines_zero_diff() -> anyhow::Result<()> {
+        let mut ctx = strict_webgpu_context(1)?;
+
+        // Combined world + character scene exercising all cross-track subsystems:
+        // - Track D: 2 stepped water planes (multi-height planar mirror + refraction),
+        //   bgprop dynamic wave (`prev_wave` in MotionPass), terrain.shpk bg surface.
+        // - Track B: SSS (`skin.shpk`), OIT (`charactertransparency.shpk`),
+        //   visibility (shadows + temporal GTAO), motion, lens (TAA + DoF), mirror, refraction.
+        let mut terrain_mat = flat_material("terrain.shpk", [0.35, 0.42, 0.28]);
+        terrain_mat.render_backfaces = true;
+
+        let mut skin_mat = flat_material("skin.shpk", [0.82, 0.62, 0.52]);
+        skin_mat.render_backfaces = false;
+
+        let mut oit_mat = fallback_material();
+        oit_mat.path = Some("test/oit_cloth.mtrl".to_owned());
+        oit_mat.shader_package_name = Some("charactertransparency.shpk".to_owned());
+        oit_mat.diffuse_color = [0.2, 0.65, 0.9];
+        oit_mat.opacity = 0.45;
+        oit_mat.transparency = 0.45;
+        oit_mat.alpha_mode = MaterialAlphaMode::Blend;
+        oit_mat.render_mode = MaterialRenderMode::Transparent;
+        oit_mat.render_backfaces = true;
+
+        let mut water_mat = fallback_material();
+        water_mat.path = Some("test/park_water.mtrl".to_owned());
+        water_mat.shader_package_name = Some("water.shpk".to_owned());
+        water_mat.diffuse_color = [1.0, 1.0, 1.0];
+        water_mat.opacity = 1.0;
+        water_mat.transparency = 1.0;
+        water_mat.normal_scale = 0.0;
+        water_mat.alpha_mode = MaterialAlphaMode::Blend;
+        water_mat.render_mode = MaterialRenderMode::Transparent;
+        water_mat.water_deep_color = [0.02, 0.06, 0.10, 1.0];
+        water_mat.water_refraction_color = [0.15, 0.25, 0.35, 1.0];
+        water_mat.water_optics = Some(WaterOptics {
+            color_mode: WaterColorMode::Depth,
+            depth_rate: 2.0,
+            reflection_power: 0.9,
+            shore_rate: 5.0,
+            sea_wave_scale: 0.5,
+            wave_time: [0.0, 0.0],
+            ..WaterOptics::package_default(false)
+        });
+
+        let mut foliage_mat = flat_material("bgprop.shpk", [0.22, 0.72, 0.28]);
+        foliage_mat.render_backfaces = true;
+
+        let meshes = vec![
+            // Terrain bed
+            quad_mesh(
+                [[-2.0, -0.7, -1.5], [2.0, -0.7, -1.5], [2.0, -0.7, 1.5], [-2.0, -0.7, 1.5]],
+                [0.0, 1.0, 0.0],
+                [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                0,
+                "normal",
+            ),
+            // Skin quad (triggers SSS ScatterMrt + Diffusion)
+            quad_mesh(
+                [[-0.5, 0.0, -0.3], [0.1, 0.0, -0.3], [0.1, 0.8, -0.3], [-0.5, 0.8, -0.3]],
+                [0.0, 0.0, 1.0],
+                [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                1,
+                "normal",
+            ),
+            // Transparent cloth quad (triggers weighted OIT)
+            quad_mesh(
+                [[0.15, 0.1, -0.15], [0.75, 0.1, -0.15], [0.75, 0.85, -0.15], [0.15, 0.85, -0.15]],
+                [0.0, 0.0, 1.0],
+                [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                2,
+                "normal",
+            ),
+            // Lower water pool at y = -0.3
+            quad_mesh(
+                [[-1.8, -0.3, -1.2], [-0.1, -0.3, -1.2], [-0.1, -0.3, 1.2], [-1.8, -0.3, 1.2]],
+                [0.0, 1.0, 0.0],
+                [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                3,
+                "normal",
+            ),
+            // Upper water pool at y = +0.35 (distinct height -> 2 mirror layers)
+            quad_mesh(
+                [[0.1, 0.35, -1.2], [1.8, 0.35, -1.2], [1.8, 0.35, 1.2], [0.1, 0.35, 1.2]],
+                [0.0, 1.0, 0.0],
+                [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                3,
+                "normal",
+            ),
+            // bgprop foliage card (uses dynamic wave field)
+            quad_mesh(
+                [[-1.1, -0.2, 0.2], [-0.6, -0.2, 0.2], [-0.6, 0.6, 0.2], [-1.1, 0.6, 0.2]],
+                [0.0, 0.0, 1.0],
+                [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                4,
+                "normal",
+            ),
+        ];
+
+        let data = ModelData {
+            meshes,
+            materials: vec![terrain_mat, skin_mat, oit_mat, water_mat, foliage_mat],
+            textures: Vec::new(),
+            bounds: ModelBounds {
+                min: [-2.0, -0.8, -1.5],
+                max: [2.0, 1.0, 1.5],
+                center: [0.0, 0.1, 0.0],
+                radius: 2.6,
+            },
+        };
+        let model = ctx.create_model(&data, PreparedModelOptions::default());
+
+        // Populate dynamic wave field so MotionPass allocates Track D's prev_wave texture.
+        let wave_rg = vec![[0.25f32, -0.15]; 16 * 16];
+        ctx.set_dynamic_wave(16, [0.0, 0.0], 8.0, 1.0, 1.0, 0.35, &wave_rg)?;
+
+        let full_opts = ModelRenderOptions {
+            bloom: false,
+            shadows_enabled: true,
+            ao_mode: AoMode::Gtao,
+            ao_temporal: true,
+            taa_enabled: true,
+            taa_camera_only: false,
+            depth_of_field: Some(crate::render::DepthOfField::default()),
+            skin_screen_diffusion: true,
+            weighted_oit: true,
+            water_screen_reflections: true,
+            water_planar_reflections: true,
+            ..Default::default()
+        };
+
+        let snapshot_pipelines = |ctx: &ModelRenderContext| -> Vec<String> {
+            let mut ids = Vec::new();
+            ids.extend(ctx.pipelines.scatter_pipelines.pipeline_ids());
+            if let Some(p) = &ctx.pipelines.oit_pipeline {
+                ids.push(format!("oit:{p:?}"));
+            }
+            if let Some(v) = &ctx.targets.visibility {
+                ids.extend(v.pipeline_ids());
+            }
+            ids.extend(ctx.pipelines.motion_pipelines.pipeline_ids());
+            if let Some(l) = &ctx.targets.lens {
+                ids.extend(l.pipeline_ids());
+            }
+            ids.extend(ctx.pipelines.mirror_pipelines.pipeline_ids());
+            ids.extend(ctx.pipelines.refraction_pipelines.pipeline_ids());
+            ids.sort();
+            ids
+        };
+
+        // 1) Warm all Track B & Track D passes and pipelines.
+        let pre_park_taa = render_rgba(&mut ctx, &[&model], [192, 192], 0.15, 0.32, 2.2, full_opts)?;
+        assert!(ctx.frame_ledger().peak_bytes > 0);
+        assert!(ctx.targets.motion.is_some());
+        assert!(ctx.targets.mirror.is_some());
+        assert!(ctx.targets.refraction.is_some());
+        assert!(ctx.targets.scattering.is_some());
+        assert!(ctx.targets.oit.is_some());
+        assert!(ctx.targets.lens.as_ref().is_some_and(lens::LensPass::has_history));
+        assert!(
+            ctx.targets
+                .visibility
+                .as_ref()
+                .is_some_and(visibility::VisibilityPass::has_transient_targets)
+        );
+        let pipes_before = snapshot_pipelines(&ctx);
+        assert!(pipes_before.iter().any(|s| s.starts_with("sss_")), "missing SSS pipelines");
+        assert!(pipes_before.iter().any(|s| s.starts_with("oit:")), "missing OIT pipeline");
+        assert!(pipes_before.iter().any(|s| s.starts_with("vis_depth_")), "missing visibility pipelines");
+        assert!(pipes_before.iter().any(|s| s.starts_with("ao_temp:")), "missing temporal AO pipeline");
+        assert!(pipes_before.iter().any(|s| s.starts_with("motion_")), "missing motion pipelines");
+        assert!(pipes_before.iter().any(|s| s.starts_with("lens_taa:")), "missing lens TAA pipeline");
+        assert!(pipes_before.iter().any(|s| s.starts_with("lens_dof:")), "missing lens DoF pipeline");
+        assert!(pipes_before.iter().any(|s| s.starts_with("mirror_opaque_")), "missing mirror pipelines");
+        assert!(pipes_before.iter().any(|s| s.starts_with("refract_")), "missing refraction pipelines");
+
+        // 2) park(): release all transient targets (including Track D prev_wave & multi-plane mirror/refraction)
+        //    while keeping every compiled pipeline handle alive.
+        let peak_before = ctx.frame_ledger().peak_bytes;
+        let released = ctx.release_transient_targets();
+        assert_eq!(released, peak_before);
+        assert_eq!(ctx.frame_ledger().peak_bytes, 0);
+        assert!(ctx.depth.is_none());
+        assert!(ctx.targets.post_process.is_none());
+        assert!(ctx.targets.motion.is_none(), "park() must release MotionPass (including prev_wave)");
+        assert!(ctx.targets.mirror.is_none(), "park() must release Mirror targets");
+        assert!(ctx.targets.refraction.is_none(), "park() must release Refraction color array & depth");
+        assert!(ctx.targets.scattering.is_none(), "park() must release ScatterPass targets");
+        assert!(ctx.targets.oit.is_none(), "park() must release OIT targets");
+        assert!(
+            !ctx.targets.lens.as_ref().is_some_and(lens::LensPass::has_history),
+            "park() must release LensPass history texture"
+        );
+        assert!(
+            !ctx.targets
+                .visibility
+                .as_ref()
+                .is_some_and(visibility::VisibilityPass::has_transient_targets),
+            "park() must release VisibilityPass shadow & AO targets"
+        );
+        let pipes_parked = snapshot_pipelines(&ctx);
+        assert_eq!(
+            pipes_parked, pipes_before,
+            "park() must retain every compiled pipeline handle across sss/oit/visibility/motion/lens/mirror/refraction"
+        );
+
+        // 3) Resume with identical full_opts (fresh temporal sequence, same Halton sample 1 as pre_park_taa):
+        //    Must reuse EVERY pipeline handle (0 recompilations) and reproduce pixel-exact frame!
+        let post_resume_taa =
+            render_rgba(&mut ctx, &[&model], [192, 192], 0.15, 0.32, 2.2, full_opts)?;
+        let pipes_after = snapshot_pipelines(&ctx);
+        assert_eq!(
+            pipes_after, pipes_before,
+            "resume() must incur 0 pipeline recompilations across all Track B/D caches"
+        );
+        assert_eq!(ctx.frame_ledger().peak_bytes, peak_before);
+        let diff = pre_park_taa
+            .chunks_exact(4)
+            .zip(post_resume_taa.chunks_exact(4))
+            .filter(|(a, b)| a != b)
+            .count();
+        eprintln!(
+            "PARK_RESUME_CROSS_TRACK pipelines={} peak_before={}B released={}B resumed={}B diff_px={diff}",
+            pipes_after.len(),
+            peak_before,
+            released,
+            ctx.frame_ledger().peak_bytes,
+        );
+        assert_eq!(
+            diff, 0,
+            "water+terrain+SSS+OIT+TAA+GTAO+prev_wave frame must match pre-park pixel-for-pixel after resume"
+        );
+        Ok(())
+    }
 }

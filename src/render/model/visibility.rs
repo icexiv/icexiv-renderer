@@ -553,6 +553,33 @@ struct AoPipelines {
     occlusion: wgpu::RenderPipeline,
     bilateral: wgpu::RenderPipeline,
     gtao_prefilter: Option<[wgpu::RenderPipeline; 2]>,
+    temporal: Option<(wgpu::BindGroupLayout, SurfacePipeline)>,
+}
+
+impl AoPipelines {
+    fn ensure_temporal(&mut self, device: &wgpu::Device) {
+        if self.temporal.is_some() {
+            return;
+        }
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("temporal AO"),
+            entries: &temporal_layout(),
+        });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("temporal AO"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = create_post_pipeline(
+            device,
+            &self.shader,
+            &pl,
+            "temporal AO",
+            "fs_temporal_ao",
+            Format::Rg16Float,
+        );
+        self.temporal = Some((layout, pipeline));
+    }
 }
 
 fn ao_pipelines(device: &wgpu::Device, mode: AoMode) -> AoPipelines {
@@ -596,33 +623,15 @@ fn ao_pipelines(device: &wgpu::Device, mode: AoMode) -> AoPipelines {
         occlusion,
         bilateral,
         gtao_prefilter,
+        temporal: None,
     }
 }
 
 struct TemporalAo {
-    pipeline: SurfacePipeline,
-    layout: wgpu::BindGroupLayout,
     history: wgpu::TextureView,
 }
 impl TemporalAo {
-    fn new(device: &wgpu::Device, shader: &wgpu::ShaderModule, size: [u32; 2]) -> Self {
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("temporal AO"),
-            entries: &temporal_layout(),
-        });
-        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("temporal AO"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let pipeline = create_post_pipeline(
-            device,
-            shader,
-            &pl,
-            "temporal AO",
-            "fs_temporal_ao",
-            Format::Rg16Float,
-        );
+    fn new(device: &wgpu::Device, size: [u32; 2]) -> Self {
         let history = texture(
             device,
             size,
@@ -631,14 +640,17 @@ impl TemporalAo {
             "AO history",
         )
         .create_view(&Default::default());
-        Self {
-            pipeline,
-            layout,
-            history,
-        }
+        Self { history }
     }
 
-    fn resolve(&self, ctx: &ModelRenderContext, encoder: &mut FrameEncoder, ao: &AmbientTargets) {
+    fn resolve(
+        &self,
+        ctx: &ModelRenderContext,
+        encoder: &mut FrameEncoder,
+        ao: &AmbientTargets,
+        layout: &wgpu::BindGroupLayout,
+        pipeline: &SurfacePipeline,
+    ) {
         let motion = ctx.targets.motion.as_ref().unwrap();
         let mut entries = vec![wgpu::BindGroupEntry {
             binding: 0,
@@ -663,7 +675,7 @@ impl TemporalAo {
             &ctx.gpu.device,
             &wgpu::BindGroupDescriptor {
                 label: Some("temporal AO"),
-                layout: &self.layout,
+                layout,
                 entries: &entries,
             },
         );
@@ -674,7 +686,7 @@ impl TemporalAo {
                 color_attachments: &[attachment(&ao.raw)],
                 ..Default::default()
             });
-            pass.set_pipeline(&self.pipeline.gpu);
+            pass.set_pipeline(&pipeline.gpu);
             pass.set_bind_group(0, &group, &[]);
             pass.draw(0..3, 0..1);
         }
@@ -777,6 +789,31 @@ pub(super) fn depth_pipeline(
 }
 
 impl VisibilityPass {
+    #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+    pub(super) fn has_transient_targets(&self) -> bool {
+        self.shadow.is_some() || self.ambient.is_some()
+    }
+    #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+    pub(super) fn pipeline_ids(&self) -> Vec<String> {
+        let mut ids: Vec<_> = self
+            .pipelines
+            .iter()
+            .map(|(k, p)| format!("vis_depth_{k:?}:{p:?}"))
+            .collect();
+        if let Some(ao) = &self.ao_pipelines {
+            ids.push(format!("ao_occ:{:?}", ao.occlusion));
+            ids.push(format!("ao_bilat:{:?}", ao.bilateral));
+            if let Some(pre) = &ao.gtao_prefilter {
+                ids.push(format!("ao_pre0:{:?}", pre[0]));
+                ids.push(format!("ao_pre1:{:?}", pre[1]));
+            }
+            if let Some((_, t)) = &ao.temporal {
+                ids.push(format!("ao_temp:{:?}", t.gpu));
+            }
+        }
+        ids.sort();
+        ids
+    }
     pub(super) fn prepare_layout(
         &mut self,
         context: &ModelRenderContext,
@@ -966,10 +1003,11 @@ impl VisibilityPass {
                     ],
                 });
                 let blur = group(2, &ao_pipes.bilateral, &raw);
+                if targets.temporal {
+                    ao_pipes.ensure_temporal(device);
+                }
                 AmbientTargets {
-                    temporal: targets
-                        .temporal
-                        .then(|| TemporalAo::new(device, &ao_pipes.shader, size)),
+                    temporal: targets.temporal.then(|| TemporalAo::new(device, size)),
                     depth,
                     pyramid_mips,
                     prefilter0,
@@ -1054,7 +1092,11 @@ impl VisibilityPass {
                 pass.draw(0..3, 0..1);
             }
             if let Some(temporal) = &ao.temporal {
-                temporal.resolve(ctx, encoder, ao);
+                let (layout, pipeline) = ao_pipes
+                    .temporal
+                    .as_ref()
+                    .expect("temporal AO pipeline prepared");
+                temporal.resolve(ctx, encoder, ao, layout, pipeline);
             }
         }
     }
@@ -1154,7 +1196,12 @@ pub(super) fn refresh(ctx: &mut ModelRenderContext) {
         pass.rebind(&ctx.gpu, &ctx.frame.camera_buffer, &ctx.targets.maps);
     }
     if let Some(pass) = &mut ctx.targets.refraction {
-        pass.rebind(&ctx.gpu, &ctx.frame.camera_buffer, &ctx.targets.maps);
+        pass.rebind(
+            &ctx.gpu,
+            ctx.pipelines.refraction_pipelines.camera_layout(),
+            &ctx.frame.camera_buffer,
+            &ctx.targets.maps,
+        );
     }
     if let Some(pass) = &mut ctx.targets.mirror {
         pass.rebind(&ctx.gpu, &ctx.targets.maps);
