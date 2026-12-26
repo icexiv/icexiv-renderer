@@ -461,8 +461,11 @@ pub(super) fn apply_lights<'a>(
                     continue;
                 }
                 if Vec3::from(ambient).is_finite() && Vec3::from(intensity).is_finite() {
-                    camera.directional_vector[directional] = direction.extend(0.).into();
-                    camera.directional_color[directional] = Vec3::from(intensity).extend(0.).into();
+                    let prev_vec_w = camera.directional_vector[directional][3];
+                    let prev_col_w = camera.directional_color[directional][3];
+                    camera.directional_vector[directional] = direction.extend(prev_vec_w).into();
+                    camera.directional_color[directional] =
+                        Vec3::from(intensity).extend(prev_col_w).into();
                     camera.directional_ambient[directional] = Vec3::from(ambient).extend(0.).into();
                     directional += 1;
                 }

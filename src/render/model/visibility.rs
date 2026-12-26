@@ -216,15 +216,26 @@ pub(super) struct CascadeSize {
     pub layers: u32,
 }
 
+pub(super) fn shadow_side(o: ModelRenderOptions) -> u32 {
+    match (o.shadow_resolution, o.quality_tier) {
+        (ShadowResolution::Low512, _) => 512,
+        (ShadowResolution::Normal1024, QualityTier::Medium) => 512,
+        (ShadowResolution::Normal1024, _) => 1024,
+        (ShadowResolution::High2048, QualityTier::Medium) => 1024,
+        (ShadowResolution::High2048, _) => 2048,
+        (ShadowResolution::Auto, QualityTier::Medium) => 512,
+        (ShadowResolution::Auto, _) => 1024,
+    }
+}
+
 pub(super) fn cascade_size(o: ModelRenderOptions) -> CascadeSize {
-    let medium = o.quality_tier == QualityTier::Medium;
     let layers = match o.shadow_cascades {
         ShadowCascades::Two => 2,
         ShadowCascades::Three => 3,
         ShadowCascades::Four | ShadowCascades::Focus { .. } => 4,
     };
     CascadeSize {
-        side: if medium { 512 } else { 1024 },
+        side: shadow_side(o),
         layers,
     }
 }

@@ -116,6 +116,7 @@ impl PointShadowPass {
         queue: &wgpu::Queue,
         camera: &mut CameraUniform,
         lights: &LocalShadows,
+        shadow_bias: ShadowBiasParams,
     ) {
         // Logical slots can be sparse. Pack only occupied slots in the depth array.
         for (pair, (slot, light)) in occupied(lights).enumerate() {
@@ -128,6 +129,13 @@ impl PointShadowPass {
                 u32::from(s.map) | (u32::from(s.character) << 1),
                 pair as u32 * 2,
             ];
+            let slot_fov = match light.projection {
+                Projection::Omni => 140_f32.to_radians(),
+                Projection::Spot { outer, .. } => 2.0 * outer,
+            };
+            let denom = (2.0 * (slot_fov * 0.5).tan()).max(1e-4);
+            let persp_bias = shadow_bias.perspective_depth_bias[slot.min(3)] / denom;
+            camera.local_lights[light.light_index].padding = persp_bias.to_bits();
             for (face, &direction) in DIRECTIONS.iter().enumerate().take(if spot { 1 } else { 4 }) {
                 let (fov, dir, roll) = match light.projection {
                     Projection::Omni => (

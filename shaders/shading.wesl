@@ -392,7 +392,7 @@ fn resolve_surface_output(
         if nl <= 0. { continue; }
         let attenuation = local_attenuation(lamp,distance_to_light,l);
         if attenuation <= 0. { continue; }
-        let visibility = local_visibility(i, input.world_position, input.normal, l, hair || fur.x > 0.);
+        let visibility = local_visibility(i, input.world_position, input.normal, l, hair || fur.x > 0., material.feature_params.w <= 0.5);
         local_diffuse += lamp.color.rgb * nl * attenuation * visibility;
         var response = vec3<f32>(0.);
         if hair {
@@ -425,7 +425,7 @@ fn resolve_surface_output(
         * ambient
         * ambient_scale;
     let effector_irrad = (local_diffuse + directional_effects(camera, normal)) / 3.14159265;
-    let key_visibility = directional_visibility(input.world_position, input.normal);
+    let key_visibility = directional_visibility(input.world_position, input.normal, hair || fur.x > 0.);
     let direct_light = key_irradiance * camera.viewport.z * key_visibility + effector_irrad;
     let screen_ao = screen_visibility(input.clip_position);
     let ao = camera.particle_tone.w * screen_ao;

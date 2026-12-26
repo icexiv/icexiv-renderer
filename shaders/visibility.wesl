@@ -6,12 +6,21 @@ import package::bindings::camera;
 
 const RECEIVER_DEPTH_BIAS_TEXELS = 0.65;
 
-fn cascade_pcf(layer: u32, world: vec3<f32>, normal: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>) -> f32 {
+fn cascade_pcf(layer: u32, world: vec3<f32>, normal: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, half_bias: bool) -> f32 {
     let side = textureDimensions(directional_shadows).x;
     let texel = camera.cascade_texels[layer];
     let light = normalize(camera.light_dir.xyz);
     let n = normalize(normal);
-    let offset = n * sign(dot(n, light)) * texel * (1. - abs(dot(n, light))) + light * texel * RECEIVER_DEPTH_BIAS_TEXELS;
+    // Retail directionalshadow.1:53-71 (`g_ShadowBiasParameter`):
+    // cb.y = 0.05 (halved to 0.025 on hair/fur), cb.z = 1 - angle/90 = 1.0,
+    // ortho depth bias = 0.007.
+    let cb_y = camera.directional_vector[1].w;
+    let cb_z = max(camera.directional_color[0].w, 1e-4);
+    let ortho_bias = camera.directional_color[1].w;
+    let normal_bias = select(cb_y, cb_y * 0.5, half_bias);
+    let grazing = 1.0 - saturate(abs(dot(n, light)) / cb_z);
+    let offset = n * sign(dot(n, light)) * normal_bias * grazing
+        + light * max(ortho_bias, texel * RECEIVER_DEPTH_BIAS_TEXELS);
     let clip = camera.cascade_projection[layer] * vec4<f32>(world + offset, 1.);
     let uv = clip.xy * vec2<f32>(0.5,-0.5) + 0.5;
     if any(uv < vec2<f32>(0.)) || any(uv > vec2<f32>(1.)) || clip.z < 0. || clip.z > 1. { return 1.; }
@@ -61,7 +70,7 @@ fn cascade_pcf(layer: u32, world: vec3<f32>, normal: vec3<f32>, dx: vec3<f32>, d
     return sum / 9.;
 }
 
-fn directional_visibility(world: vec3<f32>, normal: vec3<f32>) -> f32 {
+fn directional_visibility(world: vec3<f32>, normal: vec3<f32>, half_bias: bool) -> f32 {
     if camera.cascade_params.x == 0. { return 1.; }
     let dx = dpdx(world);
     let dy = dpdy(world);
@@ -71,16 +80,16 @@ fn directional_visibility(world: vec3<f32>, normal: vec3<f32>) -> f32 {
     var focused = 1.;
     if camera.cascade_focus.w > 0. {
         focus = 1. - smoothstep(0.8, 1., distance(world,camera.cascade_focus.xyz)/camera.cascade_focus.w);
-        if focus > 0. { focused = cascade_pcf(3u, world, normal, dx, dy); }
+        if focus > 0. { focused = cascade_pcf(3u, world, normal, dx, dy, half_bias); }
         if focus >= 1. { return focused; }
     }
     var layer = 0u;
     let last = u32(camera.cascade_params.x)-1u;
     while layer < last && depth > camera.cascade_splits[layer]+half_width { layer++; }
-    var result = cascade_pcf(layer, world, normal, dx, dy);
+    var result = cascade_pcf(layer, world, normal, dx, dy, half_bias);
     if layer < last && depth > camera.cascade_splits[layer]-half_width {
         let split = camera.cascade_splits[layer];
-        result = mix(result, cascade_pcf(layer+1u, world, normal, dx, dy),
+        result = mix(result, cascade_pcf(layer+1u, world, normal, dx, dy, half_bias),
             smoothstep(split-half_width, split+half_width, depth));
     }
     return mix(result, focused, focus);

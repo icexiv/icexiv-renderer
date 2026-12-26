@@ -32,18 +32,23 @@ fn point_shadow_face(direction: vec3<f32>) -> u32 {
     return select(first, second, (bit != 0u) != (face == 2u));
 }
 
-fn local_visibility(index: u32, world: vec3<f32>, normal: vec3<f32>, light_dir: vec3<f32>, half_bias: bool) -> f32 {
+fn local_visibility(index: u32, world: vec3<f32>, normal: vec3<f32>, light_dir: vec3<f32>, half_bias: bool, is_chara: bool) -> f32 {
     let light = camera.local_lights[index];
     let slot = light.shadow_slot;
     if slot >= 4u { return 1.; }
     let info = camera.shadow_info[slot];
     if info.x != index || info.z == 0u { return 1.; }
-    // pointlighting.1:57-80 / spotlighting.1:52-75: receiver normal bias
-    // N * bias * (1 - sat(|N·L| / threshold)), halved on hair/fur.
+    // pointlighting.1:57-80 / spotlighting.1:52-75 (`g_ShadowBiasParameter`):
+    // cb.x = local Chara bias (0.0), cb.y = BG bias (0.05), cb.z = 1 - angle/90 (1.0),
+    // halved on hair/fur (0.025).
     let n_len = max(length(normal), 1e-6);
     let n_unit = normal / n_len;
-    let base_bias = select(0.012, 0.006, half_bias) * max(light.radius * 0.05, 0.15);
-    let slope = 1. - saturate(abs(dot(n_unit, light_dir)) / 0.85);
+    let cb_x = camera.directional_vector[0].w;
+    let cb_y = camera.directional_vector[1].w;
+    let cb_z = max(camera.directional_color[0].w, 1e-4);
+    let raw_bias = select(cb_y, cb_x, is_chara);
+    let base_bias = select(raw_bias, raw_bias * 0.5, half_bias);
+    let slope = 1. - saturate(abs(dot(n_unit, light_dir)) / cb_z);
     let biased_world = world + n_unit * (base_bias * slope);
     var face = 0u;
     let width = textureDimensions(point_shadows).x;
@@ -59,11 +64,13 @@ fn local_visibility(index: u32, world: vec3<f32>, normal: vec3<f32>, light_dir: 
     let tile = vec2<u32>(face & 1u, face >> 1u) * side;
     let uv = ndc.xy * vec2<f32>(0.5, -0.5) + 0.5;
     let position = vec2<f32>(tile) + clamp(uv * f32(side), vec2<f32>(1.), vec2<f32>(f32(side)-1.));
+    let persp_bias = bitcast<f32>(light.padding) / f32(side);
+    let z_ref = clamp(ndc.z - persp_bias, 0., 1.);
     var visibility = 1.;
     for (var kind = 0u; kind < 2u; kind++) {
         if (info.z & (1u << kind)) == 0u { continue; }
         let fraction = textureSampleCompareLevel(point_shadows,shadow_sampler,position/f32(width),
-            info.w+kind,clamp(ndc.z,0.,1.));
+            info.w+kind,z_ref);
         visibility = min(visibility, fraction);
     }
     return visibility;

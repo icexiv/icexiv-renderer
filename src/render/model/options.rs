@@ -280,6 +280,75 @@ pub enum ShadowFilter {
     Pcss,
 }
 
+/// Retail `ShadowTextureSizeType_DX11` resolution tier (`512² / 1024² / 2048²`).
+/// Both CSM cascades and the character-focused `sSpShadowMap` (`ShadowCascades::Focus`)
+/// follow `W × W`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ShadowResolution {
+    /// Follows `QualityTier` (`High` -> `1024²`, `Medium` -> `512²`).
+    #[default]
+    Auto,
+    /// `ShadowTextureSizeType_DX11 = 0`: `512 × 512`.
+    Low512,
+    /// `ShadowTextureSizeType_DX11 = 1`: `1024 × 1024`.
+    Normal1024,
+    /// `ShadowTextureSizeType_DX11 = 2`: `2048 × 2048` (clamped to `1024²` on `Medium`).
+    High2048,
+}
+
+/// Retail `g_ShadowBiasParameter` (16 B) and caster depth bias defaults
+/// (`ffxiv_dx11.exe` `2c3713–2c372e`, `2d3ba0–2d3da5`). Overridable for calibration.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShadowBiasParams {
+    /// `cb.x`: local light Chara receiver normal bias (default `0.0`).
+    pub local_chara_normal_bias: f32,
+    /// `cb.y`: directional light & local light BG receiver normal bias (default `0.05`; hair/fur `0.025`).
+    pub normal_bias: f32,
+    /// `cb.z`: grazing angle cosine threshold `1.0 - angle_deg / 90.0` (default `1.0` for `0°`).
+    pub grazing_cos_threshold: f32,
+    /// Orthographic depth bias `[rbx+0x9a8]` (default `0.007`).
+    pub ortho_depth_bias: f32,
+    /// Perspective cascade / spot depth bias table (`[0.01, 0.01, 0.02, 0.04]`).
+    pub perspective_depth_bias: [f32; 4],
+}
+
+impl Default for ShadowBiasParams {
+    fn default() -> Self {
+        Self {
+            local_chara_normal_bias: 0.0,
+            normal_bias: 0.05,
+            grazing_cos_threshold: 1.0,
+            ortho_depth_bias: 0.007,
+            perspective_depth_bias: [0.01, 0.01, 0.02, 0.04],
+        }
+    }
+}
+
+impl ShadowBiasParams {
+    pub(crate) fn normalized(self) -> Self {
+        let non_neg = |v: f32, fallback: f32| {
+            if v.is_finite() { v.max(0.0) } else { fallback }
+        };
+        Self {
+            local_chara_normal_bias: non_neg(self.local_chara_normal_bias, 0.0),
+            normal_bias: non_neg(self.normal_bias, 0.05),
+            grazing_cos_threshold: if self.grazing_cos_threshold.is_finite() {
+                self.grazing_cos_threshold.clamp(1e-4, 1.0)
+            } else {
+                1.0
+            },
+            ortho_depth_bias: non_neg(self.ortho_depth_bias, 0.007),
+            perspective_depth_bias: [
+                non_neg(self.perspective_depth_bias[0], 0.01),
+                non_neg(self.perspective_depth_bias[1], 0.01),
+                non_neg(self.perspective_depth_bias[2], 0.02),
+                non_neg(self.perspective_depth_bias[3], 0.04),
+            ],
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ModelRenderOptions {
     pub quality_tier: QualityTier,
@@ -321,6 +390,8 @@ pub struct ModelRenderOptions {
     pub shadows_enabled: bool,
     pub shadow_cascades: ShadowCascades,
     pub shadow_filter: ShadowFilter,
+    pub shadow_resolution: ShadowResolution,
+    pub shadow_bias: ShadowBiasParams,
     /// Apply screen-space occlusion to ambient diffuse and environment reflections.
     pub ao_mode: AoMode,
     pub normal_y_sign: f32,
@@ -436,6 +507,8 @@ impl Default for ModelRenderOptions {
             shadows_enabled: false,
             shadow_cascades: Default::default(),
             shadow_filter: Default::default(),
+            shadow_resolution: ShadowResolution::default(),
+            shadow_bias: ShadowBiasParams::default(),
             ao_mode: AoMode::Off,
             normal_y_sign: 1.0,
             bloom: true,
@@ -501,6 +574,8 @@ impl ModelRenderOptions {
             taa_enabled: self.taa_enabled,
             normal_mapping: self.normal_mapping,
             shadows_enabled: self.shadows_enabled,
+            shadow_resolution: self.shadow_resolution,
+            shadow_bias: self.shadow_bias.normalized(),
             weather: self.weather,
             normal_y_sign: if self.normal_y_sign < 0.0 { -1.0 } else { 1.0 },
             bloom: self.bloom,

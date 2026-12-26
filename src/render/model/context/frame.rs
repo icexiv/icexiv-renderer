@@ -741,6 +741,7 @@ impl ModelRenderContext {
                 &self.gpu.queue,
                 &mut uniform,
                 &shadows,
+                options.shadow_bias,
             );
         }
         if options.needs_motion() {

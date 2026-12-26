@@ -238,9 +238,15 @@ pub(crate) fn camera_uniform_and_vfx_view(
         weather_fog_second: fog.map(|f| [f.density * f.second_density_percent,
             f.height + f.second_height_delta, f.second_height_falloff, f.directional_start_distance]).unwrap_or_default(),
         weather_fog_scatter: fog.map(|f| f.directional_color.extend(f.directional_exponent).to_array()).unwrap_or_default(),
-        directional_vector: [[0.;4];2],
-        directional_color: [[0.;4];2],
-        directional_ambient: [[0.;4];2],
+        directional_vector: [
+            [0., 0., 0., options.shadow_bias.local_chara_normal_bias],
+            [0., 0., 0., options.shadow_bias.normal_bias],
+        ],
+        directional_color: [
+            [0., 0., 0., options.shadow_bias.grazing_cos_threshold],
+            [0., 0., 0., options.shadow_bias.ortho_depth_bias],
+        ],
+        directional_ambient: [[0.; 4]; 2],
         viewport: [
             viewport[0].max(1) as f32,
             viewport[1].max(1) as f32,

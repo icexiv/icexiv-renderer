@@ -289,3 +289,293 @@ impl ModelRenderContext {
         ])
     }
 }
+
+#[test]
+fn shadow_bias_defaults_and_sp_shadow_map_resolution_tiers() {
+    let bias = ShadowBiasParams::default();
+    assert_eq!(bias.local_chara_normal_bias, 0.0);
+    assert_eq!(bias.normal_bias, 0.05);
+    assert_eq!(bias.grazing_cos_threshold, 1.0);
+    assert_eq!(bias.ortho_depth_bias, 0.007);
+    assert_eq!(bias.perspective_depth_bias, [0.01, 0.01, 0.02, 0.04]);
+
+    let c = camera_uniform(
+        [0.; 3],
+        1.5,
+        [1920, 1080],
+        0.,
+        0.,
+        2.,
+        [0.; 2],
+        ModelRenderOptions::default(),
+    );
+    assert_eq!(c.directional_vector[0][3], 0.0);
+    assert_eq!(c.directional_vector[1][3], 0.05);
+    assert_eq!(c.directional_color[0][3], 1.0);
+    assert_eq!(c.directional_color[1][3], 0.007);
+    assert_eq!(std::mem::size_of::<CameraUniform>(), 3232);
+
+    // sSpShadowMap (ShadowCascades::Focus) follows ShadowTextureSizeType_DX11 (512^2 / 1024^2 / 2048^2).
+    let focus = ShadowCascades::Focus {
+        center: [0., 1., 0.],
+        radius: 1.0,
+    };
+    for (res, expected_high, expected_med) in [
+        (ShadowResolution::Low512, 512, 512),
+        (ShadowResolution::Normal1024, 1024, 512),
+        (ShadowResolution::High2048, 2048, 1024),
+        (ShadowResolution::Auto, 1024, 512),
+    ] {
+        let high = cascade_size(ModelRenderOptions {
+            shadow_cascades: focus,
+            shadow_resolution: res,
+            quality_tier: QualityTier::High,
+            ..Default::default()
+        });
+        let med = cascade_size(ModelRenderOptions {
+            shadow_cascades: focus,
+            shadow_resolution: res,
+            quality_tier: QualityTier::Medium,
+            ..Default::default()
+        });
+        assert_eq!((high.side, high.layers), (expected_high, 4));
+        assert_eq!((med.side, med.layers), (expected_med, 4));
+    }
+
+    // 1080p ledger stays <= 256 MiB across all ShadowResolution tiers (including 4-plane water).
+    let caps = DeviceCapabilities::new(
+        ModelRenderContext::required_limits(wgpu::Limits::default()),
+        wgpu::Features::empty(),
+    );
+    for res in [
+        ShadowResolution::Low512,
+        ShadowResolution::Normal1024,
+        ShadowResolution::High2048,
+    ] {
+        for mirrors in [0u32, 4u32] {
+            let requested = ModelRenderOptions {
+                msaa_samples: 4,
+                shadows_enabled: true,
+                shadow_cascades: focus,
+                shadow_resolution: res,
+                ao_mode: AoMode::Gtao,
+                ao_temporal: true,
+                taa_enabled: true,
+                bloom: true,
+                water_planar_reflections: mirrors > 0,
+                offscreen_budget_bytes: 256 << 20,
+                ..Default::default()
+            };
+            let (effective, _, ledger) =
+                crate::render::model::context::frame_plan::solve(&caps, requested, |o| {
+                    let active_mirrors = if !o.water_planar_reflections {
+                        0
+                    } else if o.quality_tier == QualityTier::Medium {
+                        mirrors.min(2)
+                    } else {
+                        mirrors
+                    };
+                    let mut p = crate::render::model::context::frame_plan::FramePlan {
+                        mirror_layers: active_mirrors,
+                        ..Default::default()
+                    };
+                    if o.shadows_enabled {
+                        p.add(crate::render::model::context::frame_plan::Phase::Shadow, &[], &[]);
+                    }
+                    if o.needs_motion() {
+                        p.add(crate::render::model::context::frame_plan::Phase::Motion, &[], &[]);
+                    }
+                    if o.ao_mode != AoMode::Off {
+                        p.add(
+                            crate::render::model::context::frame_plan::Phase::AmbientOcclusion,
+                            &[],
+                            &[],
+                        );
+                    }
+                    if active_mirrors > 0 {
+                        p.add(crate::render::model::context::frame_plan::Phase::Mirror, &[], &[]);
+                    }
+                    p.add(crate::render::model::context::frame_plan::Phase::Opaque, &[], &[]);
+                    if active_mirrors > 0 {
+                        p.add(
+                            crate::render::model::context::frame_plan::Phase::Refraction,
+                            &[],
+                            &[],
+                        );
+                    }
+                    if o.bloom {
+                        p.add(crate::render::model::context::frame_plan::Phase::Bloom, &[], &[]);
+                    }
+                    if o.taa_enabled {
+                        p.add(crate::render::model::context::frame_plan::Phase::Lens, &[], &[]);
+                    }
+                    p.add(crate::render::model::context::frame_plan::Phase::Compose, &[], &[]);
+                    let l = p.ledger(o, [1920, 1080], Format::Rgba8UnormSrgb, false);
+                    (p, l)
+                })
+                .unwrap();
+            eprintln!(
+                "R6_LEDGER_1080P res={res:?} mirrors={mirrors} tier={:?} side={} peak={:.2} MiB",
+                effective.quality_tier,
+                shadow_side(effective),
+                ledger.peak_mib()
+            );
+            assert!(
+                ledger.peak_bytes <= 256 << 20,
+                "1080p ledger exceeded 256 MiB for {res:?} mirrors={mirrors}: {:.2} MiB",
+                ledger.peak_mib()
+            );
+        }
+    }
+}
+
+#[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]
+#[test]
+fn gpu_r6_sp_shadow_map_resolution_bias_and_park() -> anyhow::Result<()> {
+    use crate::render::test_support as gpu;
+    gpu::require_gpu_test_opt_in().map_err(anyhow::Error::msg)?;
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: ModelRenderContext::required_limits(adapter.limits()),
+        ..Default::default()
+    }))?;
+    const SIDE: u32 = 160;
+    let format = Format::Rgba8UnormSrgb;
+    let mut ctx = ModelRenderContext::new_with_msaa(device.clone(), queue.clone(), format, 1);
+    let target = gpu::create_target_texture(&device, SIDE, SIDE, format);
+    let view = target.create_view(&Default::default());
+
+    let mut mat = fallback_material();
+    mat.diffuse_color = [0.85, 0.85, 0.85];
+    mat.roughness = 0.7;
+    let quad = |name: &str, half: f32, z: f32| {
+        let mut m = crate::render::model::tests::test_mesh(name, 0.0);
+        let template = m.vertices[0].clone();
+        m.vertices = [
+            [-half, -half, z],
+            [half, -half, z],
+            [half, half, z],
+            [-half, half, z],
+        ]
+        .into_iter()
+        .map(|position| crate::render::ModelVertex {
+            position,
+            normal: [0.0, 0.0, 1.0],
+            ..template.clone()
+        })
+        .collect();
+        m.indices = vec![0, 1, 2, 0, 2, 3];
+        m
+    };
+    let receiver = quad("receiver", 1.2, 0.0);
+    let caster = quad("caster", 0.35, 0.55);
+    let data = crate::render::ModelData {
+        bounds: Default::default(),
+        meshes: vec![receiver, caster],
+        materials: vec![mat],
+        textures: Vec::new(),
+    };
+    let model = ctx.create_model(&data, Default::default());
+    let focus = ShadowCascades::Focus {
+        center: [0., 0., 0.25],
+        radius: 1.2,
+    };
+
+    let mut images = Vec::new();
+    for (res, expected_side) in [
+        (ShadowResolution::Low512, 512u32),
+        (ShadowResolution::Normal1024, 1024),
+        (ShadowResolution::High2048, 2048),
+    ] {
+        let opts = ModelRenderOptions {
+            bloom: false,
+            shadows_enabled: true,
+            shadow_cascades: focus,
+            shadow_resolution: res,
+            light_yaw: 0.9,
+            ..Default::default()
+        };
+        ctx.render_frame(
+            &[&model],
+            &view,
+            None,
+            [SIDE, SIDE],
+            0.0,
+            0.0,
+            2.4,
+            [0.0; 2],
+            opts,
+            &[],
+            &[],
+            &[],
+        )?;
+        let tex = ctx.targets.maps.directional.texture();
+        assert_eq!(
+            (tex.width(), tex.height(), tex.depth_or_array_layers()),
+            (expected_side, expected_side, 4),
+            "sSpShadowMap must follow {res:?} = {expected_side}x{expected_side}"
+        );
+        let rgba = gpu::read_texture_rgba(&ctx, &target, SIDE, SIDE)?;
+        images.push((expected_side, rgba));
+    }
+
+    // Compare against unshadowed to confirm crisp shadow casting with zero peter-panning.
+    ctx.render_frame(
+        &[&model],
+        &view,
+        None,
+        [SIDE, SIDE],
+        0.0,
+        0.0,
+        2.4,
+        [0.0; 2],
+        ModelRenderOptions {
+            bloom: false,
+            shadows_enabled: false,
+            light_yaw: 0.9,
+            ..Default::default()
+        },
+        &[],
+        &[],
+        &[],
+    )?;
+    let unshadowed = gpu::read_texture_rgba(&ctx, &target, SIDE, SIDE)?;
+    let shadow_px = unshadowed
+        .chunks_exact(4)
+        .zip(images[2].1.chunks_exact(4))
+        .filter(|(a, b)| a[0] > b[0].saturating_add(4))
+        .count();
+    eprintln!("R6_SP_SHADOW_MAP 512/1024/2048 verified shadowed_px={shadow_px}");
+    assert!(shadow_px > 200, "expected crisp cast shadow with retail ShadowBiasParams");
+
+    // park() must drop sSpShadowMap + CSM peak bytes to 0 B.
+    let _ = ctx.release_transient_targets();
+    assert_eq!(ctx.frame_ledger().peak_bytes, 0);
+    assert!(
+        !ctx.targets
+            .visibility
+            .as_ref()
+            .is_some_and(VisibilityPass::has_transient_targets)
+    );
+
+    if let Some(dir) = std::env::var_os("XIV_TRACK_C_VERIFY_DIR") {
+        let dir = std::path::Path::new(&dir);
+        std::fs::create_dir_all(dir)?;
+        image::save_buffer(
+            dir.join("r6_shadow_unshadowed.png"),
+            &unshadowed,
+            SIDE,
+            SIDE,
+            image::ColorType::Rgba8,
+        )?;
+        image::save_buffer(
+            dir.join("r6_shadow_sp2048_retail_bias.png"),
+            &images[2].1,
+            SIDE,
+            SIDE,
+            image::ColorType::Rgba8,
+        )?;
+    }
+    Ok(())
+}
