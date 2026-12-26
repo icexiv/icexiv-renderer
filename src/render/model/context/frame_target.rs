@@ -237,7 +237,11 @@ impl FrameTarget<'_> {
         encoder: &mut FrameEncoder,
         blur: Option<&wgpu::RenderPipeline>,
         compose: Option<&wgpu::RenderPipeline>,
-        grade: Option<&grading::GradePass>,
+        grade: Option<(
+            &grading::GradeTargets,
+            &grading::GradePipelines,
+            wgpu::TextureFormat,
+        )>,
     ) {
         let p = self.post;
         if let Some(groups) = &p.blur_groups {
@@ -260,8 +264,8 @@ impl FrameTarget<'_> {
             };
             let mut pass =
                 self.post_process_write(encoder, "compose", self.output, wgpu::Color::BLACK);
-            if let Some(grade) = grade {
-                grade.bind(&mut pass);
+            if let Some((grade, pipelines, format)) = grade {
+                grade.bind(&mut pass, pipelines, format);
             } else {
                 pass.set_pipeline(compose.unwrap());
             }

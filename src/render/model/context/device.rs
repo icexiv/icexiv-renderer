@@ -345,6 +345,7 @@ impl ModelRenderContext {
                 motion_pipelines: Default::default(),
                 mirror_pipelines: Default::default(),
                 refraction_pipelines: Default::default(),
+                grade_pipelines: Default::default(),
             },
             targets: RenderTargets {
                 maps,
@@ -897,5 +898,11 @@ pub(in crate::render::model) fn auxiliary_layouts()
     );
     push("post", post_entries(), vec![], vec![]);
     push("graded compose", post_entries(), grading::entries(), vec![]);
+    push(
+        "color filter compose",
+        post_entries(),
+        grading::color_filter_entries(),
+        vec![],
+    );
     layouts
 }

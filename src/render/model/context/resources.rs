@@ -59,6 +59,7 @@ pub(super) struct PipelineCache {
     pub(super) motion_pipelines: motion::MotionPipelines,
     pub(super) mirror_pipelines: planar_reflection::MirrorPipelines,
     pub(super) refraction_pipelines: refraction::RefractionPipelines,
+    pub(super) grade_pipelines: grading::GradePipelines,
 }
 pub(super) struct RenderTargets {
     pub(super) maps: visibility::Maps,
@@ -66,7 +67,7 @@ pub(super) struct RenderTargets {
     pub(super) visibility: Option<visibility::VisibilityPass>,
     pub(super) point_shadow_pass: Option<point_shadow::PointShadowPass>,
     pub(super) lens: Option<lens::LensPass>,
-    pub(super) grade: Option<grading::GradePass>,
+    pub(super) grade: Option<grading::GradeTargets>,
     pub(super) temporal: lens::TemporalSequence,
     pub(super) oit: Option<oit::Oit>,
     pub(super) vertical_fog: Option<VerticalFogPass>,

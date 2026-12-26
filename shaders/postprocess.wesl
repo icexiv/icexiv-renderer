@@ -141,6 +141,19 @@ fn star_fs(input: VertexOutput) -> @location(0) vec4<f32> {
 
 @group(1) @binding(0) var grade_lut: texture_3d<f32>;
 
+struct ColorFilterUniform {
+    c_filter: array<vec4<f32>, 3>,
+    c_filter_dark: array<vec4<f32>, 3>,
+    // x: 255/256, y: 0.5/256, z: color filter strength, w: 1 / tone_map_range
+    lut_param: vec4<f32>,
+    // x: dark_threshold, y: dark_width, z: dark_colorize_weight, w: dark_blend_active (>0.5)
+    dark_param: vec4<f32>,
+};
+
+@group(1) @binding(1) var tonemap_lut_tex: texture_2d<f32>;
+@group(1) @binding(2) var color_filter_lut: texture_2d<f32>;
+@group(1) @binding(3) var<uniform> color_filter: ColorFilterUniform;
+
 @fragment
 fn compose_fs(input: VertexOutput) -> @location(0) vec4<f32> {
     let scene = tone_mapped(input);
@@ -390,4 +403,118 @@ fn scene_effect_fs(input: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
     return mix(base, filtered, gain);
+}
+
+// Retail ENVB Track 9 (1024x1 ToneMapLut) + Track 10 (256x1 ColorFilter +
+// dual 3x4 ColorFilter_DarkBlend), optionally followed by ToneAdjust 3D LUT.
+fn tonemap_lut_1d(input_color: vec3<f32>) -> vec3<f32> {
+    let floor_rgb = max(0., min(input_color.r, min(input_color.g, input_color.b)));
+    let toe = select(0.04, floor_rgb - 6.25 * floor_rgb * floor_rgb, floor_rgb < 0.08);
+    let h = max(input_color - select(toe, 0., post.filter_params.y > 0.), vec3<f32>(0.));
+    let luma = dot(h, vec3<f32>(0.29891, 0.58661, 0.11448));
+    let u = mix(0.5 / 1024.0, 1.0 - 0.5 / 1024.0, saturate(luma * color_filter.lut_param.w));
+    let gain = textureSampleLevel(tonemap_lut_tex, source_sampler, vec2<f32>(u, 0.5), 0.).r;
+    return h * gain;
+}
+
+fn apply_color_filter(sig: vec3<f32>) -> vec3<f32> {
+    let strength = color_filter.lut_param.z;
+    if strength <= 0.0 {
+        return sig;
+    }
+    let u = saturate(sig) * color_filter.lut_param.x + color_filter.lut_param.y;
+    let curved = vec4<f32>(
+        textureSampleLevel(color_filter_lut, source_sampler, vec2<f32>(u.r, 0.5), 0.).r,
+        textureSampleLevel(color_filter_lut, source_sampler, vec2<f32>(u.g, 0.5), 0.).r,
+        textureSampleLevel(color_filter_lut, source_sampler, vec2<f32>(u.b, 0.5), 0.).r,
+        1.0,
+    );
+    let main_rgb = vec3<f32>(
+        dot(color_filter.c_filter[0], curved),
+        dot(color_filter.c_filter[1], curved),
+        dot(color_filter.c_filter[2], curved),
+    );
+    var filtered = main_rgb;
+    if color_filter.dark_param.w > 0.5 {
+        let half_w = max(color_filter.dark_param.y * 0.5, 0.0);
+        let y_luma = saturate(dot(main_rgb, vec3<f32>(0.29891, 0.58661, 0.11448)));
+        let y_mapped = y_luma * 0.9 + 0.05;
+        let lo_edge = max(y_mapped - half_w, 0.05);
+        let hi_edge = min(y_mapped + half_w, 0.95);
+        let t = saturate((max(color_filter.dark_param.x, 0.0) - lo_edge) / max(hi_edge - lo_edge, 1e-6));
+        let w_dark = min(t * t * (3.0 - 2.0 * t), 1.0);
+        let dark_in = vec4<f32>(main_rgb * color_filter.lut_param.x + color_filter.lut_param.y, 1.0);
+        let dark_rgb = vec3<f32>(
+            dot(color_filter.c_filter_dark[0], dark_in),
+            dot(color_filter.c_filter_dark[1], dark_in),
+            dot(color_filter.c_filter_dark[2], dark_in),
+        );
+        filtered = mix(main_rgb, dark_rgb, w_dark);
+    }
+    return mix(sig, filtered, strength);
+}
+
+fn game_signal_from_sqrt(signal: vec3<f32>) -> vec3<f32> {
+    let exponent = post.filter_params.y;
+    if exponent == 1. && post.filter_params.x == 0. { return signal; }
+    return pow(saturate(signal), vec3<f32>(exponent));
+}
+
+fn tone_mapped_with_color_filter(input: VertexOutput) -> vec4<f32> {
+    let sampled = textureSample(source_texture, source_sampler, input.uv);
+    var bloom = vec3<f32>(0.);
+    if post.params.x > 0. && (post.params.w < 0.5 || sampled.a > 0.) {
+        bloom = textureSampleLevel(bloom_texture, source_sampler, input.uv, 0.).rgb;
+        if (u32(post.filter_params.z) & 2u) != 0u {
+            bloom += textureSampleLevel(parallel_mask_texture, source_sampler, input.uv, 0.).rgb;
+        }
+    }
+    let exposure = post.params.y;
+    if post.filter_params.y > 0. {
+        let glare_sqrt = glare_merge(bloom * post.params.x, 10.0);
+        let a = select(1., saturate(sampled.a), post.params.w > 0.5);
+        if a > 0. {
+            let scene_sqrt = sqrt(max(sampled.rgb / a, vec3<f32>(0.)));
+            let merged_sqrt = glare_composite(
+                vec4<f32>(scene_sqrt, a),
+                glare_sqrt,
+                post.filter_params.w,
+            ).rgb;
+            let linear = merged_sqrt * merged_sqrt * exposure;
+            let sig = apply_color_filter(sqrt(max(tonemap_lut_1d(linear), vec3<f32>(0.))));
+            return vec4<f32>(game_signal_from_sqrt(sig), a);
+        }
+        let scene_sqrt = sqrt(max(sampled.rgb, vec3<f32>(0.)));
+        let merged_sqrt = glare_composite(
+            vec4<f32>(scene_sqrt, 0.),
+            glare_sqrt,
+            post.filter_params.w,
+        ).rgb;
+        let linear = merged_sqrt * merged_sqrt * exposure;
+        let sig = apply_color_filter(sqrt(max(tonemap_lut_1d(linear), vec3<f32>(0.))));
+        let energy = saturate(game_signal_from_sqrt(sig));
+        let peak = max(energy.r, max(energy.g, energy.b));
+        return vec4<f32>(energy / max(peak, 1e-8), peak);
+    }
+    let merged = glare_composite(sampled, bloom * post.params.x, post.filter_params.w);
+    let mapped = tonemap_lut_1d(merged.rgb * exposure);
+    if color_filter.lut_param.z > 0.0 {
+        let sig = apply_color_filter(sqrt(max(mapped, vec3<f32>(0.))));
+        let graded_linear = max(sig, vec3<f32>(0.)) * max(sig, vec3<f32>(0.));
+        return vec4<f32>(graded_linear, sampled.a);
+    }
+    return vec4<f32>(mapped, sampled.a);
+}
+
+@fragment
+fn color_filter_fs(input: VertexOutput) -> @location(0) vec4<f32> {
+    let scene = tone_mapped_with_color_filter(input);
+    let color = select(scene.rgb, grade(scene.rgb), post.filter_params.x > 0.0);
+    if post.filter_params.y > 0. {
+        let bg_raw = apply_color_filter(sqrt(max(post.mask.rgb, vec3<f32>(0.))));
+        let bg_sig = game_signal_from_sqrt(bg_raw);
+        let bg = select(bg_sig, grade(bg_sig), post.filter_params.x > 0.0);
+        return game_output(vec4<f32>(color, scene.a), bg);
+    }
+    return composite_background(color, scene.a);
 }

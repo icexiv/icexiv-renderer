@@ -94,9 +94,16 @@ impl ModelRenderContext {
         let post = self.targets.post_process.as_ref()?;
         let bloom = self.pipelines.blur_pipeline.as_ref()?;
         let compose = self
-            .pipelines.compose_pipelines
+            .pipelines
+            .compose_pipelines
             .get(&self.gpu.format)
-            .or_else(|| self.targets.grade.as_ref().map(|g| &g.pipeline))?;
+            .or_else(|| {
+                self.targets.grade.as_ref().and_then(|g| {
+                    self.pipelines
+                        .grade_pipelines
+                        .surface_pipeline(g.mode(), self.gpu.format)
+                })
+            })?;
         Some(FrameAttachments {
             scene: &post.scene_view,
             bloom_horizontal: &post.blur_a_view,

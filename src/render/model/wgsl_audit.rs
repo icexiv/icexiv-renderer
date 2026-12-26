@@ -618,7 +618,7 @@ fn material_layout_budgets_and_semantic_varyings() {
         let shader = match name {
             "VFX" | "VFX soft" => "vfx.wgsl",
             "VFX decal" => "vfx_decal_1x.wgsl",
-            "post" | "graded compose" => "postprocess.wgsl",
+            "post" | "graded compose" | "color filter compose" => "postprocess.wgsl",
             "sky" => "sky.wgsl",
             "refraction depth" => "refraction_depth.wgsl",
             "temporal AO" => "ssao.wgsl",

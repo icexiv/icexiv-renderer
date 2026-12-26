@@ -1506,6 +1506,16 @@ impl ModelRenderContext {
     pub(crate) fn cached_refraction_pipeline_count(&self) -> usize {
         self.pipelines.refraction_pipelines.cached_pipeline_count()
     }
+
+    #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+    pub(crate) fn has_grade_targets(&self) -> bool {
+        self.targets.grade.is_some()
+    }
+
+    #[cfg(all(test, feature = "gpu-tests", not(target_arch = "wasm32")))]
+    pub(crate) fn grade_pipeline_ids(&self) -> Vec<String> {
+        self.pipelines.grade_pipelines.pipeline_ids()
+    }
 }
 
 /// One selection per source MDL, shared by every pass of this frame.

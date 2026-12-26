@@ -98,7 +98,11 @@ fn linear_and_translucent_output_cards() -> anyhow::Result<()> {
                     &mut encoder,
                     ctx.pipelines.blur_pipeline.as_ref().map(|p| &p.gpu),
                     ctx.pipelines.compose_pipelines.get(&format).map(|p| &p.gpu),
-                    ctx.targets.grade.as_ref().filter(|_| grade),
+                    ctx.targets
+                        .grade
+                        .as_ref()
+                        .filter(|_| grade)
+                        .map(|g| (g, &ctx.pipelines.grade_pipelines, format)),
                 );
                 queue.submit([encoder.raw.finish()]);
                 let rgba = gpu::read_texture_rgba(&ctx, &output, W, H)?;

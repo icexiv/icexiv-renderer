@@ -1,7 +1,9 @@
 //! Eorzea-time sampling of map weather, AMB lighting and sky layers.
 pub mod ambient;
+pub mod color_filter;
 mod probes;
 pub(crate) mod reflection;
+pub use color_filter::{WeatherColorFilter, WeatherToneMap};
 pub use reflection::{EnvProbeMode, EnvProbeSettings, STUDIO_PROBE};
 mod region;
 use self::ambient::{AmbientPhases, AmbientTable};
@@ -24,6 +26,7 @@ pub struct WorldEnvironment {
     lighting: Keys<GlobalLighting>,
     fog: Option<Keys<(HeightFog, Vec3)>>,
     tone: Option<Keys<envb::ToneMapping>>,
+    color_filter: Option<Keys<color_filter::EnvbColorFilterKey>>,
     sky: AmbientPhases,
     latitude: f32,
     cloud: Option<Keys<envb::Cloud>>,
@@ -54,6 +57,10 @@ pub struct WeatherLighting {
     pub(crate) grade_gain: Vec3,
     pub(crate) grade_saturation: f32,
     pub(crate) grade_gamma: f32,
+    /// Decoded ENVB Track 9 (`ToneMapLut`) parameters after client CPU transforms.
+    pub tone_map: Option<WeatherToneMap>,
+    /// Decoded ENVB Track 10 (`ColorFilter` / `ColorFilter_DarkBlend` `"007V"`) parameters.
+    pub color_filter: Option<WeatherColorFilter>,
     pub height_fog: Option<WeatherFog>,
 }
 
@@ -269,6 +276,7 @@ impl WorldEnvironment {
         let mut lighting = None;
         let mut fog = None;
         let mut tone = None;
+        let mut color_filter = None;
         for track in section.tracks() {
             let track = track?;
             match track.id {
@@ -312,6 +320,13 @@ impl WorldEnvironment {
                         cycle,
                     )?)
                 }
+                10 => {
+                    color_filter = Some(Keys::read(
+                        track,
+                        |t, i| color_filter::parse_track10_key(envb, t, i),
+                        cycle,
+                    )?)
+                }
                 13 => {
                     fog = Some(Keys::read(
                         track,
@@ -341,6 +356,7 @@ impl WorldEnvironment {
             lighting: lighting.context("section has no global lighting track")?,
             fog,
             tone,
+            color_filter,
             sky,
         })
     }
@@ -378,6 +394,12 @@ impl WorldEnvironment {
         a.grade_gain = a.grade_gain.lerp(b.grade_gain, w);
         a.grade_saturation = mix(a.grade_saturation, b.grade_saturation, w);
         a.grade_gamma = mix(a.grade_gamma, b.grade_gamma, w);
+        a.tone_map = if a.tone_map.is_some() || b.tone_map.is_some() {
+            WeatherToneMap::blend(a.tone_map, b.tone_map, w)
+        } else {
+            None
+        };
+        a.color_filter = WeatherColorFilter::blend(a.color_filter, b.color_filter, w);
         if w >= 0.5 {
             a.cloud_ids = b.cloud_ids;
             a.cloud_mix = b.cloud_mix;
@@ -480,6 +502,14 @@ impl WorldEnvironment {
             } else {
                 Vec3::ONE
             },
+            tone_map: self.tone.as_ref().map(|keys| {
+                let (a, b, w) = keys.span(self.cycle, seconds);
+                WeatherToneMap::from_track9_keys(a, b, w)
+            }),
+            color_filter: self.color_filter.as_ref().map(|keys| {
+                let (a, b, w) = keys.span(self.cycle, seconds);
+                WeatherColorFilter::interpolate(a, b, w)
+            }),
             height_fog: None,
         };
         if let Some(fog) = &self.fog {
@@ -612,6 +642,7 @@ mod tests {
             stars: None,
             fog: None,
             tone: None,
+            color_filter: None,
         };
         let day = env.sample(43200.).unwrap();
         let midnight = env.sample(0.).unwrap();

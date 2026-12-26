@@ -38,6 +38,7 @@ impl ModelRenderContext {
         t.refraction = None;
         t.water_receiver = None;
         t.material_decals = None;
+        t.grade = None;
         t.bindings = Default::default();
         t.history_valid = false;
         t.temporal = Default::default();
@@ -376,7 +377,8 @@ impl ModelRenderContext {
             self.targets
                 .grade
                 .as_ref()
-                .filter(|_| plan.active(Phase::Grade)),
+                .filter(|_| plan.active(Phase::Grade))
+                .map(|g| (g, &self.pipelines.grade_pipelines, self.gpu.format)),
         );
     }
 
@@ -391,10 +393,24 @@ impl ModelRenderContext {
         self.gpu.custom_lut.as_ref()
     }
 
+    fn envb_color_grade_active(o: ModelRenderOptions) -> bool {
+        let Some(w) = o.weather else {
+            return false;
+        };
+        let non_identity_t10 = w.color_filter.is_some_and(|cf| !cf.is_identity());
+        let non_default_t9 = w
+            .tone_map
+            .is_some_and(|tm| !tm.is_studio_default(o.adapted_luminance));
+        let explicit_weather =
+            o.color_grade_strength > 0.0 && (w.color_filter.is_some() || w.tone_map.is_some());
+        non_identity_t10 || non_default_t9 || explicit_weather
+    }
+
     fn grade_enabled(&self, o: ModelRenderOptions) -> bool {
-        o.color_grade_strength > 0.
+        (o.color_grade_strength > 0.
             && (self.output_lut(o).is_some()
-                || (o.output_color_mode == OutputColorMode::LegacySrgb && o.weather.is_some()))
+                || (o.output_color_mode == OutputColorMode::LegacySrgb && o.weather.is_some())))
+            || Self::envb_color_grade_active(o)
     }
 
     fn upload_frame(
@@ -441,7 +457,9 @@ impl ModelRenderContext {
                 params: compose_params,
                 mask: compose_bg,
                 filter: [
-                    if self.grade_enabled(options) {
+                    if self.output_lut(options).is_some()
+                        || (!Self::envb_color_grade_active(options) && self.grade_enabled(options))
+                    {
                         options.color_grade_strength
                     } else {
                         0.
@@ -1010,27 +1028,58 @@ impl ModelRenderContext {
             );
         }
         if plan.active(Phase::Grade) {
-            if self.targets.grade.is_none() {
-                self.ensure_post_shader();
-                let post_shader = self
-                    .pipelines
-                    .post_shader
-                    .as_ref()
-                    .expect("post shader initialized");
-                self.targets.grade = Some(grading::GradePass::new(
+            self.ensure_post_shader();
+            let post_shader = self
+                .pipelines
+                .post_shader
+                .as_ref()
+                .expect("post shader initialized");
+            let lut = self.output_lut(options).cloned();
+            let use_color_filter = Self::envb_color_grade_active(options);
+            let grade = self
+                .targets
+                .grade
+                .get_or_insert_with(grading::GradeTargets::new);
+            if use_color_filter {
+                let layout = self.pipelines.grade_pipelines.ensure_color_filter(
                     &self.gpu.device,
                     post_shader,
                     &self.gpu.post_bind_group_layout,
                     self.gpu.format,
-                ));
+                );
+                let w = options.weather.expect("weather active");
+                let tone_map = w.tone_map.unwrap_or_default();
+                let color_filter = w.color_filter.unwrap_or_default();
+                let strength = if options.color_grade_strength > 0.0 {
+                    options.color_grade_strength
+                } else {
+                    1.0
+                };
+                grade.prepare_color_filter(
+                    &self.gpu.device,
+                    &self.gpu.queue,
+                    layout,
+                    tone_map,
+                    options.adapted_luminance,
+                    color_filter,
+                    strength,
+                    lut.as_ref(),
+                );
+            } else {
+                let layout = self.pipelines.grade_pipelines.ensure_lut3d(
+                    &self.gpu.device,
+                    post_shader,
+                    &self.gpu.post_bind_group_layout,
+                    self.gpu.format,
+                );
+                grade.prepare_lut3d(
+                    &self.gpu.device,
+                    &self.gpu.queue,
+                    layout,
+                    lut.as_ref(),
+                    options.weather,
+                );
             }
-            let lut = self.output_lut(options).cloned();
-            self.targets.grade.as_mut().unwrap().prepare(
-                &self.gpu.device,
-                &self.gpu.queue,
-                lut.as_ref(),
-                options.weather,
-            );
         }
         self.prepare_scene_pipelines(
             instances,

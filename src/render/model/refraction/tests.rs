@@ -1347,6 +1347,7 @@ mod gpu_tests {
             }
             ids.extend(ctx.pipelines.mirror_pipelines.pipeline_ids());
             ids.extend(ctx.pipelines.refraction_pipelines.pipeline_ids());
+            ids.extend(ctx.pipelines.grade_pipelines.pipeline_ids());
             ids.sort();
             ids
         };
