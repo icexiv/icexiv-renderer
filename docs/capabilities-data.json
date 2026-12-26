@@ -4,7 +4,7 @@
   "subtitle": "按真实渲染链路梳理 FFXIV 模型、材质、动作、特效与场景能力的支持进度、语义对齐深度与防虚绿硬门禁",
   "baseline": {
     "gameVersion": "Win32 2026.11.25.0000.0000",
-    "rendererVersion": "0.6.3",
+    "rendererVersion": "0.7.0",
     "dataCrateRev": "eab4984",
     "itemAuditSummary": "51,228 件物品默认装配：34,383 件可预览（29,730 无提示 / 4,653 有提示 / 0 失败）"
   },
@@ -3913,8 +3913,8 @@
               "name": "ModelSkin 表面光环 / Aura",
               "status": "partial",
               "parity": "visual-verified",
-              "summary": "已实现三平面投影、颜色曲线与角色/武器宿主表面的 Aura 叠加渲染",
-              "details": "两份 FrsT 低两位为 3 的原包定义均选用 RBDT=10。现有基向量变换和归一化在这两份资源上可直接绘制，逐帧开关表面资源可隔离 Aura。",
+              "summary": "已实现三平面投影、颜色曲线与全部 12 个角色 SHPK（+ crystal）的 Aura 叠加渲染",
+              "details": "覆盖客户端 050000 全部 12 个角色 ApplyAuraColor SHPK（character、characterglass、characterinc、characterlegacy、charactermultitile、characterreflection、characterscroll、characterstockings、charactertransparency、hair、iris、skin）及 crystal.shpk，头发/瞳孔/玻璃件均完整支持 Aura 与战斗状态覆写。两份 FrsT 低两位为 3 的原包定义均选用 RBDT=10。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -3923,9 +3923,11 @@
               "code": [
                 "crates/avfx/src/sim/model_skin_target.rs",
                 "crates/avfx/src/sim/model_skin_curves.rs",
-                "shaders/aura.wesl"
+                "src/render/model/instance.rs",
+                "shaders/aura.wesl",
+                "shaders/refraction.wesl"
               ],
-              "gap": "Aura 仍依赖宿主准备兼容的蒙皮表面、槽位及纹理。",
+              "gap": "战斗状态具体 256 B g_AuraParam 浮点常量仍需实机抓帧 1:1 标定。",
               "coverage": "原包出现 455 次",
               "doc": "../verification/avfx-bindings-collision/README",
               "contracts": [
@@ -3937,7 +3939,9 @@
               ],
               "tests": [
                 "retail_modelskin_fresnel_three_draws_both_authored_body_auras",
-                "model_skin_fresnel_mode_three_normalizes_nonuniform_and_collapsed_axes"
+                "model_skin_fresnel_mode_three_normalizes_nonuniform_and_collapsed_axes",
+                "aura_targets_matching_compatible_model_surfaces",
+                "gpu_r5_aura_and_combat_status_cover_hair_iris_and_glass"
               ]
             },
             {
@@ -4620,8 +4624,8 @@
               "name": "场景主方向光阴影（2–4 级联 CSM / PCSS）与环境遮蔽（GTAO / SSAO）",
               "status": "supported",
               "parity": "visual-verified",
-              "summary": "支持 2–4 级联 CSM（含焦点级联）、PCF/Vogel PCSS 软阴影、HALF 0.04 阴影下限，以及带 5 级深度金字塔、Hilbert/R2 时域旋转与 High 6×3 切片的 GTAO / SSAO。",
-              "details": "静态与蒙皮模型按当前姿态、LOD 与 Alpha 裁剪投影至 2–4 级联方向阴影（支持人物焦点级联），接收面可选 3×3 PCF 或 Vogel 盘 PCSS 软阴影并在 HALF 材质上保留 0.04 阴影下限。环境遮蔽同时提供经典 SSAO 与 GTAO：GTAO 预建 5 级边缘感知加权线性深度金字塔（R16F），采用 64×64 Hilbert + R2 帧号时域旋转噪声、黄金比例步长抖动、厚度启发衰减、Medium 2×2 / High 6×3 切片、双边空间滤波与运动向量时域去噪。",
+              "summary": "支持 2–4 级联 CSM（含跟随 512²/1024²/2048² 档位的 sSpShadowMap 焦点级联）、原包 g_ShadowBiasParameter 接收面法线偏置表、PCF/Vogel PCSS 软阴影、HALF 0.04 阴影下限，以及带 5 级深度金字塔、Hilbert/R2 时域旋转与 High 6×3 切片的 GTAO / SSAO。",
+              "details": "静态与蒙皮模型按当前姿态、LOD 与 Alpha 裁剪投影至 2–4 级联方向阴影（人物焦点级联 sSpShadowMap 跟随 ShadowTextureSizeType_DX11 512²/1024²/2048² 档位并在 1080p 严格受控 <= 256 MiB），按客户端 g_ShadowBiasParameter 默认表（Chara=0.0、BG/方向光=0.05、毛发/毛绒减半 0.025、掠射角 cos=1.0、正交深度偏置 0.007、透视级联/聚光表 0.01/0.01/0.02/0.04）消除阴影痤疮与悬空；接收面可选 3×3 PCF 或 Vogel 盘 PCSS 软阴影并在 HALF 材质上保留 0.04 阴影下限。环境遮蔽同时提供经典 SSAO 与 GTAO。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -4629,7 +4633,9 @@
               ],
               "code": [
                 "src/render/model/visibility.rs",
+                "src/render/model/point_shadow.rs",
                 "shaders/visibility.wesl",
+                "shaders/point_shadow.wesl",
                 "shaders/ssao.wesl",
                 "shaders/shading.wesl",
                 "examples/shadows_ssao.rs"
@@ -4637,6 +4643,8 @@
               "doc": "../verification/shadows-ssao/",
               "tests": [
                 "focus_preserves_frustum_slices_and_snaps_to_texels",
+                "shadow_bias_defaults_and_sp_shadow_map_resolution_tiers",
+                "gpu_r6_sp_shadow_map_resolution_bias_and_park",
                 "gtao_depth_pyramid_levels_and_byte_budget",
                 "resize_visibility_targets_at_webgpu_binding_limits",
                 "motion_cuts_and_independent_ao_history"
@@ -4890,11 +4898,11 @@
             },
             {
               "id": "pipe.game_post_fx",
-              "name": "游戏高级后处理（景深 DOF / 逐顶点蒙皮运动向量 TAA / 色彩分级 LUT）",
+              "name": "游戏高级后处理（ENVB Track 9/10 真实色调与色彩分级 / 景深 DOF / 逐顶点蒙皮运动向量 TAA / 3D LUT）",
               "status": "supported",
               "parity": "visual-verified",
-              "summary": "支持 ENVB 天气或宿主 3D LUT 分级、主深度景深和独立单采样逐顶点蒙皮运动向量 TAA（含仅相机重投影模式），三项均可独立开关。",
-              "details": "独立单采样运动预遍（vs_motion/fs_motion）结合上帧骨架调色板与相机矩阵输出逐像素屏幕速度及期望上帧深度，驱动 9-tap Catmull-Rom 历史重采样与 3×3 邻域夹紧（同时兼容仅相机重投影模式）；HDR 阶段叠加近远分离散景 DOF，合成后支持 3D LUT 色彩分级与 ToneAdjust。RTX Vulkan 验证了 1×/4× MSAA、16 槽、切镜重置与蒙皮动作无拖影。",
+              "summary": "支持原包 ENVB Track 9（1024×1 ToneMapLut）与 Track 10（007V 256×1 曲线 + 双 3×4 ColorFilter_DarkBlend）真实天气色彩分级、宿主 3D LUT/色盲滤镜、主深度景深和独立单采样逐顶点蒙皮运动向量 TAA。",
+              "details": "对照 tonemaplut.0、tonemapping.0、colorfilter.0、colorfilter_darkblend.0 与 ffxiv_dx11.exe 反汇编落地 ENVB Track 9（adaptation_rate'=10^(rate-1)、exposure'=exposure²、1024×1 ToneMapLut）及 Track 10（92 B/key + 007V 暗部双矩阵、8 矩阵乘积、256×1 CPU 曲线），仅在非恒等天气色彩分级或显式开启时介入（Studio 默认 0 显存增量 0 回归），管线缓存持久驻留 PipelineCache 且 park()/resume() 0 重编译；并联合独立单采样运动预遍 TAA 与散景 DOF。",
               "verification": [
                 "源码核对",
                 "单元测试",
@@ -4906,19 +4914,25 @@
                 "src/render/model/grading.rs",
                 "src/render/model/lens.rs",
                 "src/scene/world_environment.rs",
+                "src/scene/world_environment/color_filter.rs",
                 "shaders/main.wesl",
                 "shaders/lens.wesl",
                 "shaders/postprocess.wesl",
                 "examples/game_post_fx.rs",
                 "docs/verification/game-post-fx/README.md"
               ],
-              "gap": "AVFX 粒子与 bgprop 风摆顶点历史帧尚未写入独立运动向量；透明表面的景深取决于主深度写入。",
+              "gap": "AVFX 粒子历史帧尚未写入独立运动向量；透明表面的景深取决于主深度写入。",
               "doc": "../verification/game-post-fx/",
               "contracts": [
                 {
                   "name": "3D LUT 色彩分级、主深度散景 DOF 与逐顶点蒙皮运动向量 TAA 均满足 WebGPU 16 槽约束与 resize 稳定",
                   "status": "pass",
                   "test": "lens_switches_resize_and_lut_at_webgpu_limits"
+                },
+                {
+                  "name": "国服 genv_s1t1.envb Track 9/10（007V）白昼/夜晚色调映射与色彩分级生效、Studio 0 diff 且 park/resume 0 重编译",
+                  "status": "pass",
+                  "test": "gpu_retail_s1t1_envb_track9_track10_color_filter_and_park_resume"
                 },
                 {
                   "name": "蒙皮动画与切镜场景下运动向量 TAA 与时域 AO 历史正确重投影与重置",
