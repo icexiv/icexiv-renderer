@@ -69,6 +69,7 @@
   - [Wave 2 · 索引腾槽、原包双层 `CubeArray` 探针与 218 叠层 Fur/SSS](refactoring/09-w2-index-storage-cubearray-and-fur-sss.md)
   - [Wave 3 · 多级 CSM、片元 GTAO、16 多灯、逐物体速度 TAA 与战斗预览](refactoring/10-w3-csm-gtao-lights-velocity-taa-and-combat.md)
   - [`v0.6.0` · 十项纯静态客户端对齐修复与能力目录同步](refactoring/11-v060-static-parity.md)
+  - [`v0.7.0` · 热试衣引擎、WASM 瘦身、大世界纵深与 ENVB/阴影/Aura 对齐](refactoring/12-v070-hot-wardrobe-wasm-world-and-static-parity.md)
 - [发版前测试规范与检查清单](release-checklist.md)
 - [文档归档](archive/README.md)
 

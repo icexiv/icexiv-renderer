@@ -27,6 +27,7 @@ flowchart TB
     w2["Wave 2 · 索引腾槽、双层 CubeArray 探针与 Fur/SSS<br/>Index 改 Storage 释放 1 槽、66 张原包探针、218 叠层逐像素分流"]
     w3["Wave 3 · 多级 CSM、片元 GTAO、16 多灯与速度 TAA<br/>3+1 聚焦影、省显存时域 GTAO、1× 速度预遍抗重影与战斗预览"]
     v6["v0.6.0 · 十项纯静态客户端对齐与能力目录同步<br/>修毛绒 G2.a、探针 6.0/去 hack、o0.w 星芒、虹膜 10×、双线性 SSS 与 GTAO 金字塔"]
+    v7["v0.7.0 · 热试衣、WASM 瘦身、大世界纵深与 ENVB/阴影/Aura 对齐<br/>WASM 4.03 MiB 确定性构建、原地换染/单槽/park、地形水面与 Track 9/10 色彩分级"]
 
     s0 -->|"先释放 10 个采样器槽，清掉人造烘焙大图"| s1
     s1 -->|"先理清 Pass 边界与资源生命周期"| s2a
@@ -34,7 +35,7 @@ flowchart TB
     s2b -->|"硬件归位、材质枚举化后清扫残余债务"| s3
     s3 -->|"底座清爽后进入 1:1 复刻 FFXIV 7.x 管线"| p1
     p1 --> p2 --> p3
-    p3 -->|"先立显存账本与冻结接口再推进演进"| w0 --> w1 --> w2 --> w3 --> v6
+    p3 -->|"先立显存账本与冻结接口再推进演进"| w0 --> w1 --> w2 --> w3 --> v6 --> v7
 """#)
 
 ## 重构步骤一览
@@ -57,7 +58,7 @@ flowchart TB
 | [Phase 2 · Hair Marschner 三瓣与材质类型表对齐](05-hair-marschner-and-shader-types.md) | 头发正面各向同性塑料反光、`hair.1` 4 处解码错位、缺少 `.spm` 类型表与点光高光 | 解析 `chara_shader_param.spm`、Marschner `R+TT+TRT` + 相机灯瓣、现代 PBR/Skin/点光对齐 | 已完成，9 组目验通过，零新增槽位 |
 | [Phase 3 · 按需 3-MRT 乘反照率前 SSS 与 `ToneMapLut`](06-pre-albedo-sss-and-tonemap-parity.md) | 事后 SSS 糊软雀斑与高光、`PBR Neutral` 金属高光去饱和、缺少星芒与逐像素辉光 | 含皮肤时按需 `24 B/sample` 3-MRT 仅模糊 `Diffuse`（保 `4× MSAA`）、原包 `ToneMapLut` 与四轴星芒 | 已完成，10 组目验通过，雀斑锐度保留 93% |
 
-### 第三阶段：架构预算治理与全管线深度演进（W0 → v0.6.0，已全部完成）
+### 第三阶段：架构预算治理与全管线深度演进（W0 → v0.7.0，已全部完成）
 
 | 阶段 | 解决的核心痛点 | 关键动作 | 当前状态 |
 | --- | --- | --- | --- |
@@ -66,6 +67,7 @@ flowchart TB
 | [Wave 2 · 索引腾槽、原包双层 `CubeArray` 探针与 218 叠层 Fur/SSS](09-w2-index-storage-cubearray-and-fur-sss.md) | PBR 16 纹理槽满顶无法接探针、缺真实离屏/主城反射、218 份 Fur+SSS 共存材质不可粗分 | `binding 13` 改只读 Storage Buffer 腾 1 槽、接 `offscreen_reflection` 与 66 张 `evl*.tex`、单套 32 B MRT 逐像素分流 Fur 与 SSS | 已完成，48 模块零警，0 交叉串染 |
 | [Wave 3 · 多级 CSM、片元 GTAO、16 多灯、逐物体速度 TAA 与战斗预览](10-w3-csm-gtao-lights-velocity-taa-and-combat.md) | 2 级阴影远处糊、旧 SSAO 占显存且脏面、点光锁 2 槽、无速度 TAA 动画拖影严重 | 2–4/Focus CSM 数组与裁剪统一、零 Compute 时域 GTAO、16 盏点/聚光与 4 独立阴影槽、1× 速度预遍抗重影与 5 战斗预览 | 已完成，1080p 全开 219.71 MiB |
 | [`v0.6.0` · 十项纯静态客户端对齐修复与能力目录同步](11-v060-static-parity.md) | 不透明毛绒误触 `furblur.1`、探针 `7.0` 过糊与压暗 hack、星芒空间起雾、`iris` 眼圈暗淡、SSS/GTAO/局部光静态偏差 | 修 `G2.a`、探针 `6.0`/全支路、全材质 `o0.w`+`GlareSource`、`iris` 10× 与平方、双线性 SSS、5 级深度金字塔 GTAO 与 12 处目录同步 | 已完成，48 模块零警，High+TAA 185.89 MiB |
+| [`v0.7.0` · 热试衣引擎、WASM 瘦身、大世界纵深与 ENVB/阴影/Aura 对齐](12-v070-hot-wardrobe-wasm-world-and-static-parity.md) | 12 MB WASM 臃肿与构建非确定、换染/换装重跑整场、跨页重初始化 WebGPU、缺地形多层/多水面及 ENVB 色彩分级/全族 Aura | 4.03 MiB 确定性 WASM 与 21 管线常驻、原地换染/单槽/`keepAlive`+`park`、独立面饰与双戒、大世界四项纵深、ENVB Track 9/10 `007V`、阴影偏置表与全 12 角色 Aura | 已完成，3× 逐字节一致，48 模块零警 |
 
 ## 每步文档的归档约定
 
