@@ -220,12 +220,33 @@ pub(crate) fn material_accepts_dissolve(material: &ModelMaterial) -> bool {
         | "bguvscroll.shpk" | "crystal.shpk")
 }
 
+// These SM5 packages declare ApplyAuraColor (`g_AuraParam` + 3 aura samplers)
+// in retail 050000: all 12 character SHPKs plus crystal.shpk.
 pub(crate) fn material_accepts_aura(material: &ModelMaterial) -> bool {
-    material.shader_package_name.as_deref().is_some_and(|name| {
-        ["skin.shpk", "character.shpk", "characterlegacy.shpk"]
-            .iter()
-            .any(|family| name.eq_ignore_ascii_case(family))
-    })
+    let Some(name) = material.shader_package_name.as_deref() else {
+        return false;
+    };
+    let file = name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(name)
+        .to_ascii_lowercase();
+    matches!(
+        file.trim_start_matches("meddle ").trim(),
+        "character.shpk"
+            | "characterglass.shpk"
+            | "characterinc.shpk"
+            | "characterlegacy.shpk"
+            | "charactermultitile.shpk"
+            | "characterreflection.shpk"
+            | "characterscroll.shpk"
+            | "characterstockings.shpk"
+            | "charactertransparency.shpk"
+            | "hair.shpk"
+            | "iris.shpk"
+            | "skin.shpk"
+            | "crystal.shpk"
+    )
 }
 
 /// mesh 的 bone_table 名按表序并入实例 joint 表（去重，首见顺序）。skeleton

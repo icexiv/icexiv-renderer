@@ -430,19 +430,23 @@
           "name": "ModelSkin 表面光环 / Aura",
           "status": "partial",
           "parity": "visual-verified",
-          "summary": "已实现三平面投影、颜色曲线与角色/武器宿主表面的 Aura 叠加渲染",
-          "gap": "Aura 仍依赖宿主准备兼容的蒙皮表面、槽位及纹理。",
-          "details": "两份 FrsT 低两位为 3 的原包定义均选用 RBDT=10。现有基向量变换和归一化在这两份资源上可直接绘制，逐帧开关表面资源可隔离 Aura。",
+          "summary": "已实现三平面投影、颜色曲线与全部 12 个角色 SHPK（+ crystal）的 Aura 叠加渲染",
+          "gap": "战斗状态具体 256 B g_AuraParam 浮点常量仍需实机抓帧 1:1 标定。",
+          "details": "覆盖客户端 050000 全部 12 个角色 ApplyAuraColor SHPK（character、characterglass、characterinc、characterlegacy、charactermultitile、characterreflection、characterscroll、characterstockings、charactertransparency、hair、iris、skin）及 crystal.shpk，头发/瞳孔/玻璃件均完整支持 Aura 与战斗状态覆写。两份 FrsT 低两位为 3 的原包定义均选用 RBDT=10。",
           "verification": ["源码核对", "单元测试", "GPU 渲染"],
           "coverage": "原包出现 455 次",
           "code": [
             "crates/avfx/src/sim/model_skin_target.rs",
             "crates/avfx/src/sim/model_skin_curves.rs",
-            "shaders/aura.wesl"
+            "src/render/model/instance.rs",
+            "shaders/aura.wesl",
+            "shaders/refraction.wesl"
           ],
           "tests": [
             "retail_modelskin_fresnel_three_draws_both_authored_body_auras",
-            "model_skin_fresnel_mode_three_normalizes_nonuniform_and_collapsed_axes"
+            "model_skin_fresnel_mode_three_normalizes_nonuniform_and_collapsed_axes",
+            "aura_targets_matching_compatible_model_surfaces",
+            "gpu_r5_aura_and_combat_status_cover_hair_iris_and_glass"
           ],
           "contracts": [
             {

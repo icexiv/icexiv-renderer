@@ -245,7 +245,23 @@ fn model_shader_keeps_face_decal_independent_of_overlay() {
 
 #[test]
 fn aura_targets_matching_compatible_model_surfaces() {
-    for shader_package in ["skin.shpk", "character.shpk", "characterlegacy.shpk"] {
+    for shader_package in [
+        "character.shpk",
+        "characterglass.shpk",
+        "characterinc.shpk",
+        "characterlegacy.shpk",
+        "charactermultitile.shpk",
+        "characterreflection.shpk",
+        "characterscroll.shpk",
+        "characterstockings.shpk",
+        "charactertransparency.shpk",
+        "hair.shpk",
+        "iris.shpk",
+        "skin.shpk",
+        "crystal.shpk",
+        "meddle hair.shpk",
+        "shader/characterglass.shpk",
+    ] {
         let mut material = fallback_material();
         material.shader_package_name = Some(shader_package.to_string());
         let mut mesh = test_mesh("normal", 0.0);
@@ -258,7 +274,10 @@ fn aura_targets_matching_compatible_model_surfaces() {
         };
         let (_, _, batches) = flatten_model(&model);
         assert_eq!(batches[0].model_path, "chara/weapon/w0001/model/main.mdl");
-        assert!(batches[0].accepts_aura_target("chara/weapon/w0001/model/main.mdl"));
+        assert!(
+            batches[0].accepts_aura_target("chara/weapon/w0001/model/main.mdl"),
+            "{shader_package} must accept aura"
+        );
         assert!(!batches[0].accepts_aura_target("chara/weapon/w0001/model/offhand.mdl"));
 
         model.materials[0].character_colors = Some(crate::render::ModelMaterialCharacterColors {
@@ -266,19 +285,32 @@ fn aura_targets_matching_compatible_model_surfaces() {
             decal_texture: Some(0),
         });
         let (_, _, batches) = flatten_model(&model);
-        assert!(batches[0].accepts_aura_target("chara/weapon/w0001/model/main.mdl"));
+        assert!(
+            batches[0].accepts_aura_target("chara/weapon/w0001/model/main.mdl"),
+            "{shader_package} with character_colors must accept aura"
+        );
     }
 
-    let mut material = fallback_material();
-    material.shader_package_name = Some("hair.shpk".to_string());
-    let model = crate::render::ModelData {
-        bounds: crate::render::ModelBounds::default(),
-        materials: vec![material],
-        textures: Vec::new(),
-        meshes: vec![test_mesh("normal", 0.0)],
-    };
-    let (_, _, batches) = flatten_model(&model);
-    assert!(!batches[0].accepts_aura_target("test/normal.mdl"));
+    for rejected_package in [
+        "bg.shpk",
+        "water.shpk",
+        "characterocclusion.shpk",
+        "charactertattoo.shpk",
+    ] {
+        let mut material = fallback_material();
+        material.shader_package_name = Some(rejected_package.to_string());
+        let model = crate::render::ModelData {
+            bounds: crate::render::ModelBounds::default(),
+            materials: vec![material],
+            textures: Vec::new(),
+            meshes: vec![test_mesh("normal", 0.0)],
+        };
+        let (_, _, batches) = flatten_model(&model);
+        assert!(
+            !batches[0].accepts_aura_target("test/normal.mdl"),
+            "{rejected_package} must not accept aura"
+        );
+    }
 }
 
 #[cfg(all(feature = "gpu-tests", not(target_arch = "wasm32")))]

@@ -467,3 +467,271 @@ fn prop_wave_two_frame_velocity_reduces_taa_ghosting() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn gpu_r5_aura_and_combat_status_cover_hair_iris_and_glass() -> Result<()> {
+    use crate::assets::avfx::VfxAuraTextureArrayRgba;
+    use crate::assets::model::{ModelBounds, ModelData, ModelMesh, ModelVertex};
+    use crate::render::{CharacterAppearanceColors, ModelMaterialCharacterColors, ModelVfxAuraInput};
+
+    let make_quad = |path: &str, mat_slot: usize, cx: f32, cy: f32, z: f32, half: f32| {
+        let mut vertices = Vec::new();
+        for &(dx, dy, u, v) in &[
+            (-half, -half, 0.0f32, 1.0f32),
+            (half, -half, 1.0, 1.0),
+            (half, half, 1.0, 0.0),
+            (-half, half, 0.0, 0.0),
+        ] {
+            vertices.push(ModelVertex {
+                position: [cx + dx, cy + dy, z],
+                blend_weights: None,
+                blend_indices: None,
+                normal: [0.0, 0.0, 1.0],
+                uv0: [u, v],
+                uv1: [u, v],
+                uv2: [0.0; 2],
+                uv3: [0.0; 2],
+                texcoord2: None,
+                texcoord5: None,
+                bitangent: [0.0, 1.0, 0.0, 1.0],
+                normal1: None,
+                bitangent1: None,
+                color: [1.0, 1.0, 1.0, 1.0],
+                color1: None,
+                flow0: Some([0.5, 1.0, 0.5, 1.0]),
+                flow1: None,
+            });
+        }
+        ModelMesh {
+            part_index: 0,
+            material_index: mat_slot as u16,
+            material_slot: mat_slot,
+            material_name: path.into(),
+            path: path.into(),
+            mesh_category: None,
+            lod: Default::default(),
+            submesh: None,
+            bone_table: None,
+            vertices,
+            indices: vec![0, 1, 2, 0, 2, 3],
+            shape_influences: Vec::new(),
+            shape_targets: Vec::new(),
+            color: [1.0; 3],
+        }
+    };
+
+    // Three distinct character SHPK panels (left = hair, center = iris, right = characterglass)
+    // plus an opaque backdrop behind the glass panel so screen refraction runs on characterglass.
+    let mut hair_mat = crate::render::model::material::fallback_material();
+    hair_mat.shader_package_name = Some("hair.shpk".into());
+    hair_mat.diffuse_color = [0.65, 0.35, 0.20];
+    hair_mat.roughness = 0.55;
+    hair_mat.character_colors = Some(ModelMaterialCharacterColors {
+        colors: CharacterAppearanceColors::default(),
+        decal_texture: None,
+    });
+
+    let mut iris_mat = crate::render::model::material::fallback_material();
+    iris_mat.shader_package_name = Some("iris.shpk".into());
+    iris_mat.diffuse_color = [0.22, 0.58, 0.80];
+    iris_mat.roughness = 0.25;
+    iris_mat.character_colors = Some(ModelMaterialCharacterColors {
+        colors: CharacterAppearanceColors::default(),
+        decal_texture: None,
+    });
+
+    let mut glass_mat = crate::render::model::material::fallback_material();
+    glass_mat.shader_package_name = Some("characterglass.shpk".into());
+    glass_mat.diffuse_color = [0.85, 0.45, 0.25];
+    glass_mat.opacity = 0.55;
+    glass_mat.alpha_mode = crate::assets::model::MaterialAlphaMode::Blend;
+    glass_mat.roughness = 0.2;
+
+    let mut backdrop_mat = crate::render::model::material::fallback_material();
+    backdrop_mat.shader_package_name = Some("bg.shpk".into());
+    backdrop_mat.diffuse_color = [0.30, 0.25, 0.20];
+    backdrop_mat.roughness = 0.85;
+
+    let data = ModelData {
+        bounds: ModelBounds {
+            min: [-1.2, -0.5, -0.3],
+            max: [1.2, 0.5, 0.3],
+            center: [0.0, 0.0, 0.0],
+            radius: 1.3,
+        },
+        materials: vec![hair_mat, iris_mat, glass_mat, backdrop_mat],
+        textures: Vec::new(),
+        meshes: vec![
+            make_quad("chara/human/c0101/obj/hair/h0001/model/hair.mdl#mesh0", 0, -0.68, 0.0, 0.0, 0.26),
+            make_quad("chara/human/c0101/obj/face/f0001/model/iris.mdl#mesh0", 1, 0.0, 0.0, 0.0, 0.26),
+            make_quad("chara/equipment/e0001/model/glass.mdl#mesh0", 2, 0.68, 0.0, 0.05, 0.26),
+            make_quad("bg/backdrop.mdl#mesh0", 3, 0.68, 0.0, -0.20, 0.30),
+        ],
+    };
+
+    let mut c = Capture::new(1)?;
+    let mut model = c.ctx.create_model(&data, Default::default());
+    assert!(model.accepts_aura_target("chara/human/c0101/obj/hair/h0001/model/hair.mdl"));
+    assert!(model.accepts_aura_target("chara/human/c0101/obj/face/f0001/model/iris.mdl"));
+    assert!(model.accepts_aura_target("chara/equipment/e0001/model/glass.mdl"));
+    assert!(!model.accepts_aura_target("bg/backdrop.mdl"));
+
+    let cam = [0.0, 0.0, 3.0, 0.0];
+    let opts = ModelRenderOptions {
+        bloom: false,
+        ..Default::default()
+    };
+
+    // 1. Default non-aura baseline must be 0-pixel deterministic.
+    let base_a = c.draw(&model, cam, opts)?;
+    let base_b = c.draw(&model, cam, opts)?;
+    assert_eq!(base_a, base_b, "default non-aura state must be 0-diff");
+
+    // Partition screen into 3 vertical thirds corresponding to hair / iris / glass panels.
+    let third_diff = |a: &[u8], b: &[u8], third: usize| -> usize {
+        let w = SIDE as usize;
+        let x0 = third * w / 3;
+        let x1 = (third + 1) * w / 3;
+        let mut count = 0usize;
+        for y in 0..SIDE as usize {
+            for x in x0..x1 {
+                let idx = (y * w + x) * 4;
+                if a[idx..idx + 3] != b[idx..idx + 3] {
+                    count += 1;
+                }
+            }
+        }
+        count
+    };
+
+    // 2. Verify CombatStatusOverride (Frozen / Petrified / Metallize) changes all 3 panels.
+    for (label, status) in [
+        ("frozen", Frozen { strength: 1.0 }),
+        ("petrified", Petrified { strength: 1.0 }),
+        ("metallize", Metallize { strength: 1.0 }),
+    ] {
+        model.optics.combat_status = Some(status);
+        let img = c.draw(&model, cam, opts)?;
+        let (dh, di, dg) = (
+            third_diff(&base_a, &img, 0),
+            third_diff(&base_a, &img, 1),
+            third_diff(&base_a, &img, 2),
+        );
+        eprintln!("R5_COMBAT_STATUS {label}: hair_diff={dh} iris_diff={di} glass_diff={dg}");
+        assert!(dh > 100, "{label} must cover hair.shpk: {dh}");
+        assert!(di > 100, "{label} must cover iris.shpk: {di}");
+        assert!(dg > 100, "{label} must cover characterglass.shpk: {dg}");
+        if let Some(dir) = std::env::var_os("XIV_TRACK_C_VERIFY_DIR") {
+            let dir = std::path::Path::new(&dir);
+            std::fs::create_dir_all(dir)?;
+            image::save_buffer(
+                dir.join(format!("r5_combat_{label}.png")),
+                &img,
+                SIDE,
+                SIDE,
+                image::ColorType::Rgba8,
+            )?;
+        }
+    }
+    model.optics.combat_status = None;
+    let restored = c.draw(&model, cam, opts)?;
+    assert_eq!(restored, base_a, "clearing combat status must restore 0-diff baseline");
+
+    // 3. Verify real g_AuraParam ModelVfxAuraResource covers hair, iris, AND characterglass!
+    let packed = std::sync::Arc::new(VfxAuraTextureArrayRgba::pack([None; 3]).unwrap());
+    let mut aura_inputs = Vec::new();
+    for (idx, path) in [
+        "chara/human/c0101/obj/hair/h0001/model/hair.mdl",
+        "chara/human/c0101/obj/face/f0001/model/iris.mdl",
+        "chara/equipment/e0001/model/glass.mdl",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        aura_inputs.push(ModelVfxAuraInput {
+            attachment_index: idx,
+            particle_index: 0,
+            target_model_path: path.into(),
+            body_filter: 0,
+            slot_bit: 1,
+            priority: 1,
+            packed: packed.clone(),
+            border: [0, 0],
+            filter: 0,
+            fresnel_type: 0,
+        });
+    }
+    let mut uploaded = Default::default();
+    let mut diags = Vec::new();
+    let auras = c.ctx.upload_aura_inputs(
+        &mut uploaded,
+        aura_inputs,
+        |_, _| Some(&model),
+        |_| "synthetic_r5_aura.avfx",
+        &mut diags,
+    );
+    assert_eq!(auras.len(), 3, "all 3 panels (hair/iris/glass) must accept ModelVfxAuraResource: {diags:?}");
+    let mut aura_params = [[0.0f32; 4]; 16];
+    aura_params[0] = [0.2, 0.95, 1.0, 0.9]; // bright cyan aura begin
+    aura_params[1] = [0.2, 0.95, 1.0, 0.9]; // bright cyan aura end
+    aura_params[2] = [0.0, 0.0, 1.0, 1.0];
+    aura_params[4] = [1.0, 0.0, 0.0, 0.0]; // multiply tc2 * tc3
+    aura_params[5] = [1.0, 0.0, 0.0, 0.0]; // alpha mix
+    aura_params[8] = [1.0, 0.0, 0.0, 0.0];
+    aura_params[9] = [0.0, 1.0, 0.0, 0.0];
+    aura_params[10] = [1.0, 0.0, 0.0, 0.0];
+    aura_params[11] = [0.0, 1.0, 0.0, 0.0];
+    aura_params[15] = [1.0, 1.0, 0.0, 1.0]; // strength=1, tc2_color=1, active=1
+    let overlay_uniform = crate::render::model::SurfaceOverlayUniform { aura_params };
+    for aura in &auras {
+        c.ctx
+            .queue()
+            .write_buffer(&aura.uniform_buffer, 0, bytemuck::bytes_of(&overlay_uniform));
+    }
+    let aura_refs: Vec<_> = auras.iter().collect();
+    let target_view = c.target.create_view(&Default::default());
+    c.ctx.render_scene(
+        &[&model],
+        &target_view,
+        &c.depth,
+        [SIDE; 2],
+        cam[0],
+        cam[1],
+        cam[2],
+        [0.0, cam[3]],
+        opts,
+        None,
+        &aura_refs,
+        &[],
+    );
+    let with_aura = gpu::read_texture_rgba(&c.ctx, &c.target, SIDE, SIDE)?;
+    let (ah, ai, ag) = (
+        third_diff(&base_a, &with_aura, 0),
+        third_diff(&base_a, &with_aura, 1),
+        third_diff(&base_a, &with_aura, 2),
+    );
+    eprintln!("R5_AURA_OVERLAY hair_diff={ah} iris_diff={ai} glass_diff={ag}");
+    assert!(ah > 100, "g_AuraParam must cover hair.shpk: {ah}");
+    assert!(ai > 100, "g_AuraParam must cover iris.shpk: {ai}");
+    assert!(ag > 100, "g_AuraParam must cover characterglass.shpk: {ag}");
+
+    if let Some(dir) = std::env::var_os("XIV_TRACK_C_VERIFY_DIR") {
+        let dir = std::path::Path::new(&dir);
+        std::fs::create_dir_all(dir)?;
+        image::save_buffer(
+            dir.join("r5_baseline_hair_iris_glass.png"),
+            &base_a,
+            SIDE,
+            SIDE,
+            image::ColorType::Rgba8,
+        )?;
+        image::save_buffer(
+            dir.join("r5_aura_overlay_hair_iris_glass.png"),
+            &with_aura,
+            SIDE,
+            SIDE,
+            image::ColorType::Rgba8,
+        )?;
+    }
+    Ok(())
+}

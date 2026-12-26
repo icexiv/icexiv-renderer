@@ -1,5 +1,6 @@
 // Screen-space background refraction for characterglass.shpk and water/river.shpk.
 import package::bindings::{FragmentOutput, VertexOutput, camera, linear_clamp, material};
+import package::skinning::joint_data;
 import package::world_environment::{weather_fog, weather_sh};
 import package::lighting::{PREVIEW_KEY_COLOR, PREVIEW_AMBIENT_SCALE, hemisphere_irradiance};
 import package::shading::SurfaceShadingResult;
@@ -196,6 +197,18 @@ fn apply_screen_refraction(
         if shaded.world_active {
             final_rgb = weather_fog(camera, final_rgb, input.world_position);
         }
+        let glass_status = joint_data.optics_flags.z >> 24u;
+        let glass_amount = f32((joint_data.optics_flags.z >> 16u) & 255u) / 255.0;
+        if glass_status == 1u {
+            let flash = unpack4x8unorm(joint_data.optics_flags.y).yzw;
+            final_rgb = final_rgb + flash * glass_amount;
+        } else if glass_status == 2u || glass_status == 3u {
+            let y601 = vec3<f32>(0.29891, 0.58661, 0.11448);
+            let grey = vec3<f32>(dot(final_rgb, y601));
+            let ice = mix(final_rgb, grey, 0.45) * vec3<f32>(0.52, 0.89, 1.35) + vec3<f32>(0.02, 0.06, 0.11);
+            let stone = grey * vec3<f32>(0.83, 0.87, 0.91) + vec3<f32>(0.045);
+            final_rgb = mix(final_rgb, select(ice, stone, glass_status == 3u), glass_amount);
+        }
         out.color = vec4<f32>(final_rgb, final_alpha);
         out.glare_delta.a = final_alpha;
         return out;
@@ -311,6 +324,18 @@ fn apply_screen_refraction(
         var final_rgb = composed_rgb / max(final_alpha, 0.001);
         if shaded.world_active {
             final_rgb = weather_fog(camera, final_rgb, input.world_position);
+        }
+        let glass_status = joint_data.optics_flags.z >> 24u;
+        let glass_amount = f32((joint_data.optics_flags.z >> 16u) & 255u) / 255.0;
+        if glass_status == 1u {
+            let flash = unpack4x8unorm(joint_data.optics_flags.y).yzw;
+            final_rgb = final_rgb + flash * glass_amount;
+        } else if glass_status == 2u || glass_status == 3u {
+            let y601 = vec3<f32>(0.29891, 0.58661, 0.11448);
+            let grey = vec3<f32>(dot(final_rgb, y601));
+            let ice = mix(final_rgb, grey, 0.45) * vec3<f32>(0.52, 0.89, 1.35) + vec3<f32>(0.02, 0.06, 0.11);
+            let stone = grey * vec3<f32>(0.83, 0.87, 0.91) + vec3<f32>(0.045);
+            final_rgb = mix(final_rgb, select(ice, stone, glass_status == 3u), glass_amount);
         }
         out.color = vec4<f32>(final_rgb, final_alpha);
         out.glare_delta.a = final_alpha;

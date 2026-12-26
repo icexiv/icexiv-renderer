@@ -242,7 +242,12 @@ fn resolve_surface_output(
     let absorption = controls.z*(1.-m);
     let status = joint_data.optics_flags.z >> 24u;
     let amount = f32((joint_data.optics_flags.z >> 16u) & 255u)/255.;
-    let metallic_preview = status == 5u && (modern || material.family_params.x > 0.5);
+    var metallic_surface = modern || material.family_params.x > 0.5
+        || hair || skin || material.cloth_params.z > 0.5
+        || subshader == 1u || subshader == 2u || subshader == 3u || subshader == 4u;
+    @if(glass) { metallic_surface = true; }
+    @if(crystal) { metallic_surface = true; }
+    let metallic_preview = status == 5u && metallic_surface;
     var metalness = select(clamp(surface.properties.x, 0.0, 1.0), 0., transmission || controls.w > 0.);
     if metallic_preview { metalness = mix(metalness,1.,amount); }
     let specular_strength = max(surface.properties.w, 0.0);

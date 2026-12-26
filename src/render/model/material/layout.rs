@@ -55,7 +55,9 @@ impl MaterialLayoutKind {
                 _ => Self::CharacterPbr(PbrMap::Multi),
             },
             MaterialKind::CharacterOrganic(p) => Self::CharacterOrganic(match p {
-                OrganicParams::Skin { paint: None, .. } => OrganicMap::Aura,
+                OrganicParams::Skin { paint: None, .. } | OrganicParams::Hair { .. } => {
+                    OrganicMap::Aura
+                }
                 OrganicParams::Iris { .. } => OrganicMap::Iris,
                 _ => OrganicMap::Paint,
             }),
