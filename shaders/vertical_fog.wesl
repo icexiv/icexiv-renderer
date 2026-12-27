@@ -1,5 +1,6 @@
 import package::world_environment::weather_fog;
-import package::bindings::{FragmentOutput, VertexInput, camera, linear_repeat, mask_texture, material};
+import package::camera::camera;
+import package::bindings::{FragmentOutput, VertexInput, linear_repeat, mask_texture, material};
 import package::skinning::joint_data;
 
 @group(3) @binding(0) var scene_depth: texture_depth_2d;
@@ -32,7 +33,7 @@ fn vs_main(input: VertexInput) -> FogVertex {
 // into the ambient fog tint only on the alternate two-ramp path.
 fn sky_fog(color: vec3f, position: vec3f) -> vec3f {
     let fog = camera.weather_fog;
-    if camera.weather_fog_color.w < 0. { return weather_fog(camera, color, position); }
+    if camera.weather_fog_color.w < 0. { return weather_fog(color, position); }
     if camera.weather_key.w == 0. { return color; }
     let delta = position - camera.camera_position.xyz;
     let range = max(length(delta), 1e-4);

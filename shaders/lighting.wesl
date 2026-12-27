@@ -1,6 +1,7 @@
 // Model shader module, part of the `package` WESL package
 // (compiled to OUT_DIR/model.wgsl by the build script).
-import package::bindings::{VertexOutput, camera};
+import package::camera::camera;
+import package::bindings::VertexOutput;
 import package::shading::{resolve_view_direction};
 
 // Stable preview-lighting contract. These values describe presentation only;

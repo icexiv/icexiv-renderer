@@ -4,7 +4,8 @@ import package::crest::sample_equipment_crest;
 // Compiled for each selected material profile by build.rs.
 import package::alpha::{resolve_material_alpha};
 import package::arrays::{DetailArraySample, TileArraySample};
-import package::bindings::{housing_crest, reflection_catchlight, VertexOutput, base_color_sampler, base_color_texture, camera, color_table, face_decal_texture, linear_clamp, linear_repeat, mask_texture, material, underlay_base, underlay_normal, underlay_mask, wrinkle_mask, wrinkle_normal, whitecap_texture, scroll_catchlight, normal_texture, secondary_base_texture, secondary_normal_texture, secondary_specular_texture, specular_texture, sphere_array};
+import package::camera::camera;
+import package::bindings::{housing_crest, reflection_catchlight, VertexOutput, base_color_sampler, base_color_texture, color_table, face_decal_texture, linear_clamp, linear_repeat, mask_texture, material, underlay_base, underlay_normal, underlay_mask, wrinkle_mask, wrinkle_normal, whitecap_texture, scroll_catchlight, normal_texture, secondary_base_texture, secondary_normal_texture, secondary_specular_texture, specular_texture, sphere_array};
 import package::color_table::{ColorTableBlend, lookup_color_table, sample_color_table_base, sample_color_table_emissive, sample_color_table_specular};
 import package::crystal::{crystal_base_color, crystal_normal};
 import package::shading::{orient_geometric_normal_toward_viewer, resolve_character_family_base, resolve_emissive, resolve_lightshaft_color, resolve_shader_diffuse_tint, resolve_view_direction};

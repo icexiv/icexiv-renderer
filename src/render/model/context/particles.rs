@@ -18,7 +18,9 @@ impl ModelRenderContext {
         depth_view: &wgpu::TextureView,
     ) -> ParticleBindings {
         let post = self.targets.post_process.as_ref().unwrap();
+        // Merged Vfx(Soft) passes can also contain Regular items in draw_order.
         let needs_scene = plan.active(Phase::Vfx(VfxDrawSegment::Regular))
+            || plan.active(Phase::Vfx(VfxDrawSegment::Soft))
             || plan.active(Phase::Mask)
             || (plan.active(Phase::Mirror) && !batches.is_empty());
         let has_water_decals = plan.active(Phase::WaterDepth);
@@ -130,44 +132,60 @@ impl ModelRenderContext {
             })
             .collect();
 
-        let mut create_depth_bind_group = |sampled_depth: &wgpu::TextureView, label| {
-            let [
-                screen,
-                history,
-                cube,
-                cube_sampler,
-                portrait,
-                portrait_sampler,
-            ] = scene_entries();
-            cache.bind(
-                &self.gpu.device,
-                &wgpu::BindGroupDescriptor {
-                    label: Some(label),
-                    layout: &self.gpu.vfx_soft_depth_bind_group_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: if self.gpu.msaa_samples > 1 { 1 } else { 0 },
-                            resource: wgpu::BindingResource::TextureView(sampled_depth),
-                        },
-                        screen,
-                        history,
-                        cube,
-                        cube_sampler,
-                        portrait,
-                        portrait_sampler,
-                    ],
-                },
-            )
-        };
+        let mut create_depth_bind_group =
+            |layout: &wgpu::BindGroupLayout,
+             binding: u32,
+             sampled_depth: &wgpu::TextureView,
+             label| {
+                let [
+                    screen,
+                    history,
+                    cube,
+                    cube_sampler,
+                    portrait,
+                    portrait_sampler,
+                ] = scene_entries();
+                cache.bind(
+                    &self.gpu.device,
+                    &wgpu::BindGroupDescriptor {
+                        label: Some(label),
+                        layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding,
+                                resource: wgpu::BindingResource::TextureView(sampled_depth),
+                            },
+                            screen,
+                            history,
+                            cube,
+                            cube_sampler,
+                            portrait,
+                            portrait_sampler,
+                        ],
+                    },
+                )
+            };
         let soft_depth_view = has_soft_vfx.then(|| {
             post.soft_depth_view
                 .as_ref()
                 .expect("soft depth target is initialized")
         });
-        let source_depth_bind_group = soft_depth_view
-            .map(|_| create_depth_bind_group(depth_view, "model VFX source depth bind group"));
-        let soft_depth_bind_group = soft_depth_view
-            .map(|view| create_depth_bind_group(view, "model VFX soft-particle depth bind group"));
+        let source_depth_bind_group = soft_depth_view.map(|_| {
+            create_depth_bind_group(
+                &self.gpu.vfx_depth_copy_bind_group_layout,
+                if self.gpu.msaa_samples > 1 { 1 } else { 0 },
+                depth_view,
+                "model VFX source depth bind group",
+            )
+        });
+        let soft_depth_bind_group = soft_depth_view.map(|view| {
+            create_depth_bind_group(
+                &self.gpu.vfx_soft_depth_bind_group_layout,
+                0,
+                view,
+                "model VFX soft-particle depth bind group",
+            )
+        });
 
         ParticleBindings {
             scene: scene_copy_bind_group,
@@ -277,18 +295,23 @@ impl ModelRenderContext {
                         }
                     } else {
                         render_pass.set_bind_group(0, &self.frame.vfx_camera, &[]);
-                        render_pass.set_bind_group(
-                            2,
-                            if segment == VfxDrawSegment::Soft {
-                                soft_depth_bind_group
-                                    .as_ref()
-                                    .expect("soft segment requires a depth-sampling binding")
-                            } else {
-                                groups.scene.as_ref().unwrap()
-                            },
-                            &[],
-                        );
+                        let mut bound_soft: Option<bool> = None;
                         for &(i, item) in &draws[start..end] {
+                            let is_soft = item.segment() == VfxDrawSegment::Soft;
+                            if bound_soft != Some(is_soft) {
+                                render_pass.set_bind_group(
+                                    2,
+                                    if is_soft {
+                                        soft_depth_bind_group
+                                            .as_ref()
+                                            .expect("soft segment requires a depth-sampling binding")
+                                    } else {
+                                        groups.scene.as_ref().unwrap()
+                                    },
+                                    &[],
+                                );
+                                bound_soft = Some(is_soft);
+                            }
                             self.draw_vfx_item(&mut render_pass, i, batches[i], item, None);
                         }
                     }

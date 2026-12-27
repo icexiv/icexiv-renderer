@@ -385,10 +385,12 @@ impl PostProcessState {
         }
     }
 
-    pub(crate) fn ensure_soft_depth_target(&mut self, device: &wgpu::Device, samples: u32) {
+    pub(crate) fn ensure_soft_depth_target(&mut self, device: &wgpu::Device) {
         if self.soft_depth_view.is_some() {
             return;
         }
+        // Single-sample resolved depth target: soft particles shade at pixel
+        // rate even under 4x MSAA, saving 75% soft-depth VRAM and bandwidth.
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("model VFX soft-particle depth snapshot"),
             size: wgpu::Extent3d {
@@ -397,7 +399,7 @@ impl PostProcessState {
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
-            sample_count: samples,
+            sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Depth24Plus,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,

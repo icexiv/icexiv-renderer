@@ -273,7 +273,8 @@ impl FramePlan {
                     // Each MSAA sample resolves to a distinct single-sample array layer.
                     l.pass(p, "decal layers", size, 1, &[hdr; 4][..n as usize]);
                 }
-                SoftDepth | WaterDepth => l.pass(p, "depth", size, n, &[]),
+                SoftDepth => l.pass(p, "depth", size, 1, &[]),
+                WaterDepth => l.pass(p, "depth", size, n, &[]),
                 Mirror => l.pass(p, "reflection", size, 1, &[hdr]),
                 ScatterMrt => l.pass(p, "scene + glare + light + guide", size, n, &[hdr; 4]),
                 FurSnapshot => l.pass(p, "copy HDR scene", size, 1, &[]),
@@ -388,7 +389,7 @@ impl FramePlan {
             l.target("OIT glare", hdr, size, n, 1);
         }
         if self.active(SoftDepth) {
-            l.target("soft depth", depth, size, n, 1);
+            l.target("soft depth", depth, size, 1, 1);
         }
         if parallel || self.active(Mask) {
             l.target("parallel mask", hdr, half, 1, 1);

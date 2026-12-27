@@ -1,8 +1,6 @@
 // Model shader module, part of the `package` WESL package
 // Compiled for each selected material profile by build.rs.
 
-import package::camera::Camera;
-
 struct Material {
     @if(bg) bg_alpha_multi: vec4<f32>, // transition width, normal-alpha mix, mode (0=Multi,1=AlphaMulti,2=AlphaMulti2,3=AlphaMulti3), strength
     @if(!fog) specular_glare: vec4<f32>, // RGB and glare power; zero glare disables BG emission
@@ -154,9 +152,6 @@ struct VertexOutput {
     @if(bg || water || pbr) @location(11) authored_tangent: vec3<f32>,
     @if(debug_view) @location(12) debug_attribute: vec3<f32>,
 };
-
-@group(0) @binding(0)
-var<uniform> camera: Camera;
 
 @group(1) @binding(0)
 var<uniform> material: Material;

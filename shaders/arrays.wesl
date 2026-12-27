@@ -1,6 +1,7 @@
 // Model shader module, part of the `package` WESL package
 // Compiled for each selected material profile by build.rs.
-import package::bindings::{housing_crest, VertexOutput, base_color_texture, camera, detail_diffuse_array, detail_normal_array, material, linear_repeat, secondary_base_texture, tile_normal_array, tile_orb_array};
+import package::camera::camera;
+import package::bindings::{housing_crest, VertexOutput, base_color_texture, detail_diffuse_array, detail_normal_array, material, linear_repeat, secondary_base_texture, tile_normal_array, tile_orb_array};
 import package::surface::{ExtraProperties, resolve_uv};
 
 struct TileArraySample {

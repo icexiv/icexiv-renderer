@@ -1,4 +1,5 @@
-import package::vfx::{apply_depth_offset, soft_fade_from_clip, VfxVertexOutput, camera, compose_color, move_uv};
+import package::camera::camera;
+import package::vfx::{apply_depth_offset, soft_fade_from_clip, VfxVertexOutput, compose_color, move_uv};
 
 struct DecalInstance {
     world: mat4x4<f32>,

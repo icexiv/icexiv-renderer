@@ -1,12 +1,12 @@
 import package::visibility::{directional_visibility, screen_visibility};
-import package::camera::{directional_effects, local_attenuation};
+import package::camera::{camera, directional_effects, local_attenuation};
 import package::point_shadow::local_visibility;
 import package::reflection::probe_radiance;
 // Model shader module, part of the `package` WESL package
 // Compiled for each selected material profile by build.rs.
 import package::dissolve::dissolve_color;
 import package::aura::resolve_aura_surface_color;
-import package::bindings::{FragmentOutput, VertexOutput, camera, face_decal_texture, linear_clamp, material, toon_ramp, sphere_array, iris_reflection};
+import package::bindings::{FragmentOutput, VertexOutput, face_decal_texture, linear_clamp, material, toon_ramp, sphere_array, iris_reflection};
 import package::world_environment::{weather_fog, weather_sh, weather_sky};
 import package::skinning::joint_data;
 import package::lighting::{ggx_dg, coverage_visibility, race_ambient_gain, wet_roughness, wet_reflectance, marschner, backscatter, PREVIEW_AMBIENT_SCALE, PREVIEW_DIRECT_DIFFUSE_SCALE, PREVIEW_DIRECT_SPECULAR_SCALE, PREVIEW_KEY_COLOR, PREVIEW_LEGACY_KEY, PREVIEW_LEGACY_FILL, environment_fresnel_weight, legacy_directional_gloss, legacy_reflection_lobe, fresnel_schlick, ggx_distribution, ggx_geometry_schlick, hemisphere_irradiance, legacy_camera_reflection_lobe, resolve_anisotropy_frame, studio_environment};
@@ -420,16 +420,16 @@ fn resolve_surface_output(
     var refl_ambient = hemisphere_irradiance(reflection, view) * PREVIEW_AMBIENT_SCALE;
     if world_active {
         ambient_scale = 1.;
-        ambient = weather_sh(camera, normal, 0.666667, 0.25) * camera.weather_fill.w + camera.weather_fill.rgb;
-        reflected = weather_sky(camera, reflection, roughness);
-        refl_ambient = weather_sh(camera, reflection, 0.666667, 0.25) * camera.weather_fill.w + camera.weather_fill.rgb;
+        ambient = weather_sh(normal, 0.666667, 0.25) * camera.weather_fill.w + camera.weather_fill.rgb;
+        reflected = weather_sky(reflection, roughness);
+        refl_ambient = weather_sh(reflection, 0.666667, 0.25) * camera.weather_fill.w + camera.weather_fill.rgb;
     }
     reflected = probe_radiance(reflected, refl_ambient, reflection, roughness, input.world_position);
     let ambient_diffuse = diffuse_weight
         * surface.base
         * ambient
         * ambient_scale;
-    let effector_irrad = (local_diffuse + directional_effects(camera, normal)) / 3.14159265;
+    let effector_irrad = (local_diffuse + directional_effects(normal)) / 3.14159265;
     let key_visibility = directional_visibility(input.world_position, input.normal, hair || fur.x > 0.);
     let direct_light = key_irradiance * camera.viewport.z * key_visibility + effector_irrad;
     let screen_ao = screen_visibility(input.clip_position);
@@ -546,7 +546,7 @@ fn resolve_surface_output(
             * key_color;
         let refl_env = probe_radiance(select(
             studio_environment(reflection, refl_rough),
-            weather_sky(camera, reflection, refl_rough),
+            weather_sky(reflection, refl_rough),
             world_active,
         ), refl_ambient, reflection, refl_rough, input.world_position);
         let refl_env_spec = refl_env * environment_fresnel_weight(dot(normal, view), refl_f0, refl_rough) * light_factor;
@@ -672,7 +672,7 @@ fn resolve_surface_output(
         out.color = vec4<f32>(mix(out.color.rgb, reflected, edge / max(alpha, 0.001)), alpha);
     }
     if world_active {
-        out.color = vec4<f32>(weather_fog(camera, out.color.rgb, input.world_position), out.color.a);
+        out.color = vec4<f32>(weather_fog(out.color.rgb, input.world_position), out.color.a);
     }
     if status == 1u {
         let flash = unpack4x8unorm(joint_data.optics_flags.y).yzw;

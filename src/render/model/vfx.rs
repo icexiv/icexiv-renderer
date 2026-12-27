@@ -55,14 +55,11 @@ impl VfxBlendMode {
         }
     }
 
-    pub fn soft_fragment_entry(self, msaa: bool) -> &'static str {
-        match (self, msaa) {
-            (Self::Multiply, false) => "soft_multiply_1x",
-            (Self::Screen, false) => "soft_screen_1x",
-            (Self::Multiply, true) => "soft_multiply_4x",
-            (Self::Screen, true) => "soft_screen_4x",
-            (_, false) => "soft_blend_1x",
-            (_, true) => "soft_blend_4x",
+    pub fn soft_fragment_entry(self) -> &'static str {
+        match self {
+            Self::Multiply => "soft_multiply_1x",
+            Self::Screen => "soft_screen_1x",
+            _ => "soft_blend_1x",
         }
     }
 

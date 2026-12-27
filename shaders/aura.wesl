@@ -1,4 +1,5 @@
-import package::bindings::{VertexOutput, aura_separate_slot, camera, aura_auxiliary, surface_overlay, surface_overlay_sampler, surface_overlay_texture};
+import package::camera::camera;
+import package::bindings::{VertexOutput, aura_separate_slot, aura_auxiliary, surface_overlay, surface_overlay_sampler, surface_overlay_texture};
 
 struct AuraSurfaceColor {
     main: vec3<f32>,

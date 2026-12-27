@@ -1,4 +1,4 @@
-import package::bindings::camera;
+import package::camera::camera;
 import package::visibility::{point_shadows, shadow_sampler};
 
 // The 128-square faces of -omni_shadow_index_table.tex each contain two flat

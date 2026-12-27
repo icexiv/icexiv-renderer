@@ -206,6 +206,15 @@ impl VfxDrawItem {
             Self::Decal(..) => VfxDrawSegment::Decal,
         }
     }
+
+    fn writes_depth(self) -> bool {
+        match self {
+            Self::Quad(range) => range.depth_mode == 1,
+            Self::Polyline(range) => range.depth_mode == 1,
+            Self::Mesh(range) => range.depth_mode == 1,
+            Self::Decal(..) => false,
+        }
+    }
 }
 
 fn preview_camera_depth_row(uniform: &CameraUniform) -> [f32; 4] {

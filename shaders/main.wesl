@@ -1,7 +1,8 @@
 import package::alpha::{game_dither_threshold, ordered_dither_threshold, resolve_material_alpha};
 import package::arrays::{neutral_detail_array, resolve_detail_array, resolve_tile_array};
 
-import package::bindings::{housing_crest, reflection_catchlight, FragmentOutput, VertexInput, VertexOutput, base_color_sampler, base_color_texture, camera, emissive_texture, linear_repeat, mask_texture, material, normal_texture, secondary_base_texture};
+import package::camera::camera;
+import package::bindings::{housing_crest, reflection_catchlight, FragmentOutput, VertexInput, VertexOutput, base_color_sampler, base_color_texture, emissive_texture, linear_repeat, mask_texture, material, normal_texture, secondary_base_texture};
 import package::color_table::{sample_color_table_base};
 import package::dissolve::dissolve_at;
 import package::debug::{debug_fragment_output};

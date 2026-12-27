@@ -1,5 +1,6 @@
 // Screen-space background refraction for characterglass.shpk and water/river.shpk.
-import package::bindings::{FragmentOutput, VertexOutput, camera, linear_clamp, material};
+import package::camera::camera;
+import package::bindings::{FragmentOutput, VertexOutput, linear_clamp, material};
 import package::skinning::joint_data;
 import package::world_environment::{weather_fog, weather_sh};
 import package::lighting::{PREVIEW_KEY_COLOR, PREVIEW_AMBIENT_SCALE, hemisphere_irradiance};
@@ -195,7 +196,7 @@ fn apply_screen_refraction(
         let final_alpha = clamp(surface_alpha + (1.0 - surface_alpha) * bg_cov, 0.0, 1.0);
         var final_rgb = composed_rgb / max(final_alpha, 0.001);
         if shaded.world_active {
-            final_rgb = weather_fog(camera, final_rgb, input.world_position);
+            final_rgb = weather_fog(final_rgb, input.world_position);
         }
         let glass_status = joint_data.optics_flags.z >> 24u;
         let glass_amount = f32((joint_data.optics_flags.z >> 16u) & 255u) / 255.0;
@@ -263,7 +264,7 @@ fn apply_screen_refraction(
         let up = vec3<f32>(0., 1., 0.);
         let key = select(PREVIEW_KEY_COLOR, camera.weather_key.rgb, shaded.world_active);
         let fill = select(hemisphere_irradiance(up, shaded.view) * PREVIEW_AMBIENT_SCALE,
-            weather_sh(camera, up, 0.666667, 0.25) * camera.weather_fill.w + camera.weather_fill.rgb, shaded.world_active);
+            weather_sh(up, 0.666667, 0.25) * camera.weather_fill.w + camera.weather_fill.rgb, shaded.world_active);
         let light_rgb = key * max(camera.light_dir.y, 0.) * camera.viewport.z + fill * camera.viewport.w;
         let irradiance = saturate(dot(light_rgb, vec3<f32>(0.29891, 0.58661, 0.11448)));
         let peak_light = 1. + light * depth_fade * distance_fade * irradiance;
@@ -323,7 +324,7 @@ fn apply_screen_refraction(
         let final_alpha = clamp(surface_alpha + (1.0 - surface_alpha) * bg_cov, 0.0, 1.0);
         var final_rgb = composed_rgb / max(final_alpha, 0.001);
         if shaded.world_active {
-            final_rgb = weather_fog(camera, final_rgb, input.world_position);
+            final_rgb = weather_fog(final_rgb, input.world_position);
         }
         let glass_status = joint_data.optics_flags.z >> 24u;
         let glass_amount = f32((joint_data.optics_flags.z >> 16u) & 255u) / 255.0;

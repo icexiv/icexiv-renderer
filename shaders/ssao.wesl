@@ -1,5 +1,5 @@
 // Horizon sampling in reconstructed world space. Independent of scene MSAA.
-import package::camera::Camera;
+import package::camera_types::Camera;
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var scene_depth: texture_depth_2d;
 @group(0) @binding(2) var source: texture_2d<f32>;

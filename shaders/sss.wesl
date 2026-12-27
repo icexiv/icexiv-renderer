@@ -1,5 +1,5 @@
 import package::scatter::{vs_filter, guide_at, guide, light_depth, source};
-import package::camera::Camera;
+import package::camera_types::Camera;
 @group(0) @binding(5) var weights_tex: texture_2d<f32>;
 @group(0) @binding(6) var linear_clamp: sampler;
 @group(0) @binding(7) var<uniform> camera: Camera;

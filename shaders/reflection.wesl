@@ -1,4 +1,5 @@
-import package::bindings::{camera, linear_clamp};
+import package::camera::camera;
+import package::bindings::linear_clamp;
 
 @group(0) @binding(11) var env_cube_array: texture_cube_array<f32>;
 

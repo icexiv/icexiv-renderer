@@ -1,4 +1,5 @@
-import package::bindings::{VertexOutput, camera, environment_cube, linear_repeat, material};
+import package::camera::camera;
+import package::bindings::{VertexOutput, environment_cube, linear_repeat, material};
 
 // The crystal pass reconstructs its own world normal from the signed MDL bitangent.
 // Its normal-map Y follows the bitangent, independently of the studio lighting convention.

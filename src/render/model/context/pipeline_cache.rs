@@ -339,7 +339,7 @@ impl ModelRenderContext {
         self.pipelines.vfx_depth_copy_pipeline = Some(self.gpu.device.create_render_pipeline(
             &wgpu::RenderPipelineDescriptor {
                 label: Some("model VFX soft depth snapshot pipeline"),
-                layout: Some(&self.gpu.vfx_soft_pipeline_layout),
+                layout: Some(&self.gpu.vfx_depth_copy_pipeline_layout),
                 vertex: wgpu::VertexState {
                     module: vfx_shader,
                     entry_point: Some("vs_depth_copy"),
@@ -365,7 +365,7 @@ impl ModelRenderContext {
                     bias: wgpu::DepthBiasState::default(),
                 }),
                 multisample: wgpu::MultisampleState {
-                    count: self.gpu.msaa_samples,
+                    count: 1,
                     ..Default::default()
                 },
                 multiview_mask: None,
@@ -661,8 +661,7 @@ impl ModelRenderContext {
                 fragment: Some(wgpu::FragmentState {
                     module: vfx_shader,
                     entry_point: Some(if soft {
-                        key.blend_mode
-                            .soft_fragment_entry(self.gpu.msaa_samples > 1)
+                        key.blend_mode.soft_fragment_entry()
                     } else {
                         key.blend_mode.fragment_entry()
                     }),

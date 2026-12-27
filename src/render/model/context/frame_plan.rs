@@ -300,32 +300,7 @@ impl FramePlan {
         if draws.iter().any(|d| inputs(d).current) || mask.is_some_and(|m| m.current) {
             plan.add(P::Snapshot, &[SceneColor], &[Snapshot]);
         }
-        start = 0;
-        for segment in draws.chunk_by(|a, b| a.1.segment() == b.1.segment()) {
-            let kind = segment[0].1.segment();
-            let mut reads = Resources::default();
-            reads.push(SceneDepth);
-            if segment.iter().any(|d| inputs(d).current) {
-                reads.push(Snapshot);
-            }
-            if segment.iter().any(|d| inputs(d).previous) {
-                reads.push(HistoryColor);
-            }
-            if kind == VfxDrawSegment::Soft {
-                plan.add(P::SoftDepth, &[SceneDepth], &[SoftDepth]).range = start..start + 1;
-                reads.push(SoftDepth);
-            }
-            if kind == VfxDrawSegment::Decal && water {
-                reads.push(WaterDepth);
-            }
-            let node = plan.add(P::Vfx(kind), &[], &[SceneColor]);
-            node.reads = reads;
-            if kind != VfxDrawSegment::Decal {
-                node.writes.push(SceneDepth);
-            }
-            node.range = start..start + segment.len();
-            start += segment.len();
-        }
+        plan.schedule_vfx_passes(draws, water, inputs);
         if let Some(m) = mask {
             let n = plan.add(P::Mask, &[], &[Mask]);
             if m.current {
@@ -346,6 +321,111 @@ impl FramePlan {
         plan.finish(options, effects, grade);
         plan
     }
+    /// Schedule VFX passes while tracking `depth_dirty`:
+    /// - `Decal` items always get their own pass because they sample `SceneDepth` directly.
+    /// - Non-decal `Regular` and `Soft` items share one `Vfx` render pass in strict global
+    ///   `draw_order` until a `depth_write = true` item dirties `SceneDepth` before a later
+    ///   `Soft` item (which forces a fresh `SoftDepth` snapshot and a new `Vfx` pass).
+    /// - When a non-decal run contains a `Soft` item before any `depth_write = true` item
+    ///   and `depth_dirty` is true, `SoftDepth` is hoisted once before the merged pass.
+    fn schedule_vfx_passes(
+        &mut self,
+        draws: &[(usize, VfxDrawItem)],
+        water: bool,
+        inputs: impl Fn(&(usize, VfxDrawItem)) -> SceneInputs,
+    ) {
+        use Phase as P;
+        use Resource::*;
+        let mut depth_dirty = true;
+        let mut cursor = 0;
+        while cursor < draws.len() {
+            if draws[cursor].1.segment() == VfxDrawSegment::Decal {
+                let seg_start = cursor;
+                while cursor < draws.len() && draws[cursor].1.segment() == VfxDrawSegment::Decal {
+                    cursor += 1;
+                }
+                let segment = &draws[seg_start..cursor];
+                let mut reads = Resources::default();
+                reads.push(SceneDepth);
+                if segment.iter().any(|d| inputs(d).current) {
+                    reads.push(Snapshot);
+                }
+                if segment.iter().any(|d| inputs(d).previous) {
+                    reads.push(HistoryColor);
+                }
+                if water {
+                    reads.push(WaterDepth);
+                }
+                let node = self.add(P::Vfx(VfxDrawSegment::Decal), &[], &[SceneColor]);
+                node.reads = reads;
+                node.range = seg_start..cursor;
+                continue;
+            }
+
+            let pass_start = cursor;
+            let mut needs_soft_before_write = false;
+            {
+                let mut probe = pass_start;
+                while probe < draws.len() && draws[probe].1.segment() != VfxDrawSegment::Decal {
+                    let item = draws[probe].1;
+                    if item.segment() == VfxDrawSegment::Soft {
+                        needs_soft_before_write = true;
+                        break;
+                    }
+                    if item.writes_depth() {
+                        break;
+                    }
+                    probe += 1;
+                }
+            }
+            if needs_soft_before_write && depth_dirty {
+                self.add(P::SoftDepth, &[SceneDepth], &[SoftDepth]).range =
+                    pass_start..pass_start + 1;
+                depth_dirty = false;
+            }
+
+            let mut pass_has_soft = false;
+            let mut pass_writes_depth = false;
+            while cursor < draws.len() && draws[cursor].1.segment() != VfxDrawSegment::Decal {
+                let item = draws[cursor].1;
+                let is_soft = item.segment() == VfxDrawSegment::Soft;
+                if is_soft && depth_dirty {
+                    break;
+                }
+                pass_has_soft |= is_soft;
+                if item.writes_depth() {
+                    depth_dirty = true;
+                    pass_writes_depth = true;
+                }
+                cursor += 1;
+            }
+
+            let segment = &draws[pass_start..cursor];
+            let mut reads = Resources::default();
+            reads.push(SceneDepth);
+            if segment.iter().any(|d| inputs(d).current) {
+                reads.push(Snapshot);
+            }
+            if segment.iter().any(|d| inputs(d).previous) {
+                reads.push(HistoryColor);
+            }
+            if pass_has_soft {
+                reads.push(SoftDepth);
+            }
+            let kind = if pass_has_soft {
+                VfxDrawSegment::Soft
+            } else {
+                VfxDrawSegment::Regular
+            };
+            let node = self.add(P::Vfx(kind), &[], &[SceneColor]);
+            node.reads = reads;
+            if pass_writes_depth {
+                node.writes.push(SceneDepth);
+            }
+            node.range = pass_start..cursor;
+        }
+    }
+
     fn finish(&mut self, options: ModelRenderOptions, effects: bool, grade: bool) {
         use Phase as P;
         use Resource::*;
@@ -482,6 +562,170 @@ mod tests {
             assert_eq!(plan.active(Phase::HistoryCopy), history);
             assert!(plan.reads(Resource::TemporalHistory));
         }
+    }
+
+    fn test_quad(soft_particle: bool, depth_write: bool) -> (usize, VfxDrawItem) {
+        (
+            0,
+            VfxDrawItem::Quad(VfxDrawRange {
+                draw_layer: 0,
+                priority: 1,
+                draw_order: None,
+                last_draw_order: None,
+                blend_mode: VfxBlendMode::Add,
+                depth_mode: usize::from(depth_write),
+                cull_mode: 0,
+                double_group: None,
+                line_list: false,
+                soft_particle,
+                screen_copy: false,
+                vertex_count: 6,
+                group: 0,
+                start: 0,
+                count: 1,
+            }),
+        )
+    }
+
+    fn test_decal() -> (usize, VfxDrawItem) {
+        (
+            0,
+            VfxDrawItem::Decal(
+                VfxDecalDrawRange {
+                    draw_layer: 0,
+                    priority: 1,
+                    draw_order: None,
+                    last_draw_order: None,
+                    blend_mode: VfxBlendMode::Blend,
+                    depth_type: 0,
+                    ring: false,
+                    screen_copy: false,
+                    group: 0,
+                    start: 0,
+                    count: 1,
+                },
+                DecalReceiver::Scene,
+            ),
+        )
+    }
+
+    fn scheduled_vfx(draws: &[(usize, VfxDrawItem)]) -> (FramePlan, Vec<(Phase, Range<usize>)>) {
+        let mut plan = FramePlan::default();
+        plan.add(Phase::Opaque, &[], &[Resource::SceneColor, Resource::SceneDepth]);
+        plan.schedule_vfx_passes(draws, false, |_| SceneInputs::default());
+        plan.finish(ModelRenderOptions::default(), false, false);
+        let vfx_nodes = plan
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.phase, Phase::SoftDepth | Phase::Vfx(_)))
+            .map(|n| (n.phase, n.range.clone()))
+            .collect();
+        (plan, vfx_nodes)
+    }
+
+    #[test]
+    fn merges_interleaved_non_depth_writing_regular_and_soft_vfx_into_one_pass() {
+        // Mirrors #33254 (fun_b0_m1026): Regular -> Soft -> Regular -> Soft, all depth_write=false.
+        let draws = [
+            test_quad(false, false),
+            test_quad(true, false),
+            test_quad(false, false),
+            test_quad(true, false),
+            test_quad(true, false),
+        ];
+        let (plan, nodes) = scheduled_vfx(&draws);
+        assert_eq!(
+            nodes,
+            vec![
+                (Phase::SoftDepth, 0..1),
+                (Phase::Vfx(VfxDrawSegment::Soft), 0..5),
+            ]
+        );
+        // SoftDepth target and pass are always 1x single-sample even under 4x MSAA.
+        let ledger = plan.ledger(
+            ModelRenderOptions {
+                msaa_samples: 4,
+                ..Default::default()
+            },
+            [816, 760],
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            false,
+        );
+        let soft_target = ledger
+            .targets
+            .iter()
+            .find(|t| t.name == "soft depth")
+            .expect("soft depth target present");
+        assert_eq!(soft_target.samples, 1);
+        let soft_pass = ledger
+            .passes
+            .iter()
+            .find(|p| p.phase == "SoftDepth")
+            .expect("SoftDepth pass present");
+        assert_eq!(soft_pass.samples, 1);
+    }
+
+    #[test]
+    fn regular_only_vfx_skips_soft_depth() {
+        let draws = [test_quad(false, false), test_quad(false, true)];
+        let (_, nodes) = scheduled_vfx(&draws);
+        assert_eq!(nodes, vec![(Phase::Vfx(VfxDrawSegment::Regular), 0..2)]);
+    }
+
+    #[test]
+    fn depth_write_before_soft_splits_and_refreshes_soft_depth() {
+        // Case 1: Regular(depth_write=true) -> Soft(depth_write=false)
+        let draws_a = [test_quad(false, true), test_quad(true, false)];
+        assert_eq!(
+            scheduled_vfx(&draws_a).1,
+            vec![
+                (Phase::Vfx(VfxDrawSegment::Regular), 0..1),
+                (Phase::SoftDepth, 1..2),
+                (Phase::Vfx(VfxDrawSegment::Soft), 1..2),
+            ]
+        );
+
+        // Case 2: Soft(dw=false) -> Regular(dw=true) -> Soft(dw=false)
+        let draws_b = [
+            test_quad(true, false),
+            test_quad(false, true),
+            test_quad(true, false),
+        ];
+        assert_eq!(
+            scheduled_vfx(&draws_b).1,
+            vec![
+                (Phase::SoftDepth, 0..1),
+                (Phase::Vfx(VfxDrawSegment::Soft), 0..2),
+                (Phase::SoftDepth, 2..3),
+                (Phase::Vfx(VfxDrawSegment::Soft), 2..3),
+            ]
+        );
+
+        // Case 3: Soft(dw=true) -> Soft(dw=false)
+        let draws_c = [test_quad(true, true), test_quad(true, false)];
+        assert_eq!(
+            scheduled_vfx(&draws_c).1,
+            vec![
+                (Phase::SoftDepth, 0..1),
+                (Phase::Vfx(VfxDrawSegment::Soft), 0..1),
+                (Phase::SoftDepth, 1..2),
+                (Phase::Vfx(VfxDrawSegment::Soft), 1..2),
+            ]
+        );
+    }
+
+    #[test]
+    fn decal_between_soft_segments_does_not_dirty_depth() {
+        let draws = [test_quad(true, false), test_decal(), test_quad(true, false)];
+        assert_eq!(
+            scheduled_vfx(&draws).1,
+            vec![
+                (Phase::SoftDepth, 0..1),
+                (Phase::Vfx(VfxDrawSegment::Soft), 0..1),
+                (Phase::Vfx(VfxDrawSegment::Decal), 1..2),
+                (Phase::Vfx(VfxDrawSegment::Soft), 2..3),
+            ]
+        );
     }
 }
 

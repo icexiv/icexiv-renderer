@@ -127,9 +127,26 @@ impl ModelRenderContext {
             ],
             immediate_size: 0,
         });
+        // Soft-particle VFX always samples the resolved 1x soft-depth snapshot
+        // at pixel rate, regardless of scene MSAA sample count.
+        let vfx_soft_depth_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("model vfx soft-particle depth bind group layout"),
+                entries: &vfx_soft_depth_entries(1),
+            });
+        let vfx_soft_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("model vfx soft-particle pipeline layout"),
+                bind_group_layouts: &[
+                    Some(&vfx_camera_layout),
+                    Some(&vfx_bind_group_layout),
+                    Some(&vfx_soft_depth_bind_group_layout),
+                ],
+                immediate_size: 0,
+            });
         let (
-            vfx_soft_depth_bind_group_layout,
-            vfx_soft_pipeline_layout,
+            vfx_depth_copy_bind_group_layout,
+            vfx_depth_copy_pipeline_layout,
             vfx_decal_bind_group_layout,
             vfx_decal_pipeline_layout,
         ) = sample_layouts(
@@ -302,12 +319,14 @@ impl ModelRenderContext {
                 post_bind_group_layout,
                 vfx_pipeline_layout,
                 vfx_soft_pipeline_layout,
+                vfx_depth_copy_pipeline_layout,
                 custom_lut: None,
                 vision_luts: Default::default(),
                 vfx_decal_pipeline_layout,
                 vfx_bind_group_layout,
                 vfx_scene_bind_group_layout,
                 vfx_soft_depth_bind_group_layout,
+                vfx_depth_copy_bind_group_layout,
                 vfx_decal_bind_group_layout,
                 vfx_decal_vertex_buffer,
                 vfx_decal_index_buffer,
@@ -501,20 +520,21 @@ fn sample_layouts(
     wgpu::BindGroupLayout,
     wgpu::PipelineLayout,
 ) {
-    let vfx_soft_depth_bind_group_layout =
+    let vfx_depth_copy_bind_group_layout =
         device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("model vfx soft-particle depth bind group layout"),
+            label: Some("model vfx depth-copy source bind group layout"),
             entries: &vfx_soft_depth_entries(msaa_samples),
         });
-    let vfx_soft_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("model vfx soft-particle pipeline layout"),
-        bind_group_layouts: &[
-            Some(vfx_camera_layout),
-            Some(vfx_bind_group_layout),
-            Some(&vfx_soft_depth_bind_group_layout),
-        ],
-        immediate_size: 0,
-    });
+    let vfx_depth_copy_pipeline_layout =
+        device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("model vfx depth-copy pipeline layout"),
+            bind_group_layouts: &[
+                Some(vfx_camera_layout),
+                Some(vfx_bind_group_layout),
+                Some(&vfx_depth_copy_bind_group_layout),
+            ],
+            immediate_size: 0,
+        });
     let vfx_decal_bind_group_layout =
         device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("model vfx decal projection bind group layout"),
@@ -532,8 +552,8 @@ fn sample_layouts(
         });
 
     (
-        vfx_soft_depth_bind_group_layout,
-        vfx_soft_pipeline_layout,
+        vfx_depth_copy_bind_group_layout,
+        vfx_depth_copy_pipeline_layout,
         vfx_decal_bind_group_layout,
         vfx_decal_pipeline_layout,
     )
@@ -549,8 +569,8 @@ impl ModelRenderContext {
         }
         g.msaa_samples = samples;
         (
-            g.vfx_soft_depth_bind_group_layout,
-            g.vfx_soft_pipeline_layout,
+            g.vfx_depth_copy_bind_group_layout,
+            g.vfx_depth_copy_pipeline_layout,
             g.vfx_decal_bind_group_layout,
             g.vfx_decal_pipeline_layout,
         ) = sample_layouts(

@@ -5,7 +5,7 @@
 // (`xiv_companion_data::avfx_sim`).
 
 import package::world_environment::weather_fog;
-import package::camera::{Camera, effector_irradiance};
+import package::camera::{camera, directional_effects, effector_irradiance};
 
 struct VfxGroupParams {
     // TC2/TC3/TC4 的颜色合成（TCCT：0 乘、1 加、2 减、3 max、4 min；
@@ -28,7 +28,6 @@ struct VfxGroupParams {
     document_color: vec4<f32>,
 };
 
-@group(0) @binding(0) var<uniform> camera: Camera;
 @group(1) @binding(0) var vfx_texture1: texture_2d<f32>;
 @group(1) @binding(1) var vfx_texture2: texture_2d<f32>;
 @group(1) @binding(2) var vfx_texture3: texture_2d<f32>;
@@ -88,12 +87,19 @@ fn fs_depth_copy_1x(@builtin(position) position: vec4<f32>) -> @builtin(frag_dep
     return textureLoad(soft_scene_depth_1x, vec2<i32>(position.xy), 0);
 }
 
+// Resolve 4x MSAA scene depth into a 1x single-sample soft-particle snapshot
+// at pixel rate (no @builtin(sample_index)). Taking the nearest sample matches
+// `refraction_depth.wesl` and prevents silhouette edge halos.
 @fragment
 fn fs_depth_copy_4x(
     @builtin(position) position: vec4<f32>,
-    @builtin(sample_index) sample_index: u32,
 ) -> @builtin(frag_depth) f32 {
-    return textureLoad(soft_scene_depth_4x, vec2<i32>(position.xy), sample_index);
+    let coord = vec2<i32>(position.xy);
+    let d0 = textureLoad(soft_scene_depth_4x, coord, 0);
+    let d1 = textureLoad(soft_scene_depth_4x, coord, 1);
+    let d2 = textureLoad(soft_scene_depth_4x, coord, 2);
+    let d3 = textureLoad(soft_scene_depth_4x, coord, 3);
+    return min(min(d0, d1), min(d2, d3));
 }
 @group(2) @binding(2) var vfx_screen_copy: texture_2d<f32>;
 @group(2) @binding(3) var vfx_previous_scene: texture_2d<f32>;
@@ -953,12 +959,12 @@ fn combine_alpha(a: f32, layer: f32, mode: u32) -> f32 {
 }
 
 fn model_pixel_uv(
-    instance: VfxMeshInstance,
+    origin: vec3<f32>,
     transform: vec4<f32>,
     rotation: f32,
     pixel_uv: vec2<f32>,
 ) -> vec2<f32> {
-    let clip = camera.view_proj * vec4<f32>(instance.position_facing.xyz, 1.0);
+    let clip = camera.view_proj * vec4<f32>(origin, 1.0);
     let center = clip.xy / clip.w * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
     // Client Model ByPixelPosition applies the UvSet affine transform around
     // the projected particle origin, then returns to VDrw's centered UV space.
@@ -973,37 +979,53 @@ fn particle_base_color(input: VfxVertexOutput) -> vec4<f32> {
     let mesh = (input.distortion_fresnel.x & 0x80000000u) != 0u;
     var distortion_uv = input.uvd;
     var normal_uv = input.normal_uv_height.xy;
-    if mesh {
-        let instance_index = (input.distortion_fresnel.x >> 16u) & 0x7FFFu;
-        let instance = mesh_instances[instance_index];
-        let transforms = array<vec4<f32>, 4>(
-            instance.uv1, instance.uv2, instance.uv3, instance.uv4,
-        );
-        let rotations = array<f32, 4>(
-            f32(instance.distortion.z & 0xFFFFu) / 65535.0 * (2.0 * 3.14159265),
-            f32(instance.distortion.z >> 16u) / 65535.0 * (2.0 * 3.14159265),
-            f32(instance.distortion.w & 0xFFFFu) / 65535.0 * (2.0 * 3.14159265),
-            f32(instance.distortion.w >> 16u) / 65535.0 * (2.0 * 3.14159265),
-        );
-        for (var i = 0u; i < 4u; i++) {
-            if (vfx_params.pixel_uv_mask & (1u << i)) != 0u {
-                uvs[i] = model_pixel_uv(instance, transforms[i], rotations[i], pixel_uv);
+    if vfx_params.pixel_uv_mask != 0u {
+        if mesh {
+            let instance_index = (input.distortion_fresnel.x >> 16u) & 0x7FFFu;
+            let origin = mesh_instances[instance_index].position_facing.xyz;
+            let dist = mesh_instances[instance_index].distortion;
+            let transforms = array<vec4<f32>, 4>(
+                mesh_instances[instance_index].uv1,
+                mesh_instances[instance_index].uv2,
+                mesh_instances[instance_index].uv3,
+                mesh_instances[instance_index].uv4,
+            );
+            let rotations = array<f32, 4>(
+                f32(dist.z & 0xFFFFu) / 65535.0 * (2.0 * 3.14159265),
+                f32(dist.z >> 16u) / 65535.0 * (2.0 * 3.14159265),
+                f32(dist.w & 0xFFFFu) / 65535.0 * (2.0 * 3.14159265),
+                f32(dist.w >> 16u) / 65535.0 * (2.0 * 3.14159265),
+            );
+            for (var i = 0u; i < 4u; i++) {
+                if (vfx_params.pixel_uv_mask & (1u << i)) != 0u {
+                    uvs[i] = model_pixel_uv(origin, transforms[i], rotations[i], pixel_uv);
+                }
             }
-        }
-        if (vfx_params.pixel_uv_mask & 16u) != 0u {
-            distortion_uv = model_pixel_uv(instance, instance.uvd, instance.axis_x.w, pixel_uv);
-        }
-        if (vfx_params.pixel_uv_mask & 32u) != 0u {
-            normal_uv = model_pixel_uv(instance, instance.normal_uv, instance.normal_params.x, pixel_uv);
-        }
-    } else {
-        for (var i = 0u; i < 4u; i++) {
-            if (vfx_params.pixel_uv_mask & (1u << i)) != 0u {
-                uvs[i] = pixel_uv;
+            if (vfx_params.pixel_uv_mask & 16u) != 0u {
+                distortion_uv = model_pixel_uv(
+                    origin,
+                    mesh_instances[instance_index].uvd,
+                    mesh_instances[instance_index].axis_x.w,
+                    pixel_uv,
+                );
             }
-        }
-        if (vfx_params.pixel_uv_mask & 16u) != 0u {
-            distortion_uv = pixel_uv;
+            if (vfx_params.pixel_uv_mask & 32u) != 0u {
+                normal_uv = model_pixel_uv(
+                    origin,
+                    mesh_instances[instance_index].normal_uv,
+                    mesh_instances[instance_index].normal_params.x,
+                    pixel_uv,
+                );
+            }
+        } else {
+            for (var i = 0u; i < 4u; i++) {
+                if (vfx_params.pixel_uv_mask & (1u << i)) != 0u {
+                    uvs[i] = pixel_uv;
+                }
+            }
+            if (vfx_params.pixel_uv_mask & 16u) != 0u {
+                distortion_uv = pixel_uv;
+            }
         }
     }
     // TD：扭曲贴图 rg − 0.5 乘强度偏移目标 UV（光罩/流光的有机抖动）。
@@ -1232,25 +1254,37 @@ fn particle_base_color(input: VfxVertexOutput) -> vec4<f32> {
         }
         color = vec4<f32>(color.rgb * light, color.a);
     }
-    // AVFX Efct point lights. The preview has no world light field, so sampled
-    // effectors modulate the particle's own shading at their authored reach.
-    let light_screen_uv = input.clip_position.xy / camera.viewport.xy;
-    let light_ndc = vec3<f32>(
-        light_screen_uv.x * 2.0 - 1.0,
-        light_screen_uv.y * -2.0 + 1.0,
-        input.clip_position.z,
-    );
-    let light_world_h = camera.inverse_view_proj * vec4<f32>(light_ndc, 1.0);
-    let light_world = light_world_h.xyz / max(light_world_h.w, 1.0e-8);
     if camera.material_optics.w > 0. && input.normal_uv_height.z < 0. { discard; }
-    let incident = effector_irradiance(camera, lighting_normal, light_world);
+    // AVFX Efct point lights & fog. Only reconstruct world position via
+    // inverse_view_proj when local point lights or particle fog are active.
+    let has_local_lights = camera.local_counts.x > 0u;
+    let has_fog = (scene_flags & 1u) != 0u;
+    var incident: vec3<f32>;
+    var light_world_h = vec4<f32>(0.0);
+    if has_local_lights || has_fog {
+        let light_screen_uv = input.clip_position.xy / camera.viewport.xy;
+        let light_ndc = vec3<f32>(
+            light_screen_uv.x * 2.0 - 1.0,
+            light_screen_uv.y * -2.0 + 1.0,
+            input.clip_position.z,
+        );
+        light_world_h = camera.inverse_view_proj * vec4<f32>(light_ndc, 1.0);
+        if has_local_lights {
+            let light_world = light_world_h.xyz / max(light_world_h.w, 1.0e-8);
+            incident = effector_irradiance(lighting_normal, light_world);
+        } else {
+            incident = directional_effects(lighting_normal);
+        }
+    } else {
+        incident = directional_effects(lighting_normal);
+    }
     color = vec4<f32>(color.rgb * (vec3<f32>(1.0) + incident), color.a);
     color *= vfx_params.document_color;
-    if (scene_flags & 1u) != 0u {
+    if has_fog {
         if abs(light_world_h.w) > 1.0e-8 {
             let world = light_world_h.xyz / light_world_h.w;
             if camera.weather_key.w > 0. {
-                color = vec4<f32>(weather_fog(camera, color.rgb, world), color.a);
+                color = vec4<f32>(weather_fog(color.rgb, world), color.a);
             } else {
                 let distance = length(world - camera.camera_position.xyz);
                 let factor = 1.0 - exp(-max(distance, 0.0) * 0.010);
@@ -1278,28 +1312,26 @@ fn compose_color(input: VfxVertexOutput) -> vec4<f32> {
     return vec4<f32>((base.rgb * tone.y) * fma(enabled, k - 1.0, 1.0), base.a);
 }
 
-// Client `apricot_powder` ps24: reconstruct scene position from depth, then
-// multiply alpha by min(distance / SPFR, 1)^2. The two fragment entry families
-// below select the 1x or multisampled depth binding in the later soft pass.
+// Client `apricot_powder` ps24: reconstruct scene-to-particle world distance
+// along the pixel ray, then multiply alpha by min(distance / SPFR, 1)^2.
+// Algebraically equivalent to two `inverse_view_proj * vec4(ndc.xy, z, 1)`
+// reconstructions for both perspective and orthographic projections while
+// eliminating redundant matrix multiplies:
+//   (b + c*z_s)/(bw + cw*z_s) - (b + c*z_p)/(bw + cw*z_p)
+//     = (z_s - z_p) * (c*bw - b*cw) / ((bw + cw*z_s) * (bw + cw*z_p)).
 fn soft_fade_from_clip(clip_position: vec4<f32>, range: f32, scene_depth: f32) -> f32 {
     let soft_screen_uv = clip_position.xy / camera.viewport.xy;
-    // CameraUniform uses perspective_rh: both sampled depth and fragment z
-    // already occupy the inverse matrix's 0..1 NDC range.
-    let ndc = vec3<f32>(
-        soft_screen_uv.x * 2.0 - 1.0,
-        soft_screen_uv.y * -2.0 + 1.0,
-        scene_depth,
-    );
-    let scene_h = camera.inverse_view_proj * vec4<f32>(ndc, 1.0);
-    let scene_world = scene_h.xyz / scene_h.w;
-    let particle_h = camera.inverse_view_proj * vec4<f32>(
-        ndc.x,
-        ndc.y,
-        clip_position.z,
-        1.0,
-    );
-    let particle_world = particle_h.xyz / particle_h.w;
-    let distance = length(scene_world - particle_world);
+    let ndc_x = soft_screen_uv.x * 2.0 - 1.0;
+    let ndc_y = soft_screen_uv.y * -2.0 + 1.0;
+    let base = camera.inverse_view_proj[0] * ndc_x
+        + camera.inverse_view_proj[1] * ndc_y
+        + camera.inverse_view_proj[3];
+    let col2 = camera.inverse_view_proj[2];
+    let scene_w = base.w + col2.w * scene_depth;
+    let particle_w = base.w + col2.w * clip_position.z;
+    let ray_delta = col2.xyz * base.w - base.xyz * col2.w;
+    let distance = abs(scene_depth - clip_position.z) * length(ray_delta)
+        / max(abs(scene_w * particle_w), 1.0e-12);
     let denominator = select(range, 1.0e-6, range == 0.0);
     let normalized = min(distance / denominator, 1.0);
     return normalized * normalized;
@@ -1367,15 +1399,12 @@ fn soft_blend_color(input: VfxVertexOutput, depth: f32) -> vec4<f32> {
     return vec4<f32>(color.rgb, min(color.a, 1.0));
 }
 
+// Soft-particle entry points always sample the resolved 1x soft-depth snapshot
+// at pixel rate (no @builtin(sample_index)), preserving 4x MSAA geometric
+// edge antialiasing without triggering 4x per-sample fragment shading.
 @fragment
 fn soft_multiply_1x(input: VfxVertexOutput) -> @location(0) vec4<f32> { return soft_multiply_color(input, textureLoad(soft_scene_depth_1x, vec2<i32>(input.clip_position.xy), 0)); }
 @fragment
 fn soft_screen_1x(input: VfxVertexOutput) -> @location(0) vec4<f32> { return soft_screen_color(input, textureLoad(soft_scene_depth_1x, vec2<i32>(input.clip_position.xy), 0)); }
 @fragment
 fn soft_blend_1x(input: VfxVertexOutput) -> @location(0) vec4<f32> { return soft_blend_color(input, textureLoad(soft_scene_depth_1x, vec2<i32>(input.clip_position.xy), 0)); }
-@fragment
-fn soft_multiply_4x(input: VfxVertexOutput, @builtin(sample_index) sample_index: u32) -> @location(0) vec4<f32> { return soft_multiply_color(input, textureLoad(soft_scene_depth_4x, vec2<i32>(input.clip_position.xy), sample_index)); }
-@fragment
-fn soft_screen_4x(input: VfxVertexOutput, @builtin(sample_index) sample_index: u32) -> @location(0) vec4<f32> { return soft_screen_color(input, textureLoad(soft_scene_depth_4x, vec2<i32>(input.clip_position.xy), sample_index)); }
-@fragment
-fn soft_blend_4x(input: VfxVertexOutput, @builtin(sample_index) sample_index: u32) -> @location(0) vec4<f32> { return soft_blend_color(input, textureLoad(soft_scene_depth_4x, vec2<i32>(input.clip_position.xy), sample_index)); }

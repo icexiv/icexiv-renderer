@@ -1000,7 +1000,7 @@ impl ModelRenderContext {
                 .post_process
                 .as_mut()
                 .expect("post process targets are initialized")
-                .ensure_soft_depth_target(&self.gpu.device, self.gpu.msaa_samples);
+                .ensure_soft_depth_target(&self.gpu.device);
         }
         if plan.active(Phase::Effects) {
             self.targets.post_process.as_mut().unwrap().prepare_effects(

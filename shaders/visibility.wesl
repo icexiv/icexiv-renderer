@@ -1,4 +1,4 @@
-import package::bindings::camera;
+import package::camera::camera;
 @group(0) @binding(2) var directional_shadows: texture_depth_2d_array;
 @group(0) @binding(6) var point_shadows: texture_depth_2d_array;
 @group(0) @binding(7) var ssao_tex: texture_2d<f32>;

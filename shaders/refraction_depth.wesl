@@ -2,7 +2,7 @@
 // In 4x MSAA, taking the nearest (minimum) depth across samples conservatively
 // rejects mixed foreground/background edge pixels from leaking into refraction.
 
-import package::camera::Camera;
+import package::camera_types::Camera;
 @group(0) @binding(2) var caustics: texture_3d<f32>;
 @group(0) @binding(3) var periodic: sampler;
 @group(0) @binding(4) var<uniform> camera: Camera;
