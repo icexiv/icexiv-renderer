@@ -93,12 +93,33 @@ impl ModelVfxData {
     }
 }
 
+fn serialize_opt_mat4<S: serde::Serializer>(
+    value: &Option<glam::Mat4>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::Serialize;
+    value.map(|m| m.to_cols_array()).serialize(serializer)
+}
+
 /// A mounted effect and the successfully loaded MDL that owns its bind points.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelVfxAttachment {
     pub model_path: String,
     pub data: ModelVfxData,
+    /// Optional model-local affine placement (e.g. composed SGB SharedGroup × VFX transform).
+    #[serde(
+        default,
+        serialize_with = "serialize_opt_mat4",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub local_transform: Option<glam::Mat4>,
+    /// Optional normalized RGBA document color multiplier (e.g. SGB VFX color `[u8; 4]` / 255).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f32; 4]>,
+    /// Optional playback speed multiplier (e.g. SGB VFX `speed`; defaults to 1.0 when absent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f32>,
 }
 
 /// Effects on distinct loaded primary/secondary models. Each AVFX keeps

@@ -613,7 +613,37 @@ pub(super) async fn prepare_object<R: AsyncResource, T>(
                 kind,
                 model_key: *model_key,
             };
-            let data = crate::assets::load_furniture_model_from_async_resource(source, &req).await?;
+            let (data, sgb_assets) =
+                crate::assets::loaders::load_furniture_model_with_sgb_from_async_resource(
+                    source, &req,
+                )
+                .await?;
+            let primary_model_path = data
+                .meshes
+                .first()
+                .map(|mesh| {
+                    mesh.path
+                        .split_once('#')
+                        .map_or(mesh.path.as_str(), |(path, _)| path)
+                })
+                .or_else(|| {
+                    data.loaded_paths
+                        .iter()
+                        .find(|path| path.ends_with(".mdl"))
+                        .map(String::as_str)
+                })
+                .unwrap_or_default();
+            if !sgb_assets.vfx_instances.is_empty() && !primary_model_path.is_empty() {
+                merge_mounts(
+                    &mut mounts,
+                    super::item_vfx::load_furniture_vfx_instances_from_async_resource(
+                        source,
+                        &sgb_assets.vfx_instances,
+                        primary_model_path,
+                    )
+                    .await,
+                );
+            }
             collision = crate::assets::furniture::collision::load_collision_async(
                 source,
                 &req.sgb_path(),

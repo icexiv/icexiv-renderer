@@ -602,6 +602,7 @@ fn attachment(path: &str, position: [f32; 3]) -> ModelVfxAttachment {
             },
             ..Default::default()
         },
+        ..Default::default()
     }
 }
 
@@ -5340,4 +5341,148 @@ fn weapon_mount_prepares_distinct_model_skin_gpu_resources() {
         model.update_materials(&context, &model_data);
         assert!(model.accepts_aura_target("main.mdl"));
     });
+}
+
+#[test]
+fn attachment_local_transform_composes_with_world_pose_and_respects_color_and_speed() {
+    let mut file = AvfxFile {
+        timelines: vec![AvfxTimeline {
+            binder_index: -1,
+            items: vec![AvfxTimelineItem {
+                enabled: true,
+                start_time: 0,
+                end_time: -1,
+                binder_index: -1,
+                effector_index: -1,
+                emitter_index: 0,
+                platform: 0,
+                clip_index: -1,
+            }],
+            ..Default::default()
+        }],
+        emitters: vec![AvfxEmitter {
+            emitter_type: Some(crate::assets::EmitterType::Point),
+            effector_index: -1,
+            create_count: constant(1.0),
+            create_interval: constant(1000.0),
+            particle_items: vec![AvfxEmitterItem {
+                enabled: true,
+                create_probability: 100,
+                create_count: 1,
+                parent_influence_coord: 2,
+                parameter_link: -1,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        particles: vec![AvfxParticle {
+            particle_type: Some(ParticleType::Quad),
+            collision_type: -1,
+            life: AvfxLife {
+                enabled: true,
+                value: 30.0,
+                ..Default::default()
+            },
+            position: crate::assets::AvfxCurve3Axis {
+                x: Some(constant(1.0)),
+                y: Some(constant(0.0)),
+                z: Some(constant(0.0)),
+                ..Default::default()
+            },
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let _ = &mut file;
+
+    // 1. Binderless attachment (furniture SGB VFX path):
+    //    local: translate (0, 2, 0) + rotY 90° + scale 2
+    //    world: translate (10, 0, 0)
+    //    particle local pos (1, 0, 0) -> local_transform -> (0, 2, -2) -> world -> (10, 2, -2)
+    let local = glam::Mat4::from_scale_rotation_translation(
+        glam::Vec3::splat(2.0),
+        glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+        glam::Vec3::new(0.0, 2.0, 0.0),
+    );
+    let tint = [0.5, 1.0, 0.25, 0.75];
+    let mounts = ModelVfxAttachments {
+        attachments: vec![ModelVfxAttachment {
+            model_path: "furn.mdl".into(),
+            data: ModelVfxData {
+                avfx_path: "furn.avfx".into(),
+                file: file.clone(),
+                ..Default::default()
+            },
+            local_transform: Some(local),
+            color: Some(tint),
+            speed: Some(0.5),
+        }],
+        ..Default::default()
+    };
+
+    let mut playback = ModelVfxPlayback::new(&mounts);
+    // At initial identity world pose: local_transform applies immediately from birth!
+    playback.sample(0.0, 16, |p| (p == "furn.mdl").then_some([0.0; 3]));
+    assert_eq!(playback.quads().len(), 1);
+    assert!(
+        glam::Vec3::from_array(playback.quads()[0].position)
+            .abs_diff_eq(glam::Vec3::new(0.0, 2.0, -2.0), 1e-4),
+        "initial local_transform mismatch: {:?}",
+        playback.quads()[0].position
+    );
+    assert_eq!(playback.quad_color, vec![tint]);
+
+    // After set_instance_pose with world translation (10, 0, 0), composed = world * local!
+    let world = glam::Mat4::from_translation(glam::Vec3::new(10.0, 0.0, 0.0));
+    playback.set_instance_pose(None, world).unwrap();
+    playback.sample(0.1, 16, |p| (p == "furn.mdl").then_some([0.0; 3]));
+    assert_eq!(playback.quads().len(), 1);
+    assert!(
+        glam::Vec3::from_array(playback.quads()[0].position)
+            .abs_diff_eq(glam::Vec3::new(10.0, 2.0, -2.0), 1e-4),
+        "world * local mismatch: {:?}",
+        playback.quads()[0].position
+    );
+
+    // Seek backwards resets playback while retaining composed world * local transform!
+    playback.sample(0.0, 16, |p| (p == "furn.mdl").then_some([0.0; 3]));
+    assert_eq!(playback.quads().len(), 1);
+    assert!(
+        glam::Vec3::from_array(playback.quads()[0].position)
+            .abs_diff_eq(glam::Vec3::new(10.0, 2.0, -2.0), 1e-4),
+        "post-reset world * local mismatch: {:?}",
+        playback.quads()[0].position
+    );
+
+    // Speed = 0.5: particle has life 30 frames (1.0s at 30fps).
+    // At wall-clock t=1.5s, scaled time is 0.75s -> particle STILL ALIVE!
+    // At wall-clock t=2.5s, scaled time is 1.25s -> particle expired!
+    playback.sample(1.5, 16, |p| (p == "furn.mdl").then_some([0.0; 3]));
+    assert_eq!(playback.quads().len(), 1, "speed=0.5 should keep 1s particle alive at t=1.5s");
+    playback.sample(2.5, 16, |p| (p == "furn.mdl").then_some([0.0; 3]));
+    assert!(playback.quads().is_empty(), "speed=0.5 should expire 1s particle by t=2.5s");
+
+    // 2. Binder-using attachment (posed_mounts) with local_transform + world pose:
+    let mut base_mounts = posed_mounts();
+    base_mounts.attachments.truncate(1);
+    let mut base_playback = ModelVfxPlayback::new(&base_mounts);
+    base_playback.sample(0.0, 16, |_| Some([0.0; 3]));
+    let base_pos = glam::Vec3::from_array(base_playback.quads()[0].position);
+
+    let mut bound_mounts = base_mounts.clone();
+    bound_mounts.attachments[0].local_transform =
+        Some(glam::Mat4::from_translation(glam::Vec3::new(0.0, 3.0, 0.0)));
+    let mut bound_playback = ModelVfxPlayback::new(&bound_mounts);
+    bound_playback
+        .set_instance_pose(None, glam::Mat4::from_translation(glam::Vec3::new(4.0, 0.0, 1.0)))
+        .unwrap();
+    bound_playback.sample(0.0, 16, |_| Some([0.0; 3]));
+    assert_eq!(bound_playback.quads().len(), 1);
+    assert!(
+        glam::Vec3::from_array(bound_playback.quads()[0].position)
+            .abs_diff_eq(base_pos + glam::Vec3::new(4.0, 3.0, 1.0), 1e-4),
+        "binder world * local mismatch: got {:?}, expected {:?}",
+        bound_playback.quads()[0].position,
+        base_pos + glam::Vec3::new(4.0, 3.0, 1.0),
+    );
 }

@@ -1496,7 +1496,7 @@ impl VfxPlayback {
                     "dynamic Document matrices with Binder providers are not implemented".into(),
                 );
             }
-            if self.state.is_none() {
+            if !absolute && self.state.is_none() {
                 return Err("dynamic Document matrices require active staged playback".into());
             }
             Some(self.runtime.document_transform_for_host(host)?)
@@ -1550,7 +1550,8 @@ impl VfxPlayback {
                     .is_some_and(|v| self.runtime.camera_binder.as_ref() != Some(v));
             let pose_changed = targets
                 .is_some_and(|v| self.runtime.binder_targets.as_deref() != Some(v))
-                || object.is_some_and(|v| self.runtime.binder_object != Some(v));
+                || object.is_some_and(|v| self.runtime.binder_object != Some(v))
+                || document.is_some_and(|v| self.runtime.document_transform != v);
             let prepare = (self.host_input_pending && objects.is_none() && !explicit_snapshot)
                 || (refresh != Refresh::OnTimeChange && camera_changed)
                 || (refresh == Refresh::Scene && pose_changed);

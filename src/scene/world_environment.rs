@@ -125,7 +125,7 @@ impl WeatherFog {
         Self {
             distance: da.lerp(db, w),
             distance_opacity: mix(a.color.rgba[3] as f32, b.color.rgba[3] as f32, w) / 255.,
-            second_density_percent: mix(a.second_density_percent, b.second_density_percent, w)
+            second_density_percent: mix(a.second_density, b.second_density, w)
                 .max(0.),
             second_height_delta: mix(a.second_height_delta, b.second_height_delta, w),
             second_height_falloff: mix(a.second_height_falloff, b.second_height_falloff, w).max(0.),
@@ -543,11 +543,14 @@ mod tests {
         let a = HeightFog {
             seconds: 0.,
             color: white,
+            distance_start: 0.,
+            distance_slope_per_km: 0.,
+            second_distance_start: 0.,
             density: 0.5,
             height: -10.,
             height_falloff: 1.,
             start_distance: 12.,
-            second_density_percent: 0.8,
+            second_density: 0.8,
             second_height_delta: 10.,
             second_height_falloff: 5.,
             directional_color: white,
@@ -557,7 +560,7 @@ mod tests {
             update_height_fog: true,
         };
         let b = HeightFog {
-            second_density_percent: 0.,
+            second_density: 0.,
             second_height_delta: -10.,
             second_height_falloff: 1.,
             directional_intensity: 0.,

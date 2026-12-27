@@ -250,6 +250,7 @@ fn collect_model_vfx_attachment(
         Ok(Some(data)) => loaded.attachments.push(crate::assets::ModelVfxAttachment {
             model_path: model_path.to_string(),
             data,
+            ..Default::default()
         }),
         Ok(None) => {}
         Err(error) => loaded.diagnostics.push(format!("{model_path}: {error:#}")),

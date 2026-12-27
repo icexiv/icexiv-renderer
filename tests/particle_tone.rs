@@ -1007,7 +1007,7 @@ fn directional_blur_uses_the_selected_documents_screen_mask() -> anyhow::Result<
             if !effects.is_empty() {
                 opts = opts.with_model_vfx(ModelVfxAttachments {
                     attachments: effects.iter().map(|data| ModelVfxAttachment {
-                        model_path: "tone-test".into(), data: data.clone(),
+                        model_path: "tone-test".into(), data: data.clone(), ..Default::default()
                     }).collect(),
                     ..Default::default()
                 }, 1. / 30.);

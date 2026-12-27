@@ -82,6 +82,10 @@ pub use furniture::{
     FurnitureModelLoadRequest, load_furniture_model_from_async_resource,
     load_furniture_model_from_resource,
 };
+pub(crate) use furniture::{
+    collect_furniture_sgb_assets_from_async_resource,
+    load_furniture_model_with_sgb_from_async_resource,
+};
 
 mod chara;
 #[cfg(not(target_arch = "wasm32"))]

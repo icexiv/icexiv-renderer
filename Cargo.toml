@@ -44,7 +44,7 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 glam = "0.30"
 half = "2.7.1"
 icexiv-avfx = { path = "crates/avfx" }
-icexiv-data = { git = "https://github.com/icexiv/icexiv-data.git", rev = "eab4984c0d515029ae8ac349f92dde2b878a3980" }
+icexiv-data = { git = "https://github.com/icexiv/icexiv-data.git", rev = "9bcb8026e1181d3b65406240905b9c2e711a08c4" }
 self_cell = "1"
 symphonia = { version = "0.6.1", default-features = false, features = ["ogg", "vorbis"] }
 serde = { version = "1", features = ["derive"] }

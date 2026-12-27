@@ -112,6 +112,105 @@ pub async fn load_chara_attachments_from_async_resource<R: AsyncResource>(
     load_owners(source, owners, preloaded_skeleton, None).await
 }
 
+/// Load resident (`is_auto_play == true`) VFX declared by a furniture SGB tree.
+pub fn load_furniture_attachments_from_resource<R: Resource>(
+    source: &mut R,
+    sgb_path: &str,
+    primary_model_path: &str,
+) -> Result<Option<ModelVfxAttachments>> {
+    crate::assets::resource::block_on_ready(load_furniture_attachments_from_async_resource(
+        &crate::assets::SyncResource::new(source),
+        sgb_path,
+        primary_model_path,
+    ))
+}
+
+pub async fn load_furniture_attachments_from_async_resource<R: AsyncResource>(
+    source: &R,
+    sgb_path: &str,
+    primary_model_path: &str,
+) -> Result<Option<ModelVfxAttachments>> {
+    let sgb_assets = crate::assets::loaders::collect_furniture_sgb_assets_from_async_resource(
+        source, sgb_path,
+    )
+    .await
+    .map_err(|error| anyhow::anyhow!("failed to collect furniture SGB VFX: {error}"))?;
+    load_furniture_vfx_instances_from_async_resource(
+        source,
+        &sgb_assets.vfx_instances,
+        primary_model_path,
+    )
+    .await
+}
+
+pub(crate) async fn load_furniture_vfx_instances_from_async_resource<R: AsyncResource>(
+    source: &R,
+    vfx_instances: &[crate::assets::furniture::FurnitureSgbVfxInstance],
+    primary_model_path: &str,
+) -> Result<Option<ModelVfxAttachments>> {
+    let auto_play: Vec<_> = vfx_instances
+        .iter()
+        .filter(|vfx| vfx.is_auto_play)
+        .collect();
+    if auto_play.is_empty() {
+        return Ok(None);
+    }
+    let mut loaded = ModelVfxAttachments::default();
+    for vfx in auto_play {
+        let bytes = match source.read(&vfx.path).await {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                loaded
+                    .diagnostics
+                    .push(format!("{}: failed to read furniture AVFX: {error}", vfx.path));
+                continue;
+            }
+        };
+        let mut file = match AvfxFile::parse(&bytes) {
+            Ok(file) => file,
+            Err(error) => {
+                loaded.diagnostics.push(format!(
+                    "{}: failed to parse furniture AVFX: {error}",
+                    vfx.path
+                ));
+                continue;
+            }
+        };
+        super::diagnostics::retain_scene_gaps(&mut file);
+        let mut diagnostics = Vec::new();
+        let textures = load_textures(source, &file, &mut diagnostics).await;
+        let local_transform =
+            (!vfx.local_transform.abs_diff_eq(glam::Mat4::IDENTITY, 1e-6))
+                .then_some(vfx.local_transform);
+        let color = (vfx.color != [255, 255, 255, 255])
+            .then(|| vfx.color.map(|channel| f32::from(channel) / 255.0));
+        let speed = ((vfx.speed - 1.0).abs() > 1e-6 && vfx.speed.is_finite() && vfx.speed >= 0.0)
+            .then_some(vfx.speed);
+        loaded.attachments.push(ModelVfxAttachment {
+            model_path: primary_model_path.to_owned(),
+            data: ModelVfxData {
+                avfx_path: vfx.path.clone(),
+                vfx_id: 0,
+                bind_points: Vec::new(),
+                skeleton: None,
+                file,
+                textures,
+                diagnostics,
+            },
+            local_transform,
+            color,
+            speed,
+        });
+    }
+    if !loaded.attachments.is_empty() {
+        Ok(Some(loaded))
+    } else if loaded.diagnostics.is_empty() {
+        Ok(None)
+    } else {
+        Err(anyhow::anyhow!("{}", loaded.diagnostics.join("\n")))
+    }
+}
+
 /// Scene actions can bind to a monster or demihuman even when its IMC variant
 /// has no resident effect. EID records take precedence over MDL ElementIds.
 pub(super) async fn chara_action_bind_points<R: AsyncResource>(
@@ -231,6 +330,7 @@ async fn load_owners<R: AsyncResource>(
             Ok(Some(data)) => loaded.attachments.push(ModelVfxAttachment {
                 model_path: owner.model_path,
                 data,
+                ..Default::default()
             }),
             Ok(None) => {}
             Err(error) => loaded
@@ -650,5 +750,109 @@ mod tests {
                 "chara/equipment/e0806/vfx/eff/ve2.avfx",
             ]
         );
+    }
+
+    #[test]
+    fn furniture_sgb_vfx_loader_filters_auto_play_and_preserves_transform_color_and_speed() {
+        use crate::assets::furniture::{
+            SyntheticSgbAsset, SyntheticSgbInstance, synthetic_sgb_with_instances,
+        };
+        use crate::assets::MemoryResource;
+        use std::collections::HashMap;
+
+        let root = "bgcommon/hou/indoor/general/1026/asset/fun_b0_m1026.sgb";
+        let nested = "bgcommon/hou/indoor/general/1026/asset/fun_b0_m1026a.sgb";
+        let auto_a = "bgcommon/hou/common/vfx/eff/auto_a.avfx";
+        let auto_b = "bgcommon/hou/common/vfx/eff/auto_b.avfx";
+        let manual = "bgcommon/hou/common/vfx/eff/manual.avfx";
+        let empty_avfx = b"XFVA\0\0\0\0".to_vec();
+
+        let files = HashMap::from([
+            (
+                root.to_owned(),
+                synthetic_sgb_with_instances(&[
+                    SyntheticSgbInstance {
+                        translation: [0.0, 1.0, 0.5],
+                        rotation: [0.0; 3],
+                        scale: [1.0; 3],
+                        asset: SyntheticSgbAsset::SharedGroup { path: nested },
+                    },
+                    SyntheticSgbInstance {
+                        translation: [0.0; 3],
+                        rotation: [0.0; 3],
+                        scale: [1.0; 3],
+                        asset: SyntheticSgbAsset::Vfx {
+                            path: auto_b,
+                            color: [255, 255, 255, 255],
+                            is_auto_play: true,
+                            speed: 1.0,
+                        },
+                    },
+                ]),
+            ),
+            (
+                nested.to_owned(),
+                synthetic_sgb_with_instances(&[
+                    SyntheticSgbInstance {
+                        translation: [0.25, 0.5, -0.25],
+                        rotation: [0.0; 3],
+                        scale: [2.0; 3],
+                        asset: SyntheticSgbAsset::Vfx {
+                            path: auto_a,
+                            color: [128, 255, 64, 255],
+                            is_auto_play: true,
+                            speed: 0.5,
+                        },
+                    },
+                    SyntheticSgbInstance {
+                        translation: [0.0; 3],
+                        rotation: [0.0; 3],
+                        scale: [1.0; 3],
+                        asset: SyntheticSgbAsset::Vfx {
+                            path: manual,
+                            color: [255; 4],
+                            is_auto_play: false,
+                            speed: 1.0,
+                        },
+                    },
+                ]),
+            ),
+            (auto_a.to_owned(), empty_avfx.clone()),
+            (auto_b.to_owned(), empty_avfx.clone()),
+            (manual.to_owned(), empty_avfx),
+        ]);
+        let mut resource = MemoryResource::new(files);
+        let primary_mdl = "bgcommon/hou/indoor/general/1026/bgparts/fun_b0_m1026a.mdl";
+        let loaded =
+            load_furniture_attachments_from_resource(&mut resource, root, primary_mdl)
+                .expect("furniture vfx should load")
+                .expect("two auto-play attachments");
+
+        assert_eq!(loaded.attachments.len(), 2);
+        let first = &loaded.attachments[0];
+        assert_eq!(first.model_path, primary_mdl);
+        assert_eq!(first.data.avfx_path, auto_a);
+        let expected_mat = glam::Mat4::from_scale_rotation_translation(
+            glam::Vec3::splat(2.0),
+            glam::Quat::IDENTITY,
+            glam::Vec3::new(0.25, 1.5, 0.25),
+        );
+        assert!(
+            first
+                .local_transform
+                .expect("non-identity local transform")
+                .abs_diff_eq(expected_mat, 1e-5)
+        );
+        assert_eq!(
+            first.color,
+            Some([128.0 / 255.0, 1.0, 64.0 / 255.0, 1.0])
+        );
+        assert_eq!(first.speed, Some(0.5));
+
+        let second = &loaded.attachments[1];
+        assert_eq!(second.data.avfx_path, auto_b);
+        assert_eq!(second.local_transform, None);
+        assert_eq!(second.color, None);
+        assert_eq!(second.speed, None);
     }
 }

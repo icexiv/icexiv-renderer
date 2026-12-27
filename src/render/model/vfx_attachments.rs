@@ -1166,8 +1166,15 @@ fn local_camera_view(
 
 struct AttachmentRuntime {
     document: super::document::ActiveDocument,
-    instance:Option<crate::assets::VfxBinderObjectSnapshot>,
-    object_source:bool,
+    instance: Option<crate::assets::VfxBinderObjectSnapshot>,
+    object_source: bool,
+    has_binders: bool,
+    local_transform: glam::Mat4,
+    world_transform: glam::Mat4,
+    document_matrix: Option<crate::assets::VfxBinderMatrix>,
+    applied_document_matrix: Option<crate::assets::VfxBinderMatrix>,
+    color: [f32; 4],
+    speed: f32,
     materials: ParticleMaterials,
     model_path: String,
     bind_points: Vec<VfxBindPoint>,
@@ -1188,6 +1195,43 @@ struct AttachmentRuntime {
     model_base: usize,
     model_count: usize,
     particle_base: usize,
+}
+
+fn mat4_to_binder_matrix(m: glam::Mat4) -> crate::assets::VfxBinderMatrix {
+    crate::assets::VfxBinderMatrix {
+        basis: [m.x_axis, m.y_axis, m.z_axis].map(|v| v.truncate().to_array()),
+        position: m.w_axis.truncate().to_array(),
+    }
+}
+
+fn transform_binder_targets(
+    targets: &mut [crate::assets::VfxBinderTargetSnapshot],
+    transform: glam::Mat4,
+) {
+    if transform == glam::Mat4::IDENTITY {
+        return;
+    }
+    for target in targets {
+        target.matrix.position = transform.transform_point3(target.matrix.position.into()).into();
+        for axis in &mut target.matrix.basis {
+            *axis = transform.transform_vector3((*axis).into()).into();
+        }
+    }
+}
+
+fn mat4_to_binder_object(m: glam::Mat4) -> Result<crate::assets::VfxBinderObjectSnapshot, String> {
+    if !m.is_finite() {
+        return Err("VFX object transform must be finite".into());
+    }
+    let (scale, rotation, translation) = m.to_scale_rotation_translation();
+    let object = crate::assets::VfxBinderObjectSnapshot {
+        logical_position: None,
+        position: translation.into(),
+        quaternion: rotation.to_array(),
+        scale: scale.into(),
+    };
+    object.validate()?;
+    Ok(object)
 }
 
 /// Named Character selectors read the posed bone directly, without the MDL ElementId offset.
@@ -1298,6 +1342,8 @@ pub struct ModelVfxPlayback {
     scene_surfaces: Option<SceneSurfacePlan>,
     quad_tone: Vec<bool>,
     mesh_tone: Vec<bool>,
+    quad_color: Vec<[f32; 4]>,
+    mesh_color: Vec<[f32; 4]>,
     quad_styles: Vec<VfxParticleStyle>,
     mesh_styles: Vec<VfxParticleStyle>,
     random_stream: std::sync::Arc<VfxSharedRandomStream>,
@@ -1321,17 +1367,24 @@ impl ModelVfxPlayback {
         pose: Option<&SkeletonPose>,
         world: glam::Mat4,
     ) -> Result<(), String> {
-        let (scale, rotation, translation) = world.to_scale_rotation_translation();
-        let object = crate::assets::VfxBinderObjectSnapshot {
-            logical_position: None,
-            position: translation.into(),
-            quaternion: rotation.to_array(),
-            scale: scale.into(),
-        };
-        object.validate()?;
+        if !world.is_finite() {
+            return Err("instance world transform must be finite".into());
+        }
+        if self.attachments.is_empty() || self.attachments.iter().any(|a| a.has_binders) {
+            let _ = mat4_to_binder_object(world)?;
+        }
         for attachment in &mut self.attachments {
+            let composed = world * attachment.local_transform;
+            if !composed.is_finite() {
+                return Err("composed attachment transform must be finite".into());
+            }
+            attachment.world_transform = world;
+            if !attachment.has_binders {
+                attachment.document_matrix = Some(mat4_to_binder_matrix(composed));
+                continue;
+            }
             if attachment.object_source {
-                attachment.instance = Some(object);
+                attachment.instance = Some(mat4_to_binder_object(composed)?);
             }
             let local_targets = if let Some(skeleton) = &attachment.skeleton {
                 let rest;
@@ -1343,21 +1396,25 @@ impl ModelVfxPlayback {
                     }
                 };
                 if !attachment.named_bones.is_empty() {
-                    attachment.playback.set_character_bones(named_bone_pose(&attachment.named_bones, skeleton, pose, world))?;
+                    attachment.playback.set_character_bones(named_bone_pose(
+                        &attachment.named_bones,
+                        skeleton,
+                        pose,
+                        composed,
+                    ))?;
                 }
-                Some(crate::assets::bind_point_pose_targets(&attachment.bind_points, skeleton, pose)?)
+                Some(crate::assets::bind_point_pose_targets(
+                    &attachment.bind_points,
+                    skeleton,
+                    pose,
+                )?)
             } else if attachment.targets.is_some() {
                 Some(fixed_element_targets(&attachment.bind_points)?)
             } else {
                 None
             };
             if let Some(mut targets) = local_targets {
-                for target in &mut targets {
-                    target.matrix.position = world.transform_point3(target.matrix.position.into()).into();
-                    for axis in &mut target.matrix.basis {
-                        *axis = world.transform_vector3((*axis).into()).into();
-                    }
-                }
+                transform_binder_targets(&mut targets, composed);
                 attachment.targets = Some(targets);
             }
         }
@@ -1455,8 +1512,8 @@ impl ModelVfxPlayback {
             }
         }
         particles.document_sort_ranges.clone_from(&self.document_sort_ranges);
-        particles.update_documents_with_styles(context, &self.quads, &self.quad_tone, &[], &self.quad_styles);
-        particles.update_mesh_documents_with_styles(context, &self.meshes, &self.mesh_tone, &[], &self.mesh_styles);
+        particles.update_documents_with_styles(context, &self.quads, &self.quad_tone, &self.quad_color, &self.quad_styles);
+        particles.update_mesh_documents_with_styles(context, &self.meshes, &self.mesh_tone, &self.mesh_color, &self.mesh_styles);
     }
 
     pub(crate) fn retain_scene_auras(&mut self, time: f32) {
@@ -1649,10 +1706,24 @@ impl ModelVfxPlayback {
                     None if fixed_elements => Some(fixed_element_targets(points)),
                     None => None,
                 };
-                let (targets, mut target_error) = match resolved.transpose() {
+                let local_transform = attachment.local_transform.unwrap_or(glam::Mat4::IDENTITY);
+                let has_local_transform = local_transform != glam::Mat4::IDENTITY;
+                let has_binders = !file.binders.is_empty();
+                let color = attachment
+                    .color
+                    .filter(|c| c.iter().all(|v| v.is_finite()))
+                    .unwrap_or([1.0; 4]);
+                let speed = attachment
+                    .speed
+                    .filter(|s| s.is_finite() && *s >= 0.0)
+                    .unwrap_or(1.0);
+                let (mut targets, mut target_error) = match resolved.transpose() {
                     Ok(targets) => (targets, None),
                     Err(error) => (Some(Vec::new()), Some(error)),
                 };
+                if has_local_transform && let Some(targets) = &mut targets {
+                    transform_binder_targets(targets, local_transform);
+                }
                 let model_offset = offset(&attachment.model_path);
                 let camera_view = camera_view.map(|view| local_camera_view(view, model_offset));
                 let camera = camera_view
@@ -1684,11 +1755,27 @@ impl ModelVfxPlayback {
                         }
                     }
                     let pose = SkeletonPose::rest_pose(skeleton);
-                    let bones = named_bone_pose(&named_bones, skeleton, &pose, glam::Mat4::IDENTITY);
+                    let bones = named_bone_pose(&named_bones, skeleton, &pose, local_transform);
                     if let Err(error) = source.set_character_bones(bones) {
                         target_error = Some(error);
                     }
                 }
+                let (document_matrix, applied_document_matrix) = if !has_binders {
+                    if !local_transform.is_finite() {
+                        target_error = Some("Document host matrix must be finite".into());
+                        (None, None)
+                    } else {
+                        let doc = mat4_to_binder_matrix(local_transform);
+                        if has_local_transform {
+                            source = source
+                                .with_document_matrix(doc)
+                                .expect("finite attachment local transform");
+                        }
+                        (Some(doc), Some(doc))
+                    }
+                } else {
+                    (None, None)
+                };
                 if attachment
                     .data
                     .file
@@ -1723,14 +1810,27 @@ impl ModelVfxPlayback {
                         .flatten()
                         .any(|point| matches!(point.bind_target_point_type, 0..=2))
                     });
+                let mut initial_instance = None;
                 if object_source {
                     // Packets and bone targets are in the owner MDL's local
-                    // space. Its object origin is identity here; preview
-                    // placement is applied once when copying output packets.
+                    // space. Its object origin starts at local_transform (identity
+                    // when unset); preview placement is applied once when copying output packets.
+                    let initial_object = if has_local_transform {
+                        match mat4_to_binder_object(local_transform) {
+                            Ok(obj) => {
+                                initial_instance = Some(obj);
+                                obj
+                            }
+                            Err(error) => {
+                                target_error = Some(error);
+                                crate::assets::VfxBinderObjectSnapshot::IDENTITY
+                            }
+                        }
+                    } else {
+                        crate::assets::VfxBinderObjectSnapshot::IDENTITY
+                    };
                     source = source
-                        .with_binder_object_snapshot(
-                            crate::assets::VfxBinderObjectSnapshot::IDENTITY,
-                        )
+                        .with_binder_object_snapshot(initial_object)
                         .expect("finite model-local object origin");
                 }
                 if let Some(view) = camera_view {
@@ -1764,7 +1864,15 @@ impl ModelVfxPlayback {
                 }
                 let runtime = AttachmentRuntime {
                     document: streams.register(),
-                    instance:None,object_source,
+                    instance: initial_instance,
+                    object_source,
+                    has_binders,
+                    local_transform,
+                    world_transform: glam::Mat4::IDENTITY,
+                    document_matrix,
+                    applied_document_matrix,
+                    color,
+                    speed,
                     materials,
                     model_path: attachment.model_path.clone(),
                     bind_points: attachment.data.bind_points.clone(),
@@ -1807,6 +1915,8 @@ impl ModelVfxPlayback {
             owns_stream,
             quad_tone: Vec::new(),
             mesh_tone: Vec::new(),
+            quad_color: Vec::new(),
+            mesh_color: Vec::new(),
             quad_styles: Vec::new(),
             mesh_styles: Vec::new(),
             model_skin_creation_order,
@@ -1856,7 +1966,7 @@ impl ModelVfxPlayback {
                 } else {
                     attachment.playback.reset_preview_binder_sources(
                         attachment.targets.as_deref(),
-                        None,
+                        attachment.instance,
                         attachment.camera,
                     )
                 };
@@ -1868,15 +1978,25 @@ impl ModelVfxPlayback {
         self.last_input_time = Some(time);
         for attachment in &mut self.attachments {
             let targets = attachment.targets.as_deref();
-            let inputs = if let Some(view) = attachment.camera_view {
+            let mut inputs = if let Some(view) = attachment.camera_view {
                 VfxFrameInputs::default().sources(targets, attachment.instance).view(view).scene()
             } else if let Some(camera) = attachment.camera {
-                VfxFrameInputs::default().sources(targets, None).camera(camera).preview()
+                VfxFrameInputs::default().sources(targets, attachment.instance).camera(camera).preview()
             } else {
-                VfxFrameInputs::default().sources(targets, None)
+                VfxFrameInputs::default().sources(targets, attachment.instance)
             };
-            let updated = attachment.playback.update_to_with(time, inputs);
-            if !updated && (targets.is_some() || attachment.camera.is_some() || attachment.camera_view.is_some()) {
+            let doc_update = attachment
+                .document_matrix
+                .filter(|doc| Some(*doc) != attachment.applied_document_matrix);
+            if let Some(doc) = doc_update {
+                inputs = inputs.document_matrix(doc);
+            }
+            let attachment_time = time * attachment.speed;
+            let updated = attachment.playback.update_to_with(attachment_time, inputs);
+            if updated && let Some(doc) = doc_update {
+                attachment.applied_document_matrix = Some(doc);
+            }
+            if !updated && (targets.is_some() || doc_update.is_some() || attachment.camera.is_some() || attachment.camera_view.is_some()) {
                 attachment.target_error = attachment.playback.last_update_error().map(str::to_owned);
             }
             if updated {
@@ -1975,9 +2095,11 @@ impl ModelVfxPlayback {
             .skeleton
             .as_ref()
             .ok_or("VFX owner skeleton unavailable")?;
-        let targets = crate::assets::bind_point_pose_targets(&attachment.bind_points, skeleton, pose)?;
+        let mut targets = crate::assets::bind_point_pose_targets(&attachment.bind_points, skeleton, pose)?;
+        let composed = attachment.world_transform * attachment.local_transform;
+        transform_binder_targets(&mut targets, composed);
         if !attachment.named_bones.is_empty() {
-            attachment.playback.set_character_bones(named_bone_pose(&attachment.named_bones, skeleton, pose, glam::Mat4::IDENTITY))?;
+            attachment.playback.set_character_bones(named_bone_pose(&attachment.named_bones, skeleton, pose, composed))?;
         }
         attachment.targets = Some(targets);
         attachment.target_error = None;
@@ -2009,6 +2131,8 @@ impl ModelVfxPlayback {
         self.meshes.clear();
         self.quad_tone.clear();
         self.mesh_tone.clear();
+        self.quad_color.clear();
+        self.mesh_color.clear();
         self.quad_styles.clear();
         self.mesh_styles.clear();
         self.document_sort_ranges.clear();
@@ -2043,11 +2167,20 @@ impl ModelVfxPlayback {
                 .chain(self.mesh_scratch.iter().filter_map(|mesh| mesh.draw_order))
                 .max()
                 .map_or(0, |last| last.saturating_add(1));
+            let root_position = (attachment.world_transform * attachment.local_transform)
+                .w_axis
+                .truncate()
+                .to_array();
+            let sort_position = [
+                offset[0] + root_position[0],
+                offset[1] + root_position[1],
+                offset[2] + root_position[2],
+            ];
             if order_span != 0 {
                 self.document_sort_ranges.push(VfxDocumentSortRange {
                     order_start: order_base,
                     order_end: order_base.saturating_add(order_span),
-                    position: offset,
+                    position: sort_position,
                     soft_key_offset: attachment.soft_key_offset,
                     registration_serial: attachment.registration_serial,
                 });
@@ -2059,9 +2192,10 @@ impl ModelVfxPlayback {
                         .take(capacity - self.quads.len())
                         .map(|mut quad| {
                             let (tone, style) = attachment.materials.sample(
-                                quad.particle_index, quad.position, [0.0; 3], clip_camera,
+                                quad.particle_index, quad.position, root_position, clip_camera,
                             );
                             self.quad_tone.push(tone);
+                            self.quad_color.push(attachment.color);
                             self.quad_styles.push(style);
                             quad.draw_order = quad
                                 .draw_order
@@ -2099,9 +2233,10 @@ impl ModelVfxPlayback {
                         .map(|mesh| {
                             let mut mesh = *mesh;
                             let (tone, style) = attachment.materials.sample(
-                                mesh.particle_index, mesh.position, [0.0; 3], clip_camera,
+                                mesh.particle_index, mesh.position, root_position, clip_camera,
                             );
                             self.mesh_tone.push(tone);
+                            self.mesh_color.push(attachment.color);
                             self.mesh_styles.push(style);
                             mesh.draw_order = mesh
                                 .draw_order

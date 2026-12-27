@@ -331,6 +331,7 @@ mod tests {
                     file: crate::scene::particles::tests::document(),
                     ..Default::default()
                 },
+                ..Default::default()
             }],
             ..Default::default()
         }

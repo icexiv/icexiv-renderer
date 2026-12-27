@@ -500,6 +500,7 @@ fn aura_bind_group_can_draw_matching_model_surface() {
                 })],
                 ..Default::default()
             },
+            ..Default::default()
         }],
         model_skin_targets: ModelVfxModelTargets {
             weapon: Some("target.mdl".into()),
@@ -1070,6 +1071,7 @@ fn aura_first_plane_uses_zy_model_position() {
                 textures: vec![None],
                 ..Default::default()
             },
+            ..Default::default()
         }],
         model_skin_targets: ModelVfxModelTargets {
             weapon: Some("target.mdl".into()),
@@ -5102,6 +5104,7 @@ fn mounted_scene_effect_changes_hdr_pixels_only_during_its_owner_lifetime() {
                     },
                     ..Default::default()
                 },
+                ..Default::default()
             }],
             ..Default::default()
         };

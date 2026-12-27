@@ -1,23 +1,14 @@
 //! Physical meshes referenced by furniture BG instances, in root-SGB coordinates.
-use super::normalize_furniture_resource_path;
+use super::{normalize_furniture_resource_path, sgb_instance_matrix};
 #[cfg(test)]
 use crate::assets::Resource;
 use crate::assets::formats::pcb;
 use anyhow::{Context, Result, ensure};
-use glam::{EulerRot, Mat4, Quat};
-use icexiv_data::sgb::{Asset, Sgb, Transform};
+use glam::Mat4;
+use icexiv_data::sgb::{Asset, Sgb};
 use std::{collections::HashMap, sync::Arc};
 
 pub(crate) type CollisionMesh = Arc<[pcb::Triangle]>;
-
-fn instance_matrix(transform: Transform) -> Mat4 {
-    let [x, y, z] = transform.rotation;
-    Mat4::from_scale_rotation_translation(
-        transform.scale.into(),
-        Quat::from_euler(EulerRot::ZYX, z, y, x),
-        transform.translation.into(),
-    )
-}
 
 pub(crate) fn transform_faces(
     triangles: &[pcb::Triangle],
@@ -108,7 +99,7 @@ pub(crate) async fn load_collision_async(
                             faces.len().saturating_add(mesh.len()) <= 1_000_000,
                             "furniture collision exceeds face limit"
                         );
-                        let placement = instance_matrix(instance.transform);
+                        let placement = sgb_instance_matrix(instance.transform);
                         faces.extend(transform_faces(&mesh, placement));
                     }
                     Err(err) => self
@@ -174,14 +165,14 @@ mod tests {
 
     #[test]
     fn bg_rotation_matches_native_sgb_transform() {
-        let m = instance_matrix(Transform {
+        let m = sgb_instance_matrix(icexiv_data::sgb::Transform {
             translation: [1., 2., 3.],
             rotation: [0.2, 0.4, 0.6],
             scale: [2., 3., 4.],
         });
         let (s, q, t) = m.to_scale_rotation_translation();
         assert!(q.abs_diff_eq(
-            Quat::from_array([0.035055883, 0.21776257, 0.26923457, 0.93747717]),
+            glam::Quat::from_array([0.035055883, 0.21776257, 0.26923457, 0.93747717]),
             1e-6
         ));
         assert!(s.abs_diff_eq(glam::vec3(2., 3., 4.), 1e-6));
